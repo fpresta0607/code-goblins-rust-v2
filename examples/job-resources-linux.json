@@ -1,0 +1,7 @@
+{
+  "memory_bytes": 2147483648,
+  "cpu_slots": 1,
+  "disk_bytes": 268435456,
+  "max_processes": 512,
+  "enforcement": "required"
+}

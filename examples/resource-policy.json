@@ -1,0 +1,7 @@
+{
+  "host_memory_reserve_bytes": 1073741824,
+  "host_memory_reserve_percent": 25,
+  "max_concurrent_jobs": 4,
+  "disk_floor_bytes": 1073741824,
+  "max_snapshot_age_ms": 5000
+}

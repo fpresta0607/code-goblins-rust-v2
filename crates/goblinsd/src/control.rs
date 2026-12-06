@@ -1,0 +1,559 @@
+//! Authenticated local API and standalone Home delivery.
+//! Herdr owns execution; this server observes it and admits durable sessions.
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, OriginalUri, Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::{get, post},
+};
+use goblins_core::{
+    controller::write_json,
+    session::{
+        SessionActionRequest, SessionError, SessionSendRequest, SessionService, SessionStartRequest,
+    },
+    workflow::{WorkflowError, WorkflowService, WorkflowSpec},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    convert::Infallible,
+    net::SocketAddr,
+    path::{Component, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::io::AsyncReadExt;
+use uuid::Uuid;
+
+const MAX_WEB_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionInfo {
+    pub protocol_version: u32,
+    pub address: SocketAddr,
+    pub instance: String,
+    pub pid: u32,
+}
+
+#[derive(Clone)]
+pub struct Control {
+    pub sessions: Arc<SessionService>,
+    pub workflows: Arc<WorkflowService>,
+    pub connection: ConnectionInfo,
+    pub stopping: Arc<AtomicBool>,
+    /// Canonical trusted build directory, never a project checkout.
+    pub ui_dist: Option<PathBuf>,
+}
+
+pub fn router(control: Control) -> Router {
+    Router::new()
+        .route("/v2/health", get(health))
+        .route("/v2/resources", get(resources))
+        .route("/v2/workflows", get(workflows).post(submit_workflow))
+        .route("/v2/workflows/{id}", get(workflow))
+        .route("/v2/workflows/{id}/cancel", post(cancel_workflow))
+        .route(
+            "/v2/workflows/{id}/nodes/{node}/approve",
+            post(approve_workflow),
+        )
+        .route("/v2/sessions", get(sessions).post(start_session))
+        .route("/v2/sessions/{id}", get(session))
+        .route("/v2/sessions/{id}/read", get(read_session))
+        .route("/v2/sessions/{id}/send", post(send_session))
+        .route("/v2/sessions/{id}/interrupt", post(interrupt_session))
+        .route("/v2/sessions/{id}/kill", post(kill_session))
+        .route(
+            "/v2/sessions/{id}/operations/{operation}/acknowledge",
+            post(acknowledge_operation),
+        )
+        .route("/v2/sessions/{id}/events/stream", get(session_stream))
+        .fallback(static_file)
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
+        .layer(middleware::from_fn_with_state(control.clone(), guard))
+        .with_state(control)
+}
+
+async fn guard(State(control): State<Control>, request: Request, next: Next) -> Response {
+    let mut response = if let Some(response) = authorize(&control, &request) {
+        response
+    } else {
+        next.run(request).await
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'".parse().unwrap());
+    response
+}
+
+fn authorize(control: &Control, request: &Request) -> Option<Response> {
+    let expected_host = control.connection.address.to_string();
+    let expected_origin = format!("http://{expected_host}");
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+    if header("host") != Some(expected_host.as_str()) {
+        return Some(refused("unexpected Host header"));
+    }
+    if header("sec-fetch-site") == Some("cross-site") {
+        return Some(refused("cross-site requests are not allowed"));
+    }
+    let origin = header("origin");
+    if origin.is_some_and(|origin| origin != expected_origin) {
+        return Some(refused("unexpected Origin header"));
+    }
+    let mutation = request.method() != Method::GET && request.method() != Method::HEAD;
+    if mutation && origin != Some(expected_origin.as_str()) {
+        return Some(refused("mutations require the local Origin"));
+    }
+    let path = request.uri().path();
+    let protected = path.starts_with("/v2/") && path != "/v2/health";
+    if protected && header("x-goblins-token") != Some(control.connection.instance.as_str()) {
+        return Some(refused("missing or stale instance token"));
+    }
+    None
+}
+
+fn refused(message: &str) -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({"error":message}))).into_response()
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({"protocol_version":1,"status":"ready","runtime":"herdr","api":"goblins_v2"}))
+}
+
+async fn resources(State(control): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        control.sessions.resources().await?,
+    )?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowSubmit {
+    id: String,
+    spec: WorkflowSpec,
+}
+
+async fn workflows(State(control): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"workflows":control.workflows.list().await?})))
+}
+
+async fn workflow(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"workflow":control.workflows.status(&id).await?}),
+    ))
+}
+
+async fn submit_workflow(
+    State(control): State<Control>,
+    Json(request): Json<WorkflowSubmit>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"workflow":control.workflows.submit(&request.id,request.spec).await?})),
+    ))
+}
+
+async fn cancel_workflow(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"workflow":control.workflows.cancel(&id).await?}),
+    ))
+}
+
+async fn approve_workflow(
+    State(control): State<Control>,
+    Path((id, node)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"workflow":control.workflows.approve(&id,&node).await?}),
+    ))
+}
+
+async fn sessions(State(control): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"sessions":control.sessions.list().await?})))
+}
+
+async fn session(State(control): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"session":control.sessions.status(&id).await?})))
+}
+
+async fn start_session(
+    State(control): State<Control>,
+    Json(request): Json<SessionStartRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"session":control.sessions.start(request).await?})),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadQuery {
+    #[serde(default = "default_lines")]
+    lines: usize,
+}
+fn default_lines() -> usize {
+    100
+}
+
+async fn read_session(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+    Query(query): Query<ReadQuery>,
+) -> ApiResult<Json<Value>> {
+    if query.lines > 10_000 {
+        return Err(ApiError(anyhow::anyhow!(
+            "read lines must be at most 10000"
+        )));
+    }
+    Ok(Json(serde_json::to_value(
+        control.sessions.read(&id, query.lines).await?,
+    )?))
+}
+
+async fn send_session(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<SessionSendRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(control.sessions.send(&id, request).await?))
+}
+
+async fn interrupt_session(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<SessionActionRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(control.sessions.interrupt(&id, request).await?))
+}
+
+async fn kill_session(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<SessionActionRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"session":control.sessions.kill(&id, request).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationAcknowledgment {
+    note: String,
+}
+
+async fn acknowledge_operation(
+    State(control): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+    Json(request): Json<OperationAcknowledgment>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"session":control.sessions.acknowledge_operation(&id,&operation,request.note).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FreshEvents {}
+
+async fn session_stream(
+    State(control): State<Control>,
+    Path(id): Path<String>,
+    Query(_): Query<FreshEvents>,
+    headers: HeaderMap,
+) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    if headers.contains_key("last-event-id") {
+        return Err(ApiError(anyhow::anyhow!(
+            "Herdr events begin with a fresh snapshot; Last-Event-ID replay is not supported"
+        )));
+    }
+    let events = control.sessions.events(&id).await?;
+    let first = Event::default().event("snapshot").data(
+        json!({
+            "session_id":id,
+            "core":events.hello.core,
+            "snapshot":events.snapshot,
+            "replay":"fresh_snapshot"
+        })
+        .to_string(),
+    );
+    let stream = futures_util::stream::unfold(
+        (events, control.stopping, Some(first), false),
+        |(mut events, stopping, first, ended)| async move {
+            if ended || stopping.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(first) = first {
+                return Some((Ok(first), (events, stopping, None, false)));
+            }
+            let result = {
+                let next = events.next();
+                tokio::pin!(next);
+                loop {
+                    tokio::select! {
+                        result = &mut next => break result,
+                        _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                            if stopping.load(Ordering::Relaxed) { return None; }
+                        }
+                    }
+                }
+            };
+            match result {
+                Ok(Some(record)) => {
+                    // Herdr sequence numbers reset across a core restart. Do not
+                    // advertise them as durable SSE IDs or accept replay cursors.
+                    let event = Event::default().event("herdr").data(record.raw.to_string());
+                    Some((Ok(event), (events, stopping, None, false)))
+                }
+                Ok(None) => None,
+                Err(error) => Some((
+                    Ok(Event::default().event("observation_error").data(
+                        json!({"error":error.to_string(),"scope":"observation"}).to_string(),
+                    )),
+                    (events, stopping, None, true),
+                )),
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
+}
+
+async fn static_file(
+    State(control): State<Control>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    if uri.path().starts_with("/v2/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(root) = &control.ui_dist else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Home assets are not configured. Build apps/web and pass --ui-dist PATH.",
+        )
+            .into_response();
+    };
+    let relative = if uri.path() == "/" {
+        "index.html"
+    } else {
+        uri.path().trim_start_matches('/')
+    };
+    if relative != "index.html" && !relative.starts_with("assets/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if relative.contains(['%', '\\', '\0'])
+        || std::path::Path::new(relative).components().any(
+            |c| !matches!(c, Component::Normal(name) if !name.to_string_lossy().starts_with('.')),
+        )
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(path) = root.join(relative).canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !path.starts_with(root) || !path.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(file) = tokio::fs::File::open(&path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(metadata) = file.metadata().await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !metadata.is_file() || metadata.len() > MAX_WEB_ASSET_BYTES {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // Limit the reader too: a file growing after metadata cannot allocate an
+    // unbounded response. The build directory is the only allowed file root.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    if file
+        .take(MAX_WEB_ASSET_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+        || bytes.len() as u64 > MAX_WEB_ASSET_BYTES
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mime = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        _ => "application/octet-stream",
+    };
+    if relative == "index.html" {
+        let Ok(html) = String::from_utf8(bytes) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let bootstrap = format!(
+            "<meta name=\"goblins-instance\" content=\"{}\"><meta name=\"goblins-runtime\" content=\"herdr\">",
+            control.connection.instance
+        );
+        bytes = html
+            .replacen("</head>", &format!("{bootstrap}</head>"), 1)
+            .into_bytes();
+    }
+    let mut response = Response::new(if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    });
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    response
+}
+
+pub async fn serve(
+    sessions: Arc<SessionService>,
+    address: SocketAddr,
+    ui_dist: Option<PathBuf>,
+) -> Result<()> {
+    ensure!(
+        address.ip().is_loopback(),
+        "Goblins must bind to a loopback address"
+    );
+    let ui_dist = ui_dist
+        .map(|path| path.canonicalize().context("locate built Home assets"))
+        .transpose()?;
+    if let Some(path) = &ui_dist {
+        ensure!(
+            path.join("index.html").is_file(),
+            "UI directory must contain index.html"
+        );
+    }
+    let workflows = WorkflowService::open(sessions.clone()).await?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    let connection = ConnectionInfo {
+        protocol_version: 1,
+        address: listener.local_addr()?,
+        instance: Uuid::new_v4().to_string(),
+        pid: std::process::id(),
+    };
+    write_json(&sessions.state_dir.join("connection.json"), &connection)?;
+    println!(
+        "{}",
+        json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
+    );
+    let stopping = Arc::new(AtomicBool::new(false));
+    let control = Control {
+        sessions: sessions.clone(),
+        workflows: workflows.clone(),
+        connection,
+        stopping: stopping.clone(),
+        ui_dist,
+    };
+    let scheduler = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if let Err(error) = workflows.tick().await {
+                    eprintln!("workflow: {error:#}");
+                }
+                if let Err(error) = sessions.tick().await {
+                    eprintln!("admission: {error:#}");
+                }
+            }
+        })
+    };
+    let shutdown = async move {
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("register SIGTERM");
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        stopping.store(true, Ordering::Relaxed);
+    };
+    let result = axum::serve(listener, router(control))
+        .with_graceful_shutdown(shutdown)
+        .await;
+    scheduler.abort();
+    let _ = scheduler.await;
+    // Viewer/controller shutdown leaves Herdr-owned terminals intact.
+    let _ = std::fs::remove_file(sessions.state_dir.join("connection.json"));
+    result.context("serve Goblins")
+}
+
+pub struct ApiError(anyhow::Error);
+type ApiResult<T> = std::result::Result<T, ApiError>;
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(error: E) -> Self {
+        Self(error.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = if let Some(error) = self.0.downcast_ref::<WorkflowError>() {
+            match error {
+                WorkflowError::Invalid(_) => StatusCode::BAD_REQUEST,
+                WorkflowError::Conflict(_) => StatusCode::CONFLICT,
+                WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
+                WorkflowError::Session(error) => session_error_status(error),
+                WorkflowError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else {
+            self.0
+                .downcast_ref::<SessionError>()
+                .map(session_error_status)
+                .unwrap_or(StatusCode::BAD_REQUEST)
+        };
+        (status, Json(json!({"error":self.0.to_string()}))).into_response()
+    }
+}
+
+fn session_error_status(error: &SessionError) -> StatusCode {
+    match error {
+        SessionError::Invalid(_) => StatusCode::BAD_REQUEST,
+        SessionError::NotFound(_) => StatusCode::NOT_FOUND,
+        SessionError::Conflict(_) | SessionError::Uncertain(_) => StatusCode::CONFLICT,
+        SessionError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
