@@ -1,50 +1,40 @@
 # Goblins V2
 
-A standalone Rust workspace for coordinating coding agents, project commands, resource budgets, and development workflows over Herdr Core.
-The web app is React, with selected Home layout and control components adopted from Code Goblins.
-The legacy Go application is not a build or runtime dependency.
+A standalone Rust application for developing projects with Claude Code, Codex, and Pi. One Home workspace combines conversations, a task board, terminals, files, browser tools, verification, context, and resource information.
 
-## Repository layout
+Goblins owns project coordination and policy. Herdr Core owns persistent terminals. Each coding harness keeps its own model, login, conversation, and coding tools. The legacy Go application is not a build or runtime dependency.
 
-| Path | Responsibility |
+## What is implemented
+
+| Area | Behavior |
 | --- | --- |
-| `crates/goblins-core` | Durable queue, workflow coordination, resource policy, workspace fingerprints, and the Herdr protocol adapter |
-| `crates/goblinsd` | Local daemon, authenticated HTTP API, CLI, and delivery of the web app |
-| `apps/web` | Combined Home workspace, session controls, task queue, and resource information |
-| `docs` | Architecture, supported capabilities, and validation evidence |
-| `examples` | Resource policies and development workflow definitions |
+| Home | React workspace with draggable tabs, split panes, resizing, per-project saved layouts, independent chat drafts, and a focused mobile view |
+| Native conversations | Structured Claude Code, Codex, and Pi turns; ordered events; explicit provider-session resume; cancellation; durable request IDs |
+| Interactive work | Real Herdr framed terminal attachment with xterm, flow control, resize, observation mode, and explicit same-session chat takeover |
+| Autonomous tasks | Isolated worktree → plan → implement → deterministic checks → bounded repair → independent review → ready for delivery |
+| Task control | Cancellation, approval stops, explicit resume after human work, recorded repair-budget renewal, and nondestructive worktree cleanup |
+| Routing | Capability, executable, project scope, auth readiness, environment, tool requirements, and rank determine eligible harnesses |
+| Connections | Versioned MCP, harness, auth, environment, and browser registry; credentials remain references to private files or environment variables |
+| MCP | Official Rust SDK client for stdio/streamable HTTP, per-project tool allowlists, approval requests, result history, and a scoped provider bridge |
+| Browser | Registered preview/link tiles and controlled browser actions through an explicitly configured MCP provider |
+| Context | Project notes, compare-and-swap edits, SQLite FTS5 search, and project-scoped MCP access |
+| Verification and delivery | Content-bound check receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through `gh` |
+| Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, and restart reconciliation |
+| Linux isolation | Explicit Bubblewrap profiles for project access, private HOME, credential/runtime mounts, and network policy |
 
-Herdr owns persistent terminals.
-Goblins owns which jobs run, their resource reservations, dependencies, and the user interface.
-Claude Code, Codex, and Pi retain their own reasoning, editing, permissions, authentication, and conversation behavior.
+Home uses the original Goblins mascot, uncrowned role portraits, a subdued workshop welcome screen, and Pixelify branding. The conversation layout and composer were refined using inspected Mobbin Claude and Bolt references; normal interface and code text stay readable. All artwork and fonts are local assets with their notices retained.
 
-## Prerequisites
+The application does not treat a terminal exit, an agent's message, a passing test, a reviewed task, and a merged PR as the same result. Each has its own recorded state.
 
-- Rust 1.95 or newer and Cargo.
-- Node.js 24 and npm for the web build (the version used for validation).
-- Git for workspace inspection.
-- Herdr Core **0.1.23**, protocol generation **1**.
-- Any coding harnesses you want to run, already installed and authenticated in your local environment.
+## Build and launch
 
-The adapter is pinned to Herdr commit `23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46`.
-It refuses a different runtime version or missing protocol methods before dispatching a job.
-Use the [official Herdr installation instructions](https://github.com/herdrdev/herdr-core#install); its installer supports `HC_VERSION=0.1.23` when selecting a release.
-Pass an explicit `--hc` path if another application uses a different Herdr version.
-Goblins does not install, update, or replace a globally installed Herdr binary.
-
-## Build
-
-From the repository root:
+Prerequisites are Rust 1.95 or newer, Git, Herdr Core **0.1.23**, and the coding harnesses you intend to use. Node.js 24 and npm are used to build Home. A harness or MCP server can have its own runtime requirements.
 
 ```sh
 cargo build --locked --release
 npm --prefix apps/web ci --include=dev
 npm --prefix apps/web run build
-```
 
-## Start Home
-
-```sh
 ./target/release/goblinsd \
   --state-dir "$HOME/.local/state/goblins-v2" \
   serve \
@@ -52,142 +42,97 @@ npm --prefix apps/web run build
   --ui-dist apps/web/dist
 ```
 
-Open the loopback address printed by the daemon.
-The daemon serves both the application and its API, so no Go process, Node server, Redis, or Docker service is required at runtime.
-Node is only needed to build the web app.
-Keep the private state directory and project worktrees on local storage.
+Open the loopback URL printed by the daemon. The Rust process serves both Home and the API. A Node web server, Redis, PostgreSQL, Docker, and the Go application are not needed to serve this build.
 
-The state directory is created with private permissions.
-An existing directory must already be private.
-Only one Goblins controller can own it at a time.
-The instance token is stored in a private connection file and delivered to the same-origin web app; it is not placed in URLs.
+Use the [official Herdr installation instructions](https://github.com/herdrdev/herdr-core#install), selecting version `0.1.23`. Goblins validates protocol generation `1` and the pinned runtime version before dispatch. It does not replace a globally installed Herdr binary. The audited Herdr source is commit `23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46`.
 
-## Queue a job
+Keep Goblins state outside project checkouts, on local storage. An existing state directory must already be private to your account. Keep the executable at a stable path while jobs run: its private harness wrappers and MCP bridges invoke that path.
 
-```sh
-./target/release/goblinsd \
-  --state-dir "$HOME/.local/state/goblins-v2" \
-  session start \
-  --id example-check \
-  --cwd /absolute/path/to/project \
-  -- cargo test
-```
+## First project
 
-Arguments after `--` are an exact argument vector.
-Goblins does not construct a shell command from those arguments.
-To run a coding harness, supply its installed executable, such as `claude`, `codex`, or `pi`, and its supported arguments.
+1. Add an existing project folder from the sidebar. Registration uses that folder; it does not upload it or copy it into a container.
+2. Open **Connections**. Install and sign into the provider in the execution environment, then mark its auth profile `declared_ready`. This is your readiness declaration, not an automatic login test.
+3. Open a chat and choose a provider. The task form and API also support automatic routing. Missing executables, unprepared logins, and unsupported capabilities remain visible as blockers.
+4. Add the tool tiles you need. Closing a view only closes the view. Cancelling a job is a separate action.
 
-The command enqueues work durably.
-The scheduler starts it when the resource policy permits, and Home explains a capacity wait.
-Higher priorities run first; jobs of equal priority use enqueue order.
-A smaller independent job may run while a larger job is waiting for capacity.
+The CLI uses the same controller and state:
 
 ```sh
-./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" resources
-./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" session list
-./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" session read example-check
+./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" \
+  project add --id app --name "My application" --cwd /absolute/path/to/app
+
+./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" doctor
 ```
 
-For a stable input retry, provide an operation ID:
+`doctor` reports routing and resource capabilities without sending a paid model request.
 
-```sh
-./target/release/goblinsd \
-  --state-dir "$HOME/.local/state/goblins-v2" \
-  session send example-check \
-  --operation-id followup-001 \
-  --text "Summarize the result."
-```
+## An autonomous development task
 
-If the response is lost, reusing that operation ID retrieves a completed result or reports uncertainty.
-It never silently sends the input twice.
-Use a new operation ID only for an intentional new action.
+The board's task form takes a project, an instruction, a worker, an independent reviewer, and an exact verification command. For example, a Rust project can use `cargo test --locked`; a repository can instead provide `just verify`, `lefthook run verify`, or another established command.
 
-If a response remains uncertain after inspection, Home provides an explicit acknowledgement control.
-The acknowledgement is durable and allows new input, but never repeats the old action or changes its unknown outcome into a success.
-It does not release an uncertain launch's resource reservation.
-The CLI offers the same action:
+The coordinator freezes the base commit and creates a managed Git worktree. It uses separate conversations for planning, implementation, repair, and review. A review does not resume the worker's conversation. The default budget is three repairs per failure signature and three in total. A human can explicitly begin a new recorded budget epoch; the lifetime history remains available.
 
-```sh
-./target/release/goblinsd \
-  --state-dir "$HOME/.local/state/goblins-v2" \
-  session acknowledge example-check \
-  --operation-id followup-001 \
-  --note "Inspected the terminal and accepted the unknown outcome."
-```
+Passing deterministic checks is required before independent review. Review must return the expected verdict schema. A later file change invalidates the receipt and requires verification again. Uncertain execution or external tool effects stop advancement.
 
-## Development workflows
+**Ready** means the task has fresh checks and an accepted independent review. It does not mean it has been published. Open its worktree project to inspect files and changes. Explicit delivery controls can commit to a task branch, run checks again for the new HEAD, create a draft PR, and request a merge.
 
-A workflow is a directed graph of command sessions and explicit approval steps.
-Dependencies must be acyclic, and the whole graph is validated before any node is dispatched.
-Each command uses the same resource-aware session queue.
+Codex review uses its native read-only mode and restricted configuration. Claude/Pi reviewers require a supported Bubblewrap filesystem boundary. A sandbox's private HOME does not inherit your host login automatically: configure explicit credential/runtime mounts as described in [operations](docs/operations.md). The UI exposes those settings for reviewers.
 
-Copy `examples/workflow.json` and replace its project directory and check command with your own.
-Then submit it:
+## Verification and shipping rules
 
-```sh
-./target/release/goblinsd \
-  --state-dir "$HOME/.local/state/goblins-v2" \
-  workflow submit --id project-check --file examples/workflow.json
-```
+A receipt records the actual worktree fingerprint, the command, declared external environment identity, and the observed commit. A commit SHA and a content fingerprint are different values; they are compared to their own recorded counterparts.
 
-Home shows the graph as dependency-labelled cards and provides the approval control when that node is ready.
-The CLI can also inspect, cancel, and approve a workflow; use `goblinsd workflow --help` for the command interface.
-A failed, cancelled, or uncertain prerequisite cannot silently unlock its dependent nodes.
-The graph records invocation outcomes and does not turn those outcomes into verification or shipping claims.
+A commit action requires the expected current fingerprint. It stages the chosen worktree's current content onto an explicit task branch and records an operation ID before effects. A new HEAD requires verification again. PR creation requires clean committed content, a fresh receipt, no active project writer, and current delivery ownership. Git pushes the recorded commit SHA, and `gh` must report that same PR HEAD.
 
-## Resource policies
+Merge requests use `gh pr merge --match-head-commit`, preserve GitHub's repository rules, and never request an administrator bypass. Goblins does not arm persistent auto-merge for future unverified commits. GitHub can own a required merge queue; a queued/requested result is distinct from an observed merge. Changes made outside Goblins can invalidate earlier evidence.
 
-The defaults reserve host headroom, admit at most four concurrent jobs, and give each job a scheduling reservation of 2 GiB of memory, one CPU slot, and 256 MiB of future disk usage.
-Reservations are estimates rather than measurements or hard operating-system limits.
-Admission also checks actual available memory, measured disk space, and the freshness of measurements.
-Unknown measurements prevent admission rather than being treated as unlimited capacity.
+A lost mutation response is **uncertain**. Repeating its operation ID reads the recorded outcome and does not silently repeat the effect. Git refuses cleanup of dirty managed worktrees. Cleanup warnings do not convert completed work into an active coding run.
 
-Use `serve --policy examples/resource-policy.json` to change the global policy.
-Use `session start --resources examples/job-resources.json` to change a job's request.
-All capacities are measured inside the execution environment; a Linux VM or WSL2 measurement does not describe the outer Mac or Windows host.
+## Resource and sandbox policy
 
-### Required Linux limits
+The queue considers current memory/disk headroom, reservation budgets, CPU slots, concurrent jobs, and measurement freshness. Reservations are estimates; actual usage is measured separately. The default per-job reservation is 2 GiB of memory, one CPU slot, and 256 MiB of future disk use.
 
-Set `enforcement` to `required` in a job resource request to require supported systemd user scopes.
-Goblins submits `systemd-run` as the actual Herdr job command with memory, CPU, and process limits.
-It does not apply limits to the short-lived `hc` transport process.
-Required enforcement is rejected when the local user manager or delegated controllers are unavailable.
-These resource limits are not a security sandbox.
+An `enforcement` setting of `required` uses supported Linux systemd user scopes for the actual Herdr job. Missing controllers or user-manager support blocks that request. Admission-only jobs do not claim hard caps or guaranteed cleanup of deliberately detached descendants.
 
-The unique systemd scope is stopped before a required-enforcement reservation is released.
-Uncertain cleanup keeps the reservation held and remains visible.
-Admission-only mode supports macOS and Linux without this boundary, but does not promise to reap deliberately detached descendants.
+Bubblewrap controls filesystem and optional network access independently of resource limits. A required sandbox has no uncontained fallback. The model provider and local MCP bridge generally need networking, so disabling the network can conflict with those capabilities. A shared network does not imply outbound service restrictions.
 
-## Recovery and evidence
+VM and WSL measurements describe the guest. They do not measure every process on the outer Mac or Windows host.
 
-- Queue entries, launch intents, operation IDs, reservations, and events persist in SQLite WAL.
-- Restarting Goblins reconciles existing Herdr terminals by core identity and a unique launch label.
-- A lost launch response never causes an automatic second launch.
-- Closing Home does not cancel a session.
-- A successful executable exit is an invocation outcome, not proof that code was reviewed, verified, or shipped.
-- Herdr events start from a fresh snapshot; its transient sequence is not used as a durable replay cursor.
-- Workspace fingerprints cover actual tracked and nonignored untracked content without staging it.
+## Platform and scope
 
-See [architecture](docs/architecture.md), [capabilities](docs/capabilities.md), and [validation](docs/validation.md) for the exact boundaries.
+| Environment | Controller and Home | Job isolation |
+| --- | --- | --- |
+| Linux | Native Rust controller and browser UI | Conditional systemd limits; explicit Bubblewrap profiles |
+| Windows with WSL2 | Controller, repositories, and state inside Linux; Home in Windows browser | Subject to that distribution's Linux capabilities |
+| Standalone Mac | Native controller and browser UI; no Windows computer required | Admission and native harness policies; no claimed Linux cgroups/Bubblewrap |
+| Mobile browser | Responsive focused-pane UI | Requires access to a running controller; the phone does not execute Linux jobs |
+
+This build binds to loopback. It does not provision a VM, configure a phone/LAN gateway, or dispatch to another host's resource ledger. A remote browser alone cannot expose its local filesystem to the controller. Native Windows execution and a generic ACP driver are not implemented; the three native structured drivers are implemented.
+
+See [capabilities](docs/capabilities.md) for exact boundaries and [validation](docs/validation.md) for what was exercised.
+
+## Organization
+
+| Path | Responsibility |
+| --- | --- |
+| `crates/goblins-core` | State, sessions, resources, harnesses, tasks, projects, MCP, context, gates, and Herdr adapter |
+| `crates/goblinsd` | Composition, authenticated HTTP API, CLI, and web delivery |
+| `apps/web` | React Home and reusable docked panels |
+| `docs` | Architecture, operations, validation, and provenance |
+| `examples` | Resource, chat, task, MCP/browser, and workflow configuration examples |
+| `deploy/systemd` | User-service template for a suitable Linux host |
+
+Detailed setup and CLI examples are in [operations](docs/operations.md). Ownership and recovery rules are in [architecture](docs/architecture.md).
 
 ## Development checks
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-npm --prefix apps/web test
-npm --prefix apps/web run build
+./scripts/check.sh
+npm --prefix apps/web run test:browser
 ```
 
-Protocol and recovery tests use isolated fake Herdr subprocesses and temporary state.
-They do not use provider subscriptions or alter the user's real Herdr sessions.
-The Linux subprocess fixtures require Python 3 at `/usr/bin/python3`.
-The browser check uses Playwright Chromium; install it with `npx --prefix apps/web playwright install chromium` if it is not already available, then run `npm --prefix apps/web run test:browser`.
+Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser suite uses Playwright Chromium and explicit fixture data. Native sandbox tests exercise Bubblewrap when available. These are distinct from a live provider account, real Herdr daemon, real systemd scope, or live GitHub delivery test.
 
-## License and provenance
+## License
 
-MIT.
-Retained source from Code Goblins keeps its original copyright and license.
-Herdr remains an independently installed Apache-2.0 dependency.
-See [third-party provenance](docs/provenance.md).
+MIT. Selected Code Goblins source retains its original license. Herdr remains an independently supplied Apache-2.0 dependency. React, FlexLayout, xterm, the official MCP Rust SDK, SQLite, Git, and repository-native verification tools provide existing infrastructure; see [provenance](docs/provenance.md).

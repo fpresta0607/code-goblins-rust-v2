@@ -1,0 +1,12 @@
+{
+  "project_dir": "/absolute/path/to/project",
+  "selection": {
+    "mode": "explicit",
+    "profile_id": "codex"
+  },
+  "required_capabilities": [
+    "structured_chat",
+    "coding"
+  ],
+  "required_mcp_server_ids": []
+}

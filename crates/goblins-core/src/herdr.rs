@@ -268,6 +268,7 @@ pub struct Herdr {
     executable: PathBuf,
     session: String,
     state_home: Option<PathBuf>,
+    socket: Option<PathBuf>,
     timeout: Duration,
 }
 
@@ -296,6 +297,7 @@ impl Herdr {
             executable,
             session,
             state_home: None,
+            socket: None,
             timeout: Duration::from_secs(120),
         })
     }
@@ -317,6 +319,26 @@ impl Herdr {
             ));
         }
         self.timeout = timeout;
+        Ok(self)
+    }
+
+    /// Pin the actual transport endpoint. XDG_STATE_HOME alone does not do this:
+    /// upstream otherwise consults its shared config and user runtime directory.
+    pub fn with_socket(mut self, path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.is_absolute() || path.to_str().is_none() {
+            return Err(HerdrError::InvalidInput(
+                "socket must be an absolute UTF-8 path".into(),
+            ));
+        }
+        // Herdr also derives <stem>.holder.sock.<8-character holder id>.
+        // 103 is the smaller supported Unix path capacity (macOS).
+        if path.with_extension("holder.sock").as_os_str().len() + 9 > 103 {
+            return Err(HerdrError::InvalidInput(
+                "socket path is too long for Herdr's holder endpoint".into(),
+            ));
+        }
+        self.socket = Some(path.to_owned());
         Ok(self)
     }
 
@@ -515,7 +537,7 @@ impl Herdr {
         Ok(connection)
     }
 
-    async fn connect(&self) -> Result<Connection> {
+    pub(crate) fn transport_command(&self) -> Command {
         let mut command = Command::new(&self.executable);
         command
             .arg("connect")
@@ -531,6 +553,14 @@ impl Herdr {
         if let Some(path) = &self.state_home {
             command.env("XDG_STATE_HOME", path);
         }
+        if let Some(path) = &self.socket {
+            command.env("HC_SOCKET", path);
+        }
+        command
+    }
+
+    async fn connect(&self) -> Result<Connection> {
+        let mut command = self.transport_command();
         let mut child = command.spawn()?;
         let input = child.stdin.take().expect("piped stdin");
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));

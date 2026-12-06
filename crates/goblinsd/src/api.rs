@@ -1,0 +1,666 @@
+//! Project, chat, integration, gate, and viewer endpoints for Home.
+
+use crate::{
+    application::{CreateChat, TaskRequest, TerminalTicket},
+    control::{ApiResult, Control},
+};
+use anyhow::{Context, ensure};
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{SinkExt, StreamExt};
+use goblins_core::{
+    bridge::AgentToolCall,
+    gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
+    harness::{TakeoverRequest, TurnRequest},
+    integrations::{CatalogDocument, RouteRequest},
+    mcp::McpCallRequest,
+    projects::{RegisterProject, WriteContext},
+    terminal::{self, TerminalInput, TerminalOutput},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub fn routes() -> Router<Control> {
+    Router::new()
+        .route("/v2/doctor", get(doctor))
+        .route("/v2/tasks", get(tasks).post(create_task))
+        .route("/v2/tasks/{id}", get(task))
+        .route("/v2/tasks/{id}/cancel", post(cancel_task))
+        .route("/v2/tasks/{id}/resume", post(resume_task))
+        .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
+        .route("/v2/projects", get(projects).post(register_project))
+        .route("/v2/projects/{id}/files", get(files))
+        .route("/v2/projects/{id}/file", get(file))
+        .route("/v2/projects/{id}/changes", get(changes))
+        .route(
+            "/v2/projects/{id}/context",
+            get(context).post(write_context),
+        )
+        .route(
+            "/v2/projects/{id}/worktrees",
+            get(worktrees).post(create_worktree),
+        )
+        .route(
+            "/v2/projects/{id}/worktrees/{worktree}/remove",
+            post(remove_worktree),
+        )
+        .route("/v2/context/search", get(search_context))
+        .route("/v2/catalog", get(catalog).post(replace_catalog))
+        .route("/v2/route", post(route))
+        .route("/v2/chats", get(chats).post(create_chat))
+        .route("/v2/chats/{id}", get(chat))
+        .route("/v2/chats/{id}/turns", post(turn))
+        .route("/v2/chats/{id}/takeover", post(takeover))
+        .route("/v2/chats/{id}/takeovers", get(takeovers))
+        .route(
+            "/v2/chats/{id}/takeovers/{takeover}/cancel",
+            post(cancel_takeover),
+        )
+        .route("/v2/chats/{id}/turns/{turn}/events", get(turn_events))
+        .route("/v2/chats/{id}/turns/{turn}/cancel", post(cancel_turn))
+        .route("/v2/projects/{id}/gates", get(gates).post(run_gate))
+        .route("/v2/projects/{id}/gates/{gate}", get(gate))
+        .route("/v2/projects/{id}/gates/{gate}/cancel", post(cancel_gate))
+        .route("/v2/projects/{id}/commit", post(commit))
+        .route("/v2/projects/{id}/commit/{operation}", get(commit_status))
+        .route("/v2/projects/{id}/merge", post(merge))
+        .route("/v2/projects/{id}/merge/{operation}", get(merge_status))
+        .route("/v2/projects/{id}/ship", post(ship))
+        .route("/v2/projects/{id}/ship/{operation}", get(ship_status))
+        .route("/v2/mcp/operations", get(mcp_operations))
+        .route(
+            "/v2/mcp/servers/{id}/operations/{operation}",
+            get(mcp_operation),
+        )
+        .route("/v2/mcp/servers/{id}/tools", get(mcp_tools))
+        .route("/v2/mcp/servers/{id}/tools/{tool}", post(mcp_call))
+        .route("/v2/mcp/servers/{id}/disconnect", post(mcp_disconnect))
+        .route("/v2/approvals", get(approvals))
+        .route("/v2/approvals/{id}/decide", post(decide))
+        .route("/v2/browser/{id}/action", post(browser))
+        .route("/v2/agent/tools/call", post(agent_tool))
+        .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
+        .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
+}
+
+async fn projects(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"projects":c.app.projects.list().await?})))
+}
+async fn register_project(
+    State(c): State<Control>,
+    Json(r): Json<RegisterProject>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"project":c.app.projects.register(r).await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileQuery {
+    path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilesQuery {
+    #[serde(default)]
+    prefix: String,
+}
+async fn files(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<FilesQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.files(&id, &q.prefix).await?,
+    )?))
+}
+async fn file(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<FileQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.read_file(&id, &q.path).await?,
+    )?))
+}
+async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.changes(&id).await?,
+    )?))
+}
+async fn context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"entries":c.app.projects.context(&id).await?})))
+}
+async fn write_context(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<WriteContext>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"entry":c.app.projects.put_context(&id,r).await?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchQuery {
+    project_id: Option<String>,
+    q: String,
+}
+async fn search_context(
+    State(c): State<Control>,
+    Query(q): Query<SearchQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"entries":c.app.projects.search_context(q.project_id.as_deref(),&q.q).await?}),
+    ))
+}
+async fn worktrees(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"worktrees":c.app.projects.worktrees(&id).await?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewWorktree {
+    id: String,
+    base: String,
+}
+async fn create_worktree(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<NewWorktree>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"worktree":c.app.projects.create_worktree(&id,&r.id,&r.base).await?}),
+    ))
+}
+async fn remove_worktree(
+    State(c): State<Control>,
+    Path((id, worktree)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"worktree":c.app.projects.remove_worktree(&id,&worktree).await?}),
+    ))
+}
+
+async fn catalog(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.catalog.catalog().await?)?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogWrite {
+    expected_revision: u64,
+    document: CatalogDocument,
+}
+async fn replace_catalog(
+    State(c): State<Control>,
+    Json(r): Json<CatalogWrite>,
+) -> ApiResult<Json<Value>> {
+    let snapshot = c
+        .app
+        .catalog
+        .replace(r.expected_revision, r.document)
+        .await?;
+    c.app.mcp.disconnect_all().await;
+    Ok(Json(serde_json::to_value(snapshot)?))
+}
+async fn route(State(c): State<Control>, Json(r): Json<RouteRequest>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.catalog.route(&r).await?)?))
+}
+async fn chats(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"chats":c.app.chats.list().await?})))
+}
+async fn create_chat(
+    State(c): State<Control>,
+    Json(r): Json<CreateChat>,
+) -> ApiResult<Json<Value>> {
+    let request = c.app.resolve_chat(r).await?;
+    Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
+}
+async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
+}
+async fn turn(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<TurnRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"turn":c.app.chats.turn(&id,r).await?})),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventsQuery {
+    #[serde(default)]
+    after_seq: u64,
+    #[serde(default = "event_limit")]
+    limit: usize,
+}
+fn event_limit() -> usize {
+    200
+}
+async fn turn_events(
+    State(c): State<Control>,
+    Path((id, turn)): Path<(String, String)>,
+    Query(q): Query<EventsQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"events":c.app.chats.events(&id,&turn,q.after_seq,q.limit).await?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Operation {
+    operation_id: String,
+}
+async fn cancel_turn(
+    State(c): State<Control>,
+    Path((id, turn)): Path<(String, String)>,
+    Json(r): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"turn":c.app.chats.cancel(&id,&turn,&r.operation_id).await?}),
+    ))
+}
+
+async fn gates(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"gates":c.app.gates.list(&id).await?})))
+}
+async fn gate(
+    State(c): State<Control>,
+    Path((id, gate)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"gate":c.app.gates.get(&id,&gate).await?})))
+}
+async fn run_gate(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<RunGate>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"gate":c.app.gates.run(&id,r).await?})))
+}
+async fn ship(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<ShipRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"ship":c.app.gates.ship(&id,r).await?})))
+}
+async fn ship_status(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"ship":c.app.gates.ship_status(&id,&operation).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectQuery {
+    project_id: String,
+}
+async fn mcp_tools(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<ProjectQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"tools":c.app.mcp.tools(&q.project_id,&id).await?}),
+    ))
+}
+async fn mcp_call(
+    State(c): State<Control>,
+    Path((id, tool)): Path<(String, String)>,
+    Json(r): Json<McpCallRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.mcp.call(&id, &tool, r).await?,
+    )?))
+}
+async fn mcp_disconnect(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.mcp.disconnect(&id).await?;
+    Ok(Json(json!({"disconnected":id})))
+}
+async fn approvals(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"approvals":c.app.mcp.approvals().await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    project_id: String,
+    server_id: String,
+    approve: bool,
+}
+async fn decide(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<Decision>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app
+            .mcp
+            .decide(&r.project_id, &r.server_id, &id, r.approve)
+            .await?,
+    )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserAction {
+    project_id: String,
+    operation_id: String,
+    action: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    approved: bool,
+}
+async fn browser(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<BrowserAction>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app
+            .mcp
+            .browser_action(
+                &id,
+                &r.project_id,
+                &r.operation_id,
+                &r.action,
+                r.url.as_deref(),
+                r.approved,
+            )
+            .await?,
+    )?))
+}
+async fn agent_tool(
+    State(c): State<Control>,
+    headers: HeaderMap,
+    Json(r): Json<AgentToolCall>,
+) -> ApiResult<Response> {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let scope = match token {
+        Some(token) => c.app.bridge.authenticate(token).await.ok(),
+        None => None,
+    };
+    let Some(scope) = scope else {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"valid scoped tool capability required"})),
+        )
+            .into_response());
+    };
+    Ok(Json(c.app.bridge.call(&scope, r).await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TicketRequest {
+    #[serde(default)]
+    observe: bool,
+    cols: u16,
+    rows: u16,
+}
+async fn terminal_ticket(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<TicketRequest>,
+) -> ApiResult<Json<Value>> {
+    ensure_dimensions(r.cols, r.rows)?;
+    let session = c.sessions.status(&id).await?;
+    let _ = c.sessions.terminal_target(&id).await?;
+    let observe = r.observe || !session.unresolved_operations.is_empty();
+    let ticket = Uuid::new_v4().simple().to_string();
+    let mut tickets = c.app.tickets.lock().await;
+    tickets.retain(|_, ticket| ticket.expires > Instant::now());
+    if tickets.len() >= 128 {
+        return Err(anyhow::anyhow!("too many pending terminal attachments").into());
+    }
+    tickets.insert(
+        ticket.clone(),
+        TerminalTicket {
+            session_id: id.clone(),
+            expires: Instant::now() + Duration::from_secs(30),
+            observe,
+            cols: r.cols,
+            rows: r.rows,
+        },
+    );
+    Ok(Json(
+        json!({"ticket":ticket,"protocol":"goblins-terminal","path":format!("/v2/sessions/{id}/terminal/ws"),"observe":observe}),
+    ))
+}
+fn ensure_dimensions(cols: u16, rows: u16) -> anyhow::Result<()> {
+    ensure!(
+        (1..=1000).contains(&cols) && (1..=1000).contains(&rows),
+        "terminal dimensions must be between 1 and 1000"
+    );
+    Ok(())
+}
+
+async fn terminal_ws(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let protocols = headers
+        .get("sec-websocket-protocol")
+        .and_then(|v| v.to_str().ok())
+        .context("terminal ticket protocol required")?;
+    if !protocols.split(',').any(|p| p.trim() == "goblins-terminal") {
+        return Err(anyhow::anyhow!("terminal protocol required").into());
+    }
+    let key = protocols
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix("ticket."))
+        .context("terminal ticket required")?;
+    let ticket = c
+        .app
+        .tickets
+        .lock()
+        .await
+        .remove(key)
+        .context("terminal ticket is missing or was already used")?;
+    if ticket.session_id != id || ticket.expires <= Instant::now() {
+        return Err(
+            anyhow::anyhow!("terminal ticket expired or belongs to another session").into(),
+        );
+    }
+    let session = c.sessions.status(&id).await?;
+    let observe = ticket.observe || !session.unresolved_operations.is_empty();
+    let (herdr, identity) = c.sessions.terminal_target(&id).await?;
+    let (reader, writer) =
+        terminal::attach(&herdr, &identity, ticket.cols, ticket.rows, observe).await?;
+    Ok(ws
+        .protocols(["goblins-terminal"])
+        .max_message_size(128 * 1024)
+        .max_frame_size(128 * 1024)
+        .on_upgrade(move |socket| terminal_socket(socket, reader, writer)))
+}
+
+async fn terminal_socket(
+    socket: WebSocket,
+    mut reader: terminal::TerminalReader,
+    writer: terminal::TerminalWriter,
+) {
+    let (mut sink, mut source) = socket.split();
+    loop {
+        let next = tokio::select! {
+            output=reader.next()=>match output {
+                Ok(Some(TerminalOutput::Data(bytes)))=>Some(Message::Binary(bytes.into())),
+                Ok(Some(TerminalOutput::Notice(notice)))=>Some(Message::Text(serde_json::to_string(&notice).unwrap_or_default().into())),
+                _=>None,
+            },
+            input=source.next()=>{
+                match input {
+                    Some(Ok(Message::Text(text)))=>{
+                        let Ok(input)=serde_json::from_str::<TerminalInput>(&text) else {break};
+                        let closes=matches!(input,TerminalInput::Close);
+                        if writer.send(input).await.is_err()||closes {break;}
+                        continue;
+                    },
+                    Some(Ok(Message::Ping(data)))=>Some(Message::Pong(data)),
+                    Some(Ok(Message::Pong(_)))=>continue,
+                    _=>None,
+                }
+            }
+        };
+        let Some(message) = next else { break };
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), sink.send(message)).await,
+            Ok(Ok(()))
+        ) {
+            break;
+        }
+    }
+    let _ = writer.send(TerminalInput::Close).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), sink.close()).await;
+}
+
+async fn tasks(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"tasks":c.app.tasks.list().await?})))
+}
+async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"task":c.app.tasks.get(&id).await?})))
+}
+async fn create_task(
+    State(c): State<Control>,
+    Json(r): Json<TaskRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"task":c.app.create_task(r).await?})))
+}
+async fn cancel_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"task":c.app.tasks.cancel(&id).await?})))
+}
+async fn cleanup_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"task":c.app.tasks.cleanup(&id).await?})))
+}
+async fn cancel_gate(
+    State(c): State<Control>,
+    Path((id, gate)): Path<(String, String)>,
+    Json(r): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"gate":c.app.gates.cancel(&id,&gate,&r.operation_id).await?}),
+    ))
+}
+async fn mcp_operations(
+    State(c): State<Control>,
+    Query(q): Query<ProjectQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"operations":c.app.mcp.operations(&q.project_id).await?}),
+    ))
+}
+async fn mcp_operation(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+    Query(q): Query<ProjectQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"operation":c.app.mcp.operation(&q.project_id,&id,&operation).await?}),
+    ))
+}
+async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    let snapshot = c.app.catalog.catalog().await?;
+    let mut harnesses = Vec::new();
+    for project in c.app.projects.list().await? {
+        let decision = c
+            .app
+            .catalog
+            .route(&RouteRequest {
+                project_dir: project.cwd,
+                selection: Default::default(),
+                required_capabilities: std::collections::BTreeSet::from([
+                    goblins_core::integrations::Capability::StructuredChat,
+                ]),
+                required_mcp_server_ids: vec![],
+                browser_profile_id: None,
+            })
+            .await;
+        harnesses.push(json!({"project_id":project.id,"routing":decision.as_ref().ok(),"error":decision.err().map(|e|e.to_string())}));
+    }
+    Ok(Json(
+        json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
+        "runtime":{"name":"herdr-core","required_version":goblins_core::herdr::PINNED_VERSION,"protocol_generation":goblins_core::herdr::PROTOCOL_GENERATION},
+        "resources":c.sessions.resources().await?,"catalog_revision":snapshot.revision,"harnesses":harnesses,
+        "features":{"native_chat":["claude_code","codex","pi"],"terminal_attach":true,"mcp_transports":["stdio","http"],"browser_control":"mcp","autonomous_tasks":true,"remote_execution_nodes":false,"acp_driver":false}}),
+    ))
+}
+
+async fn commit(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<CommitRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"commit":c.app.gates.commit(&id,r).await?})))
+}
+async fn commit_status(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"commit":c.app.gates.commit_status(&id,&operation).await?}),
+    ))
+}
+async fn merge(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<MergeRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"merge":c.app.gates.merge(&id,r).await?})))
+}
+async fn merge_status(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"merge":c.app.gates.merge_status(&id,&operation).await?}),
+    ))
+}
+
+async fn resume_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<goblins_core::tasks::ResumeTask>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"task":c.app.tasks.resume(&id,r).await?})))
+}
+
+async fn takeover(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<TakeoverRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"takeover":c.app.chats.takeover(&id,r).await?})))
+}
+async fn takeovers(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"takeovers":c.app.chats.takeovers(&id).await?})))
+}
+async fn cancel_takeover(
+    State(c): State<Control>,
+    Path((id, takeover)): Path<(String, String)>,
+    Json(r): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"takeover":c.app.chats.cancel_takeover(&id,&takeover,&r.operation_id).await?}),
+    ))
+}

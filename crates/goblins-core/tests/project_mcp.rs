@@ -1,0 +1,463 @@
+#![cfg(unix)]
+
+use goblins_core::{
+    bridge::{AgentToolCall, BridgeScope, BridgeService},
+    integrations::IntegrationService,
+    mcp::{McpCallRequest, McpService},
+    projects::{ProjectService, RegisterProject, WriteContext},
+    state::StateStore,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, OnceLock},
+};
+use tempfile::TempDir;
+
+const SERVER: &str = r#"#!/usr/bin/python3
+import json,sys,os
+from pathlib import Path
+root=Path(sys.argv[1])
+for line in sys.stdin:
+    request=json.loads(line)
+    if 'id' not in request: continue
+    method=request['method']; p=request.get('params',{})
+    if method=='initialize': result={'protocolVersion':p['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}
+    elif method=='ping': result={}
+    elif method=='tools/list': result={'tools':[{'name':'echo','description':'Fixture echo','inputSchema':{'type':'object'}},{'name':'forbidden','inputSchema':{'type':'object'}}]}
+    elif method=='tools/call':
+        with (root/'effects.jsonl').open('a') as file: file.write(json.dumps(p)+'\n')
+        if p.get('arguments',{}).get('lose_response'): sys.exit(7)
+        result={'content':[{'type':'text','text':json.dumps({'received':p['arguments'],'secret':os.getenv('FIXTURE_TOKEN','')})}],'isError':False}
+    else:
+        print(json.dumps({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32601,'message':'unsupported'}}),flush=True);continue
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#;
+fn server() -> PathBuf {
+    static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
+    let dir = DIRECTORY.get_or_init(|| {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mcp-peer");
+        fs::write(&path, SERVER).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+        dir
+    });
+    dir.path().join("mcp-peer")
+}
+
+struct Fixture {
+    root: TempDir,
+    project: PathBuf,
+    state: StateStore,
+    projects: Arc<ProjectService>,
+    catalog: Arc<IntegrationService>,
+    mcp: Arc<McpService>,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let state = StateStore::open(root.path().join("state.sqlite3")).unwrap();
+        let projects = ProjectService::open(state.clone(), root.path().join("state"))
+            .await
+            .unwrap();
+        projects
+            .register(RegisterProject {
+                id: "project".into(),
+                name: "Project".into(),
+                cwd: project.clone(),
+            })
+            .await
+            .unwrap();
+        let catalog = IntegrationService::open(state.clone()).await.unwrap();
+        let secret = root.path().join("token");
+        fs::write(&secret, "sensitive-test-credential").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        let snapshot = catalog.catalog().await.unwrap();
+        let mut document = snapshot.document;
+        document.auth_profiles.push(serde_json::from_value(json!({"id":"mcp-auth","label":"MCP login","enabled":true,"kind":"environment","readiness":"declared_ready","credential":{"kind":"file","path":secret},"environment_variable":"FIXTURE_TOKEN"})).unwrap());
+        document.mcp_servers.push(serde_json::from_value(json!({"id":"fixture","label":"Fixture","enabled":true,"transport":{"kind":"stdio","executable":server(),"arguments":[{"kind":"literal","value":root.path().to_str().unwrap()}]},"auth_profile_id":"mcp-auth","allowed_tools":["echo"],"approval_required":true,"project_roots":[project]})).unwrap());
+        catalog.replace(snapshot.revision, document).await.unwrap();
+        let mcp = McpService::open(state.clone(), catalog.clone(), projects.clone())
+            .await
+            .unwrap();
+        Self {
+            root,
+            project,
+            state,
+            projects,
+            catalog,
+            mcp,
+        }
+    }
+    fn call(&self, id: &str, approved: bool, args: Value) -> McpCallRequest {
+        McpCallRequest {
+            project_id: "project".into(),
+            operation_id: id.into(),
+            arguments: args.as_object().unwrap().clone(),
+            approved,
+        }
+    }
+    fn effects(&self) -> usize {
+        fs::read_to_string(self.root.path().join("effects.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+    async fn bridge(&self) -> Arc<BridgeService> {
+        BridgeService::open(
+            self.state.clone(),
+            self.projects.clone(),
+            self.mcp.clone(),
+            &self.root.path().join("state"),
+            "http://127.0.0.1:32123".into(),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn sdk_stdio_discovery_approval_and_duplicate_execution_are_distinct() {
+    let f = Fixture::new().await;
+    let tools = f.mcp.tools("project", "fixture").await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "echo"));
+    let waiting = f
+        .mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("op", false, json!({"message":"hello"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting.state, "awaiting_approval");
+    assert_eq!(f.effects(), 0);
+    assert_eq!(f.mcp.approvals().await.unwrap().len(), 1);
+    let complete = f
+        .mcp
+        .decide("project", "fixture", "op", true)
+        .await
+        .unwrap();
+    assert_eq!(complete.state, "complete");
+    assert_eq!(f.effects(), 1);
+    let result = complete.result.unwrap().to_string();
+    assert!(result.contains("hello"));
+    assert!(!result.contains("sensitive-test-credential"));
+    assert!(result.contains("[redacted]"));
+    f.mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("op", true, json!({"message":"hello"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.effects(), 1);
+    assert!(
+        f.mcp
+            .call(
+                "fixture",
+                "echo",
+                f.call("op", true, json!({"message":"changed"}))
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        f.mcp
+            .call("fixture", "forbidden", f.call("forbidden", true, json!({})))
+            .await
+            .is_err()
+    );
+    assert_eq!(f.effects(), 1);
+}
+
+#[tokio::test]
+async fn lost_tool_response_remains_uncertain_without_replay() {
+    let f = Fixture::new().await;
+    let uncertain = f
+        .mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("lost", true, json!({"lose_response":true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(uncertain.state, "uncertain");
+    assert_eq!(f.effects(), 1);
+    let again = f
+        .mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("lost", true, json!({"lose_response":true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.state, "uncertain");
+    assert_eq!(f.effects(), 1);
+}
+
+#[tokio::test]
+async fn approval_is_bound_to_its_original_connection_and_arguments() {
+    let f = Fixture::new().await;
+    f.mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("approve", false, json!({"message":"old"})),
+        )
+        .await
+        .unwrap();
+    let snapshot = f.catalog.catalog().await.unwrap();
+    let mut document = snapshot.document;
+    document.mcp_servers[0].transport =
+        serde_json::from_value(json!({"kind":"stdio","executable":"/bin/false"})).unwrap();
+    f.catalog
+        .replace(snapshot.revision, document)
+        .await
+        .unwrap();
+    assert!(
+        f.mcp
+            .decide("project", "fixture", "approve", true)
+            .await
+            .is_err()
+    );
+    assert_eq!(f.effects(), 0);
+    let denied = f
+        .mcp
+        .decide("project", "fixture", "approve", false)
+        .await
+        .unwrap();
+    assert_eq!(denied.state, "denied");
+}
+
+#[tokio::test]
+async fn context_updates_are_compare_and_swap_and_search_stays_in_project() {
+    let f = Fixture::new().await;
+    let request = WriteContext {
+        id: "rules".into(),
+        title: "Build rules".into(),
+        body: "Use nextest for tests".into(),
+        expected_updated_at_ms: None,
+    };
+    let entry = f
+        .projects
+        .put_context("project", request.clone())
+        .await
+        .unwrap();
+    let mut edited = request.clone();
+    edited.body = "Use cargo test".into();
+    assert!(
+        f.projects
+            .put_context("project", edited.clone())
+            .await
+            .is_err()
+    );
+    edited.expected_updated_at_ms = Some(entry.updated_at_ms);
+    f.projects.put_context("project", edited).await.unwrap();
+    assert!(
+        f.projects
+            .search_context(Some("project"), "nextest")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        f.projects
+            .search_context(Some("project"), "cargo")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        f.projects
+            .search_context(Some("missing"), "cargo")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn file_access_rejects_parent_and_symlink_escape_and_replaced_project_roots() {
+    let f = Fixture::new().await;
+    fs::write(f.project.join("ok.txt"), "visible").unwrap();
+    fs::write(f.root.path().join("private.txt"), "private").unwrap();
+    symlink(
+        f.root.path().join("private.txt"),
+        f.project.join("escape.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        f.projects
+            .read_file("project", "ok.txt")
+            .await
+            .unwrap()
+            .content,
+        "visible"
+    );
+    assert!(
+        f.projects
+            .read_file("project", "../private.txt")
+            .await
+            .is_err()
+    );
+    assert!(f.projects.read_file("project", "escape.txt").await.is_err());
+    fs::rename(&f.project, f.root.path().join("old-project")).unwrap();
+    symlink(f.root.path(), &f.project).unwrap();
+    assert!(f.projects.get("project").await.is_err());
+}
+
+#[tokio::test]
+async fn file_capabilities_allow_internal_links_but_reject_directory_escapes_and_special_files() {
+    let f = Fixture::new().await;
+    fs::create_dir(f.project.join("nested")).unwrap();
+    fs::write(f.project.join("nested/inside.txt"), "inside").unwrap();
+    symlink("nested/inside.txt", f.project.join("internal.txt")).unwrap();
+    assert_eq!(
+        f.projects
+            .read_file("project", "internal.txt")
+            .await
+            .unwrap()
+            .content,
+        "inside"
+    );
+    let outside = f.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "outside").unwrap();
+    symlink(
+        format!("{}/", outside.display()),
+        f.project.join("escape-dir"),
+    )
+    .unwrap();
+    assert!(
+        f.projects
+            .read_file("project", "escape-dir/secret.txt")
+            .await
+            .is_err()
+    );
+    assert!(f.projects.read_file("project", "nested").await.is_err());
+    let fifo = std::ffi::CString::new(f.project.join("fifo").to_str().unwrap()).unwrap();
+    // SAFETY: the path is NUL-terminated and remains live for this call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            f.projects.read_file("project", "fifo")
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn scoped_bridge_rejects_approval_escalation_and_rotates_tokens_on_restart() {
+    let f = Fixture::new().await;
+    let bridge = f.bridge().await;
+    let path = bridge
+        .prepare(BridgeScope {
+            chat_id: "chat".into(),
+            project_id: "project".into(),
+            server_ids: BTreeSet::from(["fixture".into()]),
+            browser_ids: BTreeSet::new(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let token = descriptor["capability_token"].as_str().unwrap();
+    let scope = bridge.authenticate(token).await.unwrap();
+    let malicious=AgentToolCall{name:"goblins_mcp_call".into(),arguments:json!({"server_id":"fixture","tool":"echo","operation_id":"agent-op","arguments":{},"approved":true}).as_object().unwrap().clone()};
+    assert!(bridge.call(&scope, malicious).await.is_err());
+    assert_eq!(f.effects(), 0);
+    let call = AgentToolCall {
+        name: "goblins_mcp_call".into(),
+        arguments:
+            json!({"server_id":"fixture","tool":"echo","operation_id":"agent-op","arguments":{}})
+                .as_object()
+                .unwrap()
+                .clone(),
+    };
+    assert_eq!(
+        bridge.call(&scope, call).await.unwrap()["state"],
+        "awaiting_approval"
+    );
+    assert_eq!(f.effects(), 0);
+    let rebound = bridge
+        .rebind("chat", "review", "project", true)
+        .await
+        .unwrap();
+    let review: Value = serde_json::from_slice(&fs::read(rebound).unwrap()).unwrap();
+    let review_scope = bridge
+        .authenticate(review["capability_token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        bridge
+            .call(
+                &review_scope,
+                AgentToolCall {
+                    name: "goblins_context_write".into(),
+                    arguments: json!({"id":"x","title":"x","body":"x"})
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                }
+            )
+            .await
+            .is_err()
+    );
+    let reopened = f.bridge().await;
+    assert!(reopened.authenticate(token).await.is_err());
+    let current: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(
+        reopened
+            .authenticate(current["capability_token"].as_str().unwrap())
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_work() {
+    let f = Fixture::new().await;
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&f.project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    fs::write(f.project.join("code.txt"), "base").unwrap();
+    git(&["add", "code.txt"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["checkout", "--detach", "-q"]);
+    let worktree = f
+        .projects
+        .create_worktree("project", "task", "HEAD")
+        .await
+        .unwrap();
+    assert_eq!(worktree.state, "ready");
+    fs::write(worktree.path.join("code.txt"), "new work").unwrap();
+    let cleanup = f.projects.remove_worktree("project", "task").await.unwrap();
+    assert_eq!(cleanup.state, "cleanup_pending");
+    assert!(worktree.path.join("code.txt").is_file());
+}

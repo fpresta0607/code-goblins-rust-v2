@@ -67,6 +67,7 @@ struct Fixture {
     service: Arc<SessionService>,
     workflows: Arc<WorkflowService>,
     app: Router,
+    application: Arc<goblinsd::application::Application>,
 }
 
 fn peer_executable() -> PathBuf {
@@ -133,7 +134,15 @@ impl Fixture {
         .await
         .unwrap();
         let workflows = WorkflowService::open(service.clone()).await.unwrap();
+        let application = goblinsd::application::Application::open(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            "http://127.0.0.1:32123".into(),
+        )
+        .await
+        .unwrap();
         let app = router(Control {
+            app: application.clone(),
             sessions: service.clone(),
             workflows: workflows.clone(),
             connection: ConnectionInfo {
@@ -151,6 +160,7 @@ impl Fixture {
             service,
             workflows,
             app,
+            application,
         }
     }
     fn start(&self, id: &str) -> Value {
@@ -178,6 +188,282 @@ impl Fixture {
     fn runtime(&self) -> Value {
         serde_json::from_slice(&fs::read(self.root.path().join("runtime.json")).unwrap()).unwrap()
     }
+
+    async fn register(&self) {
+        let (status, value) = self
+            .call(
+                "POST",
+                "/v2/projects",
+                Some(json!({"id":"project","name":"Project","cwd":self.project})),
+            )
+            .await;
+        assert!(status.is_success(), "{value}");
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+    fn repository(&self) {
+        self.git(&["init", "-q"]);
+        self.git(&["config", "user.name", "Fixture"]);
+        self.git(&["config", "user.email", "fixture@example.invalid"]);
+        fs::write(self.project.join("code.txt"), "first\n").unwrap();
+        self.git(&["add", "code.txt"]);
+        self.git(&["commit", "-qm", "base"]);
+    }
+    async fn finish_sessions(&self, code: i64) {
+        let mut runtime = self.runtime();
+        for terminal in runtime["terminals"].as_array_mut().unwrap() {
+            terminal["state"] = json!("finished");
+            terminal["exit_code"] = json!(code);
+            terminal["pid"] = Value::Null;
+        }
+        fs::write(self.root.path().join("runtime.json"), runtime.to_string()).unwrap();
+        self.service.tick().await.unwrap();
+        self.application.gates.tick().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn native_chat_routes_all_three_vendors_through_server_owned_configuration() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profiles=[("claude","claude_code"),("codex","codex"),("pi","pi")].into_iter().map(|(id,vendor)|json!({"id":id,"label":id,"enabled":true,"vendor":vendor,"protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]})).collect::<Vec<_>>();
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":profiles}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    for id in ["claude", "codex", "pi"] {
+        let body = json!({"id":format!("chat-{id}"),"project_id":"project","selection":{"mode":"explicit","profile_id":id}});
+        let (status, value) = f.call("POST", "/v2/chats", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let (status, repeated) = f.call("POST", "/v2/chats", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{repeated}");
+        assert_eq!(value["chat"]["id"], repeated["chat"]["id"]);
+        let path = f
+            .service
+            .state_dir
+            .join("bridges")
+            .join(format!("chat-{id}"))
+            .join("bridge.json");
+        let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_ne!(descriptor["capability_token"], "test-instance-token");
+        assert!(
+            !value
+                .to_string()
+                .contains(descriptor["capability_token"].as_str().unwrap())
+        );
+    }
+    let (status, value) = f
+        .call(
+            "POST",
+            "/v2/chats/chat-codex/turns",
+            Some(json!({"id":"turn-1","text":"Implement a test"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{value}");
+    assert_eq!(value["turn"]["state"], "queued");
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/chats/chat-codex/turns",
+            Some(json!({"id":"turn-1","text":"Different instruction"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(json!({"expected_revision":catalog["revision"],"document":{"harnesses":[]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_other_projects() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let path = f
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "scoped".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let call = |token: &str, args: Value| {
+        Request::builder()
+            .method("POST")
+            .uri("/v2/agent/tools/call")
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(args.to_string()))
+            .unwrap()
+    };
+    let body = json!({"name":"goblins_context_list","arguments":{}});
+    let response = f
+        .app
+        .clone()
+        .oneshot(call("test-instance-token", body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let token = descriptor["capability_token"].as_str().unwrap();
+    let response = f.app.clone().oneshot(call(token, body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = f
+        .app
+        .clone()
+        .oneshot(call(
+            token,
+            json!({"name":"goblins_context_list","arguments":{"project_id":"other"}}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response=f.app.clone().oneshot(call(token,json!({"name":"goblins_mcp_call","arguments":{"server_id":"outside","tool":"send","operation_id":"send","approved":true}}))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn verification_rejects_changed_files_and_commit_invalidates_the_previous_head_receipt() {
+    let f = Fixture::new().await;
+    f.repository();
+    f.register().await;
+    let gate = |id| json!({"id":id,"argv":["/bin/true"],"resources":{"memory_bytes":1024*1024,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"}});
+    let (status, value) = f
+        .call("POST", "/v2/projects/project/gates", Some(gate("changed")))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    f.service.tick().await.unwrap();
+    fs::write(f.project.join("code.txt"), "changed\n").unwrap();
+    f.finish_sessions(0).await;
+    let (_, value) = f
+        .call("GET", "/v2/projects/project/gates/changed", None)
+        .await;
+    assert_eq!(value["gate"]["status"], "stale");
+    f.call("POST", "/v2/projects/project/gates", Some(gate("fresh")))
+        .await;
+    f.service.tick().await.unwrap();
+    f.finish_sessions(0).await;
+    let (_, value) = f
+        .call("GET", "/v2/projects/project/gates/fresh", None)
+        .await;
+    assert_eq!(value["gate"]["status"], "passed");
+    let body = json!({"operation_id":"commit-1","branch":"goblins/task","message":"feat: implement task\n\nDetailed message.","expected_fingerprint":value["gate"]["verified_fingerprint"]});
+    let (status, value) = f
+        .call("POST", "/v2/projects/project/commit", Some(body.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["commit"]["state"], "committed", "{value}");
+    assert_eq!(f.git(&["log", "-1", "--format=%s"]), "feat: implement task");
+    assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]), "goblins/task");
+    let (_, repeat) = f
+        .call("POST", "/v2/projects/project/commit", Some(body))
+        .await;
+    assert_eq!(value, repeat);
+    assert!(
+        f.application
+            .gates
+            .assert_fresh("project", "fresh")
+            .await
+            .is_err()
+    );
+    let (status,_)=f.call("POST","/v2/projects/project/ship",Some(json!({"operation_id":"ship-old","gate_id":"fresh","title":"Task","body":"Body","draft":true}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn gate_cancellation_prevents_a_queued_command_from_later_launching() {
+    let f = Fixture::new().await;
+    f.repository();
+    f.register().await;
+    let (status, value) = f
+        .call(
+            "POST",
+            "/v2/projects/project/gates",
+            Some(json!({"id":"cancel","argv":["/bin/true"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, value) = f
+        .call(
+            "POST",
+            "/v2/projects/project/gates/cancel/cancel",
+            Some(json!({"operation_id":"cancel-op"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["gate"]["status"], "cancelled");
+    f.service.tick().await.unwrap();
+    f.application.gates.tick().await.unwrap();
+    assert!(f.runtime()["terminals"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn preview_policy_is_limited_to_registered_origins_and_diagnostics_do_not_claim_acp() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, snapshot) = f.call("GET", "/v2/catalog", None).await;
+    let mut document = snapshot["document"].clone();
+    document["browsers"] = json!([{"id":"preview","label":"Preview","enabled":true,"kind":"preview","url":"http://127.0.0.1:5173/"}]);
+    let (status, value) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(json!({"expected_revision":snapshot["revision"],"document":document})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("Host", "127.0.0.1:32123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let policy = response
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("frame-src http://127.0.0.1:5173;"));
+    assert!(!policy.contains("frame-src *"));
+    let (_, doctor) = f.call("GET", "/v2/doctor", None).await;
+    assert_eq!(doctor["features"]["acp_driver"], false);
+    assert_eq!(doctor["features"]["remote_execution_nodes"], false);
 }
 
 #[tokio::test]
@@ -306,7 +592,7 @@ async fn authentication_covers_bootstrap_mutations_and_read_only_data() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        f.call("GET", "/v2/tasks", None).await.0,
+        f.call("GET", "/v2/not-a-route", None).await.0,
         StatusCode::NOT_FOUND
     );
 }

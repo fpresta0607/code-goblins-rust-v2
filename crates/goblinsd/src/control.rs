@@ -49,6 +49,7 @@ pub struct ConnectionInfo {
 
 #[derive(Clone)]
 pub struct Control {
+    pub app: Arc<crate::application::Application>,
     pub sessions: Arc<SessionService>,
     pub workflows: Arc<WorkflowService>,
     pub connection: ConnectionInfo,
@@ -79,6 +80,7 @@ pub fn router(control: Control) -> Router {
             post(acknowledge_operation),
         )
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
+        .merge(crate::api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -100,8 +102,26 @@ async fn guard(State(control): State<Control>, request: Request, next: Next) -> 
     response
         .headers_mut()
         .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    let mut frames = String::from("frame-src 'none'; ");
+    if let Ok(snapshot) = control.app.catalog.catalog().await {
+        let origins = snapshot
+            .document
+            .browsers
+            .iter()
+            .filter(|b| b.enabled && b.kind == goblins_core::integrations::BrowserKind::Preview)
+            .filter_map(|b| url::Url::parse(&b.url).ok())
+            .map(|url| url.origin().ascii_serialization())
+            .filter(|origin| origin != &format!("http://{}", control.connection.address))
+            .collect::<std::collections::BTreeSet<_>>();
+        if !origins.is_empty() {
+            frames = format!(
+                "frame-src {}; ",
+                origins.into_iter().collect::<Vec<_>>().join(" ")
+            );
+        }
+    }
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'".parse().unwrap());
+        format!("{frames}default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'").parse().unwrap());
     response
 }
 
@@ -124,7 +144,14 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
         return Some(refused("mutations require the local Origin"));
     }
     let path = request.uri().path();
-    let protected = path.starts_with("/v2/") && path != "/v2/health";
+    let terminal_upgrade = path.starts_with("/v2/sessions/") && path.ends_with("/terminal/ws");
+    if terminal_upgrade && origin != Some(expected_origin.as_str()) {
+        return Some(refused("terminal attachment requires the local Origin"));
+    }
+    // These handlers consume a narrower capability: a scoped bridge token or
+    // a single-use terminal attachment ticket. Neither accepts the UI token.
+    let capability_route = path == "/v2/agent/tools/call" || terminal_upgrade;
+    let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
     if protected && header("x-goblins-token") != Some(control.connection.instance.as_str()) {
         return Some(refused("missing or stale instance token"));
     }
@@ -467,13 +494,20 @@ pub async fn serve(
         instance: Uuid::new_v4().to_string(),
         pid: std::process::id(),
     };
+    let stopping = Arc::new(AtomicBool::new(false));
+    let app = crate::application::Application::open(
+        sessions.clone(),
+        std::env::current_exe()?,
+        format!("http://{}", connection.address),
+    )
+    .await?;
     write_json(&sessions.state_dir.join("connection.json"), &connection)?;
     println!(
         "{}",
         json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
     );
-    let stopping = Arc::new(AtomicBool::new(false));
     let control = Control {
+        app: app.clone(),
         sessions: sessions.clone(),
         workflows: workflows.clone(),
         connection,
@@ -492,6 +526,9 @@ pub async fn serve(
                 }
                 if let Err(error) = sessions.tick().await {
                     eprintln!("admission: {error:#}");
+                }
+                if let Err(error) = app.tick().await {
+                    eprintln!("application: {error:#}");
                 }
             }
         })
@@ -520,8 +557,8 @@ pub async fn serve(
     result.context("serve Goblins")
 }
 
-pub struct ApiError(anyhow::Error);
-type ApiResult<T> = std::result::Result<T, ApiError>;
+pub struct ApiError(pub(crate) anyhow::Error);
+pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(error: E) -> Self {
         Self(error.into())
@@ -530,13 +567,36 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = if let Some(error) = self.0.downcast_ref::<WorkflowError>() {
+        let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
+            StatusCode::NOT_FOUND
+        } else if let Some(error) = self.0.downcast_ref::<WorkflowError>() {
             match error {
                 WorkflowError::Invalid(_) => StatusCode::BAD_REQUEST,
                 WorkflowError::Conflict(_) => StatusCode::CONFLICT,
                 WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
                 WorkflowError::Session(error) => session_error_status(error),
                 WorkflowError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::integrations::IntegrationError>()
+        {
+            use goblins_core::integrations::IntegrationError;
+            match error {
+                IntegrationError::Conflict => StatusCode::CONFLICT,
+                IntegrationError::NotFound(_) => StatusCode::NOT_FOUND,
+                IntegrationError::NoEligibleHarness => StatusCode::UNPROCESSABLE_ENTITY,
+                IntegrationError::Invalid(_) | IntegrationError::Json(_) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {
+            use goblins_core::harness::HarnessError;
+            match error {
+                HarnessError::Invalid(_) => StatusCode::BAD_REQUEST,
+                HarnessError::Conflict(_) => StatusCode::CONFLICT,
+                HarnessError::NotFound(_) => StatusCode::NOT_FOUND,
+                HarnessError::Session(error) => session_error_status(error),
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else {
             self.0

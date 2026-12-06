@@ -1,0 +1,832 @@
+use super::{
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, digest, types::*, validate_id, wrapper,
+};
+use crate::{
+    controller::{executable_path, private_dir, write_json},
+    session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
+    state::{StateStore, now_ms},
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredChat {
+    request_digest: String,
+    instance_id: String,
+    spec: ChatCreateRequest,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredTurn {
+    #[serde(default)]
+    interactive: bool,
+    request_digest: String,
+    directory: PathBuf,
+    session_request: SessionStartRequest,
+    record: TurnRecord,
+    cancel_operation: Option<String>,
+}
+
+/// One owner next to SessionService. This coordinator persists conversation
+/// identity; it never owns an agent process or repeats an ambiguous turn.
+pub struct ChatService {
+    sessions: Arc<SessionService>,
+    store: StateStore,
+    directory: PathBuf,
+    wrapper: PathBuf,
+    operations: Mutex<()>,
+}
+
+impl ChatService {
+    pub async fn open(
+        sessions: Arc<SessionService>,
+        wrapper_executable: PathBuf,
+    ) -> Result<Arc<Self>> {
+        let wrapper = executable_path(&wrapper_executable, &sessions.state_dir)?;
+        let directory = sessions.state_dir.join("chats");
+        private_dir(&directory)?;
+        let store = sessions.store.clone();
+        store.call(|connection,_| {
+            connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
+            let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
+            if ![1,2].contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
+            connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
+                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
+                UPDATE harness_schema SET version=2;")?;
+            Ok(())
+        }).await?;
+        Ok(Arc::new(Self {
+            sessions,
+            store,
+            directory,
+            wrapper,
+            operations: Mutex::new(()),
+        }))
+    }
+
+    pub async fn create(&self, mut request: ChatCreateRequest) -> Result<ChatRecord> {
+        validate_id(&request.id)?;
+        let request_digest = digest(&request)?;
+        let _guard = self.operations.lock().await;
+        if let Some(existing) = load_chat(&self.store, &request.id).await? {
+            if existing.request_digest != request_digest {
+                return Err(HarnessError::Conflict(
+                    "chat ID already describes a different launch profile".into(),
+                ));
+            }
+            return record(&self.store, existing).await;
+        }
+        request.cwd = request.cwd.canonicalize()?;
+        if !request.cwd.is_dir() || request.cwd.to_str().is_none() {
+            return Err(HarnessError::Invalid(
+                "project must be a UTF-8 directory".into(),
+            ));
+        }
+        request.executable = executable_path(&request.executable, &request.cwd)?;
+        if let Some(bridge) = &mut request.options.mcp_bridge {
+            bridge.command = executable_path(&bridge.command, &request.cwd)?;
+        }
+        request
+            .resources
+            .validate()
+            .map_err(|e| HarnessError::Invalid(e.to_string()))?;
+        if !(-1000..=1000).contains(&request.priority)
+            || request.title.as_ref().is_some_and(|v| v.len() > 256)
+        {
+            return Err(HarnessError::Invalid(
+                "title or priority exceeds its bound".into(),
+            ));
+        }
+        wrapper::validate_environment(&request.environment)?;
+        let instance_id = Uuid::new_v4().to_string();
+        let directory = self.directory.join(&instance_id);
+        private_dir(&directory)?;
+        private_dir(&directory.join("pi-state"))?;
+        let validation = LaunchDescriptor {
+            version: 1,
+            interactive: false,
+            turn_id: "validate".into(),
+            kind: request.kind,
+            executable: request.executable.clone(),
+            cwd: request.cwd.clone(),
+            text: "validate".into(),
+            model: request.model.clone(),
+            resume_id: None,
+            pi_session_file: directory.join("pi-state/session.jsonl"),
+            environment: request.environment.clone(),
+            options: request.options.clone(),
+        };
+        wrapper::validate_descriptor(&validation)?;
+        if request.kind != HarnessKind::ClaudeCode
+            && (request.options.claude_mcp_config.is_some() || request.options.claude_strict_mcp)
+        {
+            return Err(HarnessError::Invalid(
+                "Claude MCP options cannot configure another harness".into(),
+            ));
+        }
+        if request.kind != HarnessKind::Pi && request.options.pi_provider.is_some() {
+            return Err(HarnessError::Invalid(
+                "Pi provider option cannot configure another harness".into(),
+            ));
+        }
+        if request.options.pi_provider.is_some() && request.model.is_none() {
+            return Err(HarnessError::Invalid(
+                "Pi provider selection requires an explicit model".into(),
+            ));
+        }
+        let now = now_ms();
+        let value = StoredChat {
+            request_digest,
+            instance_id,
+            spec: request,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        let id = value.spec.id.clone();
+        let encoded = serde_json::to_string(&value)?;
+        self.store
+            .call(move |connection, _| {
+                connection.execute(
+                    "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+                    params![id, encoded],
+                )?;
+                Ok(())
+            })
+            .await?;
+        record(&self.store, value).await
+    }
+
+    pub async fn list(&self) -> Result<Vec<ChatRecord>> {
+        let mut records = Vec::new();
+        for chat in all_chats(&self.store).await? {
+            records.push(record(&self.store, chat).await?);
+        }
+        Ok(records)
+    }
+    pub async fn status(&self, id: &str) -> Result<ChatRecord> {
+        let chat = load_chat(&self.store, id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(id.into()))?;
+        record(&self.store, chat).await
+    }
+
+    /// Idempotency is keyed by the caller's turn ID and exact message text.
+    /// A new message resumes only the last confirmed provider session, never
+    /// another chat's most-recent session. Ambiguous prior work blocks dispatch.
+    pub async fn turn(&self, chat_id: &str, request: TurnRequest) -> Result<TurnRecord> {
+        validate_id(&request.id)?;
+        if request.text.trim().is_empty()
+            || request.text.len() > MAX_PROMPT
+            || request.text.contains('\0')
+        {
+            return Err(HarnessError::Invalid(
+                "message must contain 1–256 KiB of text without NUL".into(),
+            ));
+        }
+        let request_digest = digest(&request)?;
+        let _guard = self.operations.lock().await;
+        let mut chat = load_chat(&self.store, chat_id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        let turns = load_turns(&self.store, chat_id).await?;
+        if let Some(previous) = turns.iter().find(|v| v.record.id == request.id) {
+            if previous.request_digest != request_digest {
+                return Err(HarnessError::Conflict(
+                    "turn ID already describes a different message".into(),
+                ));
+            }
+            return Ok(previous.record.clone());
+        }
+        if turns.len() >= 1000 {
+            return Err(HarnessError::Invalid(
+                "chat reached 1000 turns; start a new chat".into(),
+            ));
+        }
+        if turns.iter().any(|v| !v.record.state.is_terminal()) {
+            return Err(HarnessError::Conflict("the prior turn is active or uncertain; inspect or cancel it before sending another message".into()));
+        }
+        let takeovers = load_takeovers(&self.store, chat_id).await?;
+        if takeovers.iter().any(|v| !v.record.state.is_terminal()) {
+            return Err(HarnessError::Conflict("interactive takeover is active or uncertain; finish or reconcile it before sending another message".into()));
+        }
+        self.ensure_quiescent(turns.iter().chain(&takeovers))
+            .await?;
+        let resume_id = turns
+            .last()
+            .and_then(|v| v.record.provider_session_id.clone());
+        if !turns.is_empty() && resume_id.is_none() {
+            return Err(HarnessError::Conflict("the previous turn has no confirmed provider session; create a new chat instead of guessing".into()));
+        }
+        let nonce = Uuid::new_v4().to_string();
+        let directory = self.directory.join(&chat.instance_id).join(&nonce);
+        private_dir(&directory)?;
+        let descriptor = LaunchDescriptor {
+            version: 1,
+            interactive: false,
+            turn_id: request.id.clone(),
+            kind: chat.spec.kind,
+            executable: chat.spec.executable.clone(),
+            cwd: chat.spec.cwd.clone(),
+            text: request.text.clone(),
+            model: chat.spec.model.clone(),
+            resume_id,
+            pi_session_file: self
+                .directory
+                .join(&chat.instance_id)
+                .join("pi-state/session.jsonl"),
+            environment: chat.spec.environment.clone(),
+            options: chat.spec.options.clone(),
+        };
+        wrapper::validate_descriptor(&descriptor)?;
+        let descriptor_path = directory.join("launch.json");
+        write_json(&descriptor_path, &descriptor)?;
+        let session_id = format!("chat-{}", nonce);
+        let session_request = SessionStartRequest {
+            id: session_id.clone(),
+            cwd: chat.spec.cwd.clone(),
+            argv: vec![
+                self.wrapper.to_string_lossy().into_owned(),
+                "internal-harness-run".into(),
+                descriptor_path.to_string_lossy().into_owned(),
+            ],
+            resources: chat.spec.resources.clone(),
+            priority: chat.spec.priority,
+        };
+        let now = now_ms();
+        let turn = StoredTurn {
+            interactive: false,
+            request_digest,
+            directory,
+            session_request,
+            record: TurnRecord {
+                id: request.id,
+                session_id,
+                state: TurnState::Queued,
+                text: request.text,
+                provider_session_id: None,
+                exit_code: None,
+                error: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+            },
+            cancel_operation: None,
+        };
+        chat.updated_at_ms = now;
+        let chat_encoded = serde_json::to_string(&chat)?;
+        let turn_encoded = serde_json::to_string(&turn)?;
+        let chat_id = chat_id.to_owned();
+        let turn_id = turn.record.id.clone();
+        let ordinal = turns.len() as i64;
+        self.store
+            .call(move |connection, _| {
+                let tx = connection.transaction()?;
+                tx.execute(
+                    "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
+                    params![chat_id, turn_id, ordinal, turn_encoded],
+                )?;
+                tx.execute(
+                    "UPDATE harness_chats SET stored=?2 WHERE id=?1",
+                    params![chat_id, chat_encoded],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(turn.record)
+    }
+
+    /// Hand the confirmed provider conversation to an interactive Herdr
+    /// terminal. Intent is durable before the shared session queue can launch.
+    pub async fn takeover(
+        &self,
+        chat_id: &str,
+        request: TakeoverRequest,
+    ) -> Result<TakeoverRecord> {
+        validate_id(&request.operation_id)?;
+        let request_digest = digest(&request)?;
+        let _guard = self.operations.lock().await;
+        let mut chat = load_chat(&self.store, chat_id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        let takeovers = load_takeovers(&self.store, chat_id).await?;
+        if let Some(previous) = takeovers
+            .iter()
+            .find(|v| v.record.id == request.operation_id)
+        {
+            if previous.request_digest != request_digest {
+                return Err(HarnessError::Conflict(
+                    "takeover operation ID already describes another request".into(),
+                ));
+            }
+            return takeover_record(previous);
+        }
+        if chat.spec.options.restricted_review {
+            return Err(HarnessError::Invalid("restricted review conversations cannot enter interactive mode without weakening native configuration restrictions".into()));
+        }
+        if takeovers.len() >= 1000 {
+            return Err(HarnessError::Invalid(
+                "chat reached 1000 interactive takeovers; start a new chat".into(),
+            ));
+        }
+        let turns = load_turns(&self.store, chat_id).await?;
+        if turns
+            .iter()
+            .chain(&takeovers)
+            .any(|v| !v.record.state.is_terminal())
+        {
+            return Err(HarnessError::Conflict("the prior turn or takeover is active or uncertain; finish or reconcile it before taking over".into()));
+        }
+        self.ensure_quiescent(turns.iter().chain(&takeovers))
+            .await?;
+        let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
+        let nonce = Uuid::new_v4().to_string();
+        let directory = self.directory.join(&chat.instance_id).join(&nonce);
+        private_dir(&directory)?;
+        let descriptor = LaunchDescriptor {
+            version: 1,
+            interactive: true,
+            turn_id: request.operation_id.clone(),
+            kind: chat.spec.kind,
+            executable: chat.spec.executable.clone(),
+            cwd: chat.spec.cwd.clone(),
+            // A marker only. Interactive mode never submits a synthetic prompt.
+            text: "Interactive takeover".into(),
+            model: chat.spec.model.clone(),
+            resume_id: Some(provider_session_id.clone()),
+            pi_session_file: self
+                .directory
+                .join(&chat.instance_id)
+                .join("pi-state/session.jsonl"),
+            environment: chat.spec.environment.clone(),
+            options: chat.spec.options.clone(),
+        };
+        wrapper::validate_descriptor(&descriptor)?;
+        let descriptor_path = directory.join("launch.json");
+        write_json(&descriptor_path, &descriptor)?;
+        let session_id = format!("takeover-{nonce}");
+        let session_request = SessionStartRequest {
+            id: session_id.clone(),
+            cwd: chat.spec.cwd.clone(),
+            argv: vec![
+                self.wrapper.to_string_lossy().into_owned(),
+                "internal-harness-interactive".into(),
+                descriptor_path.to_string_lossy().into_owned(),
+            ],
+            resources: chat.spec.resources.clone(),
+            priority: chat.spec.priority,
+        };
+        let now = now_ms();
+        let execution = StoredTurn {
+            interactive: true,
+            request_digest,
+            directory,
+            session_request,
+            record: TurnRecord {
+                id: request.operation_id,
+                session_id,
+                state: TurnState::Queued,
+                text: String::new(),
+                provider_session_id: Some(provider_session_id),
+                exit_code: None,
+                error: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+            },
+            cancel_operation: None,
+        };
+        chat.updated_at_ms = now;
+        let chat_encoded = serde_json::to_string(&chat)?;
+        let encoded = serde_json::to_string(&execution)?;
+        let chat_id = chat_id.to_owned();
+        let id = execution.record.id.clone();
+        let ordinal = takeovers.len() as i64;
+        self.store
+            .call(move |connection, _| {
+                let tx = connection.transaction()?;
+                tx.execute(
+                    "INSERT INTO harness_takeovers(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
+                    params![chat_id, id, ordinal, encoded],
+                )?;
+                tx.execute(
+                    "UPDATE harness_chats SET stored=?2 WHERE id=?1",
+                    params![chat_id, chat_encoded],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        takeover_record(&execution)
+    }
+
+    pub async fn takeovers(&self, chat_id: &str) -> Result<Vec<TakeoverRecord>> {
+        load_chat(&self.store, chat_id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        load_takeovers(&self.store, chat_id)
+            .await?
+            .iter()
+            .map(takeover_record)
+            .collect()
+    }
+
+    pub async fn cancel_takeover(
+        &self,
+        chat_id: &str,
+        takeover_id: &str,
+        operation_id: &str,
+    ) -> Result<TakeoverRecord> {
+        validate_id(operation_id)?;
+        let _guard = self.operations.lock().await;
+        let mut execution = load_takeovers(&self.store, chat_id)
+            .await?
+            .into_iter()
+            .find(|v| v.record.id == takeover_id)
+            .ok_or_else(|| HarnessError::NotFound(takeover_id.into()))?;
+        if execution
+            .cancel_operation
+            .as_ref()
+            .is_some_and(|previous| previous != operation_id)
+        {
+            return Err(HarnessError::Conflict("takeover cancellation already has an idempotency key; inspect its outcome before replacing it".into()));
+        }
+        if execution.record.state.is_terminal() {
+            return takeover_record(&execution);
+        }
+        execution.cancel_operation = Some(operation_id.into());
+        execution.record.state = TurnState::Cancelling;
+        execution.record.updated_at_ms = now_ms();
+        save_turn(&self.store, chat_id, &execution).await?;
+        self.reconcile(chat_id, &mut execution).await?;
+        takeover_record(&execution)
+    }
+
+    async fn ensure_quiescent<'a>(
+        &self,
+        executions: impl Iterator<Item = &'a StoredTurn>,
+    ) -> Result<()> {
+        for execution in executions {
+            let request = &execution.session_request;
+            match self.sessions.status_matching(&request.id,request).await {
+                Ok(session) if !session.reservation_held&&session.unresolved_operations.is_empty()&&matches!(session.launch_state.as_str(),"finished"|"cancelled")=>{},
+                Err(SessionError::NotFound(_)) if execution.record.state==TurnState::Cancelled=>{},
+                Ok(_)=>return Err(HarnessError::Conflict("a prior invocation retains an active reservation or unresolved control operation".into())),
+                Err(error)=>return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn events(
+        &self,
+        chat_id: &str,
+        turn_id: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<ChatEvent>> {
+        if limit == 0 || limit > 1000 {
+            return Err(HarnessError::Invalid("event limit must be 1–1000".into()));
+        }
+        let turn = load_turns(&self.store, chat_id)
+            .await?
+            .into_iter()
+            .find(|v| v.record.id == turn_id)
+            .ok_or_else(|| HarnessError::NotFound(turn_id.into()))?;
+        let path = turn.directory.join("events.jsonl");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        tokio::task::spawn_blocking(move || {
+            let bytes = wrapper::read_private_bytes(&path, MAX_JOURNAL)?;
+            let mut events = Vec::new();
+            for (expected, line) in (1_u64..).zip(bytes.split_inclusive(|b| *b == b'\n')) {
+                if line.last() != Some(&b'\n') {
+                    break;
+                } // Writer may be between writes.
+                if line.len() > MAX_EVENT_LINE {
+                    return Err(HarnessError::Invalid(
+                        "stored event exceeds line budget".into(),
+                    ));
+                }
+                let event: ChatEvent = serde_json::from_slice(line)?;
+                if event.turn_id != turn.record.id || event.seq != expected {
+                    return Err(HarnessError::Invalid(
+                        "event journal identity or sequence mismatch".into(),
+                    ));
+                }
+                if event.seq > after_seq {
+                    events.push(event);
+                    if events.len() == limit {
+                        break;
+                    }
+                }
+            }
+            Ok(events)
+        })
+        .await
+        .map_err(|e| HarnessError::Other(e.into()))?
+    }
+
+    pub async fn cancel(
+        &self,
+        chat_id: &str,
+        turn_id: &str,
+        operation_id: &str,
+    ) -> Result<TurnRecord> {
+        validate_id(operation_id)?;
+        let _guard = self.operations.lock().await;
+        let mut turn = load_turns(&self.store, chat_id)
+            .await?
+            .into_iter()
+            .find(|v| v.record.id == turn_id)
+            .ok_or_else(|| HarnessError::NotFound(turn_id.into()))?;
+        if let Some(previous) = &turn.cancel_operation
+            && previous != operation_id
+        {
+            return Err(HarnessError::Conflict("cancellation already has an idempotency key; inspect its outcome before replacing it".into()));
+        }
+        if turn.record.state.is_terminal() {
+            return Ok(turn.record);
+        }
+        turn.cancel_operation = Some(operation_id.into());
+        turn.record.state = TurnState::Cancelling;
+        turn.record.updated_at_ms = now_ms();
+        save_turn(&self.store, chat_id, &turn).await?;
+        self.reconcile(chat_id, &mut turn).await?;
+        Ok(turn.record)
+    }
+
+    pub async fn tick(&self) -> Result<()> {
+        let _guard = self.operations.lock().await;
+        for chat in all_chats(&self.store).await? {
+            let mut executions = load_turns(&self.store, &chat.spec.id).await?;
+            executions.extend(load_takeovers(&self.store, &chat.spec.id).await?);
+            for mut turn in executions {
+                if turn.record.state.is_terminal() {
+                    continue;
+                }
+                if let Err(error) = self.reconcile(&chat.spec.id, &mut turn).await {
+                    turn.record.error = Some(error.to_string());
+                    turn.record.updated_at_ms = now_ms();
+                    if matches!(
+                        error,
+                        HarnessError::Conflict(_)
+                            | HarnessError::Session(SessionError::Conflict(_))
+                    ) || !matches!(turn.record.state, TurnState::Queued | TurnState::Cancelling)
+                    {
+                        turn.record.state = TurnState::Uncertain;
+                    }
+                    save_turn(&self.store, &chat.spec.id, &turn).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn reconcile(&self, chat_id: &str, turn: &mut StoredTurn) -> Result<()> {
+        let request = &turn.session_request;
+        let mut session = match self.sessions.status_matching(&request.id, request).await {
+            Ok(record) => record,
+            Err(SessionError::NotFound(_)) if turn.cancel_operation.is_some() => {
+                turn.record.state = TurnState::Cancelled;
+                turn.record.updated_at_ms = now_ms();
+                save_turn(&self.store, chat_id, turn).await?;
+                return Ok(());
+            }
+            Err(SessionError::NotFound(_)) => self.sessions.start(request.clone()).await?,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(operation) = &turn.cancel_operation
+            && !matches!(session.launch_state.as_str(), "finished" | "cancelled")
+        {
+            session = self
+                .sessions
+                .kill(
+                    &request.id,
+                    SessionActionRequest {
+                        operation_id: operation.clone(),
+                    },
+                )
+                .await?;
+        }
+        if !session.unresolved_operations.is_empty() || session.launch_state == "uncertain" {
+            turn.record.state = TurnState::Uncertain;
+            turn.record.error = Some(
+                "the underlying session has an unresolved operation; inspect it before continuing"
+                    .into(),
+            );
+        } else if matches!(session.launch_state.as_str(), "finished" | "cancelled")
+            && !session.reservation_held
+        {
+            let result_path = turn.directory.join("result.json");
+            if result_path.exists() {
+                let receipt: TurnReceipt = wrapper::read_private(&result_path, MAX_DESCRIPTOR)?;
+                if receipt.version != 1
+                    || receipt.turn_id != turn.record.id
+                    || (turn.interactive
+                        && receipt.provider_session_id != turn.record.provider_session_id)
+                    || !matches!(
+                        receipt.state,
+                        TurnState::Completed | TurnState::Failed | TurnState::Uncertain
+                    )
+                {
+                    return Err(HarnessError::Conflict(
+                        "turn receipt identity or outcome mismatch".into(),
+                    ));
+                }
+                turn.record.state = receipt.state;
+                turn.record.provider_session_id = receipt.provider_session_id;
+                turn.record.exit_code = receipt.exit_code;
+                turn.record.error = receipt.error;
+            } else if turn.cancel_operation.is_some() || session.launch_state == "cancelled" {
+                turn.record.state = TurnState::Cancelled;
+                turn.record.provider_session_id =
+                    last_provider_session(&turn.directory, &turn.record.id)?;
+                turn.record.error = Some(
+                    "turn was cancelled; partial provider work may remain in the project".into(),
+                );
+            } else {
+                turn.record.state = TurnState::Uncertain;
+                turn.record.provider_session_id =
+                    last_provider_session(&turn.directory, &turn.record.id)?;
+                turn.record.error=Some("the session ended without a durable structured receipt; the turn was not repeated".into());
+            }
+        } else if turn.cancel_operation.is_some() {
+            turn.record.state = TurnState::Cancelling;
+        } else {
+            turn.record.state = if session.launch_state == "queued" {
+                TurnState::Queued
+            } else {
+                TurnState::Running
+            };
+            turn.record.error = session.last_error;
+        }
+        turn.record.updated_at_ms = now_ms();
+        save_turn(&self.store, chat_id, turn).await
+    }
+}
+
+fn last_provider_session(directory: &Path, turn_id: &str) -> Result<Option<String>> {
+    let descriptor: LaunchDescriptor =
+        wrapper::read_private(&directory.join("launch.json"), MAX_DESCRIPTOR)?;
+    if descriptor.turn_id != turn_id {
+        return Err(HarnessError::Conflict(
+            "descriptor belongs to another turn".into(),
+        ));
+    }
+    let path = directory.join("events.jsonl");
+    if !path.exists() {
+        return Ok(descriptor.resume_id);
+    }
+    let bytes = wrapper::read_private_bytes(&path, MAX_JOURNAL)?;
+    let mut id = descriptor.resume_id;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let event: ChatEvent = serde_json::from_slice(line)?;
+        if event.turn_id != turn_id {
+            return Err(HarnessError::Conflict(
+                "journal belongs to another turn".into(),
+            ));
+        }
+        if event.kind == "session" {
+            id = event
+                .data
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| s.len() <= 256)
+                .map(str::to_owned);
+        }
+    }
+    Ok(id)
+}
+async fn all_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
+    Ok(store
+        .call(|connection, _| {
+            let mut stmt = connection.prepare("SELECT stored FROM harness_chats ORDER BY rowid")?;
+            let values = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            values
+                .into_iter()
+                .map(|v| serde_json::from_str(&v).map_err(Into::into))
+                .collect()
+        })
+        .await?)
+}
+async fn load_chat(store: &StateStore, id: &str) -> Result<Option<StoredChat>> {
+    let id = id.to_owned();
+    Ok(store
+        .call(move |connection, _| {
+            let value: Option<String> = connection
+                .query_row("SELECT stored FROM harness_chats WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            value
+                .map(|v| serde_json::from_str(&v).map_err(Into::into))
+                .transpose()
+        })
+        .await?)
+}
+async fn load_turns(store: &StateStore, id: &str) -> Result<Vec<StoredTurn>> {
+    load_executions(store, id, false).await
+}
+async fn load_takeovers(store: &StateStore, id: &str) -> Result<Vec<StoredTurn>> {
+    load_executions(store, id, true).await
+}
+async fn load_executions(
+    store: &StateStore,
+    id: &str,
+    interactive: bool,
+) -> Result<Vec<StoredTurn>> {
+    let id = id.to_owned();
+    Ok(store
+        .call(move |connection, _| {
+            let query = if interactive {
+                "SELECT stored FROM harness_takeovers WHERE chat_id=?1 ORDER BY ordinal"
+            } else {
+                "SELECT stored FROM harness_turns WHERE chat_id=?1 ORDER BY ordinal"
+            };
+            let mut stmt = connection.prepare(query)?;
+            let values = stmt
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            values
+                .into_iter()
+                .map(|v| {
+                    let execution: StoredTurn = serde_json::from_str(&v)?;
+                    if execution.interactive != interactive {
+                        return Err(crate::state::StateError::InvalidInput(
+                            "stored harness execution mode mismatch".into(),
+                        ));
+                    }
+                    Ok(execution)
+                })
+                .collect()
+        })
+        .await?)
+}
+async fn save_turn(store: &StateStore, chat_id: &str, turn: &StoredTurn) -> Result<()> {
+    let chat_id = chat_id.to_owned();
+    let id = turn.record.id.clone();
+    let value = serde_json::to_string(turn)?;
+    let interactive = turn.interactive;
+    Ok(store
+        .call(move |connection, _| {
+            let statement = if interactive {
+                "UPDATE harness_takeovers SET stored=?3 WHERE chat_id=?1 AND id=?2"
+            } else {
+                "UPDATE harness_turns SET stored=?3 WHERE chat_id=?1 AND id=?2"
+            };
+            connection.execute(statement, params![chat_id, id, value])?;
+            Ok(())
+        })
+        .await?)
+}
+async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
+    let turns = load_turns(store, &chat.spec.id)
+        .await?
+        .into_iter()
+        .map(|v| v.record)
+        .collect();
+    let takeovers = load_takeovers(store, &chat.spec.id)
+        .await?
+        .iter()
+        .map(takeover_record)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ChatRecord {
+        id: chat.spec.id,
+        title: chat.spec.title,
+        kind: chat.spec.kind,
+        cwd: chat.spec.cwd,
+        model: chat.spec.model,
+        turns,
+        takeovers,
+        created_at_ms: chat.created_at_ms,
+        updated_at_ms: chat.updated_at_ms,
+    })
+}
+
+fn takeover_record(execution: &StoredTurn) -> Result<TakeoverRecord> {
+    let record = &execution.record;
+    Ok(TakeoverRecord {
+        operation_id: record.id.clone(),
+        session_id: record.session_id.clone(),
+        provider_session_id: record.provider_session_id.clone().ok_or_else(|| {
+            HarnessError::Conflict("interactive takeover has no saved provider identity".into())
+        })?,
+        state: record.state,
+        exit_code: record.exit_code,
+        error: record.error.clone(),
+        created_at_ms: record.created_at_ms,
+        updated_at_ms: record.updated_at_ms,
+    })
+}

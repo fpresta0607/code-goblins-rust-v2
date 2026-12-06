@@ -1,80 +1,79 @@
 # Architecture
 
-## One owner per responsibility
+## Service ownership
 
-The Rust `SessionService` owns durable job requests, admission, operation deduplication, and the projection shown in Home.
-Herdr owns persistent terminals and their supported lifecycle.
-The selected coding harness owns its coding conversation.
-The operating system supplies measurements and supported resource enforcement.
+Goblins is a single local control plane with a serialized SQLite writer. Its Rust services compose around one `SessionService`; they do not each create a terminal supervisor or independent task scheduler.
 
-`goblinsd` is an HTTP and CLI adapter over the same service.
-The React app uses that HTTP API directly.
-There is no proxy through the legacy Go application and no second terminal daemon.
+| Service | Owns | Delegates |
+| --- | --- | --- |
+| `Application` | Trusted capability registration and service composition | API/CLI requests to domain services |
+| `IntegrationService` | Versioned profiles and route eligibility | Provider execution to native drivers |
+| `ProjectService` | Registered roots, managed worktree records, context and search | Repository operations to Git; discovery to Git/ripgrep |
+| `ChatService` | Conversation/turn identities, native events, resume and takeover | Every invocation to `SessionService` and Herdr |
+| `TaskService` | Development stage policy, repair budgets, independent review, resume | Chats, gates, worktrees and sessions to their existing owners |
+| `GateService` | Verification receipts and explicit delivery intents/fences | Check commands, Git, and GitHub CLI |
+| `McpService` | Configured connections, tool allowlists, approvals, effect history | Protocol handling to the official MCP SDK |
+| `BridgeService` | Per-chat capabilities and project tools | Context/files to projects; external calls to the broker |
+| `SessionService` | Durable queue, admission, reservations and reconciliation | Persistent terminal lifecycle to Herdr; required limits to systemd |
 
-## Launch protocol
+Home is a React client of the same authenticated API used by the CLI. FlexLayout owns docking behavior; xterm owns terminal rendering; Herdr relays the actual bytes. No Go process sits between the client and the Rust services.
 
-1. Normalize the project directory and executable, validate resources, and persist an immutable request under a user-visible session ID.
-2. Reconcile existing reservations before considering queued work.
-3. Compare each job's request with global reservations, actual headroom, disk capacity, and concurrency policy.
-4. Connect to the configured Herdr session and validate its protocol and core identity.
-5. Persist a unique launch UUID, exact argv, labels, core identity, and held reservation before calling `terminal.run`.
-6. Bind the returned terminal address to that immutable core identity.
-7. If the reply is lost, search for that launch label and compare the exact saved command and directory.
-8. Preserve uncertainty when there is no unique match; never create a replacement terminal automatically.
+## Native execution and recovery
 
-Display names are bounded labels, not identities.
-Goblins does not infer completion from screen text or an agent's self-reported status.
+A native turn has an immutable request, a provider-session identity, private launch descriptor, ordered event journal, and final receipt. Its wrapper is launched as the actual Herdr job. The wrapper applies the real child environment, writes prompts to stdin, parses the provider's machine-readable output, and bounds time/output. It does not derive completion from ANSI output.
 
-## Durable input
+Before dispatch, the queue persists a launch identity, exact normalized argv/cwd, labels, expected core identity, and held reservation. A lost reply is reconciled against those fields. A missing or ambiguous match remains uncertain. It is never repaired by automatically launching a second agent.
 
-Every input or control action carries an operation ID scoped to its session.
-The action's kind and payload digest are recorded before the RPC.
-A completed duplicate returns the saved result.
-A reused ID with different content is a conflict.
-An unresolved operation remains explicit and cannot silently replay its input.
-After inspection, an operator can record a separate immutable acknowledgement.
-That acknowledgement hides the unresolved warning without changing the original operation result or making its ID replayable.
-It cannot release a resource reservation or bypass an outstanding queued cancellation.
+A controller restart preserves jobs when their independently owned Herdr core and holders remain alive. The Linux service template and [operations guide](operations.md#optional-linux-user-service) explain the separate service ownership needed for service restarts. On restart, chats and gates reconcile with the saved sessions and receipts. Turn IDs and control operation IDs are stable across retries. An unknown input or tool result is not interpreted as a failed action that can safely be repeated.
 
-## Resource accounting
+The controller exclusively owns its private state directory. This is local ownership, not a distributed lease protocol. Delivery uses monotonically increasing local fencing tokens and checks exact receipt/HEAD identity before external effects. Multi-host admission and distributed delivery ownership are not enabled by this ledger.
 
-Reservations answer whether the configured job budget has room.
-Actual headroom answers whether other applications have consumed that room.
-The two checks are separate so memory already used by running jobs is not subtracted twice.
-Instantaneous CPU utilization is displayed as information; concurrency and CPU reservations drive admission.
-The first CPU sample is unknown until a later sample supplies a meaningful interval.
+## Autonomous tasks
 
-Default disk accounting conservatively counts all active disk reservations.
-The resource primitive also supports mount-scoped disk accounting without dropping other jobs from global CPU or memory accounting.
-The scheduler intentionally favors a conservative answer over treating unmeasured capacity as free.
+A task freezes its source commit, worker/reviewer configurations, check command, initial context, and repair policy. Git creates a separate worktree, which becomes a distinct registered project. The coordinator records stable stage IDs and child requests before scheduling them.
 
-Required Linux enforcement places the executable inside a unique systemd user scope.
-The scope derives from the launch UUID, not the reusable display name.
-Scope cleanup precedes reservation release.
-A failed cleanup keeps an exited invocation distinct from an outstanding resource reservation.
+The task passes through planning, implementation, verification, optional repair, and independent review. Every coding/review stage has its own conversation. Review receives the task requirement, current diff, and test evidence; it cannot supply an arbitrary state transition. Its response must match the review verdict schema.
 
-## Workspaces and verification
+A failed deterministic command or rejected review consumes the configured repair budget. Default limits are three per failure signature and three overall. Repeated freshness changes have a separate bounded restart count. No loop has an unlimited automatic retry policy.
 
-The workspace module inspects Git roots, common directories, branches, and detached HEADs.
-It fingerprints actual content, executable permissions, and symlink targets without staging changes.
-Ignored files, external inputs, policy, and toolchain identity need explicit treatment when issuing a gate receipt.
-Matching scans are a consistency check, not an adversarial filesystem snapshot.
+A pending tool approval stops advancement. An uncertain child or external effect stops it as uncertain. Explicit resume after human work requires resolved approvals and no active/uncertain child work. By default it verifies the current contents again. A new repair instruction or renewed budget is a separate operator action, with historical repair counts retained.
 
-The runtime does not label a zero exit status as verified delivery.
-Workflow nodes can call established repository check tools and pause for a human approval.
-Delivery authority and verification receipts must remain explicit as those policies are extended.
+Ready is a verified/reviewed local result. Commit, PR creation, ready-for-review transition, and merge are separate actions. Worktree cleanup never force-deletes dirty work; removed task worktree registrations are archived from project navigation while task history remains.
 
-## Platform boundaries
+## Verification identity
 
-The controller targets Linux and macOS; Windows uses WSL2.
-Hard resource enforcement currently targets a suitable Linux systemd user manager.
-macOS provides monitoring and admission without claiming Linux cgroup behavior.
-A standalone Mac does not need a Windows computer.
-VM/WSL measurements represent the guest environment, so the outer host still needs an appropriately sized VM budget.
+The workspace fingerprint records actual files, permissions, symlink targets and deletions, including nonignored untracked files. It does not rely on the Git index to represent unstaged edits. It refuses unsupported/incomplete states such as unresolved conflicts rather than issuing a partial receipt.
 
-## Web boundary
+A gate binds the command and declared external environment digest to the input fingerprint. A zero exit is accepted only when the observed contents still match. Promotion checks the current fingerprint and the recorded commit identity. A commit SHA is never compared directly with a content fingerprint.
 
-The API listens on loopback and validates the exact local Host and Origin.
-Protected API reads and writes require the per-instance token.
-Home receives its bootstrap from the same trusted origin, without a token in the URL.
-The daemon does not expose an unauthenticated LAN listener.
+Ignored dependencies, external services, credentials and toolchain state are not magically included in a Git-content digest. Repository check policy must declare and verify those inputs. Check execution should use established tools such as native test runners, `just`, Lefthook, or a repository's own scripts.
+
+## MCP, authentication, and browser control
+
+Catalog records contain public configuration and credential references, not resolved secrets. Revision checks prevent stale catalog overwrites. Effective capabilities are registered by server code; a client cannot make an unimplemented transport eligible by adding a capability string.
+
+Each chat receives a private descriptor containing a scoped capability and current controller origin. The provider launches the official-SDK stdio bridge with that descriptor path. It does not receive the controller's global API token or state-directory mount. The bridge rereads the descriptor for each call so a long-lived bridge can use a new port/token after controller restart.
+
+The bridge fixes project identity server-side. It cannot accept `approved:true`, choose another project, or invoke a server outside its assigned scope. Review bridges cannot write context or call external tools. Registered task-worktree lineage can inherit source-project integration authorization only when the durable worktree path and Git common directory match.
+
+The broker records a tool effect intent before calling the remote/stdin server. Exact allowlists and approvals are independent of tool discovery. A changed connection invalidates a pending approval. Tool outcomes are recorded and redacted for known credential values; lost results remain uncertain and do not replay. Catalog changes disconnect old cached peers.
+
+Browser automation uses the configured MCP provider's tools. Preview pages are separate origins, with sandboxed frames and an origin policy derived from enabled registrations. There is no arbitrary web proxy on the authenticated controller origin.
+
+## Resource admission and isolation
+
+Reservations and measured usage answer different questions. Reservations keep the requested job budget within configured capacity. Current host headroom accounts for other applications. The scheduler avoids subtracting a running job's measured memory a second time from its reservation budget.
+
+Admission uses memory, disk, CPU slots, concurrency, and sample freshness. CPU utilization is information, not a promise of idle capacity. Missing/stale measurements block admission. Measurements are scoped to the execution environment, including effective cgroup limits where detected.
+
+Required systemd enforcement wraps the executable submitted to Herdr, not the `hc` transport client. Unique scope names derive from launch identities. Cleanup must be confirmed before a required reservation is released. An exited job and a retained cleanup reservation remain distinct.
+
+Bubblewrap is an explicit Linux filesystem/network policy. It mounts only the project and selected runtime/credential inputs, with a private HOME. Required sandbox failure has no uncontained fallback. Network sharing needed by model APIs does not enforce a destination allowlist. macOS admission does not claim Linux enforcement.
+
+## Web and terminal boundaries
+
+The loopback API validates Host and Origin. Protected reads/writes use the current controller token. Home receives its bootstrap from the trusted same-origin document; credentials are not put in URLs or layout storage.
+
+A terminal view obtains a short-lived, single-use attachment ticket through the authenticated API and sends it as a WebSocket subprotocol. The server rechecks terminal identity and forces observation mode when controls are unresolved. Browser render completion returns byte credit. Partial frame writes poison that connection; detach does not kill the terminal and input is not replayed after reconnect.
+
+The native chat stream and terminal bytes are separate data models. Interactive takeover explicitly binds the same provider session to a Herdr terminal and blocks concurrent structured work for that conversation.

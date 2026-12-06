@@ -1,0 +1,40 @@
+//! Structured native harness turns over the existing Herdr session scheduler.
+//!
+//! Herdr owns process lifetime. The small one-shot wrapper is only a protocol
+//! bridge: private stdin, bounded JSONL decoding, and an immutable receipt.
+//! A missing receipt is uncertainty, never permission to repeat an agent turn.
+
+mod mcp_config;
+mod sandbox;
+mod service;
+mod types;
+mod wrapper;
+pub use service::ChatService;
+pub use types::*;
+pub use wrapper::{run_interactive, run_wrapper};
+
+pub(crate) const MAX_PROMPT: usize = 256 * 1024;
+pub(crate) const MAX_DESCRIPTOR: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_EVENT_LINE: usize = 1024 * 1024;
+pub(crate) const MAX_JOURNAL: usize = 32 * 1024 * 1024;
+
+fn validate_id(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 96
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || value == "."
+        || value == ".."
+    {
+        return Err(HarnessError::Invalid(
+            "ID must be 1–96 letters, digits, -, _ or .".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn digest(value: &impl serde::Serialize) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
+}

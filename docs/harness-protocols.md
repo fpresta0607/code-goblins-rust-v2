@@ -1,0 +1,72 @@
+# Structured harness turns
+
+Goblins runs Claude Code, Codex, and Pi through their documented noninteractive JSON interfaces. Herdr owns the session process and its persistence. The one-shot `internal-harness-run` command is a protocol bridge inside that session: it reads one private descriptor, feeds the prompt to stdin, reads bounded JSONL, and writes a durable receipt. It does not implement a terminal server or the provider's agent/tool loop.
+
+## Native interfaces
+
+| Provider | Interface | Continuation |
+| --- | --- | --- |
+| Claude Code | `-p --output-format stream-json --verbose --include-partial-messages` | Explicit `--resume <session_id>` |
+| Codex | `exec --json --sandbox read-only` or `workspace-write`, with stdin prompt `-` | `exec … resume <thread_id> -` |
+| Pi | `--print --mode json --session <private-session-file>` | The same private session file |
+
+Prompt text and credentials never appear in the Herdr terminal's argv. The wrapper records only projected user/assistant text, tool names and lifecycle, selected numeric usage, and permission/error events. Provider reasoning, raw stderr, and arbitrary raw protocol fields are not published. Explicit injected secrets are redacted from projected strings. This is not a guarantee that arbitrary source code or tool output contains no secrets.
+
+An exit code alone is insufficient. A successful receipt requires a successful process exit and the provider's completed-run signal. Pi's intermediate `agent_end` with pending retry is not completion. A new provider turn after a completion invalidates that earlier completion. A mismatched resume identity fails closed.
+
+## Durability and cancellation
+
+Chats and turns use the same serialized SQLite writer as sessions. Turn IDs are idempotency keys for exact message text. Every accepted turn has an immutable child-session request and private descriptor. The wrapper creates an exclusive durable claim before starting the provider; it will not repeat a claimed invocation.
+
+The daemon can restart while a wrapper is running. It reconciles the existing Herdr session and reads its receipt. A terminal that finishes without a receipt is uncertain and is not automatically repeated. An unresolved session mutation blocks further turns. Cancel uses the existing session kill operation and its stable operation ID. Partial work can remain after cancellation; no process exit is presented as verification or delivery.
+
+Input is limited to 256 KiB, protocol lines to 1 MiB, and each turn journal to 32 MiB. The default turn timeout is one hour and can be explicitly set up to one day. Oversized, truncated, non-JSON output and incomplete stdin delivery fail closed.
+
+## Interactive continuation
+
+`ChatService.takeover` persists an operation before dispatching `internal-harness-interactive` through the same SessionService queue. It requires a confirmed provider identity and no active or unresolved prior invocation. Claude uses `--resume <session_id>` without print mode; Codex uses `resume <thread_id>` with its configured sandbox; Pi uses the same explicit session file without print mode. The wrapper reuses the frozen environment, credentials, model, MCP configuration, sandbox, and time budget. It inherits Herdr's PTY and creates no terminal or process group. Ctrl+C remains a native terminal signal; the wrapper observes it so a provider that handles it can still produce an exit receipt.
+
+The takeover operation is idempotent across restarts. It blocks structured messages before its underlying session is created and until the process is confirmed finished with its reservation released. Cancellation persists a separate operation key before delegating to SessionService. A missing or mismatched receipt is uncertain; the invocation is never repeated automatically. A successful interactive exit means only that invocation ended. Its output is not parsed into assistant messages, and manually switching native conversations does not change the Goblins conversation binding. Independent restricted-review chats reject takeover rather than silently dropping exec-only restrictions.
+
+## MCP client configuration
+
+The daemon supplies a `McpBridgeConfig` containing an executable and nonsecret arguments pointing to the chat's private scoped bridge descriptor. Provider configuration contains only the descriptor path, not its capability token.
+
+When `mcp --bridge` is a pipe-based provider child, its stdio connection stays open across foreground-group SIGINT so a native Ctrl+C does not accidentally destroy the client's tool connection. Its lifetime follows provider stdin EOF or normal teardown. SIGTERM and Herdr lifecycle control are unchanged; a direct terminal invocation retains ordinary Ctrl+C behavior.
+
+- Claude receives a generated private `--mcp-config` JSON file.
+- Codex receives per-process `-c mcp_servers.<unique-name>…` overrides, with the bridge marked required.
+- Pi receives a generated extension using its documented `registerMcpServer` API and explicitly loads `builtin:mcp`. If that API is unavailable, the extension exits instead of pretending to register the bridge.
+
+Existing native configuration may still supply other MCP tools; adding the Goblins bridge does not prove those settings were removed. Client registration also does not prove a remote tool or OAuth connection is healthy. The Goblins bridge and integration registry report actual tool failures.
+
+### Independent review restrictions
+
+The task coordinator enables `restricted_review` for its independent reviewer. Claude receives `--restricted`, Plan mode, a built-in read-tool allowlist, and strict MCP configuration. Codex receives its native read-only sandbox plus `--ignore-user-config` and `--ignore-rules`; its authentication remains in the normal account location. Pi receives `--no-extensions`, `--no-mcp`, `--no-skills`, `--no-prompt-templates`, `--no-approve`, and its built-in read-tool allowlist. Pi review gets its context in the prompt and rejects a managed MCP bridge, because explicitly loading Pi's built-in MCP extension would also rediscover user MCP settings.
+
+These flags require provider versions that implement them. An unsupported flag fails the turn; Goblins does not retry with weaker options. Codex's `mcp_servers={}` is deliberately not used as an all-off switch: empty tables merge with existing configuration. The switches constrain discovered tools and settings, while the separately required filesystem boundary protects the repository. They do not establish a universal ban on remote writes: managed/system provider settings and shared network access are separate boundaries.
+
+## Environment and Linux containment
+
+`inherit_core` preserves the existing Herdr account environment. `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
+
+Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables/generated configs, and explicitly selected runtime or credential paths. Whole-root and whole-home mounts are rejected. The controller's state directory is not mounted. Pi gets only its dedicated session storage directory.
+
+The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. macOS can use native monitoring/admission and native harnesses, or a Linux guest for this filesystem profile.
+
+Subscription login directories and local runtime dependencies outside system paths must be explicit credential/runtime mounts. Credential directories that refresh tokens may require a writable mount. This exposes only the selected path but necessarily gives that provider access to it.
+
+## Primary protocol references
+
+- [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
+- [Claude Code noninteractive operation and streaming](https://code.claude.com/docs/en/headless)
+- [Codex noninteractive execution](https://developers.openai.com/codex/noninteractive/)
+- [Codex interactive resume CLI](https://developers.openai.com/codex/cli/reference/)
+- [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+- [Codex exec CLI source and configuration-discovery switches](https://github.com/openai/codex/blob/main/codex-rs/exec/src/cli.rs)
+- [Pi command line](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md)
+- [Pi JSON event stream](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)
+- [Pi MCP and extension registration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md)
+- [Bubblewrap command reference](https://github.com/containers/bubblewrap/blob/main/bwrap.xml)
+
+The fixtures exercise actual local subprocess, inherited PTY, and stdin/JSONL behavior without provider credentials. The compiled-daemon test preserves an interactive provider and scoped MCP bridge across a controller restart, delivers a real PTY Ctrl+C, and returns to a structured turn using the original conversation ID. Provider protocol/configuration contracts are source-verified; fake-provider tests do not establish paid-provider authentication or live remote MCP availability. The Linux containment test additionally executes the real installed Bubblewrap when the kernel permits its namespaces and otherwise verifies that the required profile fails closed.

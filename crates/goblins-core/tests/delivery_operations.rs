@@ -1,0 +1,666 @@
+#![cfg(unix)]
+
+//! Offline delivery integration tests. Git pushes to a temporary bare remote;
+//! immutable protocol peers simulate Herdr and GitHub CLI. PATH is supplied to
+//! an isolated copy of this test executable, never changed in the parent test
+//! process, so these cases can run beside the rest of the workspace suite.
+
+use goblins_core::{
+    gates::{GateService, MergeRequest, RunGate, ShipRequest},
+    projects::{ProjectService, RegisterProject},
+    resources::{EnforcementMode, ResourcePolicy, ResourceRequest},
+    session::SessionService,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, OnceLock},
+};
+use tempfile::TempDir;
+
+const BRANCH: &str = "goblins/delivery";
+const URL: &str = "https://example.invalid/acme/project/pull/1";
+
+const GIT: &str = r#"#!/usr/bin/python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['GOBLINS_DELIVERY_ROOT'])
+with (root/'git-calls.jsonl').open('a') as f:
+ f.write(json.dumps({'argv':sys.argv[1:],'cwd':os.getcwd()})+'\n')
+os.execv('/usr/bin/git',['/usr/bin/git',*sys.argv[1:]])
+"#;
+
+const GH: &str = r#"#!/usr/bin/python3
+import json,os,stat,subprocess,sys
+from pathlib import Path
+root=Path(os.environ['GOBLINS_DELIVERY_ROOT'])
+state_file=root/'github.json'
+state=json.loads(state_file.read_text())
+args=sys.argv[1:]
+entry={'argv':args,'cwd':os.getcwd()}
+def option(name): return args[args.index(name)+1]
+if args[:2]==['pr','create']:
+ body=Path(option('--body-file'))
+ entry.update(body=body.read_text(),body_mode=stat.S_IMODE(body.stat().st_mode))
+with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps(entry)+'\n')
+def save(): state_file.write_text(json.dumps(state))
+def fail(message):
+ print(message,file=sys.stderr)
+ sys.exit(1)
+if args[:2]==['pr','view']:
+ pr=state.get('pr')
+ if pr is None: fail('fixture: no pull request')
+ if args[2] not in [pr['branch'],pr['url']]: fail('fixture: unknown pull request')
+ print(json.dumps({key:pr.get(key) for key in option('--json').split(',')}))
+elif args[:2]==['pr','create']:
+ if state.get('pr') is not None: fail('fixture: duplicate PR creation')
+ branch=option('--head')
+ remote=subprocess.check_output(['/usr/bin/git','ls-remote','--exit-code','origin','refs/heads/'+branch],text=True).split()[0]
+ state['pr']={'url':'https://example.invalid/acme/project/pull/1','branch':branch,'headRefOid':remote,'state':'OPEN','isDraft':'--draft' in args,'autoMergeRequest':None}
+ save()
+ if state.get('lose_create_reply'): fail('fixture: reply lost after creation')
+ print(state['pr']['url'])
+elif args[:2]==['pr','ready']:
+ if args[2]!=state['pr']['url']: fail('fixture: wrong ready target')
+ state['pr']['isDraft']=False
+ save()
+elif args[:2]==['pr','merge']:
+ if args[2]!=state['pr']['url']: fail('fixture: wrong merge target')
+ if '--auto' in args or '--admin' in args: fail('fixture: unsafe merge flag')
+ if option('--match-head-commit')!=state['pr']['headRefOid']: fail('fixture: changed HEAD')
+ if '--squash' not in args: fail('fixture: expected squash policy')
+ state['pr']['state']=state.get('merge_result','MERGED')
+ save()
+ if state.get('lose_merge_reply'): fail('fixture: reply lost after merge')
+else: fail('fixture: unexpected gh command')
+"#;
+
+const HERDR: &str = r#"#!/usr/bin/python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['GOBLINS_DELIVERY_ROOT'])
+path=root/'terminals.json'
+methods=['hello','server.status','terminal.run','terminal.get','terminal.list','terminal.read','terminal.send','terminal.keys','terminal.interrupt','terminal.kill','events.subscribe']
+def terms(): return json.loads(path.read_text()) if path.exists() else {}
+for line in sys.stdin:
+ r=json.loads(line); m=r['method']; p=r.get('params',{})
+ if m=='hello': result={'generation':1,'version':'0.1.23','core':{'id':'delivery-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
+ elif m=='terminal.run':
+  t=terms(); address='t'+str(len(t)+1)
+  result={'address':address,'name':p['name'],'state':'live','labels':p['labels'],'argv':p['argv'],'cwd':p['cwd'],'pid':1234,'exit_code':None,'reason':None,'status':None,'turn':0,'reported':False}
+  t[address]=result; path.write_text(json.dumps(t))
+ elif m=='terminal.get': result=terms()[p['terminal']]
+ elif m=='terminal.list': result={'terminals':[t for t in terms().values() if all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
+ elif m=='terminal.read': result={'text':'fixture check','complete':True,'how':'history'}
+ else: result={}
+ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
+"#;
+
+fn executables() -> &'static Path {
+    static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            let directory = tempfile::tempdir().unwrap();
+            for (name, source) in [("gh", GH), ("git", GIT), ("hc", HERDR)] {
+                let path = directory.path().join(name);
+                fs::write(&path, source).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+            }
+            directory
+        })
+        .path()
+}
+
+fn isolated_case(name: &str) {
+    if std::env::var("GOBLINS_DELIVERY_CHILD").as_deref() == Ok(name) {
+        let root = PathBuf::from(std::env::var_os("GOBLINS_DELIVERY_ROOT").unwrap());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_case(name, root));
+        return;
+    }
+    // These scripts are fully written and closed before the first child is
+    // started. Later cases only read them; all mutable data is per child.
+    let bin = executables();
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let path = std::env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .current_dir(root.path())
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .env("GOBLINS_DELIVERY_CHILD", name)
+        .env("GOBLINS_DELIVERY_ROOT", root.path())
+        .env("GOBLINS_DELIVERY_BIN", bin)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated delivery case {name} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the isolated test filter must execute exactly its requested case"
+    );
+}
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "local Git failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+struct Fixture {
+    root: PathBuf,
+    repo: PathBuf,
+    remote: PathBuf,
+    head: String,
+    sessions: Arc<SessionService>,
+    projects: Arc<ProjectService>,
+    gates: Arc<GateService>,
+}
+
+impl Fixture {
+    async fn new(root: PathBuf) -> Self {
+        let repo = root.join("project with spaces");
+        let remote = root.join("origin bare.git");
+        fs::create_dir(&repo).unwrap();
+        fs::create_dir(&remote).unwrap();
+        git(&repo, &["init", "--quiet", "--initial-branch", BRANCH]);
+        git(&remote, &["init", "--quiet", "--bare"]);
+        git(&repo, &["config", "user.name", "Fixture"]);
+        git(&repo, &["config", "user.email", "fixture@example.invalid"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("README.md"), "verified fixture content\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "--quiet", "-m", "Initial fixture"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        fs::write(root.join("github.json"), "{}").unwrap();
+        let state_dir = root.join("state");
+        let hc = PathBuf::from(std::env::var_os("GOBLINS_DELIVERY_BIN").unwrap()).join("hc");
+        let sessions = SessionService::open(
+            &state_dir,
+            &hc,
+            "delivery-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(32 * 1024 * 1024),
+                cpu_slot_budget: Some(1),
+                max_concurrent_jobs: 1,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 60_000,
+            },
+        )
+        .await
+        .unwrap();
+        let projects = ProjectService::open(sessions.store.clone(), state_dir)
+            .await
+            .unwrap();
+        projects
+            .register(RegisterProject {
+                id: "project".into(),
+                name: "Delivery fixture".into(),
+                cwd: repo.clone(),
+            })
+            .await
+            .unwrap();
+        let gates = GateService::open(sessions.clone(), projects.clone())
+            .await
+            .unwrap();
+        let fixture = Self {
+            root,
+            repo,
+            remote,
+            head,
+            sessions,
+            projects,
+            gates,
+        };
+        fixture.pass_gate().await;
+        fixture
+    }
+
+    async fn pass_gate(&self) {
+        let gate = self
+            .gates
+            .run(
+                "project",
+                RunGate {
+                    id: "verified".into(),
+                    argv: vec!["/bin/true".into()],
+                    resources: ResourceRequest {
+                        memory_bytes: 1024 * 1024,
+                        cpu_slots: 1,
+                        disk_bytes: 0,
+                        max_processes: 8,
+                        enforcement: EnforcementMode::AdmissionOnly,
+                    },
+                    priority: 0,
+                    environment_digest: "offline-delivery-fixture-v1".into(),
+                },
+            )
+            .await
+            .unwrap();
+        self.sessions.tick().await.unwrap();
+        let session = self.sessions.status(&gate.session_id).await.unwrap();
+        assert_eq!(session.launch_state, "running", "{session:?}");
+        let path = self.root.join("terminals.json");
+        let mut terminals: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let terminal = &mut terminals[session.address.as_deref().unwrap()];
+        terminal["state"] = json!("finished");
+        terminal["pid"] = Value::Null;
+        terminal["exit_code"] = json!(0);
+        terminal["reason"] = json!("exited");
+        fs::write(path, serde_json::to_vec(&terminals).unwrap()).unwrap();
+        self.sessions.tick().await.unwrap();
+        self.gates.tick().await.unwrap();
+        let gate = self
+            .gates
+            .assert_fresh("project", "verified")
+            .await
+            .unwrap();
+        assert_eq!(gate.head.as_deref(), Some(self.head.as_str()));
+        assert!(gate.verified_fingerprint.is_some());
+    }
+
+    fn ship_request(&self, id: &str) -> ShipRequest {
+        ShipRequest {
+            operation_id: id.into(),
+            gate_id: "verified".into(),
+            title: format!(
+                "Literal $(touch {}) and $HOME",
+                self.root.join("must-not-exist").display()
+            ),
+            body: "First paragraph.\n\nLiteral `code`, $(not-a-command), and $HOME.\n".into(),
+            draft: true,
+        }
+    }
+
+    fn merge_request(&self, id: &str, ship: &str) -> MergeRequest {
+        MergeRequest {
+            operation_id: id.into(),
+            ship_operation_id: ship.into(),
+            gate_id: "verified".into(),
+            expected_head: self.head.clone(),
+            auto: false,
+            ready: true,
+        }
+    }
+
+    fn calls(&self, program: &str) -> Vec<Value> {
+        fs::read_to_string(self.root.join(format!("{program}-calls.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn gh_count(&self, action: &str) -> usize {
+        self.calls("gh")
+            .iter()
+            .filter(|call| call["argv"][1] == action)
+            .count()
+    }
+
+    fn effects(&self) -> (usize, usize) {
+        (self.calls("git").len(), self.calls("gh").len())
+    }
+
+    fn configure(&self, update: impl FnOnce(&mut Value)) {
+        let path = self.root.join("github.json");
+        let mut state = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        update(&mut state);
+        fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+}
+
+async fn run_case(name: &str, root: PathBuf) {
+    let fixture = Fixture::new(root).await;
+    match name {
+        "exact_sha_push_pr_reuse_and_merge_are_idempotent" => {
+            let request = fixture.ship_request("ship-first");
+            let ship = fixture
+                .gates
+                .ship("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(ship.state, "created");
+            assert_eq!(ship.url.as_deref(), Some(URL));
+            assert_eq!(ship.head, fixture.head);
+            assert_eq!(
+                git(
+                    &fixture.remote,
+                    &["rev-parse", &format!("refs/heads/{BRANCH}")]
+                ),
+                fixture.head
+            );
+            let before = fixture.effects();
+            let retry = fixture
+                .gates
+                .ship("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(retry.fence, ship.fence);
+            assert_eq!(fixture.effects(), before);
+            let mut changed = request.clone();
+            changed.title.push_str(" changed");
+            assert!(fixture.gates.ship("project", changed).await.is_err());
+            assert_eq!(fixture.effects(), before);
+
+            let reused = fixture
+                .gates
+                .ship("project", fixture.ship_request("ship-existing"))
+                .await
+                .unwrap();
+            assert_eq!(reused.state, "created");
+            assert_eq!(reused.url, ship.url);
+            assert_eq!(fixture.gh_count("create"), 1);
+            let pushes: Vec<_> = fixture
+                .calls("git")
+                .into_iter()
+                .filter(|call| call["argv"].as_array().unwrap().contains(&json!("push")))
+                .collect();
+            assert_eq!(pushes.len(), 2);
+            for push in pushes {
+                let argv = push["argv"].as_array().unwrap();
+                assert_eq!(
+                    argv.last().unwrap(),
+                    &json!(format!("{}:refs/heads/{BRANCH}", fixture.head))
+                );
+                assert!(!argv.contains(&json!("--force")));
+            }
+            let create = fixture
+                .calls("gh")
+                .into_iter()
+                .find(|call| call["argv"][1] == "create")
+                .unwrap();
+            assert_eq!(create["body"], request.body);
+            assert_eq!(create["cwd"], fixture.repo.to_str().unwrap());
+            assert_eq!(create["body_mode"], 0o600);
+            assert!(
+                create["argv"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(request.title))
+            );
+            assert!(
+                create["argv"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("--draft"))
+            );
+            assert!(!fixture.root.join("must-not-exist").exists());
+            assert_eq!(
+                fs::read_dir(fixture.sessions.state_dir.join("shipping"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+
+            let request = fixture.merge_request("merge-first", "ship-existing");
+            let merged = fixture
+                .gates
+                .merge("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(merged.state, "merged");
+            assert_eq!(fixture.gh_count("ready"), 1);
+            assert_eq!(fixture.gh_count("merge"), 1);
+            let command = fixture
+                .calls("gh")
+                .into_iter()
+                .find(|call| call["argv"][1] == "merge")
+                .unwrap();
+            assert_eq!(
+                command["argv"],
+                json!([
+                    "pr",
+                    "merge",
+                    URL,
+                    "--squash",
+                    "--match-head-commit",
+                    fixture.head
+                ])
+            );
+            let before = fixture.effects();
+            let retry = fixture
+                .gates
+                .merge("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(retry.fence, merged.fence);
+            assert_eq!(retry.state, "merged");
+            assert_eq!(fixture.effects(), before);
+            let mut changed = request;
+            changed.ready = false;
+            assert!(fixture.gates.merge("project", changed).await.is_err());
+            assert_eq!(fixture.effects(), before);
+        }
+        "stale_pr_head_blocks_merge_and_existing_pr_reuse" => {
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            fixture.configure(|state| state["pr"]["headRefOid"] = json!("f".repeat(40)));
+            let error = fixture
+                .gates
+                .merge("project", fixture.merge_request("merge", "ship"))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("PR HEAD changed"), "{error:#}");
+            assert_eq!(fixture.gh_count("ready"), 0);
+            assert_eq!(fixture.gh_count("merge"), 0);
+            assert!(
+                fixture
+                    .gates
+                    .merge_status("project", "merge")
+                    .await
+                    .is_err()
+            );
+            let request = fixture.ship_request("stale-existing-pr");
+            let stopped = fixture
+                .gates
+                .ship("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(stopped.state, "uncertain");
+            assert!(stopped.url.is_none());
+            assert_eq!(fixture.gh_count("create"), 1);
+            let before = fixture.effects();
+            assert_eq!(
+                fixture.gates.ship("project", request).await.unwrap().state,
+                "uncertain"
+            );
+            assert_eq!(fixture.effects(), before);
+        }
+        "auto_merge_is_rejected_before_any_external_effect" => {
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            let before = fixture.effects();
+            let mut request = fixture.merge_request("merge", "ship");
+            request.auto = true;
+            let error = fixture.gates.merge("project", request).await.unwrap_err();
+            assert!(
+                error.to_string().contains("does not arm auto-merge"),
+                "{error:#}"
+            );
+            assert_eq!(fixture.effects(), before);
+            assert!(
+                fixture
+                    .gates
+                    .merge_status("project", "merge")
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fixture.effects(), before);
+        }
+        "lost_pr_creation_reply_is_not_replayed_after_reopening" => {
+            fixture.configure(|state| state["lose_create_reply"] = json!(true));
+            let request = fixture.ship_request("ship");
+            let record = fixture
+                .gates
+                .ship("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(record.state, "uncertain");
+            assert_eq!(fixture.gh_count("create"), 1);
+            assert_eq!(
+                git(
+                    &fixture.remote,
+                    &["rev-parse", &format!("refs/heads/{BRANCH}")]
+                ),
+                fixture.head
+            );
+            let before = fixture.effects();
+            let reopened = GateService::open(fixture.sessions.clone(), fixture.projects.clone())
+                .await
+                .unwrap();
+            let retry = reopened.ship("project", request).await.unwrap();
+            assert_eq!(retry.state, "uncertain");
+            assert_eq!(retry.fence, record.fence);
+            assert_eq!(fixture.effects(), before);
+        }
+        "queued_merge_head_change_is_observed_without_repeating_merge" => {
+            fixture.configure(|state| state["merge_result"] = json!("OPEN"));
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            let request = fixture.merge_request("merge", "ship");
+            assert_eq!(
+                fixture
+                    .gates
+                    .merge("project", request.clone())
+                    .await
+                    .unwrap()
+                    .state,
+                "requested"
+            );
+            assert_eq!(
+                fixture
+                    .gates
+                    .merge_status("project", "merge")
+                    .await
+                    .unwrap()
+                    .state,
+                "requested"
+            );
+            fixture.configure(|state| state["pr"]["headRefOid"] = json!("f".repeat(40)));
+            assert_eq!(
+                fixture
+                    .gates
+                    .merge_status("project", "merge")
+                    .await
+                    .unwrap()
+                    .state,
+                "head_changed"
+            );
+            let before = fixture.effects();
+            assert_eq!(
+                fixture.gates.merge("project", request).await.unwrap().state,
+                "head_changed"
+            );
+            assert_eq!(fixture.effects(), before);
+            assert_eq!(fixture.gh_count("merge"), 1);
+            assert_eq!(fixture.gh_count("ready"), 1);
+        }
+        "lost_merge_reply_does_not_repeat_ready_or_merge" => {
+            fixture.configure(|state| state["lose_merge_reply"] = json!(true));
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            let request = fixture.merge_request("merge", "ship");
+            let record = fixture
+                .gates
+                .merge("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(record.state, "uncertain");
+            assert_eq!(fixture.gh_count("ready"), 1);
+            assert_eq!(fixture.gh_count("merge"), 1);
+            let before = fixture.effects();
+            let reopened = GateService::open(fixture.sessions.clone(), fixture.projects.clone())
+                .await
+                .unwrap();
+            let retry = reopened.merge("project", request).await.unwrap();
+            assert_eq!(retry.state, "uncertain");
+            assert_eq!(retry.fence, record.fence);
+            assert_eq!(
+                reopened
+                    .merge_status("project", "merge")
+                    .await
+                    .unwrap()
+                    .state,
+                "uncertain"
+            );
+            assert_eq!(fixture.effects(), before);
+        }
+        _ => panic!("unknown isolated delivery case"),
+    }
+}
+
+#[test]
+fn exact_sha_push_pr_reuse_and_merge_are_idempotent() {
+    isolated_case("exact_sha_push_pr_reuse_and_merge_are_idempotent");
+}
+
+#[test]
+fn stale_pr_head_blocks_merge_and_existing_pr_reuse() {
+    isolated_case("stale_pr_head_blocks_merge_and_existing_pr_reuse");
+}
+
+#[test]
+fn auto_merge_is_rejected_before_any_external_effect() {
+    isolated_case("auto_merge_is_rejected_before_any_external_effect");
+}
+
+#[test]
+fn lost_pr_creation_reply_is_not_replayed_after_reopening() {
+    isolated_case("lost_pr_creation_reply_is_not_replayed_after_reopening");
+}
+
+#[test]
+fn queued_merge_head_change_is_observed_without_repeating_merge() {
+    isolated_case("queued_merge_head_change_is_observed_without_repeating_merge");
+}
+
+#[test]
+fn lost_merge_reply_does_not_repeat_ready_or_merge() {
+    isolated_case("lost_merge_reply_does_not_repeat_ready_or_merge");
+}

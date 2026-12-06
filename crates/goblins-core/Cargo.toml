@@ -8,6 +8,7 @@ publish.workspace = true
 description = "Durable orchestration and resource scheduling over Herdr Core"
 
 [dependencies]
+cap-std = "4.0.3"
 anyhow.workspace = true
 hex.workspace = true
 libc.workspace = true
@@ -19,6 +20,9 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system", 
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+url = "2"
+reqwest_mcp = { package = "reqwest", version = "0.13", default-features = false, features = ["json", "rustls"] }
+rmcp = { version = "3", default-features = false, features = ["client", "server", "macros", "reqwest", "transport-io", "transport-child-process", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 
 [dev-dependencies]
 tempfile.workspace = true

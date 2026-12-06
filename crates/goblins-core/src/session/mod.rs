@@ -56,8 +56,10 @@ impl SessionService {
         )?;
         let herdr_state = controller.state_dir.join("herdr");
         private_dir(&herdr_state)?;
+        let socket = owned_herdr_socket(&controller.state_dir, hc_session)?;
         let herdr = Herdr::new(hc_path, hc_session)?
             .with_state_home(&herdr_state)?
+            .with_socket(socket)?
             .with_timeout(Duration::from_secs(15))?;
         Ok(Arc::new(Self {
             state_dir: controller.state_dir.clone(),
@@ -72,8 +74,13 @@ impl SessionService {
         }))
     }
 
-    /// A durable enqueue. Scheduling is owned by tick, never by an HTTP retry.
-    pub async fn start(&self, mut request: SessionStartRequest) -> Result<SessionRecord> {
+    /// Validate and resolve launch paths once before a higher-level coordinator
+    /// saves its immutable child request. Matching saved requests never repeats
+    /// filesystem normalization after dispatch or a restart.
+    pub fn normalize_request(
+        &self,
+        mut request: SessionStartRequest,
+    ) -> Result<SessionStartRequest> {
         validate_id(&request.id)?;
         request.resources.validate()?;
         if !(-1000..=1000).contains(&request.priority) {
@@ -105,6 +112,12 @@ impl SessionService {
             .to_str()
             .ok_or_else(|| SessionError::Invalid("resolved executable path must be UTF-8".into()))?
             .to_owned();
+        Ok(request)
+    }
+
+    /// A durable enqueue. Scheduling is owned by tick, never by an HTTP retry.
+    pub async fn start(&self, request: SessionStartRequest) -> Result<SessionRecord> {
+        let request = self.normalize_request(request)?;
         // Check required enforcement before accepting work; a missing boundary
         // cannot be silently downgraded to a monitoring-only reservation.
         let launch_id = Uuid::new_v4().to_string();
@@ -425,6 +438,23 @@ impl SessionService {
         store::save(&self.store, value, "session.retired").await
     }
 
+    /// Resolve only an owned, currently live terminal, checking the immutable
+    /// core identity before handing it to the existing framed attachment path.
+    pub async fn terminal_target(&self, id: &str) -> Result<(Herdr, herdr::TerminalIdentity)> {
+        let value = store::get(&self.store, id).await?;
+        if !value.record.reservation_held || value.record.launch_state != "running" {
+            return Err(SessionError::Conflict(
+                "session is not a confirmed live terminal".into(),
+            ));
+        }
+        let identity = value.identity()?;
+        let current = self.herdr.get(&identity).await?;
+        if current.terminal.state != "live" {
+            return Err(SessionError::Conflict("terminal is no longer live".into()));
+        }
+        Ok((self.herdr.clone(), identity))
+    }
+
     pub async fn read(&self, id: &str, lines: usize) -> Result<herdr::ReadResult> {
         if lines == 0 || lines > 10_000 {
             return Err(SessionError::Invalid(
@@ -636,6 +666,28 @@ impl SessionService {
             }
         }
     }
+}
+
+/// Keep the socket short even when the installation state lives deep in a home
+/// directory. The final directory is owner-checked and 0700, and the endpoint
+/// includes the canonical installation path and requested session.
+fn owned_herdr_socket(state_dir: &Path, session: &str) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let root = PathBuf::from(format!("/tmp/goblins-hc-{uid}"));
+        private_dir(&root)?;
+        let mut hash = Sha256::new();
+        hash.update(state_dir.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(session.as_bytes());
+        Ok(root.join(format!("{}.sock", &hex::encode(hash.finalize())[..32])))
+    }
+    #[cfg(not(unix))]
+    Err(SessionError::Unavailable(
+        "Herdr endpoint ownership requires Linux, macOS, or WSL2".into(),
+    ))
 }
 
 fn reservations(values: &[StoredSession]) -> Vec<ResourceRequest> {

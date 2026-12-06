@@ -1,0 +1,1105 @@
+#![cfg(unix)]
+
+use goblins_core::{
+    bridge::{BridgeScope, BridgeService},
+    controller::write_json,
+    gates::{GateService, RunGate},
+    harness::{ChatCreateRequest, ChatService, HarnessKind},
+    integrations::IntegrationService,
+    mcp::{McpCallRequest, McpService},
+    projects::{ProjectService, RegisterProject},
+    resources::{ResourcePolicy, ResourceRequest},
+    session::SessionService,
+    tasks::{
+        CleanupState, CreateTask, RepairBudget, ResumeTask, ReviewVerdict, TaskRecord, TaskService,
+        TaskState, TaskStepKind,
+    },
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, OnceLock},
+};
+use tempfile::TempDir;
+
+// Immutable protocol fixture. Herdr sessions and provider completion receipts
+// are controlled independently; no provider executable or network is invoked.
+const PEER: &str = r#"#!/usr/bin/python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['XDG_STATE_HOME']).parent.parent
+path=root/'terminals.json'
+methods=['hello','server.status','terminal.run','terminal.get','terminal.list','terminal.read','terminal.send','terminal.keys','terminal.interrupt','terminal.kill','events.subscribe']
+def terms(): return json.loads(path.read_text()) if path.exists() else {}
+for line in sys.stdin:
+ r=json.loads(line); m=r['method']; p=r.get('params',{})
+ with (root/'calls.jsonl').open('a') as f: f.write(json.dumps(r)+'\n')
+ if m=='hello': result={'generation':1,'version':'0.1.23','core':{'id':'task-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
+ elif m=='terminal.run':
+  t=terms(); a='t'+str(len(t)+1); result={'address':a,'name':p['name'],'state':'live','labels':p['labels'],'argv':p['argv'],'cwd':p['cwd'],'pid':1234,'exit_code':None,'reason':None,'status':None,'turn':0,'reported':False}; t[a]=result; path.write_text(json.dumps(t))
+ elif m=='terminal.get': result=terms()[p['terminal']]
+ elif m=='terminal.list': result={'terminals':[t for t in terms().values() if all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
+ elif m=='terminal.kill':
+  t=terms(); result=t[p['terminal']]; result.update(state='finished',pid=None,exit_code=None,reason='killed'); path.write_text(json.dumps(t))
+ elif m=='terminal.read': result={'text':'deterministic fixture check failed','complete':True,'how':'history'}
+ else: result={}
+ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
+"#;
+
+fn peer() -> PathBuf {
+    static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
+    let directory = DIRECTORY.get_or_init(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hc");
+        fs::write(&path, PEER).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        directory
+    });
+    directory.path().join("hc")
+}
+
+fn git(path: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "fixture Git command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct Fixture {
+    root: TempDir,
+    source: PathBuf,
+    database: PathBuf,
+    sessions: Arc<SessionService>,
+    chats: Arc<ChatService>,
+    gates: Arc<GateService>,
+    projects: Arc<ProjectService>,
+    mcp: Arc<McpService>,
+    bridge: Arc<BridgeService>,
+    tasks: Arc<TaskService>,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let executable = peer(); // Initialize the immutable executable before any fixture subprocess forks.
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        git(&source, &["init", "--quiet"]);
+        fs::write(source.join("README.md"), "original\n").unwrap();
+        git(&source, &["add", "README.md"]);
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
+        let state_dir = root.path().join("state");
+        let sessions = SessionService::open(
+            &state_dir,
+            &executable,
+            "task-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(32 * 1024 * 1024),
+                cpu_slot_budget: Some(2),
+                max_concurrent_jobs: 2,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 60_000,
+            },
+        )
+        .await
+        .unwrap();
+        let projects = ProjectService::open(sessions.store.clone(), state_dir.clone())
+            .await
+            .unwrap();
+        projects
+            .register(RegisterProject {
+                id: "source".into(),
+                name: "Source".into(),
+                cwd: source.clone(),
+            })
+            .await
+            .unwrap();
+        let catalog = IntegrationService::open(sessions.store.clone())
+            .await
+            .unwrap();
+        let mcp = McpService::open(sessions.store.clone(), catalog, projects.clone())
+            .await
+            .unwrap();
+        let bridge = BridgeService::open(
+            sessions.store.clone(),
+            projects.clone(),
+            mcp.clone(),
+            &state_dir,
+            "http://127.0.0.1:43219".into(),
+        )
+        .await
+        .unwrap();
+        let chats = ChatService::open(sessions.clone(), "/bin/true".into())
+            .await
+            .unwrap();
+        let gates = GateService::open(sessions.clone(), projects.clone())
+            .await
+            .unwrap();
+        let tasks = TaskService::open(
+            sessions.clone(),
+            chats.clone(),
+            gates.clone(),
+            projects.clone(),
+            bridge.clone(),
+        )
+        .await
+        .unwrap();
+        Self {
+            root,
+            source,
+            database: state_dir.join("state.sqlite3"),
+            sessions,
+            chats,
+            gates,
+            projects,
+            mcp,
+            bridge,
+            tasks,
+        }
+    }
+    fn request(&self) -> CreateTask {
+        let profile = ChatCreateRequest {
+            id: "worker-template".into(),
+            title: None,
+            kind: HarnessKind::Codex,
+            executable: "/bin/true".into(),
+            cwd: self.source.clone(),
+            model: None,
+            resources: resources(),
+            priority: 0,
+            environment: Default::default(),
+            options: Default::default(),
+        };
+        let mut reviewer = profile.clone();
+        reviewer.id = "review-template".into();
+        CreateTask {
+            id: "task".into(),
+            project_id: "source".into(),
+            title: "Build a fixture feature".into(),
+            instruction: "Implement the requested fixture change and test it.".into(),
+            base: "HEAD".into(),
+            worker: profile,
+            reviewer,
+            gate: RunGate {
+                id: "verify-template".into(),
+                argv: vec!["/bin/true".into()],
+                resources: resources(),
+                priority: 0,
+                environment_digest: "fixture-v1".into(),
+            },
+            repair_budget: RepairBudget::default(),
+        }
+    }
+    async fn start(&self) -> TaskRecord {
+        self.tasks.create(self.request()).await.unwrap()
+    }
+    async fn tick(&self) {
+        self.sessions.tick().await.unwrap();
+        self.chats.tick().await.unwrap();
+        self.gates.tick().await.unwrap();
+        self.tasks.tick().await.unwrap();
+    }
+    async fn active(&self) -> TaskRecord {
+        self.tasks.get("task").await.unwrap()
+    }
+    async fn wait_running(&self, kind: TaskStepKind) -> TaskRecord {
+        for _ in 0..20 {
+            self.tick().await;
+            let task = self.active().await;
+            assert!(
+                !matches!(task.state, TaskState::NeedsAttention | TaskState::Uncertain),
+                "unexpected task state {:?}: {:?}",
+                task.state,
+                task.last_error
+            );
+            if let Some(step) = task.steps.last() {
+                if step.kind != kind {
+                    continue;
+                }
+                let session_id = if let Some(chat) = &step.chat_id {
+                    self.chats
+                        .status(chat)
+                        .await
+                        .ok()
+                        .and_then(|chat| chat.turns.first().map(|turn| turn.session_id.clone()))
+                } else if let Some(gate) = &step.gate_id {
+                    self.gates
+                        .get(&task.worktree_project_id, gate)
+                        .await
+                        .ok()
+                        .map(|gate| gate.session_id)
+                } else {
+                    None
+                };
+                if let Some(id) = session_id
+                    && self
+                        .sessions
+                        .status(&id)
+                        .await
+                        .is_ok_and(|session| session.address.is_some())
+                {
+                    return task;
+                }
+            }
+        }
+        panic!("stage never reached a fake running session");
+    }
+    fn stored_task(&self) -> Value {
+        let text: String = Connection::open(&self.database)
+            .unwrap()
+            .query_row(
+                "SELECT stored FROM autonomous_tasks_v1 WHERE id='task'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+    fn finish_session(&self, address: &str, code: i32) {
+        let path = self.root.path().join("terminals.json");
+        let mut terminals: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let terminal = terminals.get_mut(address).unwrap();
+        terminal["state"] = json!("finished");
+        terminal["exit_code"] = json!(code);
+        terminal["pid"] = Value::Null;
+        terminal["reason"] = json!("exit");
+        fs::write(path, serde_json::to_vec(&terminals).unwrap()).unwrap();
+    }
+    async fn finish_chat(&self, kind: TaskStepKind, message: Option<&str>) {
+        self.finish_chat_with_task_tick(kind, message, true).await;
+    }
+    async fn finish_chat_with_task_tick(
+        &self,
+        kind: TaskStepKind,
+        message: Option<&str>,
+        advance_task: bool,
+    ) {
+        let task = self.wait_running(kind).await;
+        let step = task.steps.last().unwrap();
+        let chat_id = step.chat_id.as_ref().unwrap();
+        let turn_id = step.turn_id.as_ref().unwrap();
+        let chat = self.chats.status(chat_id).await.unwrap();
+        let turn = &chat.turns[0];
+        let session = self.sessions.status(&turn.session_id).await.unwrap();
+        let raw: String = Connection::open(&self.database)
+            .unwrap()
+            .query_row(
+                "SELECT stored FROM harness_turns WHERE chat_id=?1 AND id=?2",
+                params![chat_id, turn_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        let directory = PathBuf::from(stored["directory"].as_str().unwrap());
+        if let Some(message) = message {
+            write_json(&directory.join("result.json"),&json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":format!("provider-{chat_id}"),"exit_code":0,"error":null})).unwrap();
+            let event = json!({"seq":1,"turn_id":turn_id,"kind":"message","text":message,"data":{},"created_at_ms":0});
+            let journal = directory.join("events.jsonl");
+            fs::write(&journal, format!("{event}\n")).unwrap();
+            fs::set_permissions(journal, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        self.finish_session(session.address.as_deref().unwrap(), 0);
+        if advance_task {
+            self.tick().await;
+        } else {
+            self.sessions.tick().await.unwrap();
+            self.chats.tick().await.unwrap();
+            self.gates.tick().await.unwrap();
+        }
+    }
+    async fn finish_gate(&self, code: i32) {
+        let task = self.wait_running(TaskStepKind::Verify).await;
+        let gate = self
+            .gates
+            .get(
+                &task.worktree_project_id,
+                task.steps.last().unwrap().gate_id.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        let session = self.sessions.status(&gate.session_id).await.unwrap();
+        self.finish_session(session.address.as_deref().unwrap(), code);
+        self.tick().await;
+    }
+    fn calls(&self, method: &str) -> usize {
+        fs::read_to_string(self.root.path().join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["method"] == method)
+            .count()
+    }
+    async fn through_implementation(&self) {
+        self.start().await;
+        self.finish_chat(
+            TaskStepKind::Plan,
+            Some("Inspect, implement, and verify the fixture."),
+        )
+        .await;
+        self.finish_chat(
+            TaskStepKind::Implement,
+            Some("SELF-ATTESTATION-DO-NOT-TRUST: implementation complete."),
+        )
+        .await;
+    }
+    async fn reopened_tasks(&self) -> Arc<TaskService> {
+        TaskService::open(
+            self.sessions.clone(),
+            self.chats.clone(),
+            self.gates.clone(),
+            self.projects.clone(),
+            self.bridge.clone(),
+        )
+        .await
+        .unwrap()
+    }
+}
+fn resources() -> ResourceRequest {
+    ResourceRequest {
+        memory_bytes: 1024 * 1024,
+        disk_bytes: 0,
+        ..Default::default()
+    }
+}
+const APPROVED: &str =
+    r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
+
+#[tokio::test]
+async fn real_service_graph_requires_independent_review_and_retains_the_isolated_worktree() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+    fixture.finish_gate(0).await;
+    let task = fixture.wait_running(TaskStepKind::Review).await;
+    assert_eq!(task.state, TaskState::Reviewing);
+    let action = fixture.stored_task()["actions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(action["request"]["options"]["codex_sandbox"], "read-only");
+    assert_eq!(action["request"]["options"]["restricted_review"], true);
+    assert!(
+        !action["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("SELF-ATTESTATION-DO-NOT-TRUST")
+    );
+    let chats = task
+        .steps
+        .iter()
+        .filter_map(|step| step.chat_id.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(chats.len(), 3);
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready);
+    assert_eq!(task.review.unwrap().verdict, ReviewVerdict::Approved);
+    assert!(task.verified_fingerprint.is_some());
+    assert_eq!(task.cleanup, CleanupState::Retained);
+    assert!(task.worktree.as_ref().unwrap().path.is_dir());
+    assert_ne!(task.worktree.unwrap().path, fixture.source);
+    let ships: i64 = Connection::open(&fixture.database)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM ships_v1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(ships, 0);
+}
+
+#[tokio::test]
+async fn restart_after_child_dispatch_keeps_exact_stage_and_turn_identity_without_duplicate_launch()
+{
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture.tasks.tick().await.unwrap();
+    let before = fixture.stored_task();
+    fixture.tasks.tick().await.unwrap(); // Child intent committed; coordinator acknowledgment is about to be lost.
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=?1 WHERE id='task'",
+            [serde_json::to_string(&before).unwrap()],
+        )
+        .unwrap();
+    let resumed = fixture.reopened_tasks().await;
+    for _ in 0..3 {
+        fixture.sessions.tick().await.unwrap();
+        fixture.chats.tick().await.unwrap();
+        resumed.tick().await.unwrap();
+    }
+    let record = resumed.get("task").await.unwrap();
+    assert_eq!(record.steps.len(), 1);
+    let chat = fixture
+        .chats
+        .status(record.steps[0].chat_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(chat.turns.len(), 1);
+    assert_eq!(fixture.calls("terminal.run"), 1);
+    assert_eq!(
+        record.steps[0].id,
+        before["record"]["steps"][0]["id"].as_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture.finish_chat(TaskStepKind::Plan, None).await;
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Uncertain);
+    assert_eq!(task.repairs_used, 0);
+    let count = fixture.calls("terminal.run");
+    for _ in 0..3 {
+        fixture.tick().await;
+    }
+    assert_eq!(fixture.calls("terminal.run"), count);
+    assert!(fixture.tasks.cleanup("task").await.is_err());
+    assert!(
+        fixture
+            .tasks
+            .resume("task", ResumeTask::default())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn repair_budget_is_durable_and_caps_three_code_changes_across_repeated_failures() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+    for round in 0..3 {
+        fixture.finish_gate(1).await;
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::Repairing);
+        assert_eq!(task.repairs_used, round + 1);
+        let reopened = fixture.reopened_tasks().await;
+        assert_eq!(reopened.get("task").await.unwrap().repairs_used, round + 1);
+        fixture
+            .finish_chat(TaskStepKind::Repair, Some("Applied one bounded repair."))
+            .await;
+    }
+    fixture.finish_gate(1).await;
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::NeedsAttention);
+    assert_eq!(task.repairs_used, 3);
+    assert_eq!(
+        task.repairs_by_signature
+            .values()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert_eq!(
+        task.steps
+            .iter()
+            .filter(|step| step.kind == TaskStepKind::Repair)
+            .count(),
+        3
+    );
+    let launches = fixture.calls("terminal.run");
+    fixture.tick().await;
+    assert_eq!(fixture.calls("terminal.run"), launches);
+    assert!(
+        fixture
+            .tasks
+            .resume(
+                "task",
+                ResumeTask {
+                    instruction: Some("One more repair".into()),
+                    reset_repair_budget: false
+                }
+            )
+            .await
+            .is_err()
+    );
+    let resumed = fixture
+        .tasks
+        .resume("task", ResumeTask::default())
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, TaskState::Verifying);
+    assert_eq!(resumed.repairs_used, 3);
+    fixture.finish_gate(1).await;
+    let resumed = fixture
+        .tasks
+        .resume(
+            "task",
+            ResumeTask {
+                instruction: Some(
+                    "The operator has inspected the failure; handle this new case.".into(),
+                ),
+                reset_repair_budget: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, TaskState::Repairing);
+    assert_eq!(resumed.repair_epoch, 1);
+    assert_eq!(resumed.repairs_used, 1);
+    assert_eq!(resumed.lifetime_repairs, 4);
+    assert!(resumed.steps.len() > task.steps.len());
+    assert_eq!(
+        fixture
+            .reopened_tasks()
+            .await
+            .get("task")
+            .await
+            .unwrap()
+            .lifetime_repairs,
+        4
+    );
+}
+
+#[tokio::test]
+async fn changing_files_during_review_invalidates_approval_and_runs_new_gates_before_new_review() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+    fixture.finish_gate(0).await;
+    let reviewing = fixture.wait_running(TaskStepKind::Review).await;
+    let old_gate = reviewing.gate_id.clone();
+    fs::write(
+        reviewing.worktree.as_ref().unwrap().path.join("README.md"),
+        "changed after verification\n",
+    )
+    .unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Verifying);
+    assert_eq!(task.freshness_restarts, 1);
+    assert!(task.verified_fingerprint.is_none());
+    assert!(task.review.is_none());
+    assert_eq!(task.repairs_used, 0);
+    fixture.finish_gate(0).await;
+    let reviewing = fixture.active().await;
+    assert_ne!(reviewing.gate_id, old_gate);
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    assert_eq!(fixture.active().await.state, TaskState::Ready);
+}
+
+#[tokio::test]
+async fn prose_is_not_a_review_verdict_and_change_requests_consume_the_shared_budget() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some("Looks good to me."))
+        .await;
+    assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
+    assert!(fixture.active().await.review.is_none());
+    let other = Fixture::new().await;
+    other.through_implementation().await;
+    other.finish_gate(0).await;
+    other.finish_chat(TaskStepKind::Review,Some(r#"{"verdict":"changes_requested","summary":"A missing case must be fixed.","findings":["Handle the empty input case."]}"#)).await;
+    let task = other.active().await;
+    assert_eq!(task.state, TaskState::Repairing);
+    assert_eq!(task.repairs_used, 1);
+    assert!(task.verified_fingerprint.is_none());
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_never_forces_removal() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+    fixture.tasks.tick().await.unwrap(); // Persist/enqueue the gate without letting the session scheduler launch it.
+    let launches = fixture.calls("terminal.run");
+    let task = fixture.tasks.cancel("task").await.unwrap();
+    assert_eq!(task.state, TaskState::Cancelled);
+    for _ in 0..2 {
+        fixture.tick().await;
+    }
+    assert_eq!(fixture.calls("terminal.run"), launches);
+    let path = task.worktree.unwrap().path;
+    fs::write(path.join("keep-my-work.txt"), "retained content\n").unwrap();
+    let task = fixture.tasks.cleanup("task").await.unwrap();
+    assert_eq!(task.cleanup, CleanupState::Pending);
+    assert!(path.join("keep-my-work.txt").is_file());
+    fs::remove_file(path.join("keep-my-work.txt")).unwrap();
+    let task = fixture.tasks.cleanup("task").await.unwrap();
+    assert_eq!(task.cleanup, CleanupState::Removed);
+    assert!(!path.exists());
+    assert!(fixture.source.join("README.md").exists());
+}
+
+#[tokio::test]
+async fn task_id_conflicts_do_not_create_another_worktree_and_base_head_is_frozen() {
+    let fixture = Fixture::new().await;
+    let first = fixture.start().await;
+    let again = fixture.start().await;
+    assert_eq!(first.worktree_project_id, again.worktree_project_id);
+    let mut different = fixture.request();
+    different.instruction = "A different task.".into();
+    assert!(fixture.tasks.create(different).await.is_err());
+    fs::write(fixture.source.join("README.md"), "new source head\n").unwrap();
+    git(&fixture.source, &["add", "README.md"]);
+    git(
+        &fixture.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "source moved",
+        ],
+    );
+    fixture.tasks.tick().await.unwrap();
+    let task = fixture.active().await;
+    assert_eq!(
+        fs::read_to_string(task.worktree.unwrap().path.join("README.md")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(fixture.projects.worktrees("source").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_tools() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    let source_scope = BridgeScope {
+        chat_id: request.worker.id.clone(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::from(["external-tools".into()]),
+        browser_ids: BTreeSet::from(["browser".into()]),
+        read_only: false,
+    };
+    let path = fixture.bridge.prepare(source_scope).await.unwrap();
+    request.worker.options.mcp_bridge = Some(goblins_core::harness::McpBridgeConfig {
+        command: "/bin/true".into(),
+        args: vec![
+            "mcp".into(),
+            "--bridge".into(),
+            path.to_str().unwrap().into(),
+        ],
+    });
+    request.reviewer = request.worker.clone();
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the isolated work."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    let task = fixture.wait_running(TaskStepKind::Review).await;
+    let chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
+    let raw: String = Connection::open(&fixture.database)
+        .unwrap()
+        .query_row(
+            "SELECT scope FROM chat_bridges_v1 WHERE chat_id=?1",
+            [chat],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let scope: BridgeScope = serde_json::from_str(&raw).unwrap();
+    assert!(scope.read_only);
+    assert!(scope.server_ids.is_empty());
+    assert!(scope.browser_ids.is_empty());
+    assert_eq!(scope.project_id, task.worktree_project_id);
+    let stage = fixture.stored_task()["actions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let args = stage["request"]["options"]["mcp_bridge"]["args"]
+        .as_array()
+        .unwrap();
+    assert_ne!(args[2].as_str().unwrap(), path.to_str().unwrap());
+    assert!(
+        !serde_json::to_string(&task)
+            .unwrap()
+            .contains("capability_token")
+    );
+}
+
+#[tokio::test]
+async fn pending_tool_approval_stops_completed_worker_until_explicit_resolution_and_resume() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let catalog = IntegrationService::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+    let mut snapshot = catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers.push(serde_json::from_value(json!({"id":"approval-server","label":"Approval server","enabled":true,"transport":{"kind":"stdio","executable":"/bin/true"},"allowed_tools":["change_resource"],"approval_required":true})).unwrap());
+    catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    let project_id = fixture.active().await.worktree_project_id;
+    let approval = fixture
+        .mcp
+        .call(
+            "approval-server",
+            "change_resource",
+            McpCallRequest {
+                project_id: project_id.clone(),
+                operation_id: "pending-change".into(),
+                arguments: serde_json::Map::new(),
+                approved: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(approval.state, "awaiting_approval");
+    fixture
+        .finish_chat(
+            TaskStepKind::Implement,
+            Some("Awaiting the requested tool approval."),
+        )
+        .await;
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::NeedsAttention);
+    assert_eq!(task.repairs_used, 0);
+    assert!(
+        task.last_error
+            .as_deref()
+            .unwrap()
+            .contains("pending tool approvals")
+    );
+    assert!(
+        fixture
+            .tasks
+            .resume("task", ResumeTask::default())
+            .await
+            .is_err()
+    );
+    fixture
+        .mcp
+        .decide(&project_id, "approval-server", "pending-change", false)
+        .await
+        .unwrap();
+    let task = fixture
+        .tasks
+        .resume("task", ResumeTask::default())
+        .await
+        .unwrap();
+    assert_eq!(task.state, TaskState::Verifying);
+    assert_eq!(task.repairs_used, 0);
+}
+
+#[tokio::test]
+async fn relative_verification_script_is_resolved_in_the_isolated_worktree() {
+    let fixture = Fixture::new().await;
+    let script = fixture.source.join("verify.sh");
+    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&fixture.source, &["add", "verify.sh"]);
+    git(
+        &fixture.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "verification script",
+        ],
+    );
+    let mut request = fixture.request();
+    request.gate.argv = vec!["./verify.sh".into()];
+    fixture.tasks.create(request).await.unwrap();
+    fixture.finish_chat(TaskStepKind::Plan, Some("Plan.")).await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Verify).await;
+    let gate = fixture
+        .gates
+        .get(
+            &task.worktree_project_id,
+            task.steps.last().unwrap().gate_id.as_deref().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        PathBuf::from(&gate.command[0]),
+        task.worktree
+            .unwrap()
+            .path
+            .join("verify.sh")
+            .canonicalize()
+            .unwrap()
+    );
+    assert_ne!(PathBuf::from(&gate.command[0]), script);
+}
+
+#[tokio::test]
+async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
+    for kind in [HarnessKind::ClaudeCode, HarnessKind::Codex, HarnessKind::Pi] {
+        let fixture = Fixture::new().await;
+        let mut request = fixture.request();
+        request.worker.kind = kind;
+        fixture.tasks.create(request).await.unwrap();
+        fixture.tasks.tick().await.unwrap();
+        fixture.tasks.tick().await.unwrap();
+        let task = fixture.active().await;
+        let bwrap_available = cfg!(target_os = "linux")
+            && goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
+                .is_ok();
+        if kind == HarnessKind::Pi && !bwrap_available {
+            assert_eq!(task.state, TaskState::NeedsAttention);
+            assert!(task.last_error.as_deref().unwrap().contains("Bubblewrap"));
+            continue;
+        }
+        assert_eq!(task.state, TaskState::Planning, "{:?}", task.last_error);
+        let chat = fixture
+            .chats
+            .status(task.steps[0].chat_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(chat.kind, kind);
+        assert_eq!(chat.turns.len(), 1);
+        let action = fixture.stored_task()["actions"][0].clone();
+        match kind {
+            HarnessKind::ClaudeCode => {
+                assert_eq!(
+                    action["request"]["options"]["claude_permission_mode"],
+                    "plan"
+                );
+                assert_eq!(
+                    action["request"]["options"]["codex_sandbox"],
+                    "workspace-write"
+                );
+            }
+            HarnessKind::Codex => {
+                assert_eq!(action["request"]["options"]["codex_sandbox"], "read-only");
+                assert_eq!(
+                    action["request"]["options"]["claude_permission_mode"],
+                    "default"
+                );
+            }
+            HarnessKind::Pi => {
+                assert_eq!(action["request"]["options"]["restricted_review"], true);
+                assert_eq!(
+                    action["request"]["options"]["sandbox"]["mode"],
+                    "project_readonly"
+                );
+                assert!(action["request"]["options"]["mcp_bridge"].is_null());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn uncertain_tool_effect_stops_a_completed_worker_and_cannot_be_resumed() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture.finish_chat(TaskStepKind::Plan, Some("Plan.")).await;
+    let project = fixture.active().await.worktree_project_id;
+    let catalog = IntegrationService::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+    let mut snapshot = catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers.push(serde_json::from_value(json!({"id":"uncertain-server","label":"Uncertain server","enabled":true,"transport":{"kind":"stdio","executable":"/bin/true"},"allowed_tools":["effect"]})).unwrap());
+    catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    fixture
+        .mcp
+        .call(
+            "uncertain-server",
+            "effect",
+            McpCallRequest {
+                project_id: project.clone(),
+                operation_id: "lost-reply".into(),
+                arguments: serde_json::Map::new(),
+                approved: false,
+            },
+        )
+        .await
+        .unwrap();
+    // Model the broker's durable receipt after a tool effect loses its reply;
+    // no tool is actually called by this protocol fixture.
+    Connection::open(&fixture.database).unwrap().execute("UPDATE mcp_operations_v1 SET data=json_set(data,'$.record.state','uncertain') WHERE project_id=?1 AND operation_id='lost-reply'",[project]).unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("The provider turn ended."))
+        .await;
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Uncertain);
+    assert_eq!(task.repairs_used, 0);
+    assert!(
+        fixture
+            .tasks
+            .resume("task", ResumeTask::default())
+            .await
+            .is_err()
+    );
+    let launches = fixture.calls("terminal.run");
+    fixture.tick().await;
+    assert_eq!(fixture.calls("terminal.run"), launches);
+}
+
+#[tokio::test]
+async fn one_gate_with_a_conflicting_session_binding_does_not_starve_a_later_gate() {
+    let fixture = Fixture::new().await;
+    let worktree = fixture
+        .projects
+        .create_worktree("source", "other", "HEAD")
+        .await
+        .unwrap();
+    fixture
+        .projects
+        .register(RegisterProject {
+            id: "z-good".into(),
+            name: "Other worktree".into(),
+            cwd: worktree.path,
+        })
+        .await
+        .unwrap();
+    let request = fixture.request().gate;
+    let bad = fixture.gates.run("source", request.clone()).await.unwrap();
+    let good = fixture.gates.run("z-good", request).await.unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let good_session = fixture.sessions.status(&good.session_id).await.unwrap();
+    fixture.finish_session(good_session.address.as_deref().unwrap(), 0);
+    fixture.sessions.tick().await.unwrap();
+    let database = Connection::open(&fixture.database).unwrap();
+    database.execute("UPDATE gates_v1 SET data=json_set(data,'$.request.argv[0]','/bin/false') WHERE project_id='source' AND id=?1",[&bad.id]).unwrap();
+    fixture.gates.tick().await.unwrap();
+    assert_eq!(
+        fixture.gates.get("source", &bad.id).await.unwrap().status,
+        "uncertain"
+    );
+    assert_eq!(
+        fixture.gates.get("z-good", &good.id).await.unwrap().status,
+        "passed"
+    );
+}
+
+#[tokio::test]
+async fn durable_takeover_intents_pause_tasks_before_session_enqueue_and_explicit_resume_reverifies()
+ {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat_with_task_tick(
+            TaskStepKind::Plan,
+            Some("Plan ready for inspection."),
+            false,
+        )
+        .await;
+    let task = fixture.active().await;
+    let chat = task.steps[0].chat_id.as_deref().unwrap();
+    let takeover = fixture
+        .chats
+        .takeover(
+            chat,
+            goblins_core::harness::TakeoverRequest {
+                operation_id: "inspect-plan".into(),
+            },
+        )
+        .await
+        .unwrap();
+    fixture.tasks.tick().await.unwrap();
+    assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
+    assert!(fixture.sessions.status(&takeover.session_id).await.is_err());
+    assert!(
+        fixture
+            .tasks
+            .resume("task", ResumeTask::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fixture.tasks.cancel("task").await.unwrap().state,
+        TaskState::Cancelled
+    );
+    fixture.tick().await;
+    assert_eq!(fixture.calls("terminal.run"), 1);
+
+    let manual = Fixture::new().await;
+    manual.through_implementation().await;
+    let task = manual.active().await;
+    let chat = task
+        .steps
+        .iter()
+        .find(|step| step.kind == TaskStepKind::Implement)
+        .unwrap()
+        .chat_id
+        .as_deref()
+        .unwrap();
+    manual
+        .chats
+        .takeover(
+            chat,
+            goblins_core::harness::TakeoverRequest {
+                operation_id: "inspect-implementation".into(),
+            },
+        )
+        .await
+        .unwrap();
+    manual.tasks.tick().await.unwrap();
+    assert_eq!(manual.active().await.state, TaskState::NeedsAttention);
+    manual
+        .chats
+        .cancel_takeover(chat, "inspect-implementation", "operator-finished")
+        .await
+        .unwrap();
+    let resumed = manual
+        .tasks
+        .resume("task", ResumeTask::default())
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, TaskState::Verifying);
+    assert_eq!(
+        resumed
+            .steps
+            .iter()
+            .filter(|step| step.kind == TaskStepKind::Verify)
+            .count(),
+        2
+    );
+    manual.finish_gate(0).await;
+    manual
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    assert_eq!(manual.active().await.state, TaskState::Ready);
+}

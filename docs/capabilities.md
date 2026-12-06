@@ -1,41 +1,64 @@
 # Capability boundaries
 
-## Included in this build
+This describes the implemented standalone workspace, not every possible feature in the earlier architecture discussion.
 
-- A standalone Rust workspace and independent React application.
-- Durable local sessions and a resource-aware queue.
-- Validated, durable development graphs with dependencies, cancellation, explicit approval steps, and child-session ownership checks.
-- Configurable memory, CPU-slot, concurrency, disk, and measurement-freshness admission rules.
-- Herdr 0.1.23 protocol validation, immutable terminal identities, text reads, controls, and fresh event subscriptions.
-- Crash reconciliation without automatically repeating uncertain launches or input.
-- Required Linux systemd resource limits when the execution environment supports them.
-- Resource snapshots that distinguish measurements from reservations and enforcement.
-- Workspace content fingerprint and receipt primitives, including detached HEAD support.
-- Loopback HTTP API and CLI using one underlying service.
+## Included
 
-## Deliberate boundaries
+- A Rust core/daemon/CLI, independent React build, one Home workspace, and saved project layouts.
+- Structured Claude Code, Codex, and Pi conversations with exact request identities, ordered bounded events, provider session IDs, cancellation, restart reconciliation, and interactive takeover through Herdr.
+- A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.
+- Project registration, safe relative text-file views, changes, managed worktree lifecycle, context notes, and SQLite FTS5 search.
+- A versioned integration catalog with capability routing, declared login readiness, explicit credential references, environment handling, MCP allowlists, and browser profiles.
+- The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
+- Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.
+- Resource measurements, admission reservations, priority and queue reasons, plus required Linux systemd scopes where supported.
+- Required Bubblewrap profiles on suitable Linux hosts, explicit credential/runtime mounts, and private HOME.
+- Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
+- Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 
-The session text view reads terminal snapshots; it is not a structured provider chat transcript or a raw interactive terminal attachment.
-Herdr owns the terminal renderer and bytes, and a future attachment client must use its actual framed protocol.
-No screen-scraping heuristic drives task success.
+## Execution ownership
 
-This build does not automatically create Git worktrees, mount projects into a Linux VM, install provider credentials, or configure a systemd user manager.
-It runs jobs in explicitly selected local project directories.
-Resource limits do not provide filesystem or network sandboxing.
+Herdr owns terminals. Goblins does not implement another PTY daemon or infer task success by scraping a terminal. Native harness wrappers parse provider events and record private receipts; they are children of Herdr-owned jobs.
 
-Cross-machine dispatch is not enabled through the local resource ledger.
-Each execution host needs its own measured capacity and ownership boundary before remote admission can be correct.
+Resource reservations describe admission estimates. They do not become hard limits merely because a number appears in a card. Required systemd limits are applied to the job command; admission-only mode does not guarantee detached-child cleanup. MCP servers and independently opened browsers are not separately metered job reservations, though their consumption affects measured host headroom.
 
-No PR is created, pushed, merged, or deployed automatically by this build.
-A completed command retains `verification: not_run` unless an explicit verification policy later establishes stronger evidence.
+## Authentication and tool boundaries
+
+A provider login remains in the provider's own storage unless a configured secret reference supplies an environment value. `declared_ready` is an operator declaration. No account authentication or subscription entitlement is inferred from an executable existing.
+
+The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
+
+A reviewer sandbox has a private HOME. It needs explicit, narrowly scoped credential and runtime mounts when the provider requires them. Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
+
+Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
+
+## Verification boundaries
+
+The fingerprint covers tracked and nonignored untracked content, deletions, executable modes, and symlink targets. It does not stage files. Ignored build inputs and external service/toolchain state require a meaningful `environment_digest` and a suitable repository check command. Matching scans detect ordinary concurrent edits; they are not an immutable filesystem snapshot against an adversarial writer.
+
+A task's Ready state means its recorded checks and independent review passed for the observed contents. It is not a proof of absence of bugs. Provider reasoning, dependency completeness, and the strength of the selected tests remain external inputs.
+
+Git commits, pushes, PRs, ready transitions, and merge requests are explicit user actions. A commit invalidates a receipt for the old HEAD. GitHub owns repository rules and any required merge queue. Persistent auto-merge for future commits is rejected. A requested/queued merge is not shown as a completed merge.
 
 ## Platform status
 
-| Environment | Intended behavior | Hard per-job limits |
+| Environment | Implemented path | Validation boundary |
 | --- | --- | --- |
-| Native Linux | Local Herdr sessions, measurements, queue, Home | Available when required systemd and delegated controllers are present |
-| Native macOS | Local Herdr sessions, measurements, queue, Home | Admission-only in this implementation |
-| Windows with WSL2 | Linux execution and Home in the Windows browser | Subject to the Linux environment's systemd/controller capabilities |
-| Native Windows | Not the controller target for this version | Use WSL2 |
+| Native Linux | Controller, Home, Herdr adapter, native drivers, explicit sandbox and conditional limits | Linux automated tests; see validation for real versus simulated dependencies |
+| Native macOS | Unix controller, local Herdr, measurements/admission, browser UI | No live macOS installation run in this environment; no Linux sandbox/cgroup claim |
+| Windows + WSL2 | Linux controller and projects; browser in Windows | Requires suitable Linux user manager/controllers for hard limits; no live WSL2 certification here |
+| Native Windows | No native controller backend | Use WSL2 |
+| Mobile browser | Responsive focused view | UI tested at mobile width; no native mobile app or phone-side Linux runtime |
 
-Automated protocol tests do not certify a platform on which the actual binaries have not been run.
+Keep WSL projects, worktrees, and state on the Linux filesystem. A VM's resource report is for that guest, not the full outer machine.
+
+## Explicitly outside this build
+
+- Remote execution-node dispatch, distributed resource leases, automatic SSH/Tailscale setup, and a hosted multi-user service.
+- A generic ACP driver. Declaring `acp` in a profile does not make it runnable.
+- Automatic provider installation or account login, a custom model engine, or a Claude Code fork.
+- VM provisioning, mandatory containers, automatic dependency-tree copying/reflinks, and a custom AST test sharder.
+- A native desktop/mobile application wrapper, universal browser embedding, or an unauthenticated LAN listener.
+- Throughput, idle-memory, or Rust-versus-Go performance claims without measurements.
+
+Those boundaries remain explicit in routing/diagnostics and do not silently downgrade required isolation or execute unsupported profiles.

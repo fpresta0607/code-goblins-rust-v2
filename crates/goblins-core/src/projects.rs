@@ -1,0 +1,692 @@
+//! Registered project roots and shared context. All persisted writes use the
+//! controller's SQLite actor; filesystem tools remain Git and ripgrep.
+
+use crate::{
+    controller::private_dir,
+    state::{StateError, StateStore, now_ms},
+    workspace,
+};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+
+const MAX_TEXT: usize = 512 * 1024;
+const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub created_at_ms: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterProject {
+    pub id: String,
+    pub name: String,
+    pub cwd: PathBuf,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextEntry {
+    pub project_id: String,
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub updated_at_ms: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteContext {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub expected_updated_at_ms: Option<i64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectFile {
+    pub path: String,
+    pub kind: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileList {
+    pub files: Vec<ProjectFile>,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileContent {
+    pub path: String,
+    pub content: String,
+    pub sha256: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Changes {
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub summary: String,
+    pub diff: String,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedWorktree {
+    pub id: String,
+    pub project_id: String,
+    pub path: PathBuf,
+    pub base_head: String,
+    pub state: String,
+    pub created_at_ms: i64,
+}
+
+pub struct ProjectService {
+    pub store: StateStore,
+    state_dir: PathBuf,
+    mutations: Mutex<()>,
+}
+
+impl ProjectService {
+    pub async fn open(store: StateStore, state_dir: PathBuf) -> Result<Arc<Self>> {
+        private_dir(&state_dir.join("worktrees"))?;
+        store.call(|db,_| {
+            db.execute_batch("CREATE TABLE IF NOT EXISTS projects_v1(id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL UNIQUE, created_at_ms INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS project_archives_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),reason TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS context_entries_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(project_id,id));
+              CREATE VIRTUAL TABLE IF NOT EXISTS context_search_v1 USING fts5(title,body,content='context_entries_v1',content_rowid='rowid');
+              CREATE TRIGGER IF NOT EXISTS context_ai_v1 AFTER INSERT ON context_entries_v1 BEGIN INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
+              CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
+              CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
+              CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));")?;
+            Ok(())
+        }).await?;
+        Ok(Arc::new(Self {
+            store,
+            state_dir,
+            mutations: Mutex::new(()),
+        }))
+    }
+
+    pub async fn register(&self, request: RegisterProject) -> Result<Project> {
+        validate_id(&request.id)?;
+        bounded_text(&request.name, 128, false)?;
+        let cwd = request
+            .cwd
+            .canonicalize()
+            .context("project directory does not exist")?;
+        ensure!(
+            cwd.is_dir() && cwd.to_str().is_some(),
+            "project must be a UTF-8 directory"
+        );
+        let _guard = self.mutations.lock().await;
+        if let Some(previous) = self
+            .list()
+            .await?
+            .into_iter()
+            .find(|p| p.id == request.id || p.cwd == cwd)
+        {
+            ensure!(
+                previous.id == request.id && previous.cwd == cwd && previous.name == request.name,
+                "project identity already refers to another registration"
+            );
+            return Ok(previous);
+        }
+        let project = Project {
+            id: request.id,
+            name: request.name,
+            cwd,
+            created_at_ms: now_ms(),
+        };
+        let saved = project.clone();
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO projects_v1 VALUES(?1,?2,?3,?4)",
+                    params![
+                        saved.id,
+                        saved.name,
+                        saved.cwd.to_str(),
+                        saved.created_at_ms
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(project)
+    }
+    pub async fn list(&self) -> Result<Vec<Project>> {
+        Ok(self.store.call(|db,_| {
+            let mut statement=db.prepare("SELECT id,name,cwd,created_at_ms FROM projects_v1 WHERE id NOT IN (SELECT project_id FROM project_archives_v1) ORDER BY name,id")?;
+            Ok(statement.query_map([],|r| Ok(Project { id:r.get(0)?, name:r.get(1)?, cwd:PathBuf::from(r.get::<_,String>(2)?), created_at_ms:r.get(3)? }))?.collect::<std::result::Result<Vec<_>,_>>()?)
+        }).await?)
+    }
+    pub async fn get(&self, id: &str) -> Result<Project> {
+        validate_id(id)?;
+        let project = self
+            .list()
+            .await?
+            .into_iter()
+            .find(|p| p.id == id)
+            .context("project is not registered")?;
+        ensure!(
+            project
+                .cwd
+                .canonicalize()
+                .context("project directory is unavailable")?
+                == project.cwd
+                && project.cwd.is_dir(),
+            "project root changed; register the intended directory explicitly"
+        );
+        Ok(project)
+    }
+
+    /// A managed task worktree may use integrations authorized for its source
+    /// project. Only a durable worktree record and matching Git common-dir can
+    /// establish that lineage; a caller cannot supply an arbitrary parent.
+    pub async fn authorization_roots(&self, id: &str) -> Result<Vec<PathBuf>> {
+        let project = self.get(id).await?;
+        let records = self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str::<ManagedWorktree>(&r?)?))
+                    .collect::<std::result::Result<Vec<_>, StateError>>()
+            })
+            .await?;
+        let mut roots = vec![project.cwd.clone()];
+        if let Some(record) = records
+            .into_iter()
+            .find(|r| r.state == "ready" && r.path == project.cwd)
+        {
+            let source = self.get(&record.project_id).await?;
+            let child = project.cwd;
+            let parent = source.cwd.clone();
+            let same = tokio::task::spawn_blocking(move || {
+                Ok::<_, anyhow::Error>(
+                    workspace::inspect(&child)?.common_dir.canonicalize()?
+                        == workspace::inspect(&parent)?.common_dir.canonicalize()?,
+                )
+            })
+            .await??;
+            ensure!(
+                same,
+                "managed worktree no longer belongs to its source repository"
+            );
+            roots.push(source.cwd);
+        }
+        Ok(roots)
+    }
+    pub async fn context(&self, project_id: &str) -> Result<Vec<ContextEntry>> {
+        self.get(project_id).await?;
+        let project_id = project_id.to_owned();
+        Ok(self.store.call(move |db,_| {
+            let mut s=db.prepare("SELECT project_id,id,title,body,updated_at_ms FROM context_entries_v1 WHERE project_id=?1 ORDER BY title,id")?;
+            Ok(s.query_map([project_id],context_row)?.collect::<std::result::Result<Vec<_>,_>>()?)
+        }).await?)
+    }
+    pub async fn put_context(
+        &self,
+        project_id: &str,
+        request: WriteContext,
+    ) -> Result<ContextEntry> {
+        self.get(project_id).await?;
+        validate_id(&request.id)?;
+        bounded_text(&request.title, 256, false)?;
+        bounded_text(&request.body, MAX_TEXT, true)?;
+        let project_id = project_id.to_owned();
+        Ok(self.store.call(move |db,clock| {
+            let tx=db.transaction()?;
+            let old=tx.query_row("SELECT project_id,id,title,body,updated_at_ms FROM context_entries_v1 WHERE project_id=?1 AND id=?2",params![project_id,request.id],context_row).optional()?;
+            if let Some(old)=&old {
+                if old.title==request.title && old.body==request.body { return Ok(old.clone()); }
+                if request.expected_updated_at_ms!=Some(old.updated_at_ms) { return Err(StateError::InvalidInput("context changed; reload before saving".into())); }
+            } else if request.expected_updated_at_ms.is_some() { return Err(StateError::InvalidInput("context entry no longer exists".into())); }
+            let next=ContextEntry { project_id, id:request.id, title:request.title, body:request.body, updated_at_ms:clock.now_ms().max(old.map_or(0,|e|e.updated_at_ms.saturating_add(1))) };
+            tx.execute("INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(project_id,id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at_ms=excluded.updated_at_ms",params![next.project_id,next.id,next.title,next.body,next.updated_at_ms])?;
+            tx.commit()?; Ok(next)
+        }).await?)
+    }
+    pub async fn search_context(
+        &self,
+        project_id: Option<&str>,
+        query: &str,
+    ) -> Result<Vec<ContextEntry>> {
+        bounded_text(query, 512, false)?;
+        if let Some(id) = project_id {
+            self.get(id).await?;
+        }
+        let expression = query
+            .split_whitespace()
+            .take(16)
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        ensure!(!expression.is_empty(), "search needs a word");
+        let project_id = project_id.map(str::to_owned);
+        Ok(self.store.call(move |db,_| {
+            let mut s=db.prepare("SELECT c.project_id,c.id,c.title,c.body,c.updated_at_ms FROM context_search_v1 f JOIN context_entries_v1 c ON c.rowid=f.rowid WHERE context_search_v1 MATCH ?1 AND (?2 IS NULL OR c.project_id=?2) ORDER BY bm25(context_search_v1) LIMIT 40")?;
+            Ok(s.query_map(params![expression,project_id],context_row)?.collect::<std::result::Result<Vec<_>,_>>()?)
+        }).await?)
+    }
+    pub async fn files(&self, id: &str, prefix: &str) -> Result<FileList> {
+        let project = self.get(id).await?;
+        validate_relative(prefix, true)?;
+        let output = git_read(
+            &project.cwd,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            MAX_OUTPUT,
+        )
+        .await?;
+        let output = if output.status == 0 {
+            output
+        } else {
+            run_read(
+                Command::new("rg")
+                    .args([
+                        "--files",
+                        "--hidden",
+                        "-0",
+                        "-g",
+                        "!.git",
+                        "-g",
+                        "!node_modules",
+                        "-g",
+                        "!target",
+                    ])
+                    .current_dir(&project.cwd),
+                MAX_OUTPUT,
+                Duration::from_secs(15),
+            )
+            .await?
+        };
+        ensure!(
+            output.status == 0,
+            "file listing requires a Git repository or ripgrep"
+        );
+        let mut paths = output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|b| !b.is_empty())
+            .map(|b| std::str::from_utf8(b).context("project contains a non-UTF-8 path"))
+            .collect::<Result<Vec<_>>>()?;
+        paths.sort_unstable();
+        paths.dedup();
+        let matched = paths
+            .into_iter()
+            .filter(|p| p.starts_with(prefix))
+            .collect::<Vec<_>>();
+        Ok(FileList {
+            truncated: matched.len() > 10_000,
+            files: matched
+                .into_iter()
+                .take(10_000)
+                .map(|path| ProjectFile {
+                    path: path.to_owned(),
+                    kind: "file".into(),
+                })
+                .collect(),
+        })
+    }
+    pub async fn read_file(&self, id: &str, relative: &str) -> Result<FileContent> {
+        let project = self.get(id).await?;
+        validate_relative(relative, false)?;
+        let relative = relative.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut root_options = std::fs::OpenOptions::new();
+            root_options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+            }
+            let root = root_options
+                .open(&project.cwd)
+                .context("open registered project root")?;
+            ensure!(
+                root.metadata()?.is_dir(),
+                "project root must be a directory"
+            );
+            let directory = cap_std::fs::Dir::from_std_file(root);
+            let mut options = cap_std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                // Opening a FIFO must not block before we can reject its type.
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            // Directory capabilities keep symlink resolution beneath this root,
+            // including when another process changes a path during the open.
+            let mut file = directory
+                .open_with(&relative, &options)
+                .context("file must stay inside the selected project")?;
+            let metadata = file.metadata()?;
+            ensure!(metadata.is_file(), "only regular project files can be read");
+            ensure!(
+                metadata.len() <= MAX_TEXT as u64,
+                "file exceeds the 512 KiB text-view limit"
+            );
+            let mut content = Vec::new();
+            (&mut file)
+                .take(MAX_TEXT as u64 + 1)
+                .read_to_end(&mut content)?;
+            ensure!(
+                content.len() <= MAX_TEXT && !content.contains(&0),
+                "file is too large or binary"
+            );
+            let sha256 = hex::encode(Sha256::digest(&content));
+            Ok(FileContent {
+                path: relative,
+                content: String::from_utf8(content).context("file is not UTF-8 text")?,
+                sha256,
+            })
+        })
+        .await?
+    }
+    pub async fn changes(&self, id: &str) -> Result<Changes> {
+        let project = self.get(id).await?;
+        let cwd = project.cwd.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let summary = git_read(
+            &project.cwd,
+            &["status", "--short", "--untracked-files=normal"],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
+        let diff = git_read(
+            &project.cwd,
+            &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"],
+            MAX_OUTPUT,
+        )
+        .await?;
+        let diff = if diff.status != 0 && info.head.is_none() {
+            git_read(
+                &project.cwd,
+                &["diff", "--no-ext-diff", "--no-textconv", "--"],
+                MAX_OUTPUT,
+            )
+            .await?
+            .checked()?
+        } else {
+            diff.checked()?
+        };
+        Ok(Changes {
+            head: info.head,
+            branch: info.branch,
+            summary: String::from_utf8_lossy(&summary).into_owned(),
+            diff: String::from_utf8_lossy(&diff).into_owned(),
+            truncated: false,
+        })
+    }
+    pub async fn worktrees(&self, id: &str) -> Result<Vec<ManagedWorktree>> {
+        self.get(id).await?;
+        let id = id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut s = db.prepare(
+                    "SELECT data FROM managed_worktrees_v1 WHERE project_id=?1 ORDER BY id",
+                )?;
+                s.query_map([id], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str(&r?)?))
+                    .collect()
+            })
+            .await?)
+    }
+    pub async fn create_worktree(
+        &self,
+        project_id: &str,
+        id: &str,
+        base: &str,
+    ) -> Result<ManagedWorktree> {
+        validate_id(id)?;
+        bounded_text(base, 256, false)?;
+        ensure!(!base.starts_with('-'), "invalid base revision");
+        let project = self.get(project_id).await?;
+        let _guard = self.mutations.lock().await;
+        let resolved = git_read(
+            &project.cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{base}^{{commit}}"),
+            ],
+            4096,
+        )
+        .await?
+        .checked()?;
+        let base_head = String::from_utf8(resolved)?.trim().to_owned();
+        if let Some(previous) = self
+            .worktrees(project_id)
+            .await?
+            .into_iter()
+            .find(|w| w.id == id)
+        {
+            ensure!(
+                previous.base_head == base_head,
+                "worktree id belongs to a different base"
+            );
+            if previous.state == "ready" {
+                return Ok(previous);
+            }
+            bail!("worktree creation needs inspection before it can be retried");
+        }
+        let parent = self.state_dir.join("worktrees").join(project_id);
+        private_dir(&parent)?;
+        let mut record = ManagedWorktree {
+            id: id.into(),
+            project_id: project_id.into(),
+            path: parent.join(id),
+            base_head,
+            state: "creating".into(),
+            created_at_ms: now_ms(),
+        };
+        ensure!(!record.path.exists(), "worktree path already exists");
+        self.save_worktree(&record).await?;
+        let output = git_read(
+            &project.cwd,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                record.path.to_str().context("non-UTF-8 worktree path")?,
+                &record.base_head,
+            ],
+            64 * 1024,
+        )
+        .await?;
+        if output.status != 0 {
+            record.state = "needs_inspection".into();
+            self.save_worktree(&record).await?;
+            bail!("git worktree creation failed; inspect the retained worktree record");
+        }
+        record.state = "ready".into();
+        self.save_worktree(&record).await?;
+        Ok(record)
+    }
+    pub async fn remove_worktree(&self, project_id: &str, id: &str) -> Result<ManagedWorktree> {
+        let project = self.get(project_id).await?;
+        let _guard = self.mutations.lock().await;
+        let mut record = self
+            .worktrees(project_id)
+            .await?
+            .into_iter()
+            .find(|w| w.id == id)
+            .context("managed worktree not found")?;
+        ensure!(
+            record
+                .path
+                .starts_with(self.state_dir.join("worktrees").join(project_id)),
+            "worktree path is outside managed storage"
+        );
+        if record.state == "removed" {
+            return Ok(record);
+        }
+        let output = git_read(
+            &project.cwd,
+            &[
+                "worktree",
+                "remove",
+                record.path.to_str().context("non-UTF-8 worktree path")?,
+            ],
+            64 * 1024,
+        )
+        .await?;
+        record.state = if output.status == 0 {
+            "removed"
+        } else {
+            "cleanup_pending"
+        }
+        .into();
+        self.save_worktree(&record).await?;
+        if record.state == "removed" {
+            let path = record.path.to_string_lossy().into_owned();
+            self.store.call(move|db,_| {db.execute("INSERT OR IGNORE INTO project_archives_v1 SELECT id,'managed worktree removed' FROM projects_v1 WHERE cwd=?1",[path])?;Ok(())}).await?;
+        }
+        Ok(record)
+    }
+    async fn save_worktree(&self, record: &ManagedWorktree) -> Result<()> {
+        let record = record.clone();
+        let data = serde_json::to_string(&record)?;
+        self.store.call(move|db,_|{db.execute("INSERT INTO managed_worktrees_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![record.project_id,record.id,data])?;Ok(())}).await?;
+        Ok(())
+    }
+}
+
+fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {
+    Ok(ContextEntry {
+        project_id: row.get(0)?,
+        id: row.get(1)?,
+        title: row.get(2)?,
+        body: row.get(3)?,
+        updated_at_ms: row.get(4)?,
+    })
+}
+pub(crate) fn validate_id(value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 128
+            && value != "."
+            && value != ".."
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)),
+        "invalid identifier"
+    );
+    Ok(())
+}
+pub(crate) fn bounded_text(value: &str, max: usize, allow_empty: bool) -> Result<()> {
+    ensure!(
+        value.len() <= max && !value.contains('\0') && (allow_empty || !value.trim().is_empty()),
+        "text is empty, contains NUL, or exceeds its limit"
+    );
+    Ok(())
+}
+fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
+    bounded_text(value, 4096, allow_empty)?;
+    ensure!(
+        !Path::new(value).is_absolute()
+            && Path::new(value)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+        "path must be relative and cannot traverse parents"
+    );
+    Ok(())
+}
+
+pub(crate) struct CommandOutput {
+    pub status: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+impl CommandOutput {
+    pub fn checked(self) -> Result<Vec<u8>> {
+        ensure!(
+            self.status == 0,
+            "command failed: {}",
+            String::from_utf8_lossy(&self.stderr)
+        );
+        Ok(self.stdout)
+    }
+}
+pub(crate) async fn git_read(cwd: &Path, args: &[&str], limit: usize) -> Result<CommandOutput> {
+    let mut command = Command::new("git");
+    command
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg("core.hooksPath=/dev/null")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
+        command.env_remove(key);
+    }
+    run_read(&mut command, limit, Duration::from_secs(30)).await
+}
+pub(crate) async fn run_read(
+    command: &mut Command,
+    limit: usize,
+    timeout: Duration,
+) -> Result<CommandOutput> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().context("start local tool")?;
+    let stdout = child.stdout.take().context("tool stdout")?;
+    let stderr = child.stderr.take().context("tool stderr")?;
+    let collect = async move {
+        async fn read(reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
+            let mut output = Vec::new();
+            reader
+                .take(limit as u64 + 1)
+                .read_to_end(&mut output)
+                .await?;
+            ensure!(
+                output.len() <= limit,
+                "tool output exceeded its bounded limit"
+            );
+            Ok(output)
+        }
+        let (stdout, stderr, status) =
+            tokio::try_join!(read(stdout, limit), read(stderr, 64 * 1024), async {
+                Ok::<_, anyhow::Error>(child.wait().await?)
+            })?;
+        Ok::<_, anyhow::Error>(CommandOutput {
+            stdout,
+            stderr,
+            status: status.code().unwrap_or(-1),
+        })
+    };
+    tokio::time::timeout(timeout, collect)
+        .await
+        .context("local tool timed out")?
+}

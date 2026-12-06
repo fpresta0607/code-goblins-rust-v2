@@ -1,0 +1,483 @@
+//! Explicit commit and merge operations around Git and GitHub CLI. Durable
+//! intent is recorded before effects; an ambiguous response is never replayed.
+
+use super::*;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitRequest {
+    pub operation_id: String,
+    pub branch: String,
+    pub message: String,
+    pub expected_fingerprint: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitRecord {
+    pub operation_id: String,
+    pub project_id: String,
+    pub branch: String,
+    pub state: String,
+    pub head: Option<String>,
+    pub fingerprint: String,
+    pub error: Option<String>,
+    pub fence: u64,
+    pub created_at_ms: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeRequest {
+    pub operation_id: String,
+    pub ship_operation_id: String,
+    pub gate_id: String,
+    pub expected_head: String,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub ready: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeRecord {
+    pub operation_id: String,
+    pub project_id: String,
+    pub gate_id: String,
+    pub head: String,
+    pub url: String,
+    pub state: String,
+    pub auto: bool,
+    pub error: Option<String>,
+    pub fence: u64,
+    pub created_at_ms: i64,
+}
+
+pub(super) async fn initialize(store: &StateStore) -> Result<()> {
+    store.call(|db,_| {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS delivery_operations_v1(kind TEXT NOT NULL,project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(kind,project_id,operation_id));")?;
+        let mut statement=db.prepare("SELECT kind,project_id,operation_id,data FROM delivery_operations_v1 WHERE json_extract(data,'$.state')='pending'")?;
+        let values=statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        drop(statement);
+        for (kind,project,id,text) in values {
+            let mut value:Value=serde_json::from_str(&text)?;
+            value["state"]=Value::String("uncertain".into());
+            value["error"]=Value::String("controller restarted during this operation; inspect its outcome before taking another action".into());
+            db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,value.to_string()])?;
+        }
+        Ok(())
+    }).await?;
+    Ok(())
+}
+
+impl GateService {
+    pub async fn commit(&self, project_id: &str, request: CommitRequest) -> Result<CommitRecord> {
+        validate_id(&request.operation_id)?;
+        bounded_text(&request.branch, 256, false)?;
+        bounded_text(&request.message, 64 * 1024, false)?;
+        ensure!(
+            !["main", "master"].contains(&request.branch.as_str()),
+            "use a task branch for the commit"
+        );
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let _guard = self.shipping.lock().await;
+        if let Some((old, data)) = self
+            .delivery_record("commit", project_id, &request.operation_id)
+            .await?
+        {
+            ensure!(
+                old == digest,
+                "commit operation id belongs to another request"
+            );
+            return Ok(serde_json::from_value(data)?);
+        }
+        let project = self.projects.get(project_id).await?;
+        self.ensure_writers_idle(&project.cwd, None).await?;
+        self.assert_content(&project.cwd, &request.expected_fingerprint)
+            .await?;
+        git_read(
+            &project.cwd,
+            &["check-ref-format", "--branch", &request.branch],
+            4096,
+        )
+        .await?
+        .checked()?;
+        let cwd = project.cwd.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        if info.branch.as_deref() != Some(&request.branch) {
+            let reference = format!("refs/heads/{}", request.branch);
+            let existing = git_read(
+                &project.cwd,
+                &["show-ref", "--verify", "--quiet", &reference],
+                4096,
+            )
+            .await?;
+            ensure!(
+                existing.status == 1,
+                "target branch already exists; select it explicitly before committing"
+            );
+        }
+        let mut record = CommitRecord {
+            operation_id: request.operation_id.clone(),
+            project_id: project_id.into(),
+            branch: request.branch.clone(),
+            state: "pending".into(),
+            head: None,
+            fingerprint: request.expected_fingerprint.clone(),
+            error: None,
+            fence: 0,
+            created_at_ms: now_ms(),
+        };
+        record.fence = self
+            .delivery_intent(
+                "commit",
+                project_id,
+                &request.operation_id,
+                &digest,
+                serde_json::to_value(&record)?,
+            )
+            .await?;
+        let result = async {
+            self.assert_delivery_fence(record.fence).await?;
+            self.assert_content(&project.cwd, &request.expected_fingerprint)
+                .await?;
+            if info.branch.as_deref() != Some(&request.branch) {
+                git_read(&project.cwd, &["switch", "-c", &request.branch], 64 * 1024)
+                    .await?
+                    .checked()?;
+            }
+            git_read(&project.cwd, &["add", "--all", "--"], 64 * 1024)
+                .await?
+                .checked()?;
+            self.assert_content(&project.cwd, &request.expected_fingerprint)
+                .await?;
+            self.assert_delivery_fence(record.fence).await?;
+            let directory = self.sessions.state_dir.join("shipping");
+            crate::controller::private_dir(&directory)?;
+            let file = private_text(&directory, &request.message)?;
+            let result = git_read(
+                &project.cwd,
+                &[
+                    "commit",
+                    "--file",
+                    file.to_str().context("non-UTF-8 commit message path")?,
+                ],
+                128 * 1024,
+            )
+            .await;
+            let _ = std::fs::remove_file(file);
+            result?.checked()?;
+            self.assert_content(&project.cwd, &request.expected_fingerprint)
+                .await?;
+            let cwd = project.cwd.clone();
+            let after = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+            ensure!(
+                after.branch.as_deref() == Some(request.branch.as_str()),
+                "branch changed while committing"
+            );
+            ensure!(
+                git_read(
+                    &project.cwd,
+                    &["status", "--porcelain", "--untracked-files=normal"],
+                    128 * 1024
+                )
+                .await?
+                .checked()?
+                .is_empty(),
+                "worktree changed while committing"
+            );
+            after.head.context("commit did not produce a HEAD")
+        }
+        .await;
+        match result {
+            Ok(head) => {
+                record.state = "committed".into();
+                record.head = Some(head);
+            }
+            Err(_) => {
+                record.state = "uncertain".into();
+                record.error=Some("commit stopped after durable intent; inspect Git status and log before another commit".into());
+            }
+        }
+        self.save_delivery(
+            "commit",
+            project_id,
+            &request.operation_id,
+            serde_json::to_value(&record)?,
+        )
+        .await?;
+        Ok(record)
+    }
+
+    pub async fn commit_status(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<CommitRecord> {
+        self.projects.get(project_id).await?;
+        let (_, value) = self
+            .delivery_record("commit", project_id, operation_id)
+            .await?
+            .ok_or(OperationNotFound)?;
+        Ok(serde_json::from_value(value)?)
+    }
+
+    pub async fn merge(&self, project_id: &str, request: MergeRequest) -> Result<MergeRecord> {
+        validate_id(&request.operation_id)?;
+        validate_id(&request.ship_operation_id)?;
+        ensure!(
+            !request.auto,
+            "Goblins does not arm auto-merge for future unverified commits; request a merge of the verified HEAD with auto=false"
+        );
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let _guard = self.shipping.lock().await;
+        if let Some((old, data)) = self
+            .delivery_record("merge", project_id, &request.operation_id)
+            .await?
+        {
+            ensure!(
+                old == digest,
+                "merge operation id belongs to another request"
+            );
+            return Ok(serde_json::from_value(data)?);
+        }
+        let project = self.projects.get(project_id).await?;
+        let gate = self.assert_fresh(project_id, &request.gate_id).await?;
+        let ship = self
+            .ship_status(project_id, &request.ship_operation_id)
+            .await?;
+        ensure!(
+            ship.state == "created"
+                && ship.head == request.expected_head
+                && gate.head.as_deref() == Some(request.expected_head.as_str()),
+            "merge must reference a created PR and its freshly verified exact HEAD"
+        );
+        let url = ship.url.context("created PR has no URL")?;
+        let snapshot = pr_snapshot(&project.cwd, &url).await?;
+        ensure!(
+            snapshot["headRefOid"].as_str() == Some(request.expected_head.as_str()),
+            "PR HEAD changed; verify the new commit before merging"
+        );
+        ensure!(
+            snapshot["state"] == "OPEN" && (snapshot["isDraft"] == false || request.ready),
+            "PR must be open; explicitly authorize ready=true to publish a draft for review"
+        );
+        let mut record = MergeRecord {
+            operation_id: request.operation_id.clone(),
+            project_id: project_id.into(),
+            gate_id: request.gate_id.clone(),
+            head: request.expected_head.clone(),
+            url,
+            state: "pending".into(),
+            auto: request.auto,
+            error: None,
+            fence: 0,
+            created_at_ms: now_ms(),
+        };
+        record.fence = self
+            .delivery_intent(
+                "merge",
+                project_id,
+                &request.operation_id,
+                &digest,
+                serde_json::to_value(&record)?,
+            )
+            .await?;
+        let result = async {
+            self.assert_delivery_fence(record.fence).await?;
+            self.assert_fresh(project_id, &request.gate_id).await?;
+            if snapshot["isDraft"] == true {
+                run_read(
+                    Command::new("gh")
+                        .current_dir(&project.cwd)
+                        .args(["pr", "ready", &record.url]),
+                    64 * 1024,
+                    Duration::from_secs(30),
+                )
+                .await?
+                .checked()?;
+                self.assert_delivery_fence(record.fence).await?;
+                self.assert_fresh(project_id, &request.gate_id).await?;
+            }
+            let mut command = Command::new("gh");
+            command.current_dir(&project.cwd).args([
+                "pr",
+                "merge",
+                &record.url,
+                "--squash",
+                "--match-head-commit",
+                &record.head,
+            ]);
+            if request.auto {
+                command.arg("--auto");
+            }
+            run_read(&mut command, 64 * 1024, Duration::from_secs(120))
+                .await?
+                .checked()?;
+            let observed = pr_snapshot(&project.cwd, &record.url).await?;
+            ensure!(
+                observed["headRefOid"].as_str() == Some(record.head.as_str()),
+                "PR HEAD changed while merging"
+            );
+            Ok::<_, anyhow::Error>(if observed["state"] == "MERGED" {
+                "merged"
+            } else {
+                "requested"
+            })
+        }
+        .await;
+        match result {
+            Ok(state) => record.state = state.into(),
+            Err(_) => {
+                record.state = "uncertain".into();
+                record.error=Some("merge outcome is unconfirmed; inspect the PR or merge queue before another request".into());
+            }
+        }
+        self.save_delivery(
+            "merge",
+            project_id,
+            &request.operation_id,
+            serde_json::to_value(&record)?,
+        )
+        .await?;
+        Ok(record)
+    }
+
+    pub async fn merge_status(&self, project_id: &str, operation_id: &str) -> Result<MergeRecord> {
+        let project = self.projects.get(project_id).await?;
+        let (_, value) = self
+            .delivery_record("merge", project_id, operation_id)
+            .await?
+            .ok_or(OperationNotFound)?;
+        let mut record: MergeRecord = serde_json::from_value(value)?;
+        if record.state == "requested" {
+            let observed = pr_snapshot(&project.cwd, &record.url).await?;
+            if observed["headRefOid"].as_str() != Some(record.head.as_str()) {
+                record.state = "head_changed".into();
+                record.error=Some("PR HEAD changed after the request; the previous verification does not cover it".into());
+            } else if observed["state"] == "MERGED" {
+                record.state = "merged".into();
+            }
+            self.save_delivery(
+                "merge",
+                project_id,
+                operation_id,
+                serde_json::to_value(&record)?,
+            )
+            .await?;
+        }
+        Ok(record)
+    }
+
+    async fn assert_content(&self, cwd: &Path, expected: &str) -> Result<()> {
+        let cwd = cwd.to_owned();
+        let fingerprint =
+            tokio::task::spawn_blocking(move || workspace::fingerprint(&cwd)).await??;
+        ensure!(
+            fingerprint.digest == expected,
+            "worktree changed; inspect and verify it before committing"
+        );
+        Ok(())
+    }
+    async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
+        self.store
+            .call(move |db, _| {
+                let token: i64 = db.query_row(
+                    "SELECT token FROM ship_fence_v1 WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if token as u64 != expected {
+                    return Err(StateError::InvalidInput(
+                        "delivery ownership changed".into(),
+                    ));
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+    async fn delivery_intent(
+        &self,
+        kind: &str,
+        project: &str,
+        id: &str,
+        digest: &str,
+        mut data: Value,
+    ) -> Result<u64> {
+        let (kind, project, id, digest) = (
+            kind.to_owned(),
+            project.to_owned(),
+            id.to_owned(),
+            digest.to_owned(),
+        );
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                tx.execute(
+                    "UPDATE ship_fence_v1 SET token=token+1 WHERE singleton=1",
+                    [],
+                )?;
+                let fence: i64 = tx.query_row(
+                    "SELECT token FROM ship_fence_v1 WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                data["fence"] = Value::from(fence);
+                tx.execute(
+                    "INSERT INTO delivery_operations_v1 VALUES(?1,?2,?3,?4,?5)",
+                    params![kind, project, id, digest, data.to_string()],
+                )?;
+                tx.commit()?;
+                Ok(fence as u64)
+            })
+            .await?)
+    }
+    async fn delivery_record(
+        &self,
+        kind: &str,
+        project: &str,
+        id: &str,
+    ) -> Result<Option<(String, Value)>> {
+        let (kind, project, id) = (kind.to_owned(), project.to_owned(), id.to_owned());
+        Ok(self.store.call(move|db,_| {
+            let saved=db.query_row("SELECT digest,data FROM delivery_operations_v1 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+            saved.map(|(digest,text)|Ok((digest,serde_json::from_str(&text)?))).transpose()
+        }).await?)
+    }
+    async fn save_delivery(&self, kind: &str, project: &str, id: &str, data: Value) -> Result<()> {
+        let (kind, project, id) = (kind.to_owned(), project.to_owned(), id.to_owned());
+        self.store.call(move|db,_| {db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,data.to_string()])?;Ok(())}).await?;
+        Ok(())
+    }
+}
+
+async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {
+    let output = run_read(
+        Command::new("gh").current_dir(cwd).args([
+            "pr",
+            "view",
+            url,
+            "--json",
+            "url,headRefOid,isDraft,state,autoMergeRequest",
+        ]),
+        64 * 1024,
+        Duration::from_secs(30),
+    )
+    .await?
+    .checked()?;
+    Ok(serde_json::from_slice(&output)?)
+}
+fn private_text(directory: &Path, text: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = directory.join(format!("{}.txt", Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(path)
+}

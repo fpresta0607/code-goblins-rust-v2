@@ -2,7 +2,7 @@
 
 Date: 2026-12-06.
 
-This record describes the standalone workspace. It distinguishes checks against the compiled application from checks using simulated Herdr responses.
+This record covers the standalone Rust application and its React Home workspace. It separates actual local execution from protocol fixtures and from integrations that still require the operator's installed software and accounts.
 
 ## Environment
 
@@ -14,12 +14,14 @@ This record describes the standalone workspace. It distinguishes checks against 
 | npm | 11.19.1 |
 | Git | 2.56.1 |
 | Python | 3.12.16 |
+| Bubblewrap | 0.12.0 |
+| Build-host glibc | 2.41 |
 
-Rust 1.95 is the declared minimum; that older toolchain was not exercised in this environment.
+Rust 1.95 is the declared minimum; that older toolchain was not exercised. The optimized binary is Linux x86_64 GNU, reports `goblinsd 0.1.0`, and is 21,394,120 bytes. Its versioned libc symbols require glibc 2.39 or newer; it also links the system `libgcc_s` and `libm`. macOS, ARM Linux, and older Linux systems should build from source. Binary size is not a runtime-memory measurement.
 
 ## Rust checks
 
-The following commands passed:
+These checks passed on the completed implementation:
 
 ```sh
 cargo fmt --all --check
@@ -30,65 +32,91 @@ cargo build --release --locked --jobs 2
 ./target/release/goblinsd --help
 ```
 
-The workspace contains **86 passing Rust tests**, with no failed or ignored tests in the validation run:
+The Rust suites passed **171 tests**, with zero failures or ignored tests:
 
-| Suite | Tests | Main behavior covered |
+| Suite | Tests | Evidence |
 | --- | ---: | --- |
-| Herdr adapter | 14 | Version/schema checks, exact arguments, immutable terminal identity, partial records, errors, fresh event snapshots, isolated concurrent peers |
-| Resource admission | 19 | Headroom and reservations, unknown/stale measurements, queue reasons, required enforcement, exact scope arguments, bounded cleanup failures |
-| Session recovery | 19 | Durable dispatch, lost replies, capacity reservations, operation deduplication, explicit acknowledgements, cancellation, controller recovery |
-| State isolation | 5 | Private controller ownership, database identity, migration and schema boundaries |
-| Workflow graph | 15 | Graph validation, dependencies, approvals, failure propagation, cancellation, restart, exact child-session ownership |
-| Workspace freshness | 8 | Content changes, untracked/deleted files, permissions, symlinks, detached HEAD and receipt identity |
-| CLI parsing | 1 | The state directory works before or after nested commands |
-| HTTP session API | 5 | Authentication and origin boundaries, request errors, operations and workflow controls |
+| Sandbox unit checks | 1 | Broad home/state mounts are rejected |
+| Native harnesses | 18 | All three provider protocols, exact resume identity, bounded malformed output, private environment, restricted reviews, real Bubblewrap, takeover/recovery |
+| Herdr adapter | 14 | Pinned version/schema, exact argv, immutable core/terminal identity, uncertain replies, partial records, reconnect snapshots |
+| Integration catalog and routing | 17 | Revision conflicts, auth/env/project scope, capability registration, explicit selection, exact MCP allowlists, secret references |
+| Delivery operations | 6 | Actual Git push to a local bare remote, exact SHA and merge arguments, uncertain-effect replay refusal, changed-head observation |
+| Projects, context and MCP | 8 | Real SDK stdio, approvals and deduplication, uncertain effects, scoped token rotation, context CAS/FTS, capability-safe files, real Git worktrees |
+| Resource admission | 19 | Reservations and measured headroom, unknown/stale data, required enforcement, unique scope identity, bounded cleanup |
+| Session recovery | 19 | One controller, durable queue/dispatch, exact child binding, no replay of uncertain effects, retained reservations, restart |
+| State isolation | 5 | Database identity, private ownership, migration boundaries, replay bounds |
+| Autonomous task graph | 15 | Full plan/implement/check/review composition, bounded repairs, review freshness, independent scope, task takeover/resume, approval and uncertainty stops |
+| Framed terminal | 8 | Attach identity, observation mode, partial reads/writes, credits, bounded frames, detach without kill |
+| Generic workflow graph | 15 | Graph validation, dependencies, explicit approvals, cancellation, exact child ownership and recovery |
+| Workspace fingerprint | 8 | Real unstaged/untracked/deleted contents, symlinks/modes, detached HEAD, external-input limits |
+| CLI | 7 | Full command structure, exact requests, multiline input, revision handling, non-overwriting export |
+| Compiled daemon composition | 1 | Actual HTTP, native wrappers, real fixture PTY, scoped MCP bridge and controller restart |
+| HTTP application API | 10 | Authentication/origin, all provider resolution, scoped tools, real commit and stale receipt refusal, gate cancellation, preview policy |
 
-Herdr and systemd protocol tests use isolated subprocess fixtures. Their immutable executables are initialized before concurrent spawns, so a test writer cannot race a fork and leave an inherited writable executable descriptor.
+Tests use isolated immutable subprocess fixtures. A fixture writer cannot race a concurrent executable spawn. Provider fixture output is explicitly synthetic, and no successful fixture result is represented as a live provider authentication check.
 
-## Frontend and repository isolation
+## Compiled daemon, chat and terminal composition
 
-The web dependency lock was regenerated in an independent temporary directory with no installed dependencies, donor lockfile, or accessible legacy sibling checkout.
-The clean installation, TypeScript check, production build, four client tests, and Chromium interaction check all passed there.
+The composition test launches the actual compiled `goblinsd` executable on a real loopback TCP listener and invokes its real HTTP endpoints, hidden native wrapper, hidden interactive wrapper, and official-SDK stdio MCP bridge.
 
-The final lock has 60 package records, no local path resolutions or linked donor packages, and includes optional native packages for supported platforms.
-The following checks also passed in the final repository using that lock:
+Its Herdr fixture supplies a real PTY and maintains persistent session identity across controller restarts. The provider remains a local protocol fixture. The check establishes that:
+
+- A structured turn and its bridge remain alive while the controller restarts; the bridge reads its rotated scoped capability.
+- Retrying the accepted turn ID does not launch another provider.
+- Interactive takeover resumes the recorded provider thread, accepts terminal input, and handles actual foreground PTY Ctrl-C without destroying its receipt or piped MCP bridge.
+- A second controller restart during takeover preserves that invocation, and retrying the takeover ID does not duplicate it.
+- Structured chat is blocked while takeover is active; explicit continuation resumes the original provider thread afterward.
+- Exactly three provider invocations occur: initial turn, interactive takeover, and explicit structured continuation.
+
+This tests composition and recovery. It does not establish live Herdr binary behavior, model access, subscription entitlement, or a real provider's remote service availability.
+
+## Real local filesystem and process checks
+
+The Linux test run exercised installed Bubblewrap, including a private HOME, hidden outside files, a writable worker project, and a read-only reviewer project. The native-wrapper tests also verify explicit credential mounts and fail-closed required isolation.
+
+Project tests use actual Git repositories and detached worktrees. Dirty worktree cleanup is refused. A real commit invalidates a verification receipt for the old HEAD. Text-file reads use `cap-std` directory capabilities and reject parent traversal, outside symlinks, trailing-slash directory escapes, and nonregular files without waiting on a FIFO.
+
+Systemd enforcement commands and cleanup responses are tested through fixtures. The user-service template passed `systemd-analyze --user --man=no verify` with its installation executable replaced by the local compiled binary in a temporary copy. No service was installed or restarted. Herdr's independent core/holder unit ownership was checked against the pinned source and is documented in operations; a real installed systemd/Herdr session remains a platform integration check.
+
+## Delivery checks without external writes
+
+Six isolated delivery cases use real Git repositories and a temporary bare remote. Each runs in a separate subprocess with its own environment; the immutable GitHub CLI fixture records exact arguments and responses. Git accepts only the local file transport. The checks cover verified-SHA push refspecs, literal PR titles and multiline body files, private file permissions and cleanup, one draft PR with existing-PR reuse, exact-head ready/merge, and completed-operation deduplication.
+
+A stale PR head and persistent `auto:true` are rejected before merge effects. Lost create/merge replies remain uncertain across reopening and are never automatically repeated. A queued/requested merge with a subsequently changed head becomes `head_changed`. These checks exercise the actual delivery service; they do not authenticate to GitHub or validate a real repository's hosted protections.
+
+## Frontend checks
+
+These checks passed:
 
 ```sh
-npm --prefix apps/web ci --include=dev --offline --no-audit --no-fund
 npm --prefix apps/web test
 npm --prefix apps/web run build
 npm --prefix apps/web run test:browser
 ```
 
-The offline installation used the populated npm cache. An ordinary fresh installation can use the README's online `npm ci` command.
-Installed dependency symlinks did not escape the independent dependency directory.
+There are **8 passing web unit tests**, with no failures or skipped tests. The final lock has **144 registry dependency records**, zero local/path/link resolutions, and no dependency-directory symlink to the legacy project. TypeScript and the production Vite build passed, transforming 195 modules. The final Goblins visual pass added no npm dependency. Vite reports its ordinary main-chunk size warning; it is not a build failure.
 
-The browser check exercises queue submission, separate session drafts, closing a view without cancelling its session, exact input routing, uncertain-action warnings, explicit acknowledgement without replay, five retained views, workflow approval, and a 390-pixel mobile layout.
-Browser HTTP responses are explicit fixtures; this check does not run coding agents.
+| Output | Minified size | Gzip |
+| --- | ---: | ---: |
+| Main JavaScript | 639.33 kB | 182.62 kB |
+| Lazy terminal JavaScript | 335.69 kB | 84.97 kB |
+| Main CSS | 66.44 kB | 13.13 kB |
+| Terminal CSS | 3.93 kB | 1.01 kB |
 
-## Compiled daemon and CLI check
+The Chromium contract check covers the composer tool menu without losing a chat/draft, new conversations on mobile, native chat and takeover/cancellation, authenticated terminal attachment and render credits, tab/split resizing and independent layouts, bounded task resume, context editing, verification and commit/PR/merge controls, durable MCP approval history, mobile focused panes, and closing views without cancelling work. Delivery controls retain operation IDs across a reload and do not automatically replay mutations.
 
-A separate check launched the optimized `goblinsd` binary on a real loopback TCP port, served the production Home assets, and controlled it through the compiled CLI.
-It used temporary private state and the persistent simulated Herdr peer from the session recovery tests.
+Browser API responses are deliberate fixtures. UI screenshots show fixture projects and conversations, not completed real customer tasks. Desktop, empty-chat, mobile, task, and connection captures were inspected. The original Goblins artwork/font files match their recorded source baseline, with MIT/OFL notices copied into the built assets. The mobile check verifies responsive browser behavior, not a packaged native phone application.
 
-The check passed for:
+## Release and repository checks
 
-- Health endpoint, same-origin Home bootstrap, and rejection of unauthenticated protected API requests.
-- CLI enqueue, scheduler admission, output reads, and resource inspection.
-- Repeating a completed input operation ID without issuing a second input RPC.
-- Workflow submission and an explicit approval step.
-- Graceful controller shutdown and restart, preserving the existing session and completed workflow without a second launch RPC.
-- Removal of the obsolete connection file during shutdown.
+The source is a separate Git repository with no Go build/runtime dependency and no required legacy checkout. The old checkout is preserved. Examples are syntactically valid JSON and were checked against current request types; disabled catalog fragments must be merged into a fresh export, not imported as a replacement document.
 
-The peer simulates a persistent terminal registry. It does not execute the submitted program or launch a real coding provider.
+The delivery package records its source commit and checksums. Source and history archives exclude runtime credentials, databases, dependency installations, and build intermediates. The runtime package includes the built Home assets, operating documentation, a service template, and third-party license notices. It does not bundle Herdr or install provider logins.
 
-## Limits of this evidence
+## Limits and practical meaning
 
-No real Herdr Core daemon, Claude Code, Codex, or Pi session was launched during these checks.
-No actual systemd resource scope or Bubblewrap sandbox was exercised.
-The Mac and WSL2 installations still need live platform validation; Linux fixture tests do not certify those environments.
+A successful process exit, a fresh deterministic gate, an accepted independent review, a PR, and an observed merge remain distinct states. The application implements all of those stages; the strength of a project's verification command and an independent review still determines the strength of its result.
 
-There are no throughput, latency, memory-usage, or comparative Go-versus-Rust benchmark claims in this validation.
-A successful command or workflow remains `verification: not_run`; this build does not supply an integrated verify/review/ship policy.
+No real Claude Code, Codex, or Pi model request, live GitHub delivery, or installed Herdr daemon was used in this environment. Native macOS and Windows/WSL2 installations were not exercised here. Linux fixture success does not certify them. The supported local platform paths and unimplemented remote/ACP/native-wrapper features are listed in [capabilities](capabilities.md).
 
-See [capabilities](capabilities.md) for the current product boundaries and [architecture](architecture.md) for ownership and recovery behavior.
+There are no throughput, idle-memory, or comparative Rust-versus-Go benchmark claims. Resource reservations are admission estimates, and only an actual supported enforced job may claim hard limits.

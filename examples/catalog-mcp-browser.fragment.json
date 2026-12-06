@@ -1,0 +1,94 @@
+{
+  "environments": [
+    {
+      "id": "example-browser-environment",
+      "label": "Example local browser environment",
+      "enabled": false,
+      "backend": "local_herdr",
+      "mode": "inherit_core",
+      "inherit": [],
+      "set": {},
+      "unset": [],
+      "project_roots": [
+        "/absolute/path/to/project"
+      ]
+    }
+  ],
+  "auth_profiles": [
+    {
+      "id": "example-http-token",
+      "label": "Example HTTP MCP bearer reference",
+      "enabled": false,
+      "kind": "bearer_token",
+      "readiness": "unchecked",
+      "credential": {
+        "kind": "file",
+        "path": "/absolute/private/path/mcp-token"
+      },
+      "project_roots": [
+        "/absolute/path/to/project"
+      ]
+    }
+  ],
+  "mcp_servers": [
+    {
+      "id": "example-browser-tools",
+      "label": "Example installed Playwright MCP server",
+      "enabled": false,
+      "transport": {
+        "kind": "stdio",
+        "executable": "/absolute/path/to/installed/playwright-mcp",
+        "arguments": []
+      },
+      "environment_id": "example-browser-environment",
+      "project_roots": [
+        "/absolute/path/to/project"
+      ],
+      "allowed_tools": [
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_take_screenshot"
+      ],
+      "approval_required": true
+    },
+    {
+      "id": "example-http-tools",
+      "label": "Example streamable HTTP MCP server",
+      "enabled": false,
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.example.invalid/mcp"
+      },
+      "auth_profile_id": "example-http-token",
+      "project_roots": [
+        "/absolute/path/to/project"
+      ],
+      "allowed_tools": [],
+      "approval_required": true
+    }
+  ],
+  "browsers": [
+    {
+      "id": "example-preview",
+      "label": "Example local application preview",
+      "enabled": false,
+      "kind": "preview",
+      "url": "http://127.0.0.1:3000/",
+      "project_roots": [
+        "/absolute/path/to/project"
+      ]
+    },
+    {
+      "id": "example-controlled-browser",
+      "label": "Example browser controlled through MCP",
+      "enabled": false,
+      "kind": "controlled",
+      "url": "http://127.0.0.1:3000/",
+      "control_protocol": "mcp",
+      "mcp_server_id": "example-browser-tools",
+      "project_roots": [
+        "/absolute/path/to/project"
+      ]
+    }
+  ]
+}

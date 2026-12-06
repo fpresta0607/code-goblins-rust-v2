@@ -15,6 +15,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod commands;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -30,6 +32,17 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Private provider wrapper launched only through an owned Herdr session.
+    #[command(hide = true)]
+    InternalHarnessRun { descriptor: PathBuf },
+    /// Private interactive provider resume inside an owned Herdr PTY.
+    #[command(hide = true)]
+    InternalHarnessInteractive { descriptor: PathBuf },
+    /// Serve project-scoped MCP over stdio using a private bridge descriptor.
+    Mcp {
+        #[arg(long)]
+        bridge: PathBuf,
+    },
     /// Start the local controller and Home. Herdr Core is required.
     Serve {
         #[arg(long, default_value_t = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))]
@@ -48,6 +61,38 @@ enum Command {
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
+    /// Inspect actual runtime capabilities and routing without calling a model.
+    Doctor,
+    /// Register local projects, inspect files, and manage shared context.
+    Project {
+        #[command(subcommand)]
+        command: commands::ProjectCommand,
+    },
+    /// Export, import, and explain the integration catalog.
+    Catalog {
+        #[command(subcommand)]
+        command: commands::CatalogCommand,
+    },
+    /// Use structured Claude Code, Codex, and Pi conversations.
+    Chat {
+        #[command(subcommand)]
+        command: commands::ChatCommand,
+    },
+    /// Run the development policy from planning through independent review.
+    Task {
+        #[command(subcommand)]
+        command: commands::TaskCommand,
+    },
+    /// Run repository verification commands and inspect their freshness receipts.
+    Gate {
+        #[command(subcommand)]
+        command: commands::GateCommand,
+    },
+    /// Explicit publication actions; no task automatically ships its changes.
+    Ship {
+        #[command(subcommand)]
+        command: commands::ShipCommand,
+    },
     /// Start and control persistent Herdr-backed sessions.
     Session {
         #[command(subcommand)]
@@ -149,8 +194,39 @@ async fn main() -> Result<()> {
     // A required global clap argument is propagated into every subcommand and
     // can reject a value supplied before the subcommand. Keep the option global
     // and enforce the controller requirement once after command parsing.
+    match &args.command {
+        Command::InternalHarnessRun { descriptor } => {
+            let code = goblins_core::harness::run_wrapper(descriptor).await?;
+            std::process::exit(code);
+        }
+        Command::InternalHarnessInteractive { descriptor } => {
+            let code = goblins_core::harness::run_interactive(descriptor).await?;
+            std::process::exit(code);
+        }
+        Command::Mcp { bridge } => {
+            // A provider's terminal interrupt also reaches pipe-based MCP
+            // children in its foreground group. The provider controls this
+            // connection through stdin EOF; do not tear it down on Ctrl+C
+            // while the native application is handling its own interruption.
+            // Direct interactive CLI use and SIGTERM retain normal behavior.
+            #[cfg(unix)]
+            let _interrupt = {
+                use std::io::IsTerminal;
+                (!std::io::stdin().is_terminal())
+                    .then(|| {
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                    })
+                    .transpose()?
+            };
+            return goblins_core::bridge::serve_stdio(bridge.clone()).await;
+        }
+        _ => {}
+    }
     let state_dir = args.state_dir.context("--state-dir is required")?;
     match args.command {
+        Command::InternalHarnessRun { .. }
+        | Command::InternalHarnessInteractive { .. }
+        | Command::Mcp { .. } => unreachable!(),
         Command::Serve {
             listen,
             hc,
@@ -169,6 +245,13 @@ async fn main() -> Result<()> {
             control::serve(sessions, listen, ui_dist).await?;
         }
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
+        Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
+        Command::Project { command } => commands::project(&state_dir, command).await?,
+        Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
+        Command::Chat { command } => commands::chat(&state_dir, command).await?,
+        Command::Task { command } => commands::task(&state_dir, command).await?,
+        Command::Gate { command } => commands::gate(&state_dir, command).await?,
+        Command::Ship { command } => commands::ship(&state_dir, command).await?,
         Command::Session { command } => session_command(&state_dir, command).await?,
         Command::Workflow { command } => workflow_command(&state_dir, command).await?,
     }
@@ -501,8 +584,48 @@ fn show(value: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::Args;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
     use std::path::Path;
+
+    #[test]
+    fn complete_cli_has_consistent_arguments() {
+        Args::command().debug_assert();
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "chat",
+                "send",
+                "chat-1",
+                "--turn-id",
+                "turn-1",
+                "--text",
+                "one\ntwo"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "chat",
+                "send",
+                "chat-1",
+                "--turn-id",
+                "turn-1",
+                "--text",
+                "text",
+                "--file",
+                "prompt.txt"
+            ])
+            .is_err()
+        );
+        assert!(
+            Args::try_parse_from(["goblinsd", "mcp", "--bridge", "/private/bridge.json"]).is_ok()
+        );
+        assert!(
+            Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
+                .is_ok()
+        );
+    }
 
     #[test]
     fn state_directory_is_accepted_before_or_after_nested_commands() {

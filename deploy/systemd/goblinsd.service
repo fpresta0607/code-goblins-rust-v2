@@ -1,0 +1,24 @@
+[Unit]
+Description=Goblins local orchestration and Home
+Documentation=https://github.com/herdrdev/herdr-core
+After=network.target
+
+[Service]
+Type=simple
+UMask=0077
+# Pinned Herdr starts its own transient core/holder services only when it
+# reaches the normal user manager and can find systemd-run. Its detached
+# fallback would stay in this controller's cgroup and die on restart.
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=PATH=/usr/bin:/bin:/usr/local/bin:%h/.local/bin
+WorkingDirectory=%h
+ExecStartPre=/usr/bin/test -S /run/user/%U/systemd/private
+ExecStartPre=/usr/bin/test -x /usr/bin/systemd-run
+ExecStart=%h/.local/bin/goblinsd --state-dir %h/.local/state/goblins-v2 serve --hc %h/.local/bin/hc --ui-dist %h/.local/share/goblins-v2/web --listen 127.0.0.1:4729
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

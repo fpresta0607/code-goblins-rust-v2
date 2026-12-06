@@ -1,0 +1,961 @@
+#![cfg(unix)]
+
+use goblins_core::{
+    controller::write_json,
+    harness::{
+        ChatCreateRequest, ChatService, TakeoverRequest, TurnRequest, TurnState, run_interactive,
+        run_wrapper,
+    },
+    resources::ResourcePolicy,
+    session::{SessionService, SessionStartRequest},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+const PROVIDER: &str = r#"#!/usr/bin/python3
+import json,os,sys,time
+from pathlib import Path
+root=Path.cwd()
+cfg=json.loads((root/'provider.json').read_text())
+prompt=sys.stdin.read()
+if cfg.get('check_sandbox'):
+    visible=Path(cfg['outside']).exists()
+    try: (root/'sandbox-write').write_text('ok'); writable=True
+    except OSError: writable=False
+    print(json.dumps({'type':'thread.started','thread_id':'sandbox-thread'}),flush=True)
+    print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps({'outside_visible':visible,'project_writable':writable})}}),flush=True)
+    print(json.dumps({'type':'turn.completed'}),flush=True)
+    sys.exit(0)
+(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH')}))
+if cfg.get('delay'): time.sleep(cfg['delay'])
+if cfg.get('oversized'): sys.stdout.write('x'*(1024*1024+2)+'\n'); sys.stdout.flush(); sys.exit(0)
+for event in cfg.get('events',[]):
+    raw=json.dumps(event)
+    raw=raw.replace('REPLACE_SECRET',os.environ.get('TASK_SECRET','none'))
+    if cfg.get('split'):
+        sys.stdout.write(raw[:3]); sys.stdout.flush(); time.sleep(.01); sys.stdout.write(raw[3:]+'\n'); sys.stdout.flush()
+    else: print(raw,flush=True)
+if cfg.get('truncated'): sys.stdout.write('{"type":"turn.completed"'); sys.stdout.flush()
+if cfg.get('stderr'): print('TASK_SECRET='+os.environ.get('TASK_SECRET','none'),file=sys.stderr)
+sys.exit(cfg.get('exit',0))
+"#;
+const PEER: &str = r#"#!/usr/bin/python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['XDG_STATE_HOME']).parent.parent
+path=root/'terminals.json'
+methods=['hello','server.status','terminal.run','terminal.get','terminal.list','terminal.read','terminal.send','terminal.keys','terminal.interrupt','terminal.kill','events.subscribe']
+def terms(): return json.loads(path.read_text()) if path.exists() else {}
+for line in sys.stdin:
+ r=json.loads(line); m=r['method']; p=r.get('params',{})
+ with (root/'calls.jsonl').open('a') as f: f.write(json.dumps({'request':r,'socket':os.environ.get('HC_SOCKET')})+'\n')
+ if m=='hello': result={'generation':1,'version':'0.1.23','core':{'id':'chat-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
+ elif m=='terminal.run':
+  t=terms(); a='t'+str(len(t)+1); result={'address':a,'name':p['name'],'state':'live','labels':p['labels'],'argv':p['argv'],'cwd':p['cwd'],'pid':1234,'exit_code':None,'reason':None,'status':None,'turn':0,'reported':False}; t[a]=result; path.write_text(json.dumps(t))
+ elif m=='terminal.get': result=terms()[p['terminal']]
+ elif m=='terminal.list': result={'terminals':[t for t in terms().values() if all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
+ elif m=='terminal.kill':
+  t=terms(); result=t[p['terminal']]; result.update(state='finished',pid=None,exit_code=None,reason='killed'); path.write_text(json.dumps(t))
+ else: result={}
+ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
+"#;
+
+fn executables() -> (PathBuf, PathBuf) {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let d = tempfile::tempdir().unwrap();
+        for (name, source) in [("provider", PROVIDER), ("hc", PEER)] {
+            let p = d.path().join(name);
+            fs::write(&p, source).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        d
+    });
+    (dir.path().join("provider"), dir.path().join("hc"))
+}
+fn descriptor(root: &Path, kind: &str, config: Value) -> PathBuf {
+    fs::write(
+        root.join("provider.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let turn = root.join("turn");
+    fs::create_dir(&turn).unwrap();
+    fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = turn.join("launch.json");
+    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{}})).unwrap();
+    path
+}
+fn result(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path.parent().unwrap().join("result.json")).unwrap()).unwrap()
+}
+fn events(path: &Path) -> String {
+    fs::read_to_string(path.parent().unwrap().join("events.jsonl")).unwrap()
+}
+fn modify(path: &Path, f: impl FnOnce(&mut Value)) {
+    let mut v: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    f(&mut v);
+    write_json(path, &v).unwrap();
+}
+
+#[tokio::test]
+async fn claude_streams_private_stdin_and_preserves_session_id() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "claude_code",
+        json!({"split":true,"events":[{"type":"system","subtype":"init","session_id":"claude-session"},{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Hello"}}},{"type":"result","subtype":"success","is_error":false,"session_id":"claude-session","result":"Hello world","usage":{"input_tokens":10}}]}),
+    );
+    assert_eq!(run_wrapper(&path).await.unwrap(), 0);
+    let observed: Value =
+        serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+    assert_eq!(observed["prompt"], "private prompt\nwith a second line");
+    assert!(!observed["argv"].to_string().contains("private prompt"));
+    assert!(observed["argv"].to_string().contains("stream-json"));
+    assert_eq!(result(&path)["provider_session_id"], "claude-session");
+    assert!(events(&path).contains("text_delta"));
+    assert!(
+        run_wrapper(&path).await.is_err(),
+        "claimed turns must never execute twice"
+    );
+}
+
+#[tokio::test]
+async fn codex_resume_is_explicit_and_zero_exit_without_result_is_uncertain() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "codex",
+        json!({"events":[{"type":"thread.started","thread_id":"thread-a"},{"type":"item.completed","item":{"type":"agent_message","text":"Partial"}}]}),
+    );
+    modify(&path, |v| v["resume_id"] = json!("thread-a"));
+    assert_eq!(run_wrapper(&path).await.unwrap(), 1);
+    assert_eq!(result(&path)["state"], "uncertain");
+    let observed: Value =
+        serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+    assert_eq!(
+        &observed["argv"].as_array().unwrap()[4..],
+        &[json!("resume"), json!("thread-a"), json!("-")]
+    );
+    assert!(!observed["argv"].to_string().contains("--last"));
+}
+
+#[tokio::test]
+async fn pi_automatic_retry_is_not_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "pi",
+        json!({"events":[{"type":"session","id":"pi-id"},{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Retry"}],"stopReason":"stop"}},{"type":"agent_end","willRetry":true}]}),
+    );
+    run_wrapper(&path).await.unwrap();
+    assert_eq!(result(&path)["state"], "uncertain");
+    let root2 = tempfile::tempdir().unwrap();
+    let path2 = descriptor(
+        root2.path(),
+        "pi",
+        json!({"events":[{"type":"session","id":"pi-id"},{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}],"stopReason":"stop"}},{"type":"agent_end","willRetry":false},{"type":"agent_settled","aborted":false}]}),
+    );
+    assert_eq!(run_wrapper(&path2).await.unwrap(), 0);
+    assert_eq!(result(&path2)["state"], "completed");
+}
+
+#[tokio::test]
+async fn private_environment_injection_and_public_redaction() {
+    let root = tempfile::tempdir().unwrap();
+    let secret = root.path().join("secret");
+    fs::write(&secret, "example-private-token\n").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let path = descriptor(
+        root.path(),
+        "codex",
+        json!({"stderr":true,"events":[{"type":"thread.started","thread_id":"thread"},{"type":"item.completed","item":{"type":"agent_message","text":"Token REPLACE_SECRET"}},{"type":"turn.completed","usage":{"input_tokens":3}}]}),
+    );
+    modify(
+        &path,
+        |v| v["environment"] = json!({"mode":"allowlist","set":{"BLOCKED":"value"},"secret_files":{"TASK_SECRET":secret}}),
+    );
+    run_wrapper(&path).await.unwrap();
+    let observed: Value =
+        serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+    assert_eq!(observed["secret"], "example-private-token");
+    assert!(observed["path"].is_null());
+    assert!(!events(&path).contains("example-private-token"));
+    assert!(events(&path).contains("[redacted]"));
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("example-private-token")
+    );
+}
+
+#[tokio::test]
+async fn malformed_truncated_and_oversized_protocols_fail_closed() {
+    for config in [json!({"truncated":true}), json!({"oversized":true})] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), "codex", config);
+        assert_eq!(run_wrapper(&path).await.unwrap(), 1);
+        assert_eq!(result(&path)["state"], "failed");
+    }
+}
+
+#[tokio::test]
+async fn timeout_is_bounded_and_credential_file_permissions_are_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(root.path(), "codex", json!({"delay":10}));
+    modify(&path, |v| v["options"] = json!({"timeout_seconds":1}));
+    let start = std::time::Instant::now();
+    run_wrapper(&path).await.unwrap();
+    assert!(start.elapsed().as_secs() < 5);
+    assert_eq!(result(&path)["state"], "failed");
+    let root = tempfile::tempdir().unwrap();
+    let secret = root.path().join("bad-secret");
+    fs::write(&secret, "private").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+    let path = descriptor(root.path(), "codex", json!({}));
+    modify(&path, |v| {
+        v["environment"] = json!({"secret_files":{"TASK_SECRET":secret}})
+    });
+    run_wrapper(&path).await.unwrap();
+    assert!(!root.path().join("observed.json").exists());
+    assert_eq!(result(&path)["state"], "failed");
+}
+
+async fn services(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    let policy = ResourcePolicy {
+        host_memory_reserve_bytes: 0,
+        host_memory_reserve_percent: 0,
+        max_concurrent_jobs: 10,
+        cpu_slot_budget: Some(10),
+        disk_floor_bytes: 0,
+        ..ResourcePolicy::default()
+    };
+    let sessions = SessionService::open(&root.join("state"), &executables().1, "chat-test", policy)
+        .await
+        .unwrap();
+    let chats = ChatService::open(sessions.clone(), executables().0)
+        .await
+        .unwrap();
+    (sessions, chats)
+}
+async fn create(chats: &ChatService, root: &Path) {
+    let request: ChatCreateRequest = serde_json::from_value(
+        json!({"id":"chat-one","kind":"codex","executable":executables().0,"cwd":root}),
+    )
+    .unwrap();
+    chats.create(request).await.unwrap();
+}
+fn finish(root: &Path) {
+    let path = root.join("terminals.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for t in value.as_object_mut().unwrap().values_mut() {
+        t["state"] = json!("finished");
+        t["pid"] = Value::Null;
+        t["exit_code"] = json!(0);
+    }
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+async fn completed_chat(
+    root: &Path,
+) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    fs::write(root.join("provider.json"), serde_json::to_vec(&json!({"events":[{"type":"thread.started","thread_id":"stable-thread"},{"type":"turn.completed"}]})).unwrap()).unwrap();
+    let (sessions, chats) = services(root).await;
+    create(&chats, root).await;
+    chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "first".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    run_wrapper(Path::new(terminals["t1"]["argv"][2].as_str().unwrap()))
+        .await
+        .unwrap();
+    finish(root);
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    assert_eq!(
+        chats.status("chat-one").await.unwrap().turns[0].state,
+        TurnState::Completed
+    );
+    (sessions, chats)
+}
+
+#[tokio::test]
+async fn takeover_intent_survives_restart_blocks_turns_and_cancels_without_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    let request = TakeoverRequest {
+        operation_id: "manual-1".into(),
+    };
+    let takeover = chats.takeover("chat-one", request.clone()).await.unwrap();
+    assert_eq!(takeover.state, TurnState::Queued);
+    assert_eq!(takeover.provider_session_id, "stable-thread");
+    assert!(sessions.status(&takeover.session_id).await.is_err());
+    assert!(
+        chats
+            .turn(
+                "chat-one",
+                TurnRequest {
+                    id: "next".into(),
+                    text: "Continue".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        chats
+            .takeover(
+                "chat-one",
+                TakeoverRequest {
+                    operation_id: "manual-2".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    drop(chats);
+    drop(sessions);
+    let (sessions, chats) = services(root.path()).await;
+    let recovered = chats.takeover("chat-one", request).await.unwrap();
+    assert_eq!(recovered.session_id, takeover.session_id);
+    assert_eq!(chats.takeovers("chat-one").await.unwrap().len(), 1);
+    assert_eq!(
+        chats
+            .cancel_takeover("chat-one", "manual-1", "cancel-manual-1")
+            .await
+            .unwrap()
+            .state,
+        TurnState::Cancelled
+    );
+    assert_eq!(
+        chats
+            .cancel_takeover("chat-one", "manual-1", "cancel-manual-1")
+            .await
+            .unwrap()
+            .state,
+        TurnState::Cancelled
+    );
+    assert!(
+        chats
+            .cancel_takeover("chat-one", "manual-1", "different-cancellation")
+            .await
+            .is_err()
+    );
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    assert_eq!(
+        terminals.as_object().unwrap().len(),
+        1,
+        "a cancelled queued takeover must not run"
+    );
+    chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "next".into(),
+                text: "Continue".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let descriptor: Value =
+        serde_json::from_slice(&fs::read(terminals["t2"]["argv"][2].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(descriptor["resume_id"], "stable-thread");
+    assert_eq!(descriptor["interactive"], false);
+}
+
+#[tokio::test]
+async fn takeover_missing_or_substituted_receipt_blocks_continuation_without_replay() {
+    for wrong_receipt in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = completed_chat(root.path()).await;
+        let takeover = chats
+            .takeover(
+                "chat-one",
+                TakeoverRequest {
+                    operation_id: "manual".into(),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+        assert_eq!(terminals["t2"]["argv"][1], "internal-harness-interactive");
+        let descriptor = PathBuf::from(terminals["t2"]["argv"][2].as_str().unwrap());
+        if wrong_receipt {
+            // This fixture deliberately forges a different conversation, so
+            // the service must refuse even a nominally successful exit.
+            write_json(&descriptor.parent().unwrap().join("result.json"),&json!({"version":1,"turn_id":"manual","state":"completed","provider_session_id":"another-thread","exit_code":0,"error":null})).unwrap();
+        }
+        finish(root.path());
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let record = chats.takeovers("chat-one").await.unwrap().remove(0);
+        assert_eq!(record.state, TurnState::Uncertain);
+        assert_eq!(record.provider_session_id, "stable-thread");
+        assert!(
+            chats
+                .turn(
+                    "chat-one",
+                    TurnRequest {
+                        id: "next".into(),
+                        text: "Continue".into()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        drop(chats);
+        drop(sessions);
+        let (sessions, chats) = services(root.path()).await;
+        assert_eq!(
+            chats
+                .takeover(
+                    "chat-one",
+                    TakeoverRequest {
+                        operation_id: "manual".into()
+                    }
+                )
+                .await
+                .unwrap()
+                .session_id,
+            takeover.session_id
+        );
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+        assert_eq!(terminals.as_object().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn takeover_requires_a_confirmed_inactive_conversation_and_exact_child() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    assert!(
+        chats
+            .takeover(
+                "chat-one",
+                TakeoverRequest {
+                    operation_id: "manual".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "first".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        chats
+            .takeover(
+                "chat-one",
+                TakeoverRequest {
+                    operation_id: "manual".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    chats.cancel("chat-one", "first", "stop").await.unwrap();
+    assert!(
+        chats
+            .takeover(
+                "chat-one",
+                TakeoverRequest {
+                    operation_id: "manual".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    drop(chats);
+    drop(sessions);
+
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    let takeover = chats
+        .takeover(
+            "chat-one",
+            TakeoverRequest {
+                operation_id: "manual".into(),
+            },
+        )
+        .await
+        .unwrap();
+    sessions
+        .start(SessionStartRequest {
+            id: takeover.session_id,
+            cwd: root.path().into(),
+            argv: vec![executables().0.to_string_lossy().into_owned()],
+            resources: Default::default(),
+            priority: 0,
+        })
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    assert_eq!(
+        chats.takeovers("chat-one").await.unwrap()[0].state,
+        TurnState::Uncertain
+    );
+}
+
+#[tokio::test]
+async fn interactive_wrapper_requires_a_real_pty_and_never_weakens_review() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(root.path(), "codex", json!({}));
+    modify(&path, |value| {
+        value["interactive"] = json!(true);
+        value["resume_id"] = json!("stable-thread");
+    });
+    assert_eq!(run_interactive(&path).await.unwrap(), 1);
+    assert_eq!(result(&path)["state"], "failed");
+    assert!(!root.path().join("observed.json").exists());
+    assert!(
+        run_interactive(&path).await.is_err(),
+        "the wrapper invocation has one durable claim"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(root.path(), "codex", json!({}));
+    modify(&path, |value| {
+        value["interactive"] = json!(true);
+        value["resume_id"] = json!("stable-thread");
+        value["options"]["restricted_review"] = json!(true);
+    });
+    assert!(run_interactive(&path).await.is_err());
+    assert!(!path.parent().unwrap().join("claimed").exists());
+}
+
+#[tokio::test]
+async fn durable_chat_dispatch_resumes_without_duplicate_launch() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("provider.json"),serde_json::to_vec(&json!({"events":[{"type":"thread.started","thread_id":"stable-thread"},{"type":"turn.completed"}]})).unwrap()).unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    let turn = TurnRequest {
+        id: "turn-1".into(),
+        text: "Build it".into(),
+    };
+    assert_eq!(
+        chats.turn("chat-one", turn.clone()).await.unwrap().state,
+        TurnState::Queued
+    );
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terms: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let descriptor = PathBuf::from(terms["t1"]["argv"][2].as_str().unwrap());
+    run_wrapper(&descriptor).await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    let first = chats.status("chat-one").await.unwrap();
+    assert_eq!(first.turns[0].state, TurnState::Completed);
+    let events = chats.events("chat-one", "turn-1", 0, 100).await.unwrap();
+    assert!(!events.is_empty());
+    assert!(
+        chats
+            .events("chat-one", "turn-1", events.last().unwrap().seq, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(chats);
+    drop(sessions);
+    let (sessions, chats) = services(root.path()).await;
+    assert_eq!(
+        chats.turn("chat-one", turn).await.unwrap().state,
+        TurnState::Completed
+    );
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(root.path().join("terminals.json")).unwrap())
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "turn-2".into(),
+                text: "Continue".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terms: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let descriptor: Value =
+        serde_json::from_slice(&fs::read(terms["t2"]["argv"][2].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(descriptor["resume_id"], "stable-thread");
+}
+
+#[tokio::test]
+async fn missing_receipt_is_uncertain_and_queued_cancel_never_launches() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "first".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    assert_eq!(
+        chats.status("chat-one").await.unwrap().turns[0].state,
+        TurnState::Uncertain
+    );
+    assert!(
+        chats
+            .turn(
+                "chat-one",
+                TurnRequest {
+                    id: "second".into(),
+                    text: "More".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    let root = tempfile::tempdir().unwrap();
+    let (_, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "first".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        chats
+            .cancel("chat-one", "first", "cancel-one")
+            .await
+            .unwrap()
+            .state,
+        TurnState::Cancelled
+    );
+    chats.tick().await.unwrap();
+    assert!(!root.path().join("terminals.json").exists());
+}
+
+#[tokio::test]
+async fn changed_resume_identity_and_incomplete_followup_never_report_success() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "codex",
+        json!({"events":[{"type":"thread.started","thread_id":"wrong-thread"},{"type":"turn.completed"}]}),
+    );
+    modify(&path, |v| v["resume_id"] = json!("expected-thread"));
+    run_wrapper(&path).await.unwrap();
+    assert_eq!(result(&path)["state"], "failed");
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "codex",
+        json!({"events":[{"type":"thread.started","thread_id":"a"},{"type":"turn.completed"},{"type":"turn.started"}]}),
+    );
+    run_wrapper(&path).await.unwrap();
+    assert_eq!(result(&path)["state"], "uncertain");
+}
+
+#[tokio::test]
+async fn direct_session_cannot_substitute_a_durable_chat_child() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    let turn = chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "first".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    sessions
+        .start(SessionStartRequest {
+            id: turn.session_id,
+            cwd: root.path().into(),
+            argv: vec![executables().0.to_string_lossy().into_owned()],
+            resources: Default::default(),
+            priority: 0,
+        })
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    assert_eq!(
+        chats.status("chat-one").await.unwrap().turns[0].state,
+        TurnState::Uncertain
+    );
+    assert!(!root.path().join("terminals.json").exists());
+}
+
+#[tokio::test]
+async fn installations_with_the_same_session_name_pin_distinct_sockets() {
+    let mut sockets = Vec::new();
+    for _ in 0..2 {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        create(&chats, root.path()).await;
+        chats
+            .turn(
+                "chat-one",
+                TurnRequest {
+                    id: "first".into(),
+                    text: "Work".into(),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        let lines = fs::read_to_string(root.path().join("calls.jsonl")).unwrap();
+        let record: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        let socket = record["socket"].as_str().unwrap().to_owned();
+        assert!(socket.contains("goblins-hc-"));
+        assert!(socket.len() < 80);
+        sockets.push(socket);
+    }
+    assert_ne!(sockets[0], sockets[1]);
+}
+
+#[tokio::test]
+async fn native_mcp_configs_use_only_scoped_descriptor_paths() {
+    for kind in ["claude_code", "codex", "pi"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), kind, json!({}));
+        modify(
+            &path,
+            |v| v["options"]["mcp_bridge"] = json!({"command":executables().0,"args":["mcp","--bridge",root.path().join("bridge.json")]}),
+        );
+        run_wrapper(&path).await.unwrap();
+        let observed: Value =
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+        let args = observed["argv"].to_string();
+        match kind {
+            "claude_code" => {
+                assert!(args.contains("--mcp-config"));
+                let config: Value = serde_json::from_slice(
+                    &fs::read(path.parent().unwrap().join("mcp.json")).unwrap(),
+                )
+                .unwrap();
+                let server = config["mcpServers"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .next()
+                    .unwrap();
+                assert_eq!(server["args"][1], "--bridge");
+                assert!(!server.to_string().contains("capability_token"));
+            }
+            "codex" => {
+                assert!(args.contains("mcp_servers.goblins_"));
+                assert!(args.contains(".required=true"));
+            }
+            "pi" => {
+                assert!(args.contains("builtin:mcp"));
+                let source =
+                    fs::read_to_string(path.parent().unwrap().join("goblins-mcp.ts")).unwrap();
+                assert!(source.contains("pi.registerMcpServer"));
+                assert!(source.contains("process.exit(78)"));
+            }
+            _ => unreachable!(),
+        }
+        assert!(!args.contains("--state-dir"));
+    }
+}
+
+#[tokio::test]
+async fn restricted_review_uses_native_discovery_controls_and_rejects_pi_mcp() {
+    for (kind, required) in [
+        (
+            "claude_code",
+            vec![
+                "--restricted",
+                "--strict-mcp-config",
+                "Read,Glob,Grep",
+                "plan",
+            ],
+        ),
+        (
+            "codex",
+            vec!["--ignore-user-config", "--ignore-rules", "read-only"],
+        ),
+        (
+            "pi",
+            vec![
+                "--no-extensions",
+                "--no-mcp",
+                "--no-approve",
+                "read,grep,find,ls",
+            ],
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), kind, json!({}));
+        modify(&path, |v| v["options"]["restricted_review"] = json!(true));
+        run_wrapper(&path).await.unwrap();
+        let observed: Value =
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+        let args = observed["argv"].as_array().unwrap();
+        for flag in required {
+            assert!(
+                args.iter().any(|arg| arg.as_str() == Some(flag)),
+                "missing {flag} for {kind}"
+            );
+        }
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.as_str() == Some("mcp_servers={}"))
+        );
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(root.path(), "pi", json!({}));
+    modify(&path, |v| {
+        v["options"]["restricted_review"] = json!(true);
+        v["options"]["mcp_bridge"] = json!({"command":executables().0,"args":[]});
+    });
+    assert!(run_wrapper(&path).await.is_err());
+    assert!(
+        !root.path().join("observed.json").exists(),
+        "invalid review must not start a provider"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
+    if !Path::new("/usr/bin/bwrap").exists() {
+        return;
+    }
+    let namespaces_work = std::process::Command::new("/usr/bin/bwrap")
+        .args([
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-net",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--ro-bind",
+            "/lib64",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--",
+            "/usr/bin/true",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("private-other-project");
+    fs::write(&outside_file, "not visible").unwrap();
+    for (mode, writable) in [("project_readonly", false), ("project_write", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(
+            root.path(),
+            "codex",
+            json!({"check_sandbox":true,"outside":outside_file}),
+        );
+        modify(&path, |v| {
+            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"})
+        });
+        let code = run_wrapper(&path).await.unwrap();
+        if namespaces_work {
+            assert_eq!(
+                code,
+                0,
+                "working bwrap namespaces must run the configured provider profile: {}",
+                result(&path)
+            );
+        }
+        if code != 0 {
+            // Some CI/container kernels forbid user namespaces. The required
+            // policy must fail before the provider, never launch uncontained.
+            assert!(!root.path().join("observed.json").exists());
+            assert!(!root.path().join("sandbox-write").exists());
+            assert_eq!(result(&path)["state"], "failed");
+            continue;
+        }
+        let lines = events(&path);
+        let answer = lines
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| v["kind"] == "message")
+            .unwrap();
+        let proof: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        assert_eq!(proof["outside_visible"], false);
+        assert_eq!(proof["project_writable"], writable);
+        assert_eq!(root.path().join("sandbox-write").exists(), writable);
+    }
+}
