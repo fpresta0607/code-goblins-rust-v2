@@ -21,7 +21,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - Required Bubblewrap profiles on suitable Linux hosts, explicit credential/runtime mounts, and private HOME.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
-- An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions.
+- An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 
 ## Execution ownership

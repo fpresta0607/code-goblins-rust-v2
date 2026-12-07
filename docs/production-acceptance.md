@@ -19,7 +19,11 @@ Status: **development; production release blocked**. This is the tracked accepta
 | AG-UI observation and paired CEO conversation | [PR #9](https://github.com/fpresta0607/code-goblins-rust-v2/pull/9), Linux source and candidate archive checks | Protocol interoperability, mobile tools, and physical iPhone qualification |
 | Candidate installation | [PR #10](https://github.com/fpresta0607/code-goblins-rust-v2/pull/10), Linux archive installation with a disposable Ed25519 key | Production signing, native installers and platform recovery |
 | Native Redis transport | [PR #11](https://github.com/fpresta0607/code-goblins-rust-v2/pull/11), Redis 8.12.0 HNSW and project-scope validation on Linux | Semantic model quality, load, sustained outages, and Streams coordination |
+| AG-UI text runs and shared CEO queue | [PR #12](https://github.com/fpresta0607/code-goblins-rust-v2/pull/12), Rust API and browser fixtures for run admission, streaming, and paired queue mutations | Full protocol interoperability and physical iPhone qualification |
 | Opt-in ACP v1 chats | [PR #13](https://github.com/fpresta0607/code-goblins-rust-v2/pull/13), pinned SDK with subprocess fixtures for resume, cancellation, permission denial, and ambiguous replies | Live providers, interactive permission decisions and scoped callbacks |
+| Pi RPC live steering | [PR #14](https://github.com/fpresta0607/code-goblins-rust-v2/pull/14), subprocess and paired mobile browser fixtures for acceptance and lost acknowledgments | Authenticated Pi and other provider-specific steering |
+| A2UI bounded surfaces | [PR #15](https://github.com/fpresta0607/code-goblins-rust-v2/pull/15), pinned React renderer and Chromium fixtures | Full catalog, interactive actions and live interoperability |
+| Actual Herdr terminal and restart | [PR #17](https://github.com/fpresta0607/code-goblins-rust-v2/pull/17), installed candidate on GitHub Linux with pinned Herdr Core 0.1.23, one launch and retained output | Native desktop, cross-platform recovery and live providers |
 
 The local Redis 8.12.0 qualification now also expires a derived snapshot,
 disconnects its specific cache socket, and verifies that the native client

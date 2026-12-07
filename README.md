@@ -10,7 +10,7 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 
 ## Application screenshots
 
-These are actual Chromium captures of the compiled V2 Home interface at source commit `ccfb199`, using the repository's deterministic browser fixture. They show the real UI with sample projects, chat responses and terminal output; they do not claim a live authenticated provider or live Herdr run.
+These Chromium screenshots show the compiled V2 Home interface at source commit `e048de3` with fixture projects, chat responses, and terminal output.
 
 ### Workspace
 
@@ -24,20 +24,22 @@ Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SC
 
 ## Latest development checkpoint
 
-See [release-checkpoint](docs/release-checkpoint.md) for historical evidence and [production acceptance](docs/production-acceptance.md) for the remaining gates. The merged source includes the native annotated decision inbox ([PR #5](https://github.com/fpresta0607/code-goblins-rust-v2/pull/5)), temporal SQLite/Redis orchestration ([PR #6](https://github.com/fpresta0607/code-goblins-rust-v2/pull/6)), and opt-in Redis HNSW retrieval, unified settings and guided CEO setup ([PR #7](https://github.com/fpresta0607/code-goblins-rust-v2/pull/7)). These passed Linux source and browser-fixture qualification; live providers, live semantic recall, native desktop and installed mobile behavior require separate evidence. Pending work is tracked in [pull requests](https://github.com/fpresta0607/code-goblins-rust-v2/pulls).
+The merged development build adds opt-in ACP conversations, AG-UI text runs, A2UI chat and review surfaces, and a paired phone view that shares the CEO message queue with Home. Linux validation also exercises a real Redis 8.12.0 instance and checks that Herdr Core 0.1.23 preserves a terminal across a controller restart. Live providers, semantic recall, native desktop installation, and physical iPhone tests remain open in the [production acceptance plan](docs/production-acceptance.md).
 
 ## What is implemented
 
 | Area | Behavior |
 | --- | --- |
 | Home | React workspace with draggable tabs, split panes, resizing, per-project saved layouts, independent chat drafts, and a focused mobile view |
-| Visual chat & review | Bounded metrics, charts, diagrams, drawings, tables, diff excerpts, project-scoped raster images, draft-only choices and native component annotations; [visual schema](docs/visual-chat.md). Not full AG-UI/A2UI compliance. |
+| Visual chat & review | Bounded charts, diagrams, diffs, project-scoped images and native annotations, plus a basic A2UI v0.9/v0.9.1 catalog. [Visual schema](docs/visual-chat.md) |
 | Native conversations | Structured Claude Code, Codex, and Pi turns; ordered events; explicit provider-session resume; cancellation; durable request IDs |
+| Opt-in ACP conversations | Local ACP v1 adapter profiles with streamed text and tool updates, scoped MCP, session loading when advertised, and cancellation |
+| Message delivery | Durable queue with revision-checked edits, cancellation and Send next. Send now steers an active turn when the opted-in Pi RPC profile supports it |
 | Interactive work | Real Herdr framed terminal attachment with xterm, flow control, resize, observation mode, and explicit same-session chat takeover |
 | Autonomous tasks | Isolated worktree → plan → implement → deterministic checks → bounded repair → independent review → ready for delivery |
 | Portfolio CEO | Guided creation, durable binding and one-time startup, existing conversation restoration, graph proposals, owner-authorized cross-project graphs and decision-only inbox |
 | Settings & help | Central configuration hub, CEO startup preference, project/agent connections, recovery guidance and Redis cache diagnostics |
-| Phone gateway | Optional separately scoped HTTPS-proxied PWA for task summaries and owner decisions, with one-time pairing and revocation |
+| Phone gateway | HTTPS-proxied PWA for scoped tasks and decisions, with a separate grant for the CEO conversation and its queue |
 | Task control | Cancellation, approval stops, explicit resume after human work, recorded repair-budget renewal, and nondestructive worktree cleanup |
 | Routing | Capability and account scope plus optional JEV/chat decisions, ordered subscription-account pools, model/effort lanes, stage roles, observed quota reserves and fallbacks |
 | Universal task skills | Project-scoped skill selection, three built-in stage instructions, frozen instruction hashes and provider-neutral prompts |
@@ -77,11 +79,11 @@ goblinsd --state-dir "$HOME/.local/state/goblins-v2" question list
 
 ## Mobile web shell
 
-The built Home app includes install metadata, original Goblin icons and an offline reconnect screen. When the controller is unreachable, the app caches no chat, task or approval data and queues no decisions. An optional separate phone gateway implements project-scoped pairing, revocation, task summaries and owner decisions. It requires an operator-managed HTTPS proxy; real phone qualification, push and broader mobile tools remain open. The owner controller uses loopback. See [portfolio and mobile setup](docs/portfolio-and-mobile.md).
+The built Home app includes install metadata, original Goblin icons and an offline reconnect screen. The optional phone gateway provides project-scoped pairing, revocation, task summaries and owner decisions. With a separate owner grant, a phone can access the assigned CEO thread and its shared message queue. The gateway requires an operator-managed HTTPS proxy. The owner controller uses loopback. See [portfolio and mobile setup](docs/portfolio-and-mobile.md).
 
 ## Agent protocols and execution targets
 
-Open **Connections → Agents → ACP agent directory** or run `goblinsd acp-registry` to browse available distributions. Discovery is read-only. For a local adapter, run `goblinsd acp-probe -- /path/to/adapter` to negotiate ACP v1 over stdio. The response reports capabilities advertised by the adapter. This diagnostic sends only the initialization request. Native Claude Code, Codex and Pi still drive the task engine. Authenticated ACP task execution and recovery are release work.
+Open **Connections → Agents → ACP agent directory** or run `goblinsd acp-registry` to browse adapters. `goblinsd acp-probe -- /path/to/adapter` reports what a local adapter advertises during ACP initialization. Register and explicitly select an ACP profile to use it in a conversation. Native Claude Code, Codex and Pi still run autonomous tasks. ACP permission callbacks currently cancel the request, and live account qualification remains open. See [harness protocols](docs/harness-protocols.md#acp-v1-conversations).
 
 New chats accept an `execution_target` of `auto`, `local`, `remote` or `cloud`. Workers and reviewers may specify their own preference. Existing requests default to Auto. Local Herdr is the available dispatcher. The planner rejects explicit remote or cloud placement when it has no eligible dispatcher. Remote and Cloud remain disabled in the composer until dispatch is available.
 
@@ -213,7 +215,7 @@ VM and WSL measurements describe the guest. They do not measure every process on
 | Standalone Mac | Native controller and browser UI; no Windows computer required | Admission and native harness policies; no claimed Linux cgroups/Bubblewrap |
 | Mobile browser | Responsive focused-pane UI | Requires access to a running controller; the phone does not execute Linux jobs |
 
-This build binds to loopback. It does not provision a VM, configure a phone/LAN gateway, or dispatch to another host's resource ledger. A remote browser alone cannot expose its local filesystem to the controller. Native Windows execution and a generic ACP driver are not implemented; the three native structured drivers are implemented.
+The controller binds to loopback. Phone access uses a separate paired gateway behind an operator-managed HTTPS proxy. Windows users run the controller in WSL2. Distributed worker dispatch remains open.
 
 See [capabilities](docs/capabilities.md) for exact boundaries and [validation](docs/validation.md) for what was exercised.
 
@@ -241,7 +243,7 @@ Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser s
 
 ## Release qualification and downloadable development artifacts
 
-[Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) checks the pinned Rust and web source, Chromium fixture and optimized binary. [Release validation](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/release-validation.yml) adds a real Redis 8 HNSW smoke test and builds a Linux development archive, stages it through the existing signed-archive installer using a temporary CI-only key, and executes the installed binary. Successful main-branch runs expose downloadable Actions artifacts; these are **development candidates**, not a production release or a trusted signing identity. CI signing keys are discarded and must not be used for production trust. Native macOS, Windows/WSL2, live provider and phone acceptance remain tracked separately.
+[Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) checks the pinned Rust and web source, the Chromium fixture, and the optimized binary. [Release validation](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/release-validation.yml) exercises real Redis 8 HNSW and reconnect behavior, stages a signed Linux development archive with a disposable CI key, and uses the installed binary to check terminal recovery against real Herdr Core. Successful main-branch runs expose downloadable development archives. Production signing and platform qualification remain open.
 
 ## Standalone repository handoff
 

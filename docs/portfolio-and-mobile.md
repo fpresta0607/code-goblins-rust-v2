@@ -18,7 +18,7 @@ A dependency unlocks only when its recorded task reaches Ready. Ready is not a m
 
 ## Optional phone gateway
 
-The main controller must remain loopback-only. A separate listener serves a small installable mobile web app for project and task summaries and owner questions. Enable only behind a trusted HTTPS reverse proxy on a dedicated origin; this project does not provision the proxy, a public hostname or a tunnel.
+The main controller must remain loopback-only. A separate listener serves a small installable mobile web app for project and task summaries, owner questions, and optional CEO conversations. Enable it behind a trusted HTTPS reverse proxy on a dedicated origin. The operator provisions the proxy, hostname or tunnel.
 
 ```sh
 goblinsd --state-dir "$HOME/.local/state/goblins-v2" serve \
@@ -29,7 +29,9 @@ goblinsd --state-dir "$HOME/.local/state/goblins-v2" serve \
 
 Configure the proxy to forward only that separate mobile listener and preserve the exact public Host and Origin. Require valid TLS, limit requests, and never log pairing codes, cookies or answer bodies. Do not forward the owner controller or share its token. A paired device may see sensitive task titles, owner questions and answers for granted projects; grant only intended projects. Archived projects are excluded from new requests. In-flight responses may complete before revocation.
 
-From the owner controller's CEO pane, select the intended projects and create a one-time code. Alternatively:
+From the owner controller's CEO pane, select the intended projects and create a one-time code. To grant access to CEO messages, include the CEO home project and select **Allow CEO conversation** before creating the code. The conversation may include portfolio-wide context. The selected project grants continue to scope task summaries and decision cards.
+
+Use the CLI to manage project-only pairing and revocation.
 
 ```sh
 goblinsd mobile pair --label "My phone" --project alpha --project beta
@@ -37,6 +39,8 @@ goblinsd mobile list
 goblinsd mobile revoke DEVICE_ID
 ```
 
-Open the configured HTTPS origin on the phone and paste the code into the form, not a URL. The code expires after ten minutes and can only be redeemed once. A paired credential expires after 30 days, is stored only as a hash on the controller, and is sent by the browser as a Secure, HttpOnly, SameSite=Strict cookie. Revocation invalidates subsequent requests. Add the page to the phone home screen if the browser supports it. Only static application assets are cached; reconnect requires a new authenticated status request. No offline decisions are queued. Do not treat this as a full remote control client: chat, terminal, file/code review, browser and push notification access remain outside this gateway.
+Open the configured HTTPS origin on the phone and paste the code into the form. The code expires after ten minutes and can be redeemed once. A paired credential expires after 30 days. The controller stores its hash, and the browser sends it as a Secure, HttpOnly, SameSite=Strict cookie. Revocation invalidates subsequent requests. Add the page to the phone home screen if the browser supports it. The PWA caches static assets only and requires a fresh authenticated status request after reconnect.
 
-The gateway has authored API and database tests and a browser fixture. Live HTTPS proxy and real phone qualification are still required.
+An authorized phone uses the same CEO queue as Home. For example, **Send next** moves a pending message ahead of other queued work. **Send now** is available on an active, opted-in Pi RPC turn and delivers the instruction at Pi's next supported boundary. Mobile terminal, files, browser and push notifications remain open.
+
+API, database and Chromium fixture tests cover pairing, queue changes and revocation. Live HTTPS proxy and physical iPhone qualification remain open.
