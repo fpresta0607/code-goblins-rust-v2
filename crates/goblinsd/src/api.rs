@@ -122,6 +122,7 @@ pub fn routes() -> Router<Control> {
             "/v2/chats/{id}/turns/{turn}/agui",
             get(crate::agui::observe),
         )
+        .route("/v2/agui", post(crate::agui::run))
         .route("/v2/chats/{id}/turns/{turn}/cancel", post(cancel_turn))
         .route("/v2/projects/{id}/gates", get(gates).post(run_gate))
         .route("/v2/projects/{id}/gates/{gate}", get(gate))
