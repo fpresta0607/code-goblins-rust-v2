@@ -158,3 +158,37 @@ export function visualParts(source: string, streaming: boolean): ChatPart[] {
 export function visualInstruction(prompt: string): string {
   return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB.";
 }
+
+
+/** A target is stable within an immutable question. Never address live DOM IDs. */
+export interface AnnotationTarget {
+  target: string;
+  label: string;
+}
+export function annotationTargets(part: ChatPart, index: number): AnnotationTarget[] {
+  const base = "part:" + index;
+  if (part.kind === "markdown") return [{target: base, label: "Text / code block " + (index + 1)}];
+  if (part.kind !== "widget") return [];
+  const widget = part.widget;
+  const targets: AnnotationTarget[] = [{target: base, label: widget.title}];
+  const add = (suffix: string, label: string) => targets.push({target: base + ":" + suffix, label: widget.title + " / " + label});
+  switch (widget.kind) {
+    case "metrics":
+    case "bar":
+    case "line":
+    case "checklist":
+      widget.items.forEach((item, i) => add("item:" + i, item.label));
+      break;
+    case "diagram":
+      widget.nodes.forEach(node => add("node:" + node.id, node.label));
+      widget.edges.forEach((edge, i) => add("edge:" + i, (widget.nodes.find(n => n.id === edge.from)?.label || edge.from) + " → " + (widget.nodes.find(n => n.id === edge.to)?.label || edge.to)));
+      break;
+    case "drawing":
+      widget.strokes.forEach((_, i) => add("stroke:" + i, "Stroke " + (i + 1)));
+      break;
+    case "choice":
+      widget.options.forEach((option, i) => add("option:" + i, option));
+      break;
+  }
+  return targets;
+}
