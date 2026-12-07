@@ -696,6 +696,10 @@ export function createWorkspaceClient(token: string) {
       const result = object(await request("/portfolio/ceo", undefined, signal));
       return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
     },
+    setupCeo: async (project_id: string, profile_id: string) =>
+      record<CeoBinding>(await request("/portfolio/ceo/setup", {project_id, profile_id}), "ceo"),
+    startCeo: async (binding: CeoBinding) =>
+      record<ChatTurn>(await request("/portfolio/ceo/start", binding), "turn"),
     bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>
