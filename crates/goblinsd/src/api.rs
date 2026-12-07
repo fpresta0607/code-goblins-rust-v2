@@ -55,7 +55,10 @@ pub fn routes() -> Router<Control> {
         .route("/v2/orchestration/current", get(orchestration_current))
         .route("/v2/orchestration/history", get(orchestration_history))
         .route("/v2/orchestration/stream", get(orchestration_stream))
-        .route("/v2/orchestration/diagnostics", get(orchestration_diagnostics))
+        .route(
+            "/v2/orchestration/diagnostics",
+            get(orchestration_diagnostics),
+        )
         .route("/v2/questions", get(questions).post(ask_question))
         .route(
             "/v2/projects/{project}/questions/{id}/answer",
