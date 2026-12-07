@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
     gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
-    harness::{TakeoverRequest, TurnRequest},
+    harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
     projects::{RegisterProject, WriteContext},
@@ -108,6 +108,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
         .route("/v2/chats/{id}/turns", post(turn))
+        .route("/v2/chats/{id}/queue", post(queue_message))
+        .route("/v2/chats/{id}/queue/{message}", post(queue_action))
         .route("/v2/chats/{id}/takeover", post(takeover))
         .route("/v2/chats/{id}/takeovers", get(takeovers))
         .route(
@@ -615,6 +617,27 @@ async fn turn(
         Json(json!({"turn":c.app.chats.turn(&id,r).await?})),
     ))
 }
+async fn queue_message(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<TurnRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"message":c.app.chats.enqueue(&id,request).await?})),
+    ))
+}
+
+async fn queue_action(
+    State(c): State<Control>,
+    Path((id, message)): Path<(String, String)>,
+    Json(action): Json<QueueAction>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"message":c.app.chats.queue_action(&id,&message,action).await?}),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EventsQuery {
