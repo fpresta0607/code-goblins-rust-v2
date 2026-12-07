@@ -411,7 +411,7 @@ impl BridgeService {
                 let a: Args = serde_json::from_value(args)?;
                 Ok(serde_json::to_value(
                     self.projects
-                        .search_repository_index(&scope.project_id, &a.query)
+                        .hybrid_repository_search(&scope.project_id, &a.query)
                         .await?,
                 )?)
             }
@@ -626,7 +626,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_repository_search",
-            "Search the owner-enabled committed source index for this project. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
+            "Search the owner-enabled committed source index for this project. Combines exact keyword matches with authorized, current local-embedding Redis candidates when available; otherwise uses SQLite FTS. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
             json!({"query":string()}),
             vec!["query"],
         ),

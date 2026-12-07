@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { GoblinPortrait } from "../GoblinArt";
 import { message, uniqueId, useRemote, useWorkspace } from "../workspace-state";
 import type { PortfolioSpec } from "../workspace-api";
 import { ErrorText, Toolbar } from "./shared";
@@ -6,13 +7,19 @@ import { MobileDevicesPane } from "./mobile-devices";
 import { PortfolioGraph } from "./portfolio-graph";
 
 export function CeoPane() {
-  const { api, projects, chats, connected, openProject } = useWorkspace();
+  const { api, projects, chats, connected, openProject, catalog, refresh, open } = useWorkspace();
   const binding = useRemote("portfolio:ceo", signal => api.ceo(signal), 2500);
   const tasks = useRemote("portfolio:tasks", signal => api.tasks(signal), 2500);
   const plans = useRemote("portfolio:plans", signal => api.portfolioPlans(signal), 2500);
   const proposals = useRemote("portfolio:proposals", signal => api.portfolioProposals(signal), 5000);
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState("");
+  const [setupProject, setSetupProject] = useState("");
+  const [setupProfile, setSetupProfile] = useState("");
+  const inFlight = useRef(false);
+  const profiles = (catalog?.document.harnesses || []).filter(item => item.enabled && Array.isArray(item.capabilities) && item.capabilities.includes("structured_chat"));
+  const projectId = setupProject || projects[0]?.id || "";
+  const profileId = setupProfile || profiles[0]?.id || "";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const candidates = chats.flatMap(chat => {
@@ -33,6 +40,19 @@ export function CeoPane() {
       binding.refresh();
       setBusy(false);
     }
+  };
+  const initialize = async () => {
+    if (!connected || busy || inFlight.current || binding.loading || binding.error) return;
+    if (!ceo && (!projectId || !profileId)) return;
+    inFlight.current = true;
+    setBusy(true); setError("");
+    try {
+      const target = ceo || await api.setupCeo(projectId, profileId);
+      await api.startCeo(target);
+      refresh();
+      openProject(target.project_id, "chat", target.chat_id);
+    } catch (err) { setError(message(err)); }
+    finally { inFlight.current = false; setBusy(false); binding.refresh(); refresh(); }
   };
   const startDraft = () => setDraft(JSON.stringify({
     id: uniqueId("plan"), title: "Cross-project development", max_active: 1,
@@ -70,8 +90,21 @@ export function CeoPane() {
     <Toolbar><strong>Portfolio CEO</strong></Toolbar>
     <div className="attention-content">
       <ErrorText>{error || binding.error || tasks.error || plans.error || proposals.error}</ErrorText>
-      {ceo ? <button className="primary" onClick={() => openProject(ceo.project_id, "chat", ceo.chat_id)}>Open CEO conversation</button>
+      {ceo ? <article className="attention-card">
+        <h3>Goblin CEO</h3>
+        <p>Your coordinator is assigned. Existing work and conversations remain intact across restarts.</p>
+        <button className="primary" onClick={() => openProject(ceo.project_id, "chat", ceo.chat_id)}>Open CEO conversation</button>
+        {chats.some(chat => chat.id === ceo.chat_id && !chat.turns.length) && <button disabled={!connected || busy} onClick={() => void initialize()}>Start CEO session</button>}
+      </article>
         : !binding.loading && !binding.error && <div className="compact-form">
+          <div className="setup-title"><GoblinPortrait role="ceo" /><div><h3>Meet your CEO</h3><p>Coordinate the workshop, delegate authorized work and surface decisions only when needed.</p></div></div>
+          <label>Home project<select value={projectId} disabled={busy} onChange={e => setSetupProject(e.target.value)}>{projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          <label>CEO agent profile<select value={profileId} disabled={busy} onChange={e => setSetupProfile(e.target.value)}>{profiles.length ? profiles.map(item => <option key={item.id} value={item.id}>{item.label || item.name || item.id}</option>) : <option value="">Configure an agent first</option>}</select></label>
+          <button className="primary" disabled={!connected || busy || !projectId || !profileId} onClick={() => void initialize()}>Create and start CEO</button>
+          {!profiles.length && <button onClick={() => open("connections")}>Configure agents & accounts</button>}
+          <p className="muted small">Starts one initial coordination turn using the selected local agent profile. Reopening Home does not send it again.</p>
+          <hr />
+          <h4>Or use an existing conversation</h4>
           <label>CEO conversation<select value={selected} onChange={e => setSelected(e.target.value)}>
             <option value="">Select a conversation</option>
             {candidates.map(({chat, project}) => <option key={chat.id} value={chat.id}>{project.name} · {chat.title || chat.id}</option>)}

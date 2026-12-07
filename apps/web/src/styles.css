@@ -2986,3 +2986,20 @@ details > label + label {
 .widget-image-evidence { padding:8px 12px; min-width:0; }
 .widget-image-evidence img { display:block; max-width:100%; max-height:420px; width:auto; height:auto; margin:0 auto; }
 .widget-image-evidence .annotatable-image { cursor:crosshair; }
+
+/* Settings is the workshop control panel, using the existing Goblins tokens. */
+.control-panel { width: 680px; }
+.control-panel-section { border-top: 1px solid var(--line); padding: 14px 0; }
+.control-panel-section h3 { margin: 0 0 10px; font-family: "Pixelify Sans", monospace; font-size: 17px; }
+.settings-toggle { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.settings-toggle input { margin-top: 3px; }
+.settings-toggle span, .settings-route-grid span { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.settings-toggle small, .settings-route-grid small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.settings-route-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.settings-route-grid button { display: flex; align-items: flex-start; justify-content: flex-start; text-align: left; min-height: 82px; padding: 12px; background: var(--surface); }
+.settings-route-grid button > .icon { flex: 0 0 18px; color: var(--accent); margin-top: 2px; }
+.settings-route-grid button:focus-visible, .settings-toggle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.settings-health { display: grid; grid-template-columns: minmax(100px,1fr) minmax(100px,1fr); gap: 8px 12px; margin: 0 0 12px; font-size: 12px; }
+.settings-health dt { color: var(--muted); }
+.settings-health dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { .settings-route-grid { grid-template-columns: 1fr; } .settings-route-grid button { min-height: 56px; } .control-panel-section button { min-height: 44px; } }

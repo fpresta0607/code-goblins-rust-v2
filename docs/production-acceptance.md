@@ -88,7 +88,7 @@ Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes,
 - [ ] E08 Native Command Center component annotations and agent feedback (replaces separate Scrawl integration by owner decision).
 - [ ] E09 Image display, editing and generated artifacts.
 - [ ] E10 Original Goblin art, themes and reduced-motion support.
-- [ ] E11 Onboarding, alerts, settings and What's New modals.
+- [ ] E11 Onboarding, alerts, settings and What's New modals. Owner clarification: provide a central settings/control panel with all supported configuration routes, system diagnostics and contextual help. First launch offers guided agent/account/project setup and explicit CEO creation; subsequent launches reopen the durable assigned CEO without duplicating turns. Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
 
 Acceptance: reopen desktop after closing every window while work continues; distinguish UI restart, controller restart and engine stop. Independent project layouts and draft restoration; test keyboard, touch, focus, overflow, loading/error/stale states, contrast and reduced motion. Human and agent use the same authorized browser profile; test profile isolation, take-control/hand-back, console/network evidence, artifact rendering and annotations against immutable content hashes. Edits must be revision-bound, invalidate verification and respect project permissions. Use genuine captured application screens, not generated mockups. Controls for unavailable backends must be disabled or explain the boundary.
 
@@ -152,3 +152,7 @@ Acceptance: install on a clean supported platform; connect a real account and pr
 6. Freeze the exact final source revision; rerun the full matrix and publish final application captures, signed packages and v2.0.0 from qualified main.
 
 For every checked item, record an evidence link with the exact source commit, test method, platform, result, limitations, and, when required, actual adapter/host/provider versions. A documented, owner-accepted scope change must explicitly update this checklist; do not redefine missing work as done. Source qualification is necessary but never sufficient for the release tag. Do not ship a production tag while required gates are open.
+
+
+### Release sequencing clarification (December 7, 2026)
+Prioritize Redis 8 semantic retrieval, full ACP and AG-UI/A2UI integration, guided CEO startup, settings/help, and platform installers/publication. Authenticated multi-machine execution is the final phase. Do not present that deferred capability as supported. Preserve all other applicable acceptance gates and publish only from a qualified revision.

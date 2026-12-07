@@ -71,12 +71,30 @@ impl ChatService {
         }))
     }
 
-    pub async fn create(&self, mut request: ChatCreateRequest) -> Result<ChatRecord> {
+    pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
+        self.create_inner(request, None).await
+    }
+
+    /// Atomically register a new chat and the singleton CEO binding. A failed
+    /// competing bind rolls back the chat record, not just its CEO assignment.
+    pub async fn create_ceo(
+        &self,
+        request: ChatCreateRequest,
+        project_id: String,
+    ) -> Result<ChatRecord> {
+        self.create_inner(request, Some(project_id)).await
+    }
+
+    async fn create_inner(
+        &self,
+        mut request: ChatCreateRequest,
+        ceo_project: Option<String>,
+    ) -> Result<ChatRecord> {
         validate_id(&request.id)?;
         let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
         if let Some(existing) = load_chat(&self.store, &request.id).await? {
-            if existing.request_digest != request_digest {
+            if ceo_project.is_some() || existing.request_digest != request_digest {
                 return Err(HarnessError::Conflict(
                     "chat ID already describes a different launch profile".into(),
                 ));
@@ -153,10 +171,18 @@ impl ChatService {
         let encoded = serde_json::to_string(&value)?;
         self.store
             .call(move |connection, _| {
-                connection.execute(
+                let tx = connection.transaction()?;
+                tx.execute(
                     "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
                     params![id, encoded],
                 )?;
+                if let Some(project_id) = ceo_project {
+                    tx.execute(
+                        "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,?1,?2)",
+                        params![project_id,id],
+                    )?;
+                }
+                tx.commit()?;
                 Ok(())
             })
             .await?;
@@ -181,6 +207,21 @@ impl ChatService {
     /// A new message resumes only the last confirmed provider session, never
     /// another chat's most-recent session. Ambiguous prior work blocks dispatch.
     pub async fn turn(&self, chat_id: &str, request: TurnRequest) -> Result<TurnRecord> {
+        self.turn_inner(chat_id, request, false).await
+    }
+
+    /// A startup prompt may initialize an empty chat once, but may not add
+    /// another turn to an existing conversation after a reload or retry.
+    pub async fn first_turn(&self, chat_id: &str, request: TurnRequest) -> Result<TurnRecord> {
+        self.turn_inner(chat_id, request, true).await
+    }
+
+    async fn turn_inner(
+        &self,
+        chat_id: &str,
+        request: TurnRequest,
+        only_first: bool,
+    ) -> Result<TurnRecord> {
         validate_id(&request.id)?;
         if request.text.trim().is_empty()
             || request.text.len() > MAX_PROMPT
@@ -203,6 +244,11 @@ impl ChatService {
                 ));
             }
             return Ok(previous.record.clone());
+        }
+        if only_first && !turns.is_empty() {
+            return Err(HarnessError::Conflict(
+                "conversation already initialized; open its existing turns".into(),
+            ));
         }
         if turns.len() >= 1000 {
             return Err(HarnessError::Invalid(

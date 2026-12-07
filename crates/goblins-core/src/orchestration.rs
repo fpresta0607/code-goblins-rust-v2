@@ -106,13 +106,13 @@ const SCOPE: &str = "((?1 IS NULL AND e.project_id IS NULL) OR (e.project_id IS 
 /// Optional adapter using the installed Redis CLI, not a homemade wire protocol.
 /// The owner must opt in via daemon environment. Only loopback TCP is supported
 /// in this initial adapter; remote deployment requires a separately qualified TLS client.
-struct Redis {
+pub(crate) struct Redis {
     executable: PathBuf,
     port: u16,
 }
 
 impl Redis {
-    fn configured() -> Option<Self> {
+    pub(crate) fn configured() -> Option<Self> {
         let port = std::env::var("GOBLINS_REDIS_PORT")
             .ok()?
             .parse::<u16>()
@@ -128,14 +128,33 @@ impl Redis {
         Some(Self { executable, port })
     }
 
-    async fn request(&self, args: &[&str], data: Option<&[u8]>) -> Result<Vec<u8>> {
+    pub(crate) async fn request(&self, args: &[&str], data: Option<&[u8]>) -> Result<Vec<u8>> {
+        self.request_mode(args, data, false).await
+    }
+
+    pub(crate) async fn json_request(
+        &self,
+        args: &[&str],
+        data: Option<&[u8]>,
+    ) -> Result<serde_json::Value> {
+        let bytes = self.request_mode(args, data, true).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn request_mode(
+        &self,
+        args: &[&str],
+        data: Option<&[u8]>,
+        json: bool,
+    ) -> Result<Vec<u8>> {
         let mut command = Command::new(&self.executable);
         command
             .arg("-h")
             .arg("127.0.0.1")
             .arg("-p")
             .arg(self.port.to_string())
-            .arg("--raw")
+            .arg(if json { "--json" } else { "--raw" })
+            .arg("-2")
             .arg("-e")
             .env_clear()
             .stdin(if data.is_some() {

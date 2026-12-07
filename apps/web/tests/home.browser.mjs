@@ -620,6 +620,7 @@ await page.route(`${origin}/**`, async (route) => {
         ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
       ] };
     } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: null };
+    else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
     else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
     else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
     else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
@@ -752,6 +753,19 @@ try {
   await help.getByText(/2 active and 1 queued jobs/).waitFor();
   await page.keyboard.press("Escape");
   await help.waitFor({ state: "hidden" });
+  assert.equal(requests.length, mutationsBeforeHelp);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.waitFor();
+  await settings.getByText("Redis cache", { exact: true }).waitFor();
+  await settings.getByText("Configured", { exact: true }).waitFor();
+  const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
+  assert.equal(await restore.isChecked(), true);
+  await restore.uncheck();
+  assert.equal(await page.evaluate(() => localStorage.getItem("goblins.preferences.ceo-on-start.v1")), "off");
+  await restore.check();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "hidden" });
   assert.equal(requests.length, mutationsBeforeHelp);
 
   // The composer menu opens real existing tools; it does not send prompts or

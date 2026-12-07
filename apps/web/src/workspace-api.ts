@@ -558,6 +558,14 @@ export function createWorkspaceClient(token: string) {
         ),
         "entries",
       ),
+    orchestrationDiagnostics: async (signal?: AbortSignal) =>
+      object(await request("/orchestration/diagnostics", undefined, signal)) as unknown as {
+        enabled: boolean; hits: number; sqlite_reads: number; redis_errors: number; rejected_values: number; busy_fallbacks: number;
+      },
+    refreshSemanticIndex: async (id: string) =>
+      object(await request(`/projects/${segment(id)}/repository-index/semantic`, {})) as unknown as {
+        model: string; model_digest: string; dimension: number; chunks: number; head: string;
+      },
     refreshRepositoryIndex: async (id: string) =>
       object(await request(`/projects/${segment(id)}/repository-index`, {})) as unknown as RepositorySnapshot,
     searchRepositoryIndex: async (id: string, q: string, signal?: AbortSignal) =>
@@ -688,6 +696,10 @@ export function createWorkspaceClient(token: string) {
       const result = object(await request("/portfolio/ceo", undefined, signal));
       return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
     },
+    setupCeo: async (project_id: string, profile_id: string) =>
+      record<CeoBinding>(await request("/portfolio/ceo/setup", {project_id, profile_id}), "ceo"),
+    startCeo: async (binding: CeoBinding) =>
+      record<ChatTurn>(await request("/portfolio/ceo/start", binding), "turn"),
     bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>
