@@ -1,0 +1,256 @@
+//! Shared orchestration observations. Redis is an optional, expiring read cache.
+//! No cached value is used for execution, ownership, admission or permission.
+use crate::{projects::{ProjectService, validate_id}, state::StateStore};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{path::PathBuf, process::Stdio, time::Duration};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command};
+
+const LIMIT: usize = 256;
+const TTL_SECONDS: &str = "15";
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Observation {
+    pub seq: i64,
+    pub project_id: Option<String>,
+    pub kind: String,
+    pub parent_id: String,
+    pub entity_id: String,
+    pub state: String,
+    pub session_id: Option<String>,
+    pub reservation_held: Option<bool>,
+    pub source_updated_at_ms: i64,
+    pub observed_at_ms: i64,
+    pub baseline: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Snapshot {
+    pub revision: i64,
+    pub project_id: Option<String>,
+    pub observations: Vec<Observation>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Current {
+    pub source: &'static str,
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+}
+
+#[derive(Debug, Serialize)]
+pub struct History {
+    pub next: i64,
+    pub more: bool,
+    pub observations: Vec<Observation>,
+}
+
+fn digest(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Observation> {
+    Ok(Observation {
+        seq: r.get(0)?,
+        project_id: r.get(1)?,
+        kind: r.get(2)?,
+        parent_id: r.get(3)?,
+        entity_id: r.get(4)?,
+        state: r.get(5)?,
+        session_id: r.get(6)?,
+        reservation_held: r.get(7)?,
+        source_updated_at_ms: r.get(8)?,
+        observed_at_ms: r.get(9)?,
+        baseline: r.get(10)?,
+    })
+}
+
+const FIELDS: &str = "e.seq,e.project_id,e.kind,e.parent_id,e.entity_id,e.state,e.session_id,e.reservation_held,e.source_updated_at_ms,e.observed_at_ms,e.baseline";
+const SCOPE: &str = "((?1 IS NULL AND e.project_id IS NULL) OR (e.project_id IS NOT NULL AND (?1 IS NULL OR e.project_id=?1) AND EXISTS(SELECT 1 FROM projects_v1 p WHERE p.id=e.project_id AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=p.id))))";
+
+/// Optional adapter using the installed Redis CLI, not a homemade wire protocol.
+/// The owner must opt in via daemon environment. Only loopback TCP is supported
+/// in this initial adapter; remote deployment requires a separately qualified TLS client.
+struct Redis {
+    executable: PathBuf,
+    port: u16,
+}
+
+impl Redis {
+    fn configured() -> Option<Self> {
+        let port = std::env::var("GOBLINS_REDIS_PORT").ok()?.parse::<u16>().ok()?;
+        if port == 0 {
+            return None;
+        }
+        let executable = std::env::var_os("GOBLINS_REDIS_CLI")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("redis-cli"));
+        Some(Self { executable, port })
+    }
+
+    async fn request(&self, args: &[&str], data: Option<&[u8]>) -> Result<Vec<u8>> {
+        let mut command = Command::new(&self.executable);
+        command
+            .arg("-h").arg("127.0.0.1")
+            .arg("-p").arg(self.port.to_string())
+            .arg("--raw")
+            .arg("-e")
+            .env_remove("REDISCLI_AUTH")
+            .stdin(if data.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(password) = std::env::var_os("GOBLINS_REDIS_PASSWORD") {
+            command.env("REDISCLI_AUTH", password);
+        }
+        if let Ok(user) = std::env::var("GOBLINS_REDIS_USER") {
+            command.arg("--user").arg(user);
+        }
+        if data.is_some() {
+            command.arg("-x");
+        }
+        command.args(args);
+        let result = async {
+            let mut child = command.spawn().context("start Redis client")?;
+            let mut stdout = child.stdout.take().context("Redis output")?;
+            let input = child.stdin.take();
+            let send = async {
+                if let (Some(mut input), Some(data)) = (input, data) {
+                    input.write_all(data).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let read = async {
+                let mut bytes = Vec::new();
+                (&mut stdout).take((MAX_BYTES + 2) as u64).read_to_end(&mut bytes).await?;
+                ensure!(bytes.len() <= MAX_BYTES + 1, "Redis reply exceeds limit");
+                Ok::<_, anyhow::Error>(bytes)
+            };
+            let (_, mut bytes, status) = tokio::try_join!(send, read, child.wait())?;
+            ensure!(status.success(), "Redis operation unsuccessful");
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            Ok::<_, anyhow::Error>(bytes)
+        };
+        tokio::time::timeout(Duration::from_millis(350), result)
+            .await.context("Redis operation timed out")?
+    }
+
+    async fn get(&self, key: &str) -> Result<Vec<u8>> {
+        self.request(&["GET", key], None).await
+    }
+
+    async fn put(&self, key: &str, data: &[u8]) -> Result<()> {
+        // SET requires value before EX; SETEX accepts the value last for -x.
+        let reply = self.request(&["SETEX", key, TTL_SECONDS], Some(data)).await?;
+        ensure!(reply == b"OK", "Redis did not confirm write");
+        Ok(())
+    }
+}
+
+pub struct Orchestration {
+    store: StateStore,
+    redis: Option<Redis>,
+}
+
+impl Orchestration {
+    /// Call after all existing domain tables have been opened.
+    pub async fn open(store: StateStore) -> Result<Self> {
+        store.call(|db, _| {
+            let tx = db.transaction()?;
+            tx.execute_batch(include_str!("orchestration.sql"))?;
+            tx.commit()?;
+            Ok(())
+        }).await?;
+        Ok(Self { store, redis: Redis::configured() })
+    }
+
+    async fn authorize(projects: &ProjectService, project: Option<&str>) -> Result<()> {
+        if let Some(id) = project {
+            validate_id(id)?;
+            projects.get(id).await?;
+        }
+        Ok(())
+    }
+
+    /// None is reserved for the local authenticated owner and the bound CEO.
+    /// Scoped callers must supply the project from their authenticated bridge.
+    pub async fn current(&self, projects: &ProjectService, project: Option<&str>) -> Result<Current> {
+        Self::authorize(projects, project).await?;
+        let scope = project.map(str::to_owned);
+        let scope_key = scope.as_ref().map_or_else(|| "owner".to_owned(), |p| format!("project:{}", digest(p.as_bytes())));
+        let lookup = scope_key.clone();
+        let (namespace, revision, expected) = self.store.call(move |db, _| {
+            let (namespace, revision): (String, i64) = db.query_row(
+                "SELECT namespace,revision FROM orchestration_meta_v1 WHERE singleton=1", [],
+                |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let expected = db.query_row(
+                "SELECT digest FROM orchestration_cache_digests_v1 WHERE scope=?1 AND revision=?2",
+                params![lookup, revision], |r| r.get::<_, String>(0)).optional()?;
+            Ok((namespace, revision, expected))
+        }).await?;
+        let key = format!("goblins:orch:v1:{namespace}:{scope_key}");
+        if let (Some(redis), Some(expected)) = (&self.redis, expected)
+            && let Ok(bytes) = redis.get(&key).await
+            && digest(&bytes) == expected
+            && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&bytes)
+            && snapshot.revision == revision && snapshot.project_id == scope
+        {
+            // The revision can change while the network call is in flight.
+            let unchanged = self.store.call(move |db, _| {
+                Ok(db.query_row("SELECT revision FROM orchestration_meta_v1 WHERE singleton=1", [], |r| r.get::<_, i64>(0))? == revision)
+            }).await?;
+            if unchanged {
+                Self::authorize(projects, project).await?;
+                return Ok(Current { source: "redis", snapshot });
+            }
+        }
+        let snapshot = self.sql_current(scope).await?;
+        if let Some(redis) = &self.redis {
+            let bytes = serde_json::to_vec(&snapshot)?;
+            if bytes.len() <= MAX_BYTES && redis.put(&key, &bytes).await.is_ok() {
+                let rev = snapshot.revision;
+                let hash = digest(&bytes);
+                self.store.call(move |db, _| {
+                    db.execute("INSERT INTO orchestration_cache_digests_v1(scope,revision,digest) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM orchestration_meta_v1 WHERE singleton=1 AND revision=?2) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,digest=excluded.digest WHERE excluded.revision>=orchestration_cache_digests_v1.revision", params![scope_key,rev,hash])?;
+                    Ok(())
+                }).await?;
+            }
+        }
+        Self::authorize(projects, project).await?;
+        Ok(Current { source: "sqlite", snapshot })
+    }
+
+    async fn sql_current(&self, scope: Option<String>) -> Result<Snapshot> {
+        Ok(self.store.call(move |db, _| {
+            let revision = db.query_row("SELECT revision FROM orchestration_meta_v1 WHERE singleton=1", [], |r| r.get(0))?;
+            let sql = format!("SELECT {FIELDS} FROM orchestration_current_v1 c JOIN orchestration_events_v1 e ON e.seq=c.seq WHERE {SCOPE} ORDER BY e.seq DESC LIMIT ?2");
+            let mut stmt = db.prepare(&sql)?;
+            let mut observations = stmt.query_map(params![scope, (LIMIT+1) as i64], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let truncated = observations.len() > LIMIT;
+            observations.truncate(LIMIT);
+            Ok(Snapshot { revision, project_id: scope, observations, truncated })
+        }).await?)
+    }
+
+    /// Replay observations in committed order; no cache or wall clock is authoritative.
+    pub async fn history(&self, projects: &ProjectService, project: Option<&str>, after: i64) -> Result<History> {
+        Self::authorize(projects, project).await?;
+        ensure!(after >= 0, "negative observation cursor");
+        let scope = project.map(str::to_owned);
+        Ok(self.store.call(move |db, _| {
+            let sql = format!("SELECT {FIELDS} FROM orchestration_events_v1 e WHERE {SCOPE} AND e.seq>?2 ORDER BY e.seq LIMIT ?3");
+            let mut stmt = db.prepare(&sql)?;
+            let mut observations = stmt.query_map(params![scope,after,(LIMIT+1) as i64], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let more = observations.len() > LIMIT;
+            observations.truncate(LIMIT);
+            let next = observations.last().map_or(after, |e| e.seq);
+            Ok(History { next, more, observations })
+        }).await?)
+    }
+}
