@@ -1,0 +1,122 @@
+name: Capture and publish V2 UI screenshots
+on:
+  push:
+    branches: ['import/v2-history']
+    paths: ['.github/workflows/capture-readme.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: v2-readme-capture
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.repository == 'fpresta0607/code-goblins-rust-v2' && github.ref == 'refs/heads/import/v2-history'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9599e6ab7cd9661516e0554501617e182cf7b61c
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm --prefix apps/web ci --include=dev
+      - run: npm --prefix apps/web run build
+      - name: Capture compiled Home from the existing browser fixture
+        working-directory: apps/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --no-install playwright install --with-deps chromium
+          GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR="$RUNNER_TEMP/v2-readme-screenshots" node tests/home.browser.mjs
+      - name: Verify captured PNGs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, struct
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "v2-readme-screenshots"
+          for name in ("goblins-home-start.png", "goblins-home-desktop.png"):
+              p = root / name
+              b = p.read_bytes()
+              assert b[:8] == b"\x89PNG\r\n\x1a\n", name
+              assert b[12:16] == b"IHDR", name
+              w,h = struct.unpack(">II", b[16:24])
+              assert w == 1440 and h >= 900 and len(b) > 20000, (name,w,h,len(b))
+              print(name,w,h,len(b))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiled-home-screenshots
+          path: |
+            ${{ runner.temp }}/v2-readme-screenshots/goblins-home-start.png
+            ${{ runner.temp }}/v2-readme-screenshots/goblins-home-desktop.png
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: compiled-home-screenshots
+          path: docs/screenshots
+      - name: Update README with actual captures
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config core.hooksPath /dev/null
+          SOURCE=9599e6ab7cd9661516e0554501617e182cf7b61c
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git diff --quiet "$SOURCE" HEAD -- apps/web
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          for n in ("goblins-home-start.png", "goblins-home-desktop.png"):
+              b = (Path("docs/screenshots") / n).read_bytes()
+              assert b[:8] == b"\x89PNG\r\n\x1a\n"
+              assert struct.unpack(">I", b[16:20])[0] == 1440
+          p = Path("README.md")
+          text = p.read_text()
+          section = """## Application screenshots
+
+          These are actual Chromium captures of the compiled V2 Home interface at source commit `9599e6a`, using the repository's deterministic browser fixture. They show the real UI with sample projects, chat responses and terminal output; they do not claim a live authenticated provider or live Herdr run.
+
+          ### Workspace
+
+          ![Code Goblins V2 Home with chat, project navigation, task board and terminal](docs/screenshots/goblins-home-desktop.png)
+
+          ### Welcome screen
+
+          ![Code Goblins V2 Home welcome screen](docs/screenshots/goblins-home-start.png)
+
+          Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs`.
+
+          """
+          # YAML removes the block indentation; normalize the Markdown lines.
+          import textwrap
+          section = textwrap.dedent(section)
+          marker = "## Latest development checkpoint"
+          assert text.count(marker) == 1
+          assert "## Application screenshots" not in text
+          p.write_text(text.replace(marker, section + marker))
+          PY
+          git add README.md docs/screenshots/goblins-home-start.png docs/screenshots/goblins-home-desktop.png
+          git diff --cached --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Document compiled V2 Home with genuine browser captures'
+          git push origin HEAD:refs/heads/main
+          printf 'Screenshot documentation commit: %s\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
