@@ -1,5 +1,5 @@
 use goblins_core::{
-    questions::{Answer, Question, QuestionInbox},
+    questions::{Annotation, Answer, Question, QuestionInbox},
     state::StateStore,
 };
 
@@ -52,4 +52,90 @@ async fn decisions_are_scoped_immutable_and_recoverable() {
     assert_eq!(cards[0].question.project_id, "two");
     assert_eq!(cards[0].answer, None);
     assert_eq!(cards[1].answer, Some(winner));
+}
+
+#[tokio::test]
+async fn annotated_decisions_are_atomic_and_recoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.db");
+    let inbox = QuestionInbox::open(StateStore::open(&db).unwrap())
+        .await
+        .unwrap();
+    inbox
+        .ask(Question {
+            id: "design".into(),
+            project_id: "one".into(),
+            prompt: "Review the graph.".into(),
+            choices: vec!["Proceed".into()],
+            recommended: Some(0),
+        })
+        .await
+        .unwrap();
+    let annotation = Annotation {
+        target: "part:1:node:redis".into(),
+        label: "Redis".into(),
+        note: "Keep this optional.".into(),
+    };
+    let answer = Answer::Annotated {
+        decision: Box::new(Answer::Choice { index: 0 }),
+        annotations: vec![annotation.clone()],
+    };
+    let invalid = Answer::Annotated {
+        decision: Box::new(Answer::Choice { index: 1 }),
+        annotations: vec![annotation.clone()],
+    };
+    assert!(
+        inbox
+            .answer("one".into(), "design".into(), invalid)
+            .await
+            .is_err()
+    );
+    let nested = Answer::Annotated {
+        decision: Box::new(answer.clone()),
+        annotations: vec![annotation],
+    };
+    assert!(
+        inbox
+            .answer("one".into(), "design".into(), nested)
+            .await
+            .is_err()
+    );
+    assert!(
+        inbox
+            .decision("one".into(), "design".into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    inbox
+        .answer("one".into(), "design".into(), answer.clone())
+        .await
+        .unwrap();
+    inbox
+        .answer("one".into(), "design".into(), answer.clone())
+        .await
+        .unwrap();
+    assert!(
+        inbox
+            .answer("one".into(), "design".into(), Answer::Skip)
+            .await
+            .is_err()
+    );
+    assert!(
+        inbox
+            .answer("two".into(), "design".into(), answer.clone())
+            .await
+            .is_err()
+    );
+    drop(inbox);
+    let reopened = QuestionInbox::open(StateStore::open(&db).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .decision("one".into(), "design".into())
+            .await
+            .unwrap(),
+        Some(answer)
+    );
 }
