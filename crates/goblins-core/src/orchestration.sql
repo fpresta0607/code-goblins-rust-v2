@@ -25,6 +25,31 @@ CREATE TRIGGER IF NOT EXISTS orchestration_no_delete_v1
 BEFORE DELETE ON orchestration_events_v1
 BEGIN SELECT RAISE(ABORT,'orchestration observations are append-only'); END;
 
+-- The random installation namespace prevents collisions on shared Redis.
+CREATE TABLE IF NOT EXISTS orchestration_meta_v1 (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    namespace TEXT NOT NULL,
+    revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO orchestration_meta_v1 VALUES(1,lower(hex(randomblob(32))),0);
+CREATE TABLE IF NOT EXISTS orchestration_cache_digests_v1 (
+    scope TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    digest TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS orchestration_revision_event_v1
+AFTER INSERT ON orchestration_events_v1
+BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;
+CREATE TRIGGER IF NOT EXISTS orchestration_revision_project_v1
+AFTER INSERT ON projects_v1
+BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;
+CREATE TRIGGER IF NOT EXISTS orchestration_revision_archive_v1
+AFTER INSERT ON project_archives_v1
+BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;
+CREATE TRIGGER IF NOT EXISTS orchestration_revision_unarchive_v1
+AFTER DELETE ON project_archives_v1
+BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;
+
 -- The current index is derived in the same transaction as every observation.
 CREATE TABLE IF NOT EXISTS orchestration_current_v1 (
     kind TEXT NOT NULL,
