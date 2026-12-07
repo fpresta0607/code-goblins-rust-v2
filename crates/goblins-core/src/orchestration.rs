@@ -95,6 +95,7 @@ impl Redis {
         let executable = std::env::var_os("GOBLINS_REDIS_CLI")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("redis-cli"));
+        let executable = crate::controller::executable_path(&executable, &std::env::current_dir().ok()?).ok()?;
         Some(Self { executable, port })
     }
 
@@ -108,16 +109,27 @@ impl Redis {
             .arg("--raw")
             .arg("-e")
             .env_clear()
-            .stdin(if data.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdin(if data.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         // Keep the password out of the daemon environment and process argv.
         // The file is owner-controlled, outside project checkouts.
         if let Some(path) = std::env::var_os("GOBLINS_REDIS_PASSWORD_FILE") {
-            let file = tokio::fs::File::open(path).await?;
+            let mut options = tokio::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            let file = options.open(path).await?;
             let metadata = file.metadata().await?;
-            ensure!(metadata.is_file() && metadata.len() <= 4096, "invalid Redis password file");
+            ensure!(
+                metadata.is_file() && metadata.len() <= 4096,
+                "invalid Redis password file"
+            );
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
@@ -131,7 +143,10 @@ impl Redis {
             ensure!(bytes.len() <= 4096, "Redis password exceeds limit");
             let password = String::from_utf8(bytes)?;
             let password = password.trim_end_matches(['\r', '\n']);
-            ensure!(!password.is_empty() && !password.contains('\0'), "invalid Redis password");
+            ensure!(
+                !password.is_empty() && !password.contains('\0'),
+                "invalid Redis password"
+            );
             command.env("REDISCLI_AUTH", password);
         }
         if let Ok(user) = std::env::var("GOBLINS_REDIS_USER") {
@@ -153,7 +168,10 @@ impl Redis {
             };
             let read = async {
                 let mut bytes = Vec::new();
-                (&mut stdout).take((MAX_BYTES + 2) as u64).read_to_end(&mut bytes).await?;
+                (&mut stdout)
+                    .take((MAX_BYTES + 2) as u64)
+                    .read_to_end(&mut bytes)
+                    .await?;
                 ensure!(bytes.len() <= MAX_BYTES + 1, "Redis reply exceeds limit");
                 Ok::<_, anyhow::Error>(bytes)
             };
@@ -166,7 +184,8 @@ impl Redis {
             Ok::<_, anyhow::Error>(bytes)
         };
         tokio::time::timeout(Duration::from_millis(350), result)
-            .await.context("Redis operation timed out")?
+            .await
+            .context("Redis operation timed out")?
     }
 
     async fn get(&self, key: &str) -> Result<Vec<u8>> {
@@ -195,7 +214,10 @@ impl Orchestration {
             tx.commit()?;
             Ok(())
         }).await?;
-        Ok(Self { store, redis: Redis::configured() })
+        Ok(Self {
+            store,
+            redis: Redis::configured(),
+        })
     }
 
     async fn authorize(projects: &ProjectService, project: Option<&str>) -> Result<()> {
@@ -208,10 +230,17 @@ impl Orchestration {
 
     /// None is reserved for the local authenticated owner and the bound CEO.
     /// Scoped callers must supply the project from their authenticated bridge.
-    pub async fn current(&self, projects: &ProjectService, project: Option<&str>) -> Result<Current> {
+    pub async fn current(
+        &self,
+        projects: &ProjectService,
+        project: Option<&str>,
+    ) -> Result<Current> {
         Self::authorize(projects, project).await?;
         let scope = project.map(str::to_owned);
-        let scope_key = scope.as_ref().map_or_else(|| "owner".to_owned(), |p| format!("project:{}", digest(p.as_bytes())));
+        let scope_key = scope.as_ref().map_or_else(
+            || "owner".to_owned(),
+            |p| format!("project:{}", digest(p.as_bytes())),
+        );
         let lookup = scope_key.clone();
         let (namespace, revision, expected) = self.store.call(move |db, _| {
             let (namespace, revision): (String, i64) = db.query_row(
@@ -227,7 +256,8 @@ impl Orchestration {
             && let Ok(bytes) = redis.get(&key).await
             && digest(&bytes) == expected
             && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&bytes)
-            && snapshot.revision == revision && snapshot.project_id == scope
+            && snapshot.revision == revision
+            && snapshot.project_id == scope
         {
             // The revision can change while the network call is in flight.
             let unchanged = self.store.call(move |db, _| {
@@ -235,7 +265,10 @@ impl Orchestration {
             }).await?;
             if unchanged {
                 Self::authorize(projects, project).await?;
-                return Ok(Current { source: "redis", snapshot });
+                return Ok(Current {
+                    source: "redis",
+                    snapshot,
+                });
             }
         }
         let snapshot = self.sql_current(scope).await?;
@@ -251,7 +284,10 @@ impl Orchestration {
             }
         }
         Self::authorize(projects, project).await?;
-        Ok(Current { source: "sqlite", snapshot })
+        Ok(Current {
+            source: "sqlite",
+            snapshot,
+        })
     }
 
     async fn sql_current(&self, scope: Option<String>) -> Result<Snapshot> {
