@@ -3003,3 +3003,13 @@ details > label + label {
 .settings-health dt { color: var(--muted); }
 .settings-health dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) { .settings-route-grid { grid-template-columns: 1fr; } .settings-route-grid button { min-height: 56px; } .control-panel-section button { min-height: 44px; } }
+
+/* Pending prompts are distinct from live agent output. */
+.message-queue { max-height: 240px; overflow-y: auto; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); padding: 8px; }
+.message-queue header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.message-queue small { color: var(--muted); font-size: 11px; }
+.queued-message { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.queued-message p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px; }
+.queued-message textarea { width: 100%; min-height: 70px; resize: vertical; }
+.queued-message .inline-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 760px) { .message-queue { max-height: 30vh; } .queued-message button { min-height: 44px; } }

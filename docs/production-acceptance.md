@@ -55,7 +55,7 @@ Acceptance: negotiate capabilities for each pinned adapter, account and version.
 - [ ] C04 Tool-call cards, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
 - [ ] C06 File mentions, slash commands and skill commands.
-- [ ] C07 Queued messages, edit, cancel and send-now controls.
+- [ ] C07 Durable cross-client message queues, edit/cancel, prioritized Send next, and live Send now/steer where the provider explicitly supports it. Queue acknowledgement is not provider acceptance. Preserve message IDs, revisions and ordering over reconnects; admit exactly one turn at a confirmed safe boundary. An uncertain invocation blocks dispatch. A failed or cancelled invocation requires a fresh owner resume decision. Never simulate live steer by injecting arbitrary text into a terminal. Desktop, mobile and ACP capability negotiation must share this contract.
 - [ ] C08 Bash, shell and PowerShell execution with explicit authorization.
 - [ ] C09 Persistent drafts and conversation search.
 - [ ] C10 Local speech-to-text and speech history.

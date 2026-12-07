@@ -375,6 +375,32 @@ await page.route(`${origin}/**`, async (route) => {
       };
       chats.push(chat);
       value = { chat };
+    } else if (parts[2] === "chats" && parts[4] === "queue" && method === "POST") {
+      const chat = chats.find(c => c.id === parts[3]);
+      chat.message_queue ||= [];
+      if (parts.length === 5) {
+        const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
+        if (chat.turns.some(t => ["running","queued","cancelling","uncertain"].includes(t.state)) ||
+            chat.takeovers.some(t => ["running","queued","cancelling","uncertain"].includes(t.state))) {
+          message.blocked_reason = "Waiting for the current invocation to finish.";
+          chat.message_queue.push(message);
+        } else {
+          chat.turns.push({...message,state:"completed",session_id:"api-cleanup",provider_session_id:"fixture-provider-session"});
+          message.state = "dispatched";
+        }
+        value = {message};
+      } else {
+        const message = chat.message_queue.find(m => m.id === parts[5]);
+        assert.equal(body.expected_revision,message.revision);
+        message.revision++;
+        if (body.action === "edit") message.text = body.text;
+        if (body.action === "send_next") message.priority++;
+        if (body.action === "cancel") {
+          message.state = "cancelled";
+          chat.message_queue = chat.message_queue.filter(m => m.id !== message.id);
+        }
+        value = {message};
+      }
     } else if (
       parts[2] === "chats" &&
       parts[4] === "turns" &&
@@ -1213,16 +1239,23 @@ try {
   );
   chats[0].takeovers[0].state = "uncertain";
   await page
-    .getByText("The terminal handoff needs inspection before another turn.", {
+    .getByText("The terminal handoff needs inspection before queued messages can run.", {
       exact: true,
     })
     .waitFor();
-  assert.equal(
-    await page
-      .getByRole("button", { name: "Send message", exact: true })
-      .isDisabled(),
-    true,
-  );
+  await page.getByRole("button", {name:"Queue message", exact:true}).click();
+  const queue = page.getByRole("region",{name:"Queued messages"});
+  await queue.getByText("Mobile draft stays with this chat", {exact:true}).waitFor();
+  await queue.getByRole("button",{name:"Edit",exact:true}).click();
+  await queue.getByRole("textbox",{name:"Edit queued message"}).fill("Updated follow-up");
+  await queue.getByRole("button",{name:"Save edit"}).click();
+  await queue.getByText("Updated follow-up",{exact:true}).waitFor();
+  await queue.getByRole("button",{name:"Send next",exact:true}).click();
+  await page.waitForFunction(() => document.querySelector(".message-queue") !== null);
+  await queue.getByRole("button",{name:"Cancel message",exact:true}).click();
+  await queue.waitFor({state:"hidden"});
+  assert.equal(chats[0].turns.length,1);
+  await page.getByLabel("Message",{exact:true}).fill("Mobile draft stays with this chat");
   chats[0].takeovers[0].state = "completed";
   await page.getByRole("button", { name: "Take over", exact: true }).waitFor();
   assert.equal(

@@ -12,7 +12,7 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
-import type { ChatEvent, ChatTurn, ExecutionTarget, RouteSelection } from "../workspace-api";
+import type { ChatEvent, ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
 import {
   ErrorText,
   IconButton,
@@ -168,13 +168,17 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     ) || [];
   const harness = state.harness || harnesses[0]?.id || "";
   const active = activeTurn(chat);
+  const pendingMessages = chat?.message_queue || [];
+  const queueing = !!chat && (!!active || pendingMessages.length > 0 || !!chat.takeovers?.some(item => ["queued", "running", "cancelling", "uncertain"].includes(item.state)));
   const takeover = chat?.takeovers?.find((item) =>
     ["queued", "running", "cancelling", "uncertain"].includes(item.state),
   );
   const lastTakeover = takeover || chat?.takeovers?.at(-1);
   const canTakeover =
-    !!chat?.turns.at(-1)?.provider_session_id && !active && !takeover;
+    !!chat?.turns.at(-1)?.provider_session_id && !active && !takeover && !pendingMessages.length;
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const [editing, setEditing] = useState<{chat: string; id: string; revision: number; text: string} | null>(null);
   const [error, setError] = useState("");
   const [options, setOptions] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -210,15 +214,14 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const submit = async () => {
     if (
       !connected ||
-      busy ||
-      active ||
-      takeover ||
+      busy || sending.current ||
       !state.text.trim() ||
-      !harness
+      (!chat && !harness)
     )
       return;
     const draft = state.text.trim();
     const text = state.visual ? visualInstruction(draft) : draft;
+    sending.current = true;
     setBusy(true);
     setError("");
     try {
@@ -233,9 +236,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           ...(state.model.trim() ? { model: state.model.trim() } : {}),
         }));
       bind(current.id, current.title || "Chat");
-      const scope = `turn:${current.id}`;
+      // Existing conversations use one submission path regardless of a
+      // concurrent turn finishing or another client sending a message.
+      const scope = `message:${current.id}`;
       const id = operation(scope, { text });
-      await api.sendTurn(current.id, { id, text });
+      await api.enqueueMessage(current.id, { id, text });
       completeOperation(scope);
       patch({ text: "" });
       refresh();
@@ -249,8 +254,20 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       setError(message(error));
       refresh();
     } finally {
+      sending.current = false;
       setBusy(false);
     }
+  };
+  const controlMessage = async (item: QueuedMessage, action: QueueAction) => {
+    if (!chat || busy || sending.current || !connected) return;
+    sending.current = true;
+    setBusy(true); setError("");
+    try {
+      await api.queueAction(chat.id, item.id, action);
+      setEditing(null);
+      refresh();
+    } catch (err) { setError(message(err)); refresh(); }
+    finally { sending.current = false; setBusy(false); }
   };
   const cancel = async () => {
     if (!chat || (!active && !takeover) || busy) return;
@@ -413,12 +430,35 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             <Icon name="terminal" />
             <span>
             {takeover.state === "uncertain"
-              ? "The terminal handoff needs inspection before another turn."
-              : "This conversation is active in its terminal. Finish that session before sending another chat turn."}
+              ? "The terminal handoff needs inspection before queued messages can run."
+              : "This conversation is active in its terminal. New messages wait until it safely returns."}
             </span>
           </p>
         )}
         <ErrorText>{lastTakeover?.error}</ErrorText>
+        {pendingMessages.length > 0 && <section className="message-queue" aria-label="Queued messages">
+          <header><strong>Message queue ({pendingMessages.length})</strong><small>Delivered at a confirmed safe turn boundary.</small></header>
+          {pendingMessages.map(item => {
+            const draft = editing?.chat === chat?.id && editing?.id === item.id ? editing : null;
+            return <article key={item.id} className="queued-message">
+              {draft ? <>
+                <textarea aria-label="Edit queued message" value={draft.text} onChange={event => setEditing({...draft,text:event.target.value})} disabled={busy}/>
+                <button disabled={busy || !connected || !draft.text.trim()} onClick={() => void controlMessage(item,{action:"edit",expected_revision:draft.revision,text:draft.text})}>Save edit</button>
+                <button disabled={busy} onClick={() => setEditing(null)}>Discard edit</button>
+                {draft.revision !== item.revision && <p className="callout">Another client changed this message. Reopen the edit to reconcile.</p>}
+              </> : <>
+                <p>{item.text}</p>
+                {item.blocked_reason && <small>{item.blocked_reason}</small>}
+                <div className="inline-actions">
+                  <button disabled={busy || !connected} onClick={() => setEditing({chat:chat!.id,id:item.id,revision:item.revision,text:item.text})}>Edit</button>
+                  <button disabled={busy || !connected} onClick={() => void controlMessage(item,{action:"send_next",expected_revision:item.revision})}>Send next</button>
+                  <button disabled={busy || !connected} onClick={() => {if(window.confirm("Cancel this pending message?"))void controlMessage(item,{action:"cancel",expected_revision:item.revision});}}>Cancel message</button>
+                </div>
+              </>}
+            </article>;
+          })}
+        </section>}
+        {queueing && <p className="muted small">Messages are queued without interrupting the current agent. Send next changes priority, not live provider input.</p>}
         <div className="composer-box">
         <textarea
           ref={messageInput}
@@ -505,23 +545,21 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               <Icon name="stop-circle" />
               Stop
             </button>
-          ) : (
+          ) : null}
             <button
               className="send-button"
-              aria-label="Send message"
+              aria-label={queueing ? "Queue message" : "Send message"}
+              title={queueing ? "Queue message" : "Send message"}
               disabled={
                 !connected ||
                 busy ||
-                !!active ||
-                !!takeover ||
                 !state.text.trim() ||
-                !harness
+                (!chat && !harness)
               }
               onClick={() => void submit()}
             >
               <Icon name="arrow-up" />
             </button>
-          )}
         </div>
         </div>
         {isNew ? (
