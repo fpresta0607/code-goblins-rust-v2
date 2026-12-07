@@ -1399,6 +1399,16 @@ try {
   assert.equal(await launcher.getByRole("button",{name:"Files",exact:true}).count(),0);
   await launcher.getByLabel("Search workspace tools").fill("");
   await shot("goblins-home-launcher.png");
+  const selectedKey = page.locator(".flexlayout__tab_button--selected").first();
+  assert.ok(await selectedKey.isVisible());
+  const keyStyle = await selectedKey.evaluate(node => {
+    const css = getComputedStyle(node);
+    return {background:css.backgroundImage,shadow:css.boxShadow,border:css.borderTopLeftRadius};
+  });
+  assert.ok(keyStyle.background.includes("linear-gradient"),"active dock uses a full raised surface");
+  assert.ok(!keyStyle.shadow.includes("0px 2px 0px rgb(120, 189, 146)"),"remove old top accent");
+  assert.equal(keyStyle.border,"7px");
+  await shot("goblins-home-arcade-keycaps.png");
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();

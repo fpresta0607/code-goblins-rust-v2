@@ -37,7 +37,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick openbox xdotool x11-utils dbus-x11
       - name: Pinned Rust
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -66,6 +66,11 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: |
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          sha256sum Cargo.lock 2>/dev/null || shasum -a 256 Cargo.lock
+          # Public dependency inventory only. Capture once for committing the lock.
+          printf 'GOBLINS_NATIVE_LOCK_BEGIN\\n'
+          cat Cargo.lock
+          printf 'GOBLINS_NATIVE_LOCK_END\\n'
       - name: Retain candidate lock for reproducibility review
         uses: actions/upload-artifact@v4
         with:
@@ -81,7 +86,7 @@ jobs:
       - name: Bundle development desktop
         working-directory: apps/desktop
         run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
-      - name: Linux install and native offline WebView smoke
+      - name: Linux install and visible native WebView smoke
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -92,16 +97,9 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/goblins-native-state"
           export GOBLINS_STATE_DIR="$RUNNER_TEMP/goblins-native-state"
           export SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png"
-          xvfb-run -a -s "-screen 0 1440x1000x24" bash -euc '
-            goblins-desktop >"$GOBLINS_STATE_DIR/shell.log" 2>&1 &
-            pid=$!
-            trap "kill $pid 2>/dev/null || true" EXIT
-            sleep 8
-            kill -0 "$pid"
-            import -window root "$SCREENSHOT"
-            test -s "$SCREENSHOT"
-            test ! -e "$GOBLINS_STATE_DIR/connection.json"
-          '
+          # Use software rendering for the isolated test display, not as a
+          # production runtime default. Capture the actual mapped window.
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" bash scripts/native-desktop-smoke.sh
       - name: Record qualification scope
         shell: bash
         run: |

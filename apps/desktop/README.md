@@ -9,3 +9,5 @@ Use the Linux/macOS candidate workflow for dependencies, native icon generation,
 By default the shell reads the private `$HOME/.local/state/goblins-v2` directory. Set an absolute canonical `GOBLINS_STATE_DIR` for a different local installation and `GOBLINS_HC` for an explicitly installed Herdr Core 0.1.23 executable. Missing login or tool dependencies remain visible in the existing Home Doctor.
 
 See [desktop lifecycle](../../docs/desktop-lifecycle.md) and [run guide](../../docs/RUN.md).
+
+The Linux visual smoke now requires a mapped application window and a nonblank window capture under a window manager. Earlier root-window captures were black despite successful process startup and must not be cited as evidence of a rendered WebView.

@@ -2496,9 +2496,7 @@ details > label + label {
 .flexlayout__tabset {
   box-shadow: inset 0 1px 0 #baf6ca05;
 }
-.flexlayout__tab_button--selected {
-  box-shadow: inset 0 2px 0 #78bd92;
-}
+/* Selected tab keycaps are defined in arcade-keycaps.css. */
 .chat-pane {
   position: relative;
 }
