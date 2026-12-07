@@ -115,7 +115,7 @@ impl Engine {
             .stdout
             .take()
             .context("missing speech result stream")?;
-        let result = tokio::time::timeout(Duration::from_secs(90), async {
+        tokio::time::timeout(Duration::from_secs(90), async {
             let mut bytes = Vec::new();
             stdout
                 .take((OUTPUT_LIMIT + 1) as u64)
@@ -132,8 +132,7 @@ impl Engine {
             parse_result(&bytes)
         })
         .await
-        .context("local speech recognition timed out")?;
-        result
+        .context("local speech recognition timed out")?
     }
 }
 
