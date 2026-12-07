@@ -3,6 +3,10 @@
 use super::{
     Journal, LaunchDescriptor, MAX_EVENT_LINE, MAX_JOURNAL, Result, TurnReceipt, TurnState,
 };
+use crate::harness::{
+    SandboxMode,
+    permission::{self, PermissionKind, PermissionOption, PermissionRequest},
+};
 use agent_client_protocol::{
     Agent, ByteStreams, Client, Error,
     schema::ProtocolVersion,
@@ -17,10 +21,6 @@ use agent_client_protocol::{
             SetSessionConfigOptionRequest, StopReason, TextContent,
         },
     },
-};
-use crate::harness::{
-    SandboxMode,
-    permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use anyhow::Context;
 use serde_json::{Value, json};
@@ -367,14 +367,21 @@ fn open_permission(
         for secret in &journal.secrets {
             value = value.replace(secret, "[redacted]");
         }
-        value.chars().filter(|c| !c.is_control()).take(256).collect()
+        value
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect()
     };
     let tool = wire.get("toolCall")?;
     let title = safe_text(tool.get("title")?.as_str()?);
     if title.trim().is_empty() {
         return None;
     }
-    let kind = tool.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+    let kind = tool
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     let options = wire.get("options")?.as_array()?;
     if options.len() > 16 {
         return None;
@@ -414,7 +421,11 @@ fn open_permission(
     };
     permission::create(directory, &record).ok()?;
     if journal
-        .emit("permission_requested", None, json!({"id":record.id,"title":record.title}))
+        .emit(
+            "permission_requested",
+            None,
+            json!({"id":record.id,"title":record.title}),
+        )
         .is_err()
     {
         let _ = permission::close(directory, &record.id);
@@ -696,7 +707,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             };
             assert_eq!(cards[0].options.len(), 2);
-            assert!(!serde_json::to_string(&cards).unwrap().contains("private-test-token"));
+            assert!(
+                !serde_json::to_string(&cards)
+                    .unwrap()
+                    .contains("private-test-token")
+            );
             assert!(
                 permission::answer(
                     root.path(),
