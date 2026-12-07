@@ -50,6 +50,14 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/file", get(file))
         .route("/v2/projects/{id}/changes", get(changes))
         .route(
+            "/v2/projects/{id}/repository-index",
+            get(search_repository_index).post(refresh_repository_index),
+        )
+        .route(
+            "/v2/projects/{id}/repository-index/clear",
+            post(clear_repository_index),
+        )
+        .route(
             "/v2/projects/{id}/context",
             get(context).post(write_context),
         )
@@ -181,6 +189,35 @@ async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<
     Ok(Json(serde_json::to_value(
         c.app.projects.changes(&id).await?,
     )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepositoryQuery {
+    q: String,
+}
+async fn search_repository_index(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<RepositoryQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.search_repository_index(&id, &q.q).await?,
+    )?))
+}
+async fn refresh_repository_index(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.refresh_repository_index(&id).await?,
+    )?))
+}
+async fn clear_repository_index(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.clear_repository_index(&id).await?;
+    Ok(Json(json!({"cleared":true})))
 }
 async fn context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"entries":c.app.projects.context(&id).await?})))

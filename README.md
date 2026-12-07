@@ -19,7 +19,7 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 | Connections | Versioned MCP, harness, auth, environment, and browser registry; credentials remain references to private files or environment variables |
 | MCP | Official Rust SDK client for stdio/streamable HTTP, per-project tool allowlists, approval requests, result history, and a scoped provider bridge |
 | Browser | Registered preview/link tiles and controlled browser actions through an explicitly configured MCP provider |
-| Context | Project notes, compare-and-swap edits, SQLite FTS5 search, and project-scoped MCP access |
+| Context | Project notes, compare-and-swap edits, SQLite FTS5 search, and opt-in committed source retrieval through project-scoped MCP |
 | Verification and delivery | Content-bound check receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through `gh` |
 | Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, and restart reconciliation |
 | Linux isolation | Explicit Bubblewrap profiles for project access, private HOME, credential/runtime mounts, and network policy |
@@ -83,7 +83,23 @@ The in-app Help & setup guide is available before project registration. Native i
 
 Use the [official Herdr installation instructions](https://github.com/herdrdev/herdr-core#install), selecting version `0.1.23`. Goblins validates protocol generation `1` and the pinned runtime version before dispatch. It does not replace a globally installed Herdr binary. The audited Herdr source is commit `23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46`.
 
+For a development runtime archive built from a clean exact commit, run `sh scripts/package-dev.sh /absolute/output/directory`. See the [development handoff](docs/development-handoff.md) for current verification limits.
+
 Keep Goblins state outside project checkouts, on local storage. An existing state directory must already be private to your account. Keep the executable at a stable path while jobs run: its private harness wrappers and MCP bridges invoke that path.
+
+## Local repository retrieval
+
+In the Context tile, open **Repository search (local)**. Review the tracked repository for sensitive material before enabling it. Refresh builds a bounded SQLite FTS5 snapshot of committed source and documentation. Search returns up to 20 short excerpts with the exact commit identity. A changed HEAD suppresses hits until an owner refreshes. Uncommitted files and edits are not included. Clear removes the active index. A scoped agent may search its own project with `goblins_repository_search` but cannot refresh or clear it.
+
+The same owner operations are available through the CLI:
+
+```sh
+goblinsd project index app refresh
+goblinsd project index app search "resource admission"
+goblinsd project index app clear
+```
+
+The snapshot lives in the private controller database, not in Redis or a remote service. File types and size limits intentionally exclude many files. This is a bounded source index, not a security scanner or complete inventory; committed secrets in otherwise eligible source can still be indexed. Logical deletion is not guaranteed forensic erasure from database/WAL or backups.
 
 ## First project
 

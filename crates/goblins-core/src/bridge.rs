@@ -305,6 +305,17 @@ impl BridgeService {
                     json!({"entries":self.projects.search_context(Some(&scope.project_id), &a.query).await?}),
                 )
             }
+            "goblins_repository_search" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    query: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                Ok(serde_json::to_value(
+                    self.projects.search_repository_index(&scope.project_id, &a.query).await?,
+                )?)
+            }
             "goblins_context_list" => {
                 empty(args)?;
                 Ok(json!({"entries":self.projects.context(&scope.project_id).await?}))
@@ -493,6 +504,12 @@ fn tools() -> Vec<Tool> {
         (
             "goblins_context_search",
             "Search this project's shared context.",
+            json!({"query":string()}),
+            vec!["query"],
+        ),
+        (
+            "goblins_repository_search",
+            "Search the owner-enabled committed source index for this project. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
             json!({"query":string()}),
             vec!["query"],
         ),

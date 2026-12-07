@@ -1,0 +1,89 @@
+#![cfg(unix)]
+
+use goblins_core::{
+    projects::{ProjectService, RegisterProject},
+    state::StateStore,
+};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+
+fn git(path: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn repo(root: &Path, word: &str) {
+    fs::create_dir(root).unwrap();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.name", "Goblins Fixture"]);
+    git(root, &["config", "user.email", "test@example.invalid"]);
+    fs::write(root.join("source.rs"), format!("pub fn {word}() {{}}\n")).unwrap();
+    fs::write(root.join(".gitignore"), "ignored.rs\n").unwrap();
+    fs::write(root.join("ignored.rs"), "ignoredneedle").unwrap();
+    fs::write(root.join(".env"), "secretneedle").unwrap();
+    fs::write(root.join("credential.txt"), "credentialneedle").unwrap();
+    fs::write(root.join("binary.txt"), b"binaryneedle\0").unwrap();
+    fs::write(root.join("huge.txt"), vec![b'x'; 65_537]).unwrap();
+    symlink("source.rs", root.join("link.rs")).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "fixture"]);
+    fs::write(root.join("untracked.rs"), "untrackedneedle").unwrap();
+}
+
+#[tokio::test]
+async fn committed_snapshot_is_opt_in_scoped_stale_aware_and_removable() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("alpha");
+    let b = temp.path().join("beta");
+    repo(&a, "alphaneedle");
+    repo(&b, "betaneedle");
+    let state = StateStore::open(temp.path().join("state.sqlite3")).unwrap();
+    let projects = ProjectService::open(state.clone(), temp.path().join("state"))
+        .await
+        .unwrap();
+    for (id, path) in [("alpha", &a), ("beta", &b)] {
+        projects.register(RegisterProject {
+            id: id.into(),
+            name: id.into(),
+            cwd: path.clone(),
+        }).await.unwrap();
+    }
+    let absent = projects.search_repository_index("alpha", "alphaneedle").await.unwrap();
+    assert!(absent.snapshot.is_none());
+    assert!(absent.hits.is_empty());
+    let snapshot = projects.refresh_repository_index("alpha").await.unwrap();
+    assert_eq!(snapshot.indexed_files, 1);
+    assert!(snapshot.skipped_files >= 5);
+    projects.refresh_repository_index("beta").await.unwrap();
+    let result = projects.search_repository_index("alpha", "alphaneedle").await.unwrap();
+    assert!(!result.stale);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].path, "source.rs");
+    for excluded in ["betaneedle", "ignoredneedle", "secretneedle", "credentialneedle", "binaryneedle", "untrackedneedle"] {
+        assert!(projects.search_repository_index("alpha", excluded).await.unwrap().hits.is_empty(), "unexpected match for {excluded}");
+    }
+    assert!(projects.search_repository_index("missing", "alphaneedle").await.is_err());
+    // Uncommitted edits are intentionally outside a committed snapshot.
+    fs::write(a.join("source.rs"), "pub fn replacementneedle() {}\n").unwrap();
+    assert_eq!(projects.search_repository_index("alpha", "alphaneedle").await.unwrap().hits.len(), 1);
+    git(&a, &["add", "source.rs"]);
+    git(&a, &["commit", "-m", "replace"]);
+    let stale = projects.search_repository_index("alpha", "alphaneedle").await.unwrap();
+    assert!(stale.stale);
+    assert!(stale.hits.is_empty());
+    assert_ne!(stale.current_head, snapshot.head);
+    projects.refresh_repository_index("alpha").await.unwrap();
+    assert_eq!(projects.search_repository_index("alpha", "replacementneedle").await.unwrap().hits.len(), 1);
+    drop(projects);
+    let reopened = ProjectService::open(state, temp.path().join("state")).await.unwrap();
+    assert_eq!(reopened.search_repository_index("alpha", "replacementneedle").await.unwrap().hits.len(), 1);
+    reopened.clear_repository_index("alpha").await.unwrap();
+    reopened.clear_repository_index("alpha").await.unwrap();
+    assert!(reopened.search_repository_index("alpha", "replacementneedle").await.unwrap().snapshot.is_none());
+    assert_eq!(reopened.search_repository_index("beta", "betaneedle").await.unwrap().hits.len(), 1);
+}

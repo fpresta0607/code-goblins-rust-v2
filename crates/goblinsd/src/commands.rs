@@ -49,6 +49,12 @@ pub enum ProjectCommand {
         #[command(subcommand)]
         command: Option<ContextCommand>,
     },
+    /// Owner-controlled retrieval of committed source text.
+    Index {
+        id: String,
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
     Worktree {
         id: String,
         #[command(subcommand)]
@@ -66,6 +72,16 @@ pub enum ContextCommand {
     Search {
         query: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum IndexCommand {
+    /// Rebuild the local index for the current committed HEAD.
+    Refresh,
+    /// Search a fresh committed snapshot in this project only.
+    Search { query: String },
+    /// Remove the project's index from active storage.
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -362,6 +378,16 @@ pub async fn project(state: &Path, command: ProjectCommand) -> Result<()> {
                     )
                     .await?
                 }
+            }
+        }
+        ProjectCommand::Index { id, command } => {
+            let path = format!("/v2/projects/{}/repository-index", safe_id(&id)?);
+            match command {
+                IndexCommand::Refresh => call(state, "POST", &path, None).await?,
+                IndexCommand::Search { query: term } => {
+                    call(state, "GET", &query(&path, &[("q", &term)]), None).await?
+                }
+                IndexCommand::Clear => call(state, "POST", &format!("{path}/clear"), None).await?,
             }
         }
         ProjectCommand::Worktree { id, command } => {

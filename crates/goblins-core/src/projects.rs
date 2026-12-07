@@ -89,7 +89,7 @@ pub struct ManagedWorktree {
 pub struct ProjectService {
     pub store: StateStore,
     state_dir: PathBuf,
-    mutations: Mutex<()>,
+    pub(crate) mutations: Mutex<()>,
 }
 
 impl ProjectService {
@@ -106,6 +106,7 @@ impl ProjectService {
               CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));")?;
             Ok(())
         }).await?;
+        crate::repository_index::initialize(&store).await?;
         Ok(Arc::new(Self {
             store,
             state_dir,
@@ -558,7 +559,14 @@ impl ProjectService {
         self.save_worktree(&record).await?;
         if record.state == "removed" {
             let path = record.path.to_string_lossy().into_owned();
-            self.store.call(move|db,_| {db.execute("INSERT OR IGNORE INTO project_archives_v1 SELECT id,'managed worktree removed' FROM projects_v1 WHERE cwd=?1",[path])?;Ok(())}).await?;
+            self.store.call(move |db, _| {
+                let tx = db.transaction()?;
+                tx.execute("DELETE FROM repository_search_v1 WHERE project_id IN (SELECT id FROM projects_v1 WHERE cwd=?1)", [&path])?;
+                tx.execute("DELETE FROM repository_snapshots_v1 WHERE project_id IN (SELECT id FROM projects_v1 WHERE cwd=?1)", [&path])?;
+                tx.execute("INSERT OR IGNORE INTO project_archives_v1 SELECT id,'managed worktree removed' FROM projects_v1 WHERE cwd=?1", [&path])?;
+                tx.commit()?;
+                Ok(())
+            }).await?;
         }
         Ok(record)
     }
@@ -637,7 +645,8 @@ pub(crate) async fn git_read(cwd: &Path, args: &[&str], limit: usize) -> Result<
         .arg(cwd)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1");
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",

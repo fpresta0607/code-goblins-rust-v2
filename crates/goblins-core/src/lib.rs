@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod portfolio;
 pub mod projects;
 pub mod questions;
+pub mod repository_index;
 pub mod resources;
 pub mod session;
 pub mod state;

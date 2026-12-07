@@ -95,6 +95,19 @@ export interface ContextEntry {
   updated_at_ms: number;
   project_id?: string;
 }
+export interface RepositorySnapshot {
+  head: string;
+  indexed_at_ms: number;
+  indexed_files: number;
+  indexed_bytes: number;
+  skipped_files: number;
+}
+export interface RepositorySearch {
+  current_head: string;
+  snapshot: RepositorySnapshot | null;
+  stale: boolean;
+  hits: { path: string; excerpt: string }[];
+}
 export interface Gate {
   id: string;
   project_id: string;
@@ -417,6 +430,12 @@ export function createWorkspaceClient(token: string) {
         ),
         "entries",
       ),
+    refreshRepositoryIndex: async (id: string) =>
+      object(await request(`/projects/${segment(id)}/repository-index`, {})) as unknown as RepositorySnapshot,
+    searchRepositoryIndex: async (id: string, q: string, signal?: AbortSignal) =>
+      object(await request(`/projects/${segment(id)}/repository-index?q=${segment(q)}`, undefined, signal)) as unknown as RepositorySearch,
+    clearRepositoryIndex: async (id: string) =>
+      request(`/projects/${segment(id)}/repository-index/clear`, {}),
     gates: async (id: string, signal?: AbortSignal) =>
       list<Gate>(
         await request(`/projects/${segment(id)}/gates`, undefined, signal),

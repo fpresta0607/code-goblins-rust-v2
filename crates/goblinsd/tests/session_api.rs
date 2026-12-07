@@ -894,3 +894,33 @@ async fn acknowledging_an_uncertain_action_never_replays_it_or_releases_capacity
     );
     assert_eq!(f.runtime()["sends"], json!(["act once"]));
 }
+
+#[tokio::test]
+async fn repository_index_owner_routes_refresh_search_and_clear() {
+    let f = Fixture::new().await;
+    f.repository();
+    f.register().await;
+    let base = "/v2/projects/project/repository-index";
+    let search = format!("{base}?q=first");
+    let (status, absent) = f.call("GET", &search, None).await;
+    assert!(status.is_success(), "{absent}");
+    assert!(absent["snapshot"].is_null());
+    let (status, snapshot) = f.call("POST", base, Some(json!({}))).await;
+    assert!(status.is_success(), "{snapshot}");
+    assert_eq!(snapshot["indexed_files"], 1);
+    let (status, result) = f.call("GET", &search, None).await;
+    assert!(status.is_success(), "{result}");
+    assert_eq!(result["hits"][0]["path"], "code.txt");
+    assert_eq!(result["stale"], false);
+    let response = f.app.clone().oneshot(
+        Request::builder().method("POST").uri(format!("{base}/clear"))
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let (status, cleared) = f.call("POST", &format!("{base}/clear"), Some(json!({}))).await;
+    assert!(status.is_success(), "{cleared}");
+    let (_, result) = f.call("GET", &search, None).await;
+    assert!(result["snapshot"].is_null());
+}

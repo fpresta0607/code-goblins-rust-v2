@@ -7,7 +7,7 @@ import {
 } from "../delivery-journal";
 import { GitDelivery } from "./delivery";
 import { Icon } from "../Icon";
-import type { Ship } from "../workspace-api";
+import type { RepositorySearch, RepositorySnapshot, Ship } from "../workspace-api";
 import {
   message,
   uniqueId,
@@ -168,6 +168,58 @@ export function ChangesPane({ project }: PaneProps) {
   );
 }
 
+function RepositoryIndex({ projectId }: { projectId: string }) {
+  const { api, connected } = useWorkspace();
+  const [query, setQuery] = useState("");
+  const [snapshot, setSnapshot] = useState<RepositorySnapshot | null>(null);
+  const [result, setResult] = useState<RepositorySearch | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = async (action: "refresh" | "search" | "clear") => {
+    if (busy || !connected) return;
+    setBusy(true);
+    setError("");
+    setResult(null);
+    setSnapshot(null);
+    try {
+      if (action === "refresh") {
+        setSnapshot(await api.refreshRepositoryIndex(projectId));
+      } else if (action === "clear") {
+        await api.clearRepositoryIndex(projectId);
+      } else {
+        const next = await api.searchRepositoryIndex(projectId, query.trim());
+        setSnapshot(next.snapshot);
+        setResult(next);
+      }
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <details className="repository-index">
+    <summary>Repository search (local)</summary>
+    <p className="muted">Opt in to index committed source text in the local controller. Review your tracked files for secrets first. Uncommitted changes are not indexed.</p>
+    <div className="repository-index-actions">
+      <button type="button" disabled={!connected || busy} onClick={() => void run("refresh")}>Refresh index</button>
+      <button type="button" disabled={!connected || busy} onClick={() => void run("clear")}>Clear index</button>
+    </div>
+    <form className="repository-index-actions" onSubmit={event => { event.preventDefault(); if (query.trim()) void run("search"); }}>
+      <input aria-label="Search committed source" placeholder="Find code or documentation…" value={query} onChange={event => { setQuery(event.target.value); setResult(null); }} maxLength={512}/>
+      <button disabled={!connected || busy || !query.trim()}>Search</button>
+    </form>
+    {!connected ? <p className="muted">Reconnect to search. Previous results are hidden offline.</p> : <>
+      <ErrorText>{error}</ErrorText>
+      {busy && <p role="status">Working…</p>}
+      {snapshot && <p className="muted">Last observed snapshot {snapshot.head.slice(0, 12)} · {snapshot.indexed_files} files · {snapshot.skipped_files} skipped</p>}
+      {result && !result.snapshot && <p>No index. Refresh to enable local retrieval.</p>}
+      {result?.stale && <p className="callout">HEAD changed. Refresh the index before using results.</p>}
+      {result?.snapshot && !result.stale && result.hits.length === 0 && <p>No matching indexed source.</p>}
+      {result?.hits.map(hit => <article key={hit.path} className="repository-hit"><strong>{hit.path}</strong><pre>{hit.excerpt}</pre></article>)}
+    </>}
+  </details>;
+}
+
 export function ContextPane({ view, project }: PaneProps) {
   const { api, notify } = useWorkspace();
   const entries = useRemote(`context:${project.id}`, (signal) =>
@@ -233,6 +285,7 @@ export function ContextPane({ view, project }: PaneProps) {
         />
       </Toolbar>
       <ErrorText>{entries.error || error}</ErrorText>
+      <RepositoryIndex key={project.id} projectId={project.id} />
       <div className="context-workspace">
         <nav className="context-list" aria-label="Context entries">
           {entries.value
