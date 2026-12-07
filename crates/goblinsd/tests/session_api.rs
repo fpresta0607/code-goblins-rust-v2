@@ -1213,3 +1213,117 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn orchestration_observations_are_scoped_and_replayable() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let other = f.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(
+        f.call(
+            "POST",
+            "/v2/projects",
+            Some(json!({"id":"other","name":"Other","cwd":other})),
+        )
+        .await
+        .0
+        .is_success()
+    );
+    let (status, _) = f.call("POST", "/v2/sessions", Some(f.start("first"))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let mut second = f.start("second");
+    second["cwd"] = json!(other);
+    assert_eq!(
+        f.call("POST", "/v2/sessions", Some(second)).await.0,
+        StatusCode::ACCEPTED
+    );
+    let (status, current) = f
+        .call("GET", "/v2/orchestration/current?project_id=project", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current["observations"].as_array().unwrap().len(), 1);
+    assert_eq!(current["observations"][0]["entity_id"], "first");
+    let (_, all) = f.call("GET", "/v2/orchestration/current", None).await;
+    assert_eq!(all["observations"].as_array().unwrap().len(), 2);
+    let (_, history) = f
+        .call(
+            "GET",
+            "/v2/orchestration/history?project_id=project&after=0",
+            None,
+        )
+        .await;
+    assert_eq!(history["next"], current["cursor"]);
+    assert_eq!(history["observations"][0]["entity_id"], "first");
+    let cursor = current["cursor"].as_i64().unwrap();
+    let (_, history) = f
+        .call(
+            "GET",
+            &format!("/v2/orchestration/history?project_id=project&after={cursor}"),
+            None,
+        )
+        .await;
+    assert_eq!(history["observations"], json!([]));
+    let request = Request::builder()
+        .uri("/v2/orchestration/stream?project_id=project&after=0")
+        .header("Host", "127.0.0.1:32123")
+        .header("X-Goblins-Token", "test-instance-token")
+        .body(Body::empty())
+        .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    let frame = String::from_utf8_lossy(&frame);
+    assert!(frame.contains("event: observations"), "{frame}");
+    assert!(frame.contains("first"), "{frame}");
+    assert!(!frame.contains("second"), "{frame}");
+    assert!(frame.contains(&format!("id: {cursor}")), "{frame}");
+
+    let descriptor = f
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "observer".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: true,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(descriptor).unwrap()).unwrap();
+    let token = descriptor["capability_token"].as_str().unwrap();
+    for (arguments, allowed) in [
+        (json!({}), true),
+        (json!({"portfolio":true}), false),
+        (json!({"project_id":"other"}), false),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v2/agent/tools/call")
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"name":"goblins_orchestration_current","arguments":arguments})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status().is_success(), allowed);
+        if allowed {
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["observations"].as_array().unwrap().len(), 1);
+            assert_eq!(value["observations"][0]["entity_id"], "first");
+        }
+    }
+}
