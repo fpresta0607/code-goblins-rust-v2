@@ -81,7 +81,7 @@ SELECT json_extract(s.stored,'$.record.project_id'),
        NULL,
        NULL,
        json_extract(s.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        1
 FROM autonomous_tasks_v1 s
 WHERE NOT EXISTS (SELECT 1 FROM orchestration_events_v1 e WHERE e.kind='task' AND e.parent_id='' AND e.entity_id=s.id);
@@ -98,7 +98,7 @@ BEGIN
        NULL,
        NULL,
        json_extract(NEW.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -122,7 +122,7 @@ BEGIN
        NULL,
        NULL,
        json_extract(NEW.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -143,7 +143,7 @@ SELECT (SELECT p.id FROM projects_v1 p WHERE p.cwd=json_extract(s.data,'$.record
        s.id,
        json_extract(s.data,'$.record.reservation_held'),
        json_extract(s.data,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        1
 FROM sessions s
 WHERE NOT EXISTS (SELECT 1 FROM orchestration_events_v1 e WHERE e.kind='session' AND e.parent_id='' AND e.entity_id=s.id);
@@ -160,7 +160,7 @@ BEGIN
        NEW.id,
        json_extract(NEW.data,'$.record.reservation_held'),
        json_extract(NEW.data,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -184,7 +184,7 @@ BEGIN
        NEW.id,
        json_extract(NEW.data,'$.record.reservation_held'),
        json_extract(NEW.data,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -205,7 +205,7 @@ SELECT (SELECT p.id FROM harness_chats c JOIN projects_v1 p ON p.cwd=json_extrac
        json_extract(s.stored,'$.record.session_id'),
        NULL,
        json_extract(s.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        1
 FROM harness_turns s
 WHERE NOT EXISTS (SELECT 1 FROM orchestration_events_v1 e WHERE e.kind='turn' AND e.parent_id=s.chat_id AND e.entity_id=s.id);
@@ -222,7 +222,7 @@ BEGIN
        json_extract(NEW.stored,'$.record.session_id'),
        NULL,
        json_extract(NEW.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -246,7 +246,7 @@ BEGIN
        json_extract(NEW.stored,'$.record.session_id'),
        NULL,
        json_extract(NEW.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -267,7 +267,7 @@ SELECT (SELECT p.id FROM harness_chats c JOIN projects_v1 p ON p.cwd=json_extrac
        json_extract(s.stored,'$.record.session_id'),
        NULL,
        json_extract(s.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        1
 FROM harness_takeovers s
 WHERE NOT EXISTS (SELECT 1 FROM orchestration_events_v1 e WHERE e.kind='takeover' AND e.parent_id=s.chat_id AND e.entity_id=s.id);
@@ -284,7 +284,7 @@ BEGIN
        json_extract(NEW.stored,'$.record.session_id'),
        NULL,
        json_extract(NEW.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
@@ -308,7 +308,7 @@ BEGIN
        json_extract(NEW.stored,'$.record.session_id'),
        NULL,
        json_extract(NEW.stored,'$.record.updated_at_ms'),
-       CAST(unixepoch('subsec') * 1000 AS INTEGER),
+       (CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)),
        0
     WHERE NOT EXISTS (
         SELECT 1 FROM orchestration_events_v1 e
