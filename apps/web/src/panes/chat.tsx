@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import { VisualMessage } from "./visual-message";
+import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { Icon } from "../Icon";
 import { GoblinPortrait, GoblinWelcome } from "../GoblinArt";
@@ -20,7 +21,7 @@ import {
   type PaneProps,
 } from "./shared";
 
-function Turn({ chatId, turn, agent }: { chatId: string; turn: ChatTurn; agent: string }) {
+function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTurn; agent: string; onChoice?: (text: string) => void }) {
   const { api, open } = useWorkspace();
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [error, setError] = useState("");
@@ -102,9 +103,7 @@ function Turn({ chatId, turn, agent }: { chatId: string; turn: ChatTurn; agent: 
           </details>
         )}
         {text ? (
-          <div className="markdown">
-            <Markdown skipHtml>{text}</Markdown>
-          </div>
+          <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
         ) : ["queued", "running"].includes(turn.state) ? (
           <p className="muted thinking">
             <span />
@@ -148,6 +147,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   } = useWorkspace();
   const [state, patch] = useViewState(view.view_id, {
     text: "",
+    visual: false,
     chat_id: uniqueId("chat"),
     harness: "",
     model: "",
@@ -217,7 +217,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       !harness
     )
       return;
-    const text = state.text.trim();
+    const draft = state.text.trim();
+    const text = state.visual ? visualInstruction(draft) : draft;
     setBusy(true);
     setError("");
     try {
@@ -225,7 +226,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
         chat ||
         (await api.createChat({
           id: state.chat_id,
-          title: text.slice(0, 70),
+          title: draft.slice(0, 70),
           project_id: project.id,
           selection,
           execution_target: state.target || "auto",
@@ -390,7 +391,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       <div className="chat-messages" ref={scroll}>
         {chat?.turns.length ? (
           chat.turns.map((turn) => (
-            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} />
+            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
           ))
         ) : (
           <div className="chat-welcome">
@@ -492,6 +493,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               <option value="">Configure an agent</option>
             )}
           </select>
+          <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
           {(active && active.state !== "uncertain") ||
           (takeover && takeover.state !== "uncertain") ? (

@@ -2909,3 +2909,30 @@ details > label + label {
 .portfolio-graph-node:disabled { opacity: 1; color: var(--muted); background: var(--surface); cursor: default; }
 .portfolio-graph-node strong, .portfolio-graph-node span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .portfolio-graph-node span { font-size: 11px; }
+
+/* Visual artifacts use the existing Goblins palette, not agent-provided CSS. */
+.goblin-widget { border:1px solid var(--line); background:var(--surface); border-radius:7px; margin:14px 0; overflow:hidden; min-width:0; }
+.widget-header { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+.widget-header strong { flex:1; min-width:100px; overflow-wrap:anywhere; }
+.widget-kind { font-family:"Pixelify Sans",monospace; text-transform:capitalize; color:var(--accent); font-size:15px; }
+.widget-header button { margin-left:auto; font-size:11px; }
+.widget-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(112px,100%),1fr)); margin:0; gap:1px; background:var(--line); }
+.widget-metrics>div { min-width:0; padding:12px; background:var(--surface); }
+.widget-metrics dt { color:var(--muted); font-size:11px; }
+.widget-metrics dd { margin:5px 0 0; font-size:21px; font-weight:600; overflow-wrap:anywhere; }
+.widget-metrics small { display:block; color:var(--muted); overflow-wrap:anywhere; }
+.widget-chart,.widget-diagram,.widget-drawing { display:block; width:100%; height:auto; max-height:320px; padding:10px; }
+.widget-axis { stroke:var(--muted); stroke-width:1.25; fill:none; }
+.widget-node { fill:var(--surface); stroke:var(--accent); }
+.widget-node-label { fill:currentColor; font-size:11px; }
+.widget-stroke.accent { stroke:var(--accent); }
+.widget-stroke.muted { stroke:var(--muted); }
+.widget-stroke.warning { stroke:var(--warning,#dfb76c); }
+.widget-data { padding:8px 12px; font-size:12px; border-top:1px solid var(--line); }
+.widget-data table { width:100%; border-collapse:collapse; }
+.widget-data th,.widget-data td { padding:5px; text-align:left; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.widget-choices,.widget-checklist { display:flex; flex-direction:column; gap:8px; padding:12px; }
+.widget-choices button { text-align:left; justify-content:flex-start; white-space:normal; overflow-wrap:anywhere; }
+.widget-invalid { border-left:2px solid var(--muted); padding:8px; margin:8px 0; }
+.goblin-widget pre,.widget-invalid pre { max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.visual-toggle[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
