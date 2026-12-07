@@ -100,6 +100,45 @@ jobs:
           # Use software rendering for the isolated test display, not as a
           # production runtime default. Capture the actual mapped window.
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" bash scripts/native-desktop-smoke.sh
+      - name: Installed connected native Home and real Herdr continuity
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.deb' -type f -print)"
+          pkg="$(dpkg-deb -f "$package" Package)"
+          binary="$(dpkg-query -L "$pkg" | grep '/runtime/goblinsd        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/native-evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/native-evidence/SOURCE_COMMIT"
+          uname -a > "$RUNNER_TEMP/native-evidence/PLATFORM"
+          cp apps/desktop/src-tauri/Cargo.lock "$RUNNER_TEMP/native-evidence/Cargo.lock"
+          printf '%s\n' 'Development bundle only; no production signing, physical-device, authenticated-provider, or full lifecycle qualification.' > "$RUNNER_TEMP/native-evidence/QUALIFICATION.txt"
+          for shot in "$RUNNER_TEMP"/goblins-native-*.png; do if [ -f "$shot" ]; then cp "$shot" "$RUNNER_TEMP/native-evidence/"; fi; done
+      - name: Upload native candidate and exact lock/evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-native-preview-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/**/*.deb
+            apps/desktop/src-tauri/target/release/bundle/**/*.dmg
+            ${{ runner.temp }}/native-evidence/
+          if-no-files-found: error
+          retention-days: 30
+)"
+          test -x "$binary"
+          test -f "$(dirname "$binary")/web/index.html"
+          runtime="$(mktemp -d)"
+          trap 'rm -rf "$runtime"' EXIT
+          curl --fail --silent --show-error --location --max-time 60 \
+            https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz \
+            --output "$runtime/herdr.tar.gz"
+          (cd "$runtime" && printf '%s\n' 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  herdr.tar.gz' | sha256sum --check)
+          tar -xzf "$runtime/herdr.tar.gz" -C "$runtime" herdr-core
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" python3 scripts/native-connected-smoke.py \
+            --shell "$(command -v goblins-desktop)" --goblinsd "$binary" \
+            --herdr "$runtime/herdr-core" --ui-dist "$(dirname "$binary")/web" \
+            --screenshot "$RUNNER_TEMP/goblins-native-connected.png"
       - name: Record qualification scope
         shell: bash
         run: |
@@ -108,7 +147,7 @@ jobs:
           uname -a > "$RUNNER_TEMP/native-evidence/PLATFORM"
           cp apps/desktop/src-tauri/Cargo.lock "$RUNNER_TEMP/native-evidence/Cargo.lock"
           printf '%s\n' 'Development bundle only; no production signing, physical-device, authenticated-provider, or full lifecycle qualification.' > "$RUNNER_TEMP/native-evidence/QUALIFICATION.txt"
-          if [ -f "$RUNNER_TEMP/goblins-native-offline.png" ]; then cp "$RUNNER_TEMP/goblins-native-offline.png" "$RUNNER_TEMP/native-evidence/"; fi
+          for shot in "$RUNNER_TEMP"/goblins-native-*.png; do if [ -f "$shot" ]; then cp "$shot" "$RUNNER_TEMP/native-evidence/"; fi; done
       - name: Upload native candidate and exact lock/evidence
         uses: actions/upload-artifact@v4
         with:
