@@ -1,7 +1,10 @@
 //! Durable compose queue; never sends input to an arbitrary live PTY.
 use super::{ChatService, digest, load_chat, load_takeovers, load_turns, validate_id};
 use crate::{
-    harness::{HarnessError, MessageQueueState, QueueAction, QueuedMessage, Result, TurnRequest, TurnState, MAX_PROMPT},
+    harness::{
+        HarnessError, MAX_PROMPT, MessageQueueState, QueueAction, QueuedMessage, Result,
+        TurnRequest, TurnState,
+    },
     state::{StateError, StateStore, now_ms},
 };
 use rusqlite::{Transaction, params};
@@ -16,6 +19,7 @@ CREATE TABLE IF NOT EXISTS harness_message_queue_v1 (
     PRIMARY KEY(chat_id,id),
     UNIQUE(chat_id,ordinal)
 );
+CREATE INDEX IF NOT EXISTS harness_pending_messages_v1 ON harness_message_queue_v1(chat_id,ordinal) WHERE json_extract(stored,'$.record.state')='pending';
 ";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,12 +44,22 @@ pub(super) fn validate_message(request: &TurnRequest) -> Result<()> {
 }
 
 pub(super) async fn load_queue(store: &StateStore, chat: &str) -> Result<Vec<StoredMessage>> {
+    load_messages(store, chat, false).await
+}
+
+pub(super) async fn load_pending(store: &StateStore, chat: &str) -> Result<Vec<StoredMessage>> {
+    load_messages(store, chat, true).await
+}
+
+async fn load_messages(store: &StateStore, chat: &str, pending_only: bool) -> Result<Vec<StoredMessage>> {
     let chat = chat.to_owned();
     let mut items: Vec<StoredMessage> = store
         .call(move |db, _| {
-            let mut statement = db.prepare(
-                "SELECT stored FROM harness_message_queue_v1 WHERE chat_id=?1 ORDER BY ordinal",
-            )?;
+            let mut statement = db.prepare(if pending_only {
+                "SELECT stored FROM harness_message_queue_v1 WHERE chat_id=?1 AND json_extract(stored,'$.record.state')='pending' ORDER BY ordinal"
+            } else {
+                "SELECT stored FROM harness_message_queue_v1 WHERE chat_id=?1 ORDER BY ordinal"
+            })?;
             let encoded = statement
                 .query_map([chat], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -199,7 +213,11 @@ impl ChatService {
                     .unwrap_or(0)
                     .checked_add(1)
                     .ok_or_else(|| HarnessError::Invalid("queue priority exhausted".into()))?;
-                item.explicit_resume = true;
+                let turns = load_turns(&self.store, chat).await?;
+                let takeovers = load_takeovers(&self.store, chat).await?;
+                // Priority selected while running is not permission to
+                // automatically resume after a future failure or cancellation.
+                item.explicit_resume = turns.iter().chain(&takeovers).all(|turn| turn.record.state.is_terminal());
             }
         }
         item.record.revision += 1;
@@ -215,7 +233,7 @@ impl ChatService {
 
     // Caller holds the same operations lock as ordinary turn admission.
     pub(super) async fn advance_queue(&self, chat: &str) -> Result<()> {
-        let Some(mut item) = load_queue(&self.store, chat)
+        let Some(mut item) = load_pending(&self.store, chat)
             .await?
             .into_iter()
             .find(|m| m.record.state == MessageQueueState::Pending)
@@ -224,9 +242,17 @@ impl ChatService {
         };
         let turns = load_turns(&self.store, chat).await?;
         let takeovers = load_takeovers(&self.store, chat).await?;
-        let reason = if turns.iter().chain(&takeovers).any(|turn| turn.record.state == TurnState::Uncertain) {
+        let reason = if turns
+            .iter()
+            .chain(&takeovers)
+            .any(|turn| turn.record.state == TurnState::Uncertain)
+        {
             Some("An earlier invocation is uncertain; reconcile it before continuing.".to_owned())
-        } else if turns.iter().chain(&takeovers).any(|turn| !turn.record.state.is_terminal()) {
+        } else if turns
+            .iter()
+            .chain(&takeovers)
+            .any(|turn| !turn.record.state.is_terminal())
+        {
             Some("Waiting for the current invocation to finish.".to_owned())
         } else if turns.last().is_some_and(|turn| turn.record.provider_session_id.is_none()) {
             Some("No confirmed provider session; preserve this message and inspect the previous turn.".to_owned())
