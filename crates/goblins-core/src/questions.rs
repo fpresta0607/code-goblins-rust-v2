@@ -25,8 +25,12 @@ pub struct Annotation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Answer {
-    Choice { index: usize },
-    Custom { text: String },
+    Choice {
+        index: usize,
+    },
+    Custom {
+        text: String,
+    },
     Skip,
     Annotated {
         decision: Box<Answer>,
