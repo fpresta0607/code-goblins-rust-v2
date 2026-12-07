@@ -114,6 +114,15 @@ def smoke(binary, herdr, root, install_root=None):
         assert (project / "launches").read_text().splitlines() == ["started"], "terminal was launched again"
         assert "herdr-finished" in json.dumps(cli("session", "read", "live-terminal"))
         print("Verified one launch, stable Herdr terminal identity, restart recovery, and retained output.")
+        stop_controller()
+        os.chmod(root, 0o700)
+        snapshot = root / "private-recovery-snapshot"
+        tool = Path(__file__).with_name("state-snapshot.py")
+        subprocess.run([sys.executable, tool, "create", "--state-dir", state,
+                        "--output", snapshot], check=True, timeout=30)
+        subprocess.run([sys.executable, tool, "verify", "--snapshot", snapshot],
+                       check=True, timeout=30)
+
     except Exception:
         for diagnostic in (log, *state.glob("herdr/herdr-core/*/core.log")):
             if diagnostic.is_file():

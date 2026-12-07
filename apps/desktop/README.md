@@ -13,3 +13,5 @@ See [desktop lifecycle](../../docs/desktop-lifecycle.md) and [run guide](../../d
 The Linux visual smoke now requires a mapped application window and a nonblank window capture under a window manager. Earlier root-window captures were black despite successful process startup and must not be cited as evidence of a rendered WebView.
 
 The strengthened native test also starts the installed bundled controller with pinned Herdr, opens the authenticated native Home, and checks that closing the client leaves the same controller alive. macOS validation mounts the DMG and checks the actual contained executable and Home assets. These tests do not yet establish all menu controls or clean physical-device qualification.
+
+The extended Linux native smoke checks two close/reopen cycles while a real Herdr terminal remains live, asserts unchanged controller and terminal identities, and verifies one launch and retained output. This is a test contract until the corresponding exact-commit workflow succeeds.

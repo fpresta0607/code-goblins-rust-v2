@@ -48,3 +48,7 @@ Run the same selected binary with the same state directory and `doctor` or `reso
 Closing a browser or tile does not stop Herdr jobs. Keep the installed binary version available until its active sessions settle. Do not restart Herdr merely to reload Home. Preserve private state and dirty/unlanded work; reconcile uncertain operations instead of replaying them.
 
 See [operations](operations.md), [capabilities](capabilities.md), [portfolio and phone access](portfolio-and-mobile.md), and [desktop lifecycle](desktop-lifecycle.md). Native desktop packages, full mobile use and distributed workers remain separate release gates.
+
+## Preserve private state before upgrades
+
+See [state snapshot and recovery](state-recovery.md). Snapshot creation requires an offline controller and never authorizes replay of old jobs. Back up repositories and unlanded work separately.
