@@ -488,6 +488,63 @@ mod tests {
         assert_eq!(fallback.source, "sqlite");
         assert_eq!(fallback.snapshot, new.snapshot);
         assert!(observations.diagnostics().redis_errors > 0);
+        let _: () = redis.request(redis::cmd("DEL").arg(&key)).await.unwrap();
+        let cached = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
+        assert_eq!(cached.source, "sqlite");
+
+        let expires: bool = redis
+            .request(redis::cmd("PEXPIRE").arg(&key).arg(1))
+            .await
+            .unwrap();
+        assert!(expires);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let exists: bool = redis.request(redis::cmd("EXISTS").arg(&key)).await.unwrap();
+                if !exists {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the derived cache entry should expire");
+        let expired = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
+        assert_eq!(expired.source, "sqlite");
+        assert_eq!(expired.snapshot, new.snapshot);
+
+        // The harness operates an isolated instance. Drop only the specific
+        // cache socket opened by this test, from a separate admin connection.
+        let client_id: i64 = redis.request(redis::cmd("CLIENT").arg("ID")).await.unwrap();
+        let admin = Redis::configured().unwrap();
+        let disconnected: i64 = admin
+            .request(redis::cmd("CLIENT").arg("KILL").arg("ID").arg(client_id))
+            .await
+            .unwrap();
+        assert_eq!(disconnected, 1);
+        let recovered = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let snapshot = observations
+                    .current(&projects, Some("alpha"))
+                    .await
+                    .unwrap();
+                assert_eq!(snapshot.snapshot, new.snapshot);
+                if snapshot.source == "redis" {
+                    break snapshot;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the native cache must reconnect without restarting Goblins");
+        assert_eq!(recovered.snapshot, new.snapshot);
+        let active_client_id: i64 = redis.request(redis::cmd("CLIENT").arg("ID")).await.unwrap();
+        assert_ne!(client_id, active_client_id);
         redis
             .request::<()>(redis::cmd("DEL").arg(&key))
             .await
