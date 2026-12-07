@@ -271,6 +271,26 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
                 .contains(descriptor["capability_token"].as_str().unwrap())
         );
     }
+    let binding = json!({"project_id":"project","chat_id":"chat-codex"});
+    for _ in 0..2 {
+        let (status, saved) = f
+            .call("POST", "/v2/portfolio/ceo", Some(binding.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["ceo"], binding);
+    }
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo",
+            Some(json!({"project_id":"project","chat_id":"chat-claude"})),
+        )
+        .await;
+    assert!(!status.is_success());
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/ceo", None).await.1["ceo"],
+        binding
+    );
     let (status, value) = f
         .call(
             "POST",
@@ -347,6 +367,33 @@ async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_ot
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let question = json!({"name":"goblins_ask_owner","arguments":{"id":"build","prompt":"Which build?","choices":["Release"],"recommended":0}});
+    let response = f.app.clone().oneshot(call(token, question)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cards = f.call("GET", "/v2/questions", None).await.1;
+    let id = cards["questions"][0]["id"].as_str().unwrap();
+    let (status, _) = f
+        .call(
+            "POST",
+            &format!("/v2/projects/project/questions/{id}/answer"),
+            Some(json!({"kind":"choice","index":0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let reply = f
+        .app
+        .clone()
+        .oneshot(call(
+            token,
+            json!({"name":"goblins_owner_decision","arguments":{"id":"build"}}),
+        ))
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(reply.into_body(), 8192).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["answer"]["index"],
+        0
+    );
     let response=f.app.clone().oneshot(call(token,json!({"name":"goblins_mcp_call","arguments":{"server_id":"outside","tool":"send","operation_id":"send","approved":true}}))).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

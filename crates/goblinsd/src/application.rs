@@ -28,6 +28,7 @@ use tokio::sync::Mutex;
 
 pub struct Application {
     pub projects: Arc<ProjectService>,
+    pub portfolio: goblins_core::portfolio::Portfolio,
     pub questions: goblins_core::questions::QuestionInbox,
     pub catalog: Arc<IntegrationService>,
     pub chats: Arc<ChatService>,
@@ -194,6 +195,7 @@ impl Application {
             origin,
         )
         .await?;
+        let portfolio = goblins_core::portfolio::Portfolio::open(sessions.store.clone()).await?;
         let questions =
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
         let tasks = TaskService::open(
@@ -206,6 +208,7 @@ impl Application {
         .await?;
         Ok(Arc::new(Self {
             projects,
+            portfolio,
             questions,
             catalog,
             chats,

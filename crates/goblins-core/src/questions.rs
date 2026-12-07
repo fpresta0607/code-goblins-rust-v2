@@ -113,6 +113,22 @@ impl QuestionInbox {
         }).await
     }
 
+    pub async fn decision(&self, project: String, id: String) -> Result<Option<Answer>> {
+        self.0
+            .call(move |db, _| {
+                let answer: Option<String> = db
+                    .query_row(
+                        "SELECT answer FROM owner_questions WHERE project_id=?1 AND id=?2",
+                        params![project, id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| invalid("unknown project question"))?;
+                Ok(answer.as_deref().map(serde_json::from_str).transpose()?)
+            })
+            .await
+    }
+
     pub async fn cards(&self) -> Result<Vec<Card>> {
         self.0.call(|db, _| {
             let mut stmt = db.prepare("SELECT question,answer,created_at_ms,answered_at_ms FROM owner_questions ORDER BY (answer IS NOT NULL),created_at_ms DESC,project_id,id")?;

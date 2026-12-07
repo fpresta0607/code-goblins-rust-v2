@@ -1,6 +1,6 @@
 # Code Goblins V2 Rust
 
-Standalone repository name: `v2-rust`. This is a development build. The full 2.0 release is gated on the [release roadmap](docs/release-roadmap.md).
+Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [release roadmap](docs/release-roadmap.md).
 
 A standalone Rust application for developing projects with Claude Code, Codex, and Pi. One Home workspace combines conversations, a task board, terminals, files, browser tools, verification, context, and resource information.
 
@@ -28,7 +28,13 @@ Home uses the original Goblins mascot, uncrowned role portraits, a subdued works
 
 The application does not treat a terminal exit, an agent's message, a passing test, a reviewed task, and a merged PR as the same result. Each has its own recorded state.
 
+## Portfolio CEO
+
+Open **CEO** in the sidebar or tile picker and assign an existing coding conversation. Every project can reopen that same thread. The controller preserves its harness, project scope and conversation history, and rejects an attempt to assign a different thread once selected. The panel also shows each project’s task and attention counts. Autonomous cross-project planning and delegation still require implementation.
+
 ## Command Center decisions
+
+An agent with a writable project bridge can call `goblins_ask_owner` with a stable request ID, question and choices. The owner answers in Command Center. The agent retrieves the answer with `goblins_owner_decision` using its original request ID. Two chats can use the same request ID without reading each other’s answers.
 
 Create a question against a registered project, then open Command Center on Home. A question keeps its project and request ID across restarts. The first decision wins. Repeating the same submission returns its prior outcome. Skip records the owner’s choice to pass and grants no tool permissions.
 

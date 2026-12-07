@@ -65,6 +65,7 @@ pub struct BridgeService {
     store: StateStore,
     projects: Arc<ProjectService>,
     mcp: Arc<McpService>,
+    questions: crate::questions::QuestionInbox,
     root: PathBuf,
     origin: String,
     mutations: Mutex<()>,
@@ -88,7 +89,9 @@ impl BridgeService {
                 .map(|r| Ok(serde_json::from_str::<BridgeScope>(&r?)?))
                 .collect::<std::result::Result<Vec<_>, StateError>>()
         }).await?;
+        let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
         let service = Arc::new(Self {
+            questions,
             store,
             projects,
             mcp,
@@ -252,6 +255,45 @@ impl BridgeService {
         // Unknown fields, especially `approved`, never become policy authority.
         let args = Value::Object(call.arguments);
         match call.name.as_str() {
+            "goblins_ask_owner" => {
+                ensure!(!scope.read_only, "read-only bridge cannot create questions");
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    prompt: String,
+                    choices: Vec<String>,
+                    recommended: Option<usize>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                self.questions
+                    .ask(crate::questions::Question {
+                        id: id.clone(),
+                        project_id: scope.project_id.clone(),
+                        prompt: a.prompt,
+                        choices: a.choices,
+                        recommended: a.recommended,
+                    })
+                    .await?;
+                let answer = self
+                    .questions
+                    .decision(scope.project_id.clone(), id)
+                    .await?;
+                Ok(json!({"id":a.id, "answer":answer}))
+            }
+            "goblins_owner_decision" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                Ok(
+                    json!({"id":a.id,"answer":self.questions.decision(scope.project_id.clone(),id).await?}),
+                )
+            }
             "goblins_context_search" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -425,9 +467,29 @@ fn validate_origin(origin: &str) -> Result<()> {
     Ok(())
 }
 
+fn scoped_question_id(chat: &str, request: &str) -> Result<String> {
+    validate_id(request)?;
+    Ok(format!(
+        "agent-{}",
+        hash_token(&serde_json::to_string(&(chat, request))?)
+    ))
+}
+
 fn tools() -> Vec<Tool> {
     let string = || json!({"type":"string"});
     let definitions = [
+        (
+            "goblins_ask_owner",
+            "Ask the owner a project question. Keep id stable across retries. A null answer is pending.",
+            json!({"id":string(),"prompt":string(),"choices":{"type":"array","items":string()},"recommended":{"type":"integer","minimum":0}}),
+            vec!["id", "prompt", "choices"],
+        ),
+        (
+            "goblins_owner_decision",
+            "Read the owner's response to this chat's question. Skip does not authorize a tool action.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
         (
             "goblins_context_search",
             "Search this project's shared context.",

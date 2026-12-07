@@ -34,6 +34,7 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
         .route("/v2/questions", get(questions).post(ask_question))
         .route(
             "/v2/projects/{project}/questions/{id}/answer",
@@ -103,6 +104,20 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"agents": crate::acp_registry::discover().await?}),
     ))
+}
+async fn ceo(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"ceo":c.app.portfolio.ceo().await?})))
+}
+async fn bind_ceo(
+    State(c): State<Control>,
+    Json(binding): Json<goblins_core::portfolio::CeoBinding>,
+) -> ApiResult<Json<Value>> {
+    let project = c.app.projects.get(&binding.project_id).await?;
+    let chat = c.app.chats.status(&binding.chat_id).await?;
+    if chat.cwd != project.cwd {
+        return Err(anyhow::anyhow!("CEO chat must belong to the selected project").into());
+    }
+    Ok(Json(json!({"ceo":c.app.portfolio.bind(binding).await?})))
 }
 async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"questions": c.app.questions.cards().await?})))

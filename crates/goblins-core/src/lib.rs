@@ -6,6 +6,7 @@ pub mod harness;
 pub mod herdr;
 pub mod integrations;
 pub mod mcp;
+pub mod portfolio;
 pub mod projects;
 pub mod questions;
 pub mod resources;

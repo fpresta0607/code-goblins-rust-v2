@@ -4,6 +4,7 @@ import { Icon } from "../Icon";
 import { PANE_KINDS, PANE_META, type ToolKind } from "../workspace-layout";
 
 const detail: Record<ToolKind, { label: string; description: string }> = {
+  ceo: { label: "CEO", description: "Open your portfolio conversation and project work" },
   chat: { label: "Goblin chat", description: "Start or reopen a coding conversation" },
   terminal: { label: "Terminal / shell", description: "Create or attach a persistent terminal" },
   browser: { label: "Browser", description: "Connected preview and browser tools" },

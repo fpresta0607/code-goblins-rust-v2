@@ -37,6 +37,7 @@ import {
   useWorkspace,
   WorkspaceProvider,
 } from "./workspace-state";
+import { CeoPane } from "./panes/ceo";
 import { ChatPane } from "./panes/chat";
 import { BoardPane, ResourcesPane, TerminalPane } from "./panes/runtime";
 import {
@@ -225,6 +226,10 @@ function HomeShell({
           New chat
           <Icon name="plus" />
         </button>
+        <button className="sidebar-new-chat" disabled={!project} onClick={() => {
+          open("ceo");
+          setMobileSidebar(false);
+        }}><Icon name="comment" /> CEO</button>
         <button
           className="sidebar-new-chat sidebar-command-center"
           disabled={!project}
@@ -622,6 +627,7 @@ function Pane({
   if (view.kind === "picker") return (
     <TilePicker select={(kind) => perform(Actions.updateNodeAttributes(node.getId(), selectTool(view, kind)))} />
   );
+  if (view.kind === "ceo") return <CeoPane />;
   if (view.kind === "command-center") return <CommandCenterPane />;
   if (view.kind === "tasks") return <section className="pane scroll-pane" aria-label="Tasks"><TaskBoard {...props} /></section>;
   if (view.kind === "chat") return <ChatPane {...props} />;

@@ -236,6 +236,7 @@ export interface AcpListing {
   description: string;
   distributions: string[];
 }
+export interface CeoBinding { project_id: string; chat_id: string }
 export type OwnerAnswer = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
 export interface OwnerQuestion {
   id: string;
@@ -536,6 +537,11 @@ export function createWorkspaceClient(token: string) {
           },
         ),
       ) as unknown as McpCall,
+    ceo: async (signal?: AbortSignal) => {
+      const result = object(await request("/portfolio/ceo", undefined, signal));
+      return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
+    },
+    bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>
       list<OwnerQuestion>(await request("/questions", undefined, signal), "questions"),
