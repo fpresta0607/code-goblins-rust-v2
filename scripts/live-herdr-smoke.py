@@ -143,6 +143,18 @@ def smoke(binary, herdr, root, install_root=None):
         gate_file.write_text(json.dumps(gate), encoding="utf-8")
         cli("gate", "run", "gate-smoke", "--file", gate_file)
         wait_for("the verification command to start", started.exists)
+
+        other_project = root / "other-project"
+        subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", project, other_project], check=True, timeout=10)
+        cli("project", "add", "--id", "queued-gate-smoke", "--name", "Queued gate smoke", "--cwd", other_project)
+        ran = root / "queued-gate-ran"
+        queued_gate = {**gate, "id": "queued-check", "argv": ["/usr/bin/touch", str(ran)]}
+        gate_file.write_text(json.dumps(queued_gate), encoding="utf-8")
+        cli("gate", "run", "queued-gate-smoke", "--file", gate_file)
+        wait_for("the second gate to wait for capacity",
+                 lambda: cli("gate", "status", "queued-gate-smoke", "queued-check")["gate"]["status"] == "queued")
+        assert not ran.exists(), "the second gate ran before the first released capacity"
+
         source.write_text("changed during verification\n", encoding="utf-8")
         finish.touch()
         wait_for("a changed verification input to be rejected",
@@ -150,6 +162,10 @@ def smoke(binary, herdr, root, install_root=None):
         stale = cli("gate", "status", "gate-smoke", "stale-check")["gate"]
         assert stale["verified_fingerprint"] is None
         print("Verified live gate receipts bind the command, environment and Git HEAD, and reject changed content.")
+        wait_for("the queued gate to pass after capacity was released",
+                 lambda: cli("gate", "status", "queued-gate-smoke", "queued-check")["gate"]["status"] == "passed")
+        assert ran.exists()
+        print("Verified two projects share one verification slot and the queued command starts after capacity is released.")
 
         stop_controller()
         os.chmod(root, 0o700)
