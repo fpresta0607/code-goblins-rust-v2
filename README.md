@@ -1,6 +1,6 @@
 # Code Goblins V2 Rust
 
-Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [release roadmap](docs/release-roadmap.md).
+Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [79-item production acceptance plan](docs/production-acceptance.md) and [release roadmap](docs/release-roadmap.md).
 
 A standalone Rust application for developing projects with Claude Code, Codex, and Pi. One Home workspace combines conversations, a task board, terminals, files, browser tools, verification, context, and resource information.
 
@@ -18,17 +18,18 @@ These are actual Chromium captures of the compiled V2 Home interface at source c
 
 ![Code Goblins V2 Home welcome screen](docs/screenshots/goblins-home-start.png)
 
-Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs (with the corrected skill fixture)`.
+Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs`.
 
 ## Latest development checkpoint
 
-See [release-checkpoint](docs/release-checkpoint.md) for the exact evidence and uncompleted release gates. New in this source: an explicit ACP v1 prompt qualification command (permission cancellation by default), signed side-by-side development archive installation and selection/rollback, periodic private quota snapshot ingestion, a six-skill portable pack, and a fenced worker lease foundation. None enables unqualified production ACP or remote routing. The installer does not restart an engine or migrate state. Full Rust and dependency-backed web validation remains required before publication.
+See [release-checkpoint](docs/release-checkpoint.md) for the exact evidence and uncompleted release gates. New in this source: an explicit ACP v1 prompt qualification command (permission cancellation by default), signed side-by-side development archive installation and selection/rollback, periodic private quota snapshot ingestion, a six-skill portable pack, and a fenced worker lease foundation. None enables unqualified production ACP or remote routing. The installer does not restart an engine or migrate state. The [qualified Linux baseline](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47750507189) and [visual chat candidate](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47750864489) passed source, browser fixture and optimized binary checks. Production live gates remain open.
 
 ## What is implemented
 
 | Area | Behavior |
 | --- | --- |
 | Home | React workspace with draggable tabs, split panes, resizing, per-project saved layouts, independent chat drafts, and a focused mobile view |
+| Visual chat | Bounded metrics, charts, diagrams, drawings, checklists and draft-only choices in assistant responses; [visual schema](docs/visual-chat.md). Not AG-UI/A2UI compliance. |
 | Native conversations | Structured Claude Code, Codex, and Pi turns; ordered events; explicit provider-session resume; cancellation; durable request IDs |
 | Interactive work | Real Herdr framed terminal attachment with xterm, flow control, resize, observation mode, and explicit same-session chat takeover |
 | Autonomous tasks | Isolated worktree → plan → implement → deterministic checks → bounded repair → independent review → ready for delivery |
