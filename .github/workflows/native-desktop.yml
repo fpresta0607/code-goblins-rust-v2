@@ -63,15 +63,14 @@ jobs:
         run: |
           cargo install tauri-cli --version 2.13.0 --locked
           cargo tauri icon ../web/src/assets/goblin-app.png
-      - name: Resolve candidate desktop lock
+      - name: Require committed native dependency lock
         working-directory: apps/desktop/src-tauri
         run: |
-          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          test -f Cargo.lock
+          git ls-files --error-unmatch Cargo.lock
+          cargo metadata --locked --no-deps --format-version 1 >/dev/null
+          git diff --exit-code -- Cargo.lock
           sha256sum Cargo.lock 2>/dev/null || shasum -a 256 Cargo.lock
-          # Public dependency inventory only. Capture once for committing the lock.
-          printf 'GOBLINS_NATIVE_LOCK_BEGIN\\n'
-          cat Cargo.lock
-          printf 'GOBLINS_NATIVE_LOCK_END\\n'
       - name: Retain candidate lock for reproducibility review
         uses: actions/upload-artifact@v4
         with:
