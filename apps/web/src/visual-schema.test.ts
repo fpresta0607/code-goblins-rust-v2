@@ -42,3 +42,18 @@ test("annotations address immutable parts, graph nodes and chart items",()=>{
   assert.deepEqual(annotationTargets(parts[2],2).map(x=>x.target),["part:2","part:2:item:0"]);
   assert.deepEqual(annotationTargets({kind:"invalid",raw:"bad"},0),[]);
 });
+
+test("tables, diffs and image evidence reject unbounded or unsafe fields",()=>{
+  const table={version:1,kind:"table",title:"Cost",columns:["Option","Price"],rows:[["Local","0"]]};
+  const diff={version:1,kind:"diff",title:"Review",path:"src/app.ts",lines:[{tone:"add",text:"return 1;"}]};
+  const img={version:1,kind:"image",title:"Screenshot",path:"assets/demo.png",sha256:"a".repeat(64)};
+  assert.deepEqual(parseWidget(JSON.stringify(table)),table);
+  assert.deepEqual(parseWidget(JSON.stringify(diff)),diff);
+  assert.deepEqual(parseWidget(JSON.stringify(img)),img);
+  assert.throws(()=>parseWidget(JSON.stringify({...table,rows:[["Local"]]})));
+  assert.throws(()=>parseWidget(JSON.stringify({...img,path:"../demo.png"})));
+  assert.throws(()=>parseWidget(JSON.stringify({...img,path:"https://example.com/a.png"})));
+  assert.throws(()=>parseWidget(JSON.stringify({...img,sha256:"bad"})));
+  assert.deepEqual(annotationTargets(visualParts(fence(table),false)[0],0).map(x=>x.target),["part:0","part:0:cell:0:0","part:0:cell:0:1"]);
+  assert.deepEqual(annotationTargets(visualParts(fence(diff),false)[0],0).map(x=>x.target),["part:0","part:0:line:0"]);
+});
