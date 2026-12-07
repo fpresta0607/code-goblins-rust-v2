@@ -8,6 +8,7 @@ import { chromium, expect } from "@playwright/test";
 const root = path.resolve(import.meta.dirname, "../dist");
 const origin = "http://127.0.0.1:49000";
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
+const draftSlots = new Map();
 const requests = [],
   frames = [],
   errors = [];
@@ -474,6 +475,27 @@ await page.route(`${origin}/**`, async (route) => {
     else if (url.pathname.endsWith("/acknowledge")) {
       sessions.find((s) => s.id === parts[3]).unresolved_operations = [];
       value = { session: sessions.find((s) => s.id === parts[3]) };
+    } else if (parts[2] === "projects" && parts[4] === "drafts") {
+      const project = parts[3], id = parts[5], key = project + ":" + id;
+      const previous = draftSlots.get(key);
+      if (!id) {
+        value = {drafts: [...draftSlots.entries()].filter(([k])=>k.startsWith(project+":")).map(([,d])=>({id:d.id,revision:d.revision,updated_at_ms:d.updated_at_ms,bytes:Buffer.byteLength(d.text)}))};
+      } else if (method === "GET" && previous) {
+        value = {draft:previous};
+      } else if (method === "POST") {
+        if (previous?.text === body.text) value = {draft:previous};
+        else if (previous?.revision === body.expected_revision) {
+          const draft = {id,text:body.text,revision:(previous?.revision||0)+1,updated_at_ms:Date.now()};
+          draftSlots.set(key,draft);
+          value = {draft};
+        } else {
+          await route.fulfill({status:409,json:{error:"draft changed"}});
+          return;
+        }
+      } else {
+        await route.fulfill({status:404,json:{error:"draft missing"}});
+        return;
+      }
     } else if (parts[2] === "projects" && parts[4] === "files")
       value = {
         files: [
@@ -760,6 +782,17 @@ try {
   assert.equal(await page.getByLabel("Message", { exact: true }).inputValue(), "Keep this draft while browsing files");
   assert.equal(await page.getByLabel("Message", { exact: true }).isVisible(), true);
   assert.equal(requests.filter((request) => request.method === "POST").length, beforeMenuRequests);
+  const beforeDraft = requests.filter(r=>r.path.endsWith("/turns")).length;
+  await page.getByRole("button",{name:"Drafts",exact:true}).click();
+  const savedDrafts = page.getByRole("region",{name:"Saved drafts",exact:true});
+  await savedDrafts.getByRole("button",{name:"Save draft",exact:true}).click();
+  await savedDrafts.getByText("Revision 1",{exact:true}).waitFor();
+  assert.equal([...draftSlots.values()][0].text,"Keep this draft while browsing files");
+  await page.getByLabel("Message",{exact:true}).fill("");
+  await savedDrafts.getByRole("button",{name:"Restore to composer",exact:true}).click();
+  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Keep this draft while browsing files");
+  assert.equal(requests.filter(r=>r.path.endsWith("/turns")).length,beforeDraft);
+  await page.getByRole("button",{name:"Drafts",exact:true}).click();
   await page.locator(".flexlayout__tab_button").filter({ hasText: "Board" }).first().click();
   await page
     .getByLabel("Message", { exact: true })
