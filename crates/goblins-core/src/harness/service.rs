@@ -614,6 +614,30 @@ impl ChatService {
         .map_err(|e| HarnessError::Other(e.into()))?
     }
 
+    pub async fn steer(
+        &self,
+        chat_id: &str,
+        turn_id: &str,
+        request: TurnRequest,
+    ) -> Result<SteerRecord> {
+        message_queue::validate_message(&request)?;
+        let _guard = self.operations.lock().await;
+        let chat = load_chat(&self.store, chat_id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        if !chat.spec.options.pi_rpc {
+            return Err(HarnessError::Invalid(
+                "live steering requires an active Pi RPC conversation".into(),
+            ));
+        }
+        let turn = load_turns(&self.store, chat_id)
+            .await?
+            .into_iter()
+            .find(|turn| turn.record.id == turn_id)
+            .ok_or_else(|| HarnessError::NotFound(turn_id.into()))?;
+        super::steering::submit(&turn.directory, &turn.record, request)
+    }
+
     pub async fn cancel(
         &self,
         chat_id: &str,
@@ -877,11 +901,16 @@ async fn save_turn(store: &StateStore, chat_id: &str, turn: &StoredTurn) -> Resu
         .await?)
 }
 async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
-    let turns = load_turns(store, &chat.spec.id)
-        .await?
-        .into_iter()
-        .map(|v| v.record)
-        .collect();
+    let executions = load_turns(store, &chat.spec.id).await?;
+    let live_steering = if chat.spec.options.pi_rpc {
+        executions
+            .last()
+            .map(|turn| super::steering::snapshot(&turn.directory, &turn.record))
+            .transpose()?
+    } else {
+        None
+    };
+    let turns = executions.into_iter().map(|turn| turn.record).collect();
     let takeovers = load_takeovers(store, &chat.spec.id)
         .await?
         .iter()
@@ -901,6 +930,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         turns,
         takeovers,
         message_queue,
+        live_steering,
         created_at_ms: chat.created_at_ms,
         updated_at_ms: chat.updated_at_ms,
     })

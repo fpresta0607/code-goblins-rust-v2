@@ -19,6 +19,8 @@ use tokio::{
 
 #[path = "acp.rs"]
 mod acp;
+#[path = "pi_rpc.rs"]
+mod pi_rpc;
 
 /// Called only by the hidden goblinsd internal-harness-run command, which is
 /// itself launched and tracked by Herdr. Does not start a daemon or a PTY.
@@ -41,7 +43,11 @@ pub async fn run_wrapper(descriptor_path: &Path) -> Result<i32> {
     if descriptor.kind == HarnessKind::Acp {
         return acp::run(&descriptor, directory, journal).await;
     }
-    let outcome = execute(&descriptor, &mut journal, directory).await;
+    let outcome = if descriptor.options.pi_rpc {
+        pi_rpc::execute(&descriptor, &mut journal, directory).await
+    } else {
+        execute(&descriptor, &mut journal, directory).await
+    };
     let receipt = match outcome {
         Ok(receipt) => receipt,
         Err(_) => TurnReceipt {
@@ -204,6 +210,11 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
             "invalid model, session, provider, or timeout".into(),
         ));
     }
+    if value.options.pi_rpc && (value.kind != HarnessKind::Pi || value.options.restricted_review) {
+        return Err(HarnessError::Invalid(
+            "Pi RPC is available only for regular Pi conversations".into(),
+        ));
+    }
     if value.kind == HarnessKind::Acp {
         if value.interactive
             || value.model.is_some()
@@ -350,6 +361,9 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
         }
         HarnessKind::Acp => unreachable!("ACP uses its negotiated transport"),
         HarnessKind::Pi if d.interactive => vec!["--session".into()],
+        HarnessKind::Pi if d.options.pi_rpc => {
+            ["--mode", "rpc", "--session"].map(str::to_owned).into()
+        }
         HarnessKind::Pi => ["--print", "--mode", "json", "--session"]
             .map(str::to_owned)
             .into(),

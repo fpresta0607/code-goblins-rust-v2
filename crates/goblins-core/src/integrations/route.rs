@@ -465,7 +465,16 @@ fn candidate(
             "ACP chat requires explicit selection of a pinned adapter profile",
         );
     }
-    if native_driver(profile) && !profile.arguments.is_empty() {
+    let pi_rpc =
+        profile.vendor == HarnessVendor::Pi && profile.protocol == HarnessProtocol::JsonRpc;
+    if pi_rpc && matches!(request.selection, RouteSelection::Auto) {
+        block(
+            &mut reasons,
+            RouteReasonCode::DriverUnavailable,
+            "Select a Pi RPC profile explicitly to enable live steering",
+        );
+    }
+    if (native_driver(profile) || pi_rpc) && !profile.arguments.is_empty() {
         block(
             &mut reasons,
             RouteReasonCode::DriverUnavailable,

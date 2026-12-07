@@ -1094,3 +1094,144 @@ async fn acp_distinguishes_rejected_resume_confirmed_cancel_and_lost_reply() {
     );
     assert!(run_wrapper(&disconnected).await.is_err());
 }
+
+const PI_RPC_FIXTURE: &str = r#"#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+
+def read():
+    return json.loads(sys.stdin.readline())
+
+def event(**fields):
+    print(json.dumps(fields), flush=True)
+
+def respond(request, **data):
+    event(type='response', id=request['id'], command=request['type'], success=True, data=data)
+
+assert '--print' not in sys.argv and sys.argv[sys.argv.index('--mode') + 1] == 'rpc'
+state = read()
+assert state['type'] == 'get_state'
+respond(state, isStreaming=False, sessionId='pi-rpc-fixture')
+prompt = read()
+assert prompt['type'] == 'prompt' and prompt['message'] == 'Build'
+event(type='agent_start')
+respond(prompt, disposition='started')
+steer = read()
+assert steer['type'] == 'steer' and steer['id'] == 'steer:here' and steer['message'] == 'Prioritize tests'
+with Path('steers.jsonl').open('a') as out:
+    out.write(json.dumps(steer) + '\n')
+if Path('disconnect').is_file():
+    sys.exit(0)
+respond(steer, disposition='queued')
+event(type='message_end', message={'role':'assistant','content':[{'type':'text','text':'Tested'}], 'stopReason':'stop'})
+event(type='agent_end', willRetry=False)
+event(type='agent_settled', aborted=False)
+"#;
+
+#[tokio::test]
+async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect() {
+    use goblins_core::harness::SteerState;
+    use std::time::Duration;
+
+    for (disconnect, expected, end) in [
+        (false, SteerState::Accepted, TurnState::Completed),
+        (true, SteerState::Uncertain, TurnState::Uncertain),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let pi = root.path().join("pi-rpc");
+        fs::write(&pi, PI_RPC_FIXTURE).unwrap();
+        fs::set_permissions(&pi, fs::Permissions::from_mode(0o500)).unwrap();
+        if disconnect {
+            fs::write(root.path().join("disconnect"), "").unwrap();
+        }
+        let (sessions, chats) = services(root.path()).await;
+        let profile = serde_json::from_value(json!({"id":"pi-live","kind":"pi","executable":pi,
+            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10}}))
+        .unwrap();
+        chats.create(profile).await.unwrap();
+        chats
+            .turn(
+                "pi-live",
+                TurnRequest {
+                    id: "active".into(),
+                    text: "Build".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let instruction = TurnRequest {
+            id: "here".into(),
+            text: "Prioritize tests".into(),
+        };
+        assert!(
+            chats
+                .steer("pi-live", "active", instruction.clone())
+                .await
+                .is_err()
+        );
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+
+        let terms: Value =
+            serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+        let launch = PathBuf::from(terms["t1"]["argv"][2].as_str().unwrap());
+        let provider = tokio::spawn(async move { run_wrapper(&launch).await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if chats
+                    .status("pi-live")
+                    .await
+                    .unwrap()
+                    .live_steering
+                    .unwrap()
+                    .available
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("Pi fixture should negotiate the active transport");
+        assert_eq!(
+            chats
+                .steer("pi-live", "active", instruction.clone())
+                .await
+                .unwrap()
+                .state,
+            SteerState::Pending
+        );
+        chats
+            .steer("pi-live", "active", instruction.clone())
+            .await
+            .unwrap();
+        let mismatch = TurnRequest {
+            id: "here".into(),
+            text: "Different text".into(),
+        };
+        assert!(chats.steer("pi-live", "active", mismatch).await.is_err());
+        assert_eq!(provider.await.unwrap(), i32::from(disconnect));
+        finish(root.path());
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let status = chats.status("pi-live").await.unwrap();
+        assert_eq!(status.turns[0].state, end);
+        assert!(!status.live_steering.unwrap().available);
+        assert_eq!(
+            chats
+                .steer("pi-live", "active", instruction)
+                .await
+                .unwrap()
+                .state,
+            expected
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("steers.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+}

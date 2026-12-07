@@ -122,6 +122,7 @@ pub fn routes() -> Router<Control> {
             "/v2/chats/{id}/turns/{turn}/agui",
             get(crate::agui::observe),
         )
+        .route("/v2/chats/{id}/turns/{turn}/steer", post(steer_turn))
         .route("/v2/agui", post(crate::agui::run))
         .route("/v2/chats/{id}/turns/{turn}/cancel", post(cancel_turn))
         .route("/v2/projects/{id}/gates", get(gates).post(run_gate))
@@ -691,6 +692,17 @@ async fn turn_events(
 struct Operation {
     operation_id: String,
 }
+async fn steer_turn(
+    State(c): State<Control>,
+    Path((id, turn)): Path<(String, String)>,
+    Json(request): Json<TurnRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"steer":c.app.chats.steer(&id, &turn, request).await?})),
+    ))
+}
+
 async fn cancel_turn(
     State(c): State<Control>,
     Path((id, turn)): Path<(String, String)>,

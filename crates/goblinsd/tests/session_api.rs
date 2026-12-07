@@ -1267,6 +1267,23 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
     )
     .await;
     assert_eq!(chat["turns"].as_array().unwrap().len(), 1);
+    let steer = json!({"id":"mobile-steer","text":"Prioritize tests"});
+    for (credential, expected) in [
+        (cookie, StatusCode::FORBIDDEN),
+        (elevated_cookie, StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _, _) = call(
+            &gateway,
+            "POST",
+            "/api/ceo/turns/mobile-fixture/steer",
+            host,
+            origin,
+            Some(credential),
+            Some(steer.clone()),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
     let queued = json!({"id":"mobile-next","text":"Continue the backlog"});
     assert_eq!(
         call(

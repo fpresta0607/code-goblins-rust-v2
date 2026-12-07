@@ -117,6 +117,7 @@ pub fn router(app: Arc<Application>, origin: String) -> Result<Router> {
         .route("/api/ceo/queue", post(ceo_enqueue))
         .route("/api/ceo/queue/{id}", post(ceo_queue_action))
         .route("/api/ceo/turns/{id}/messages", get(ceo_messages))
+        .route("/api/ceo/turns/{id}/steer", post(ceo_steer))
         .route("/api/logout", post(logout))
         .route(
             "/api/projects/{project}/questions/{id}/answer",
@@ -333,7 +334,7 @@ async fn ceo_status(State(state): State<Gateway>, headers: HeaderMap) -> Respons
             })
         })
         .collect();
-    Json(json!({"chat_id":chat.id,"turns":turns,"queue":queue,"truncated":chat.turns.len()>20}))
+    Json(json!({"chat_id":chat.id,"turns":turns,"queue":queue,"live_steering":chat.live_steering,"truncated":chat.turns.len()>20}))
         .into_response()
 }
 
@@ -472,6 +473,39 @@ async fn ceo_queue_action(
         }))
         .into_response(),
         Err(error) => queue_error(error),
+    }
+}
+
+async fn ceo_steer(
+    State(state): State<Gateway>,
+    headers: HeaderMap,
+    Path(turn): Path<String>,
+    Json(request): Json<TurnRequest>,
+) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if request.text.len() > MAX_MOBILE_MESSAGE_BYTES || !request.id.starts_with("mobile-") {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid mobile steering identity or message size",
+        );
+    }
+    match state.app.chats.steer(&chat.id, &turn, request).await {
+        Ok(record) => (StatusCode::ACCEPTED, Json(record)).into_response(),
+        Err(HarnessError::Conflict(_)) => error(
+            StatusCode::CONFLICT,
+            "the agent is no longer accepting live steering for this turn",
+        ),
+        Err(HarnessError::Invalid(_)) => error(
+            StatusCode::BAD_REQUEST,
+            "live steering is unavailable for this conversation",
+        ),
+        Err(HarnessError::NotFound(_)) => {
+            error(StatusCode::NOT_FOUND, "CEO turn is no longer available")
+        }
+        Err(_) => internal(),
     }
 }
 

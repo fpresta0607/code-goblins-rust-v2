@@ -154,6 +154,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     auth: "",
     target: "auto" as ExecutionTarget,
     mcp: [] as string[],
+    steer_id: "",
   });
   const chat = chats.find(
     (chat) => chat.id === (view.reference_id || state.chat_id),
@@ -166,9 +167,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
         Array.isArray(item.capabilities) &&
         item.capabilities.includes("structured_chat"),
     ) || [];
-  const harness = state.harness || harnesses.find(item => item.protocol !== "acp")?.id || "";
+  const harness = state.harness || harnesses.find(item => item.protocol === "json_lines")?.id || "";
   const active = activeTurn(chat);
   const pendingMessages = chat?.message_queue || [];
+  const steering = chat?.live_steering;
+  const steeringResult = steering?.operations.find(item => item.id === state.steer_id);
   const queueing = !!chat && (!!active || pendingMessages.length > 0 || !!chat.takeovers?.some(item => ["queued", "running", "cancelling", "uncertain"].includes(item.state)));
   const takeover = chat?.takeovers?.find((item) =>
     ["queued", "running", "cancelling", "uncertain"].includes(item.state),
@@ -256,6 +259,27 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     } finally {
       sending.current = false;
       setBusy(false);
+    }
+  };
+  const steer = async () => {
+    if (!chat || !steering?.available || !active || active.id !== steering.turn_id ||
+        !connected || busy || sending.current || !state.text.trim()) return;
+    const text = state.text.trim();
+    const scope = `steer:${chat.id}:${active.id}`;
+    sending.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const id = operation(scope, { text });
+      await api.steerTurn(chat.id, active.id, { id, text });
+      completeOperation(scope);
+      patch({ text: "", steer_id: id });
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+      refresh();
     }
   };
   const controlMessage = async (item: QueuedMessage, action: QueueAction) => {
@@ -458,7 +482,14 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </article>;
           })}
         </section>}
-        {queueing && <p className="muted small">Messages are queued without interrupting the current agent. Send next changes priority, not live provider input.</p>}
+        {queueing && <p className="muted small">Queued messages wait for the current turn. Send next changes their order.</p>}
+        {steeringResult && <p role="status" className="muted small">{{
+          pending: "Waiting for Pi to acknowledge the steering message.",
+          accepted: "Pi accepted the steering message.",
+          rejected: "Pi rejected the steering message.",
+          not_sent: "The turn ended before the steering message was sent.",
+          uncertain: "Pi did not confirm what happened to the steering message.",
+        }[steeringResult.state]}</p>}
         <div className="composer-box">
         <textarea
           ref={messageInput}
@@ -523,6 +554,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             onChange={(event) => patch({ harness: event.target.value })}
             disabled={!!chat || busy}
           >
+            {!harness && !!harnesses.length && <option value="">Select an agent</option>}
             {harnesses.length ? (
               harnesses.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -546,6 +578,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               Stop
             </button>
           ) : null}
+            {steering?.available && active?.id === steering.turn_id && (
+              <button type="button" disabled={!connected || busy || !state.text.trim()} onClick={() => void steer()}>
+                Send now
+              </button>
+            )}
             <button
               className="send-button"
               aria-label={queueing ? "Queue message" : "Send message"}
