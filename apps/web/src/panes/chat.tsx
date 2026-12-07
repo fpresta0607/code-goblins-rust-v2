@@ -196,7 +196,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const pendingSelection = useRef<{field: HTMLTextAreaElement; value: string; position: number} | null>(null);
   // Restore selection after the controlled value commits, not in a later frame
-  // that could steal the selection from the owner\u0027s next edit.
+  // that could steal the selection from the owner's next edit.
   useLayoutEffect(() => {
     const selection = pendingSelection.current;
     if (!selection) return;

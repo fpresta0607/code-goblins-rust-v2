@@ -7,6 +7,11 @@ wm=$!
 pid=""
 daemon=""
 session="native-qualification"
+project="$(mktemp -d "${RUNNER_TEMP:-/tmp}/goblins-native-project.XXXXXXXX")"
+request="$GOBLINS_STATE_DIR/native-resource-request.json"
+policy="$GOBLINS_STATE_DIR/native-policy.json"
+printf '%s\n' '{"memory_bytes":1048576,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"}' >"$request"
+printf '%s\n' '{"host_memory_reserve_bytes":0,"host_memory_reserve_percent":0,"memory_budget_bytes":67108864,"cpu_slot_budget":1,"max_concurrent_jobs":1,"disk_floor_bytes":0,"max_snapshot_age_ms":5000}' >"$policy"
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; fi
@@ -62,7 +67,7 @@ close_shell
 runtime="$GOBLINS_TEST_RUNTIME"
 test -x "$runtime/goblinsd"
 test -f "$runtime/web/index.html"
-"$runtime/goblinsd" --state-dir "$GOBLINS_STATE_DIR" serve --hc "$GOBLINS_TEST_HERDR" --hc-session "$session" --ui-dist "$runtime/web" --listen 127.0.0.1:0 >"$GOBLINS_STATE_DIR/controller.log" 2>&1 &
+"$runtime/goblinsd" --state-dir "$GOBLINS_STATE_DIR" serve --hc "$GOBLINS_TEST_HERDR" --hc-session "$session" --ui-dist "$runtime/web" --listen 127.0.0.1:0 --policy "$policy" >"$GOBLINS_STATE_DIR/controller.log" 2>&1 &
 daemon=$!
 ready=0
 for ((i=0;i<60;i++)); do
@@ -71,11 +76,48 @@ for ((i=0;i<60;i++)); do
   sleep 1
 done
 test "$ready" = 1
+cli() { "$runtime/goblinsd" --state-dir "$GOBLINS_STATE_DIR" "$@"; }
+session_state() {
+  cli session status native-continuity | python3 -c 'import json,sys; x=json.load(sys.stdin); print(x.get("session",x)["launch_state"])'
+}
+session_address() {
+  cli session status native-continuity | python3 -c 'import json,sys; x=json.load(sys.stdin); print(x.get("session",x)["address"])'
+}
 identity="$(sha256sum "$GOBLINS_STATE_DIR/connection.json" | cut -d' ' -f1)"
+cli session start --id native-continuity --cwd "$project" --resources "$request" -- /bin/sh -c 'echo started >> launches; echo native-terminal-ready; while [ ! -f release ]; do sleep 0.1; done; echo native-terminal-finished'
+ready=0
+for ((i=0;i<60;i++)); do
+  if [ "$(session_state)" = running ] && [ -s "$project/launches" ] && cli session read native-continuity | grep -q native-terminal-ready; then ready=1; break; fi
+  sleep 1
+done
+test "$ready" = 1
+address="$(session_address)"
+test -n "$address"
+test "$address" != None
+assert_continuity() {
+  kill -0 "$daemon"
+  test "$identity" = "$(sha256sum "$GOBLINS_STATE_DIR/connection.json" | cut -d' ' -f1)"
+  test "$(session_state)" = running
+  test "$(session_address)" = "$address"
+  test "$(cat "$project/launches")" = started
+  cli session read native-continuity | grep -q native-terminal-ready
+}
 launch_shell
-capture_window '^Code Goblins$' "${SCREENSHOT%.png}-connected.png"
+capture_window '^(Code Goblins|Goblins . Home)$' "${SCREENSHOT%.png}-connected.png"
+assert_continuity
 close_shell
-kill -0 "$daemon"
-test "$identity" = "$(sha256sum "$GOBLINS_STATE_DIR/connection.json" | cut -d' ' -f1)"
-"$runtime/goblinsd" --state-dir "$GOBLINS_STATE_DIR" resources >/dev/null
-printf '%s\n' 'Installed Home reconnect and client-only close verified against one controller instance.'
+assert_continuity
+launch_shell
+capture_window '^(Code Goblins|Goblins . Home)$' "${SCREENSHOT%.png}-reconnected.png"
+assert_continuity
+close_shell
+assert_continuity
+touch "$project/release"
+finished=0
+for ((i=0;i<60;i++)); do
+  if [ "$(session_state)" = finished ] && cli session read native-continuity | grep -q native-terminal-finished; then finished=1; break; fi
+  sleep 1
+done
+test "$finished" = 1
+test "$(cat "$project/launches")" = started
+printf '%s\n' 'Installed Home closed and reopened twice while the same real Herdr terminal continued; one launch, retained output and unchanged controller identity verified.'

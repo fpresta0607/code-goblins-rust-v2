@@ -938,6 +938,7 @@ try {
     1,
   );
   await page.getByText("A2UI verification details", { exact: true }).waitFor();
+  await page.locator(".goblin-a2ui").getByText("Agent artifact",{exact:true}).first().waitFor();
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();
@@ -1434,6 +1435,16 @@ try {
   await crew.getByLabel("Search crew",{exact:true}).fill("unlikely-no-match-123");
   await crew.getByText("No matching conversations.",{exact:true}).waitFor();
   await crew.getByLabel("Search crew",{exact:true}).fill("");
+  const rosterEntry = crew.locator(".crew-session-row").first();
+  await rosterEntry.waitFor();
+  assert.ok(await rosterEntry.getAttribute("data-role"));
+  assert.ok(await rosterEntry.getAttribute("data-activity"));
+  assert.ok(await rosterEntry.locator(".crew-role-ribbon").innerText());
+  await rosterEntry.locator(".crew-portrait-frame").waitFor();
+  assert.ok(await rosterEntry.getAttribute("aria-describedby"));
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await expect(rosterEntry).toHaveCSS("transition-duration","0s");
+  await page.emulateMedia({reducedMotion:"no-preference"});
   await shot("goblins-home-crew.png");
   assert.equal(requests.length,beforeCrew);
   await page.getByRole("button",{name:"Add tile",exact:true}).click();

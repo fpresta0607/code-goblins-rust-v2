@@ -343,7 +343,7 @@ function HomeShell({
         </nav>
         <div className="sidebar-bottom">
           <button onClick={() => { setSettings(true); setMobileSidebar(false); }}><Icon name="settings" /><span>Settings</span></button>
-          <button onClick={() => { setWhatsNew(true); setMobileSidebar(false); }}><Icon name="sparkle" /><span>What\u0027s New</span></button>
+          <button onClick={() => { setWhatsNew(true); setMobileSidebar(false); }}><Icon name="sparkle" /><span>What's New</span></button>
           <button onClick={() => { setHelp(true); setMobileSidebar(false); }}>
             <Icon name="question" />
             <span>Help &amp; setup</span>

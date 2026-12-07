@@ -237,3 +237,90 @@
   .arcade-release-card,.arcade-release-art,.arcade-release-example,.arcade-keycap,.arcade-keycap.primary { background:Canvas; color:CanvasText; box-shadow:none; border:1px solid CanvasText; }
   .arcade-release-steps span[data-current="true"] { background:Highlight; outline-color:Highlight; }
 }
+
+/* Game-first roster and quest framing. Original Goblin atlas, no licensed
+ * fighting-game art, invented stats, or changes to the runtime state. */
+:root[data-appearance="arcade"] {
+  --crew-cut: 8px;
+  --crew-plaque: polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px));
+}
+:root[data-appearance="arcade"] .crew-heading {
+  position:relative; isolation:isolate; padding:14px 14px 14px 10px;
+  border-bottom:2px solid var(--arcade-gold); min-width:0;
+  background:linear-gradient(105deg,#121c2df5,#212945d9 65%,#203d39e6),url("./assets/goblin-workshop.webp") center/cover;
+  box-shadow:0 3px 0 #0a121c;
+}
+:root[data-appearance="arcade"] .crew-heading::before {
+  content:""; position:absolute; z-index:-1; right:0; top:0; width:48px; height:6px;
+  background:var(--arcade-gold); clip-path:polygon(12% 0,100% 0,100% 100%,0 100%);
+}
+.crew-chapter { color:var(--muted); font:600 11px/1.25 "Pixelify Sans",Nunito,sans-serif; text-transform:uppercase; letter-spacing:.08em; }
+:root[data-appearance="arcade"] .crew-heading h2 { color:var(--arcade-gold); text-shadow:2px 2px 0 #0d1824; }
+:root[data-appearance="arcade"] .crew-list {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,236px),1fr)); gap:10px;
+}
+:root[data-appearance="arcade"] .crew-session-row {
+  --crew-tint:var(--arcade-jade); --crew-shade:#263d3a;
+  position:relative; isolation:isolate; display:grid; grid-template-columns:64px minmax(0,1fr) 14px; gap:9px;
+  min-width:0; min-height:104px; width:100%; padding:9px; text-align:left; border:1px solid var(--crew-shade); border-radius:2px;
+  background:#15212b; box-shadow:inset 0 -3px 0 #0c151d,0 2px 0 #0b141b;
+}
+:root[data-appearance="arcade"] .crew-session-row[data-role="ceo"] { --crew-tint:var(--arcade-gold); --crew-shade:#6b5834; }
+:root[data-appearance="arcade"] .crew-session-row[data-role="planner"] { --crew-tint:var(--arcade-lavender); --crew-shade:#594a7c; }
+:root[data-appearance="arcade"] .crew-session-row[data-role="reviewer"] { --crew-tint:var(--arcade-sky); --crew-shade:#405f80; }
+:root[data-appearance="arcade"] .crew-session-row[data-role="tester"] { --crew-tint:#f3b6c7; --crew-shade:#754557; }
+:root[data-appearance="arcade"] .crew-session-row[data-role="finisher"] { --crew-tint:#ffd2a1; --crew-shade:#79583e; }
+:root[data-appearance="arcade"] .crew-session-row::after {
+  content:""; position:absolute; top:0; right:0; width:20px; height:5px; background:var(--crew-tint);
+  clip-path:polygon(25% 0,100% 0,100% 100%,0 100%); opacity:.85; pointer-events:none;
+}
+:root[data-appearance="arcade"] .crew-portrait-frame {
+  display:grid; place-items:center; width:64px; height:78px;
+  background:linear-gradient(135deg,var(--crew-shade),#17222c 72%); border:2px solid var(--crew-tint); border-radius:1px;
+  box-shadow:inset 0 -4px 0 #0a151f; position:relative;
+}
+:root[data-appearance="arcade"] .crew-portrait-frame::after {
+  content:""; position:absolute; right:2px; bottom:2px; width:10px; height:10px;
+  border-right:2px solid var(--crew-tint); border-bottom:2px solid var(--crew-tint); pointer-events:none;
+}
+:root[data-appearance="arcade"] .crew-portrait-frame .pixel-goblin { width:56px; height:56px; background:transparent; border-radius:0; }
+:root[data-appearance="arcade"] .crew-portrait-frame .pixel-goblin > * { width:54px; height:54px; }
+:root[data-appearance="arcade"] .crew-role-ribbon {
+  display:inline-block; max-width:100%; padding:2px 12px 2px 5px; clip-path:polygon(0 0,100% 0,calc(100% - 7px) 100%,0 100%);
+  background:var(--crew-tint); color:#142128; font:600 12px/1.2 "Pixelify Sans",Nunito,sans-serif;
+}
+:root[data-appearance="arcade"] .crew-session-copy { gap:4px; align-self:center; }
+:root[data-appearance="arcade"] .crew-session-copy strong { white-space:normal; overflow-wrap:anywhere; line-height:1.25; }
+.crew-session-details { display:flex; flex-direction:column; align-items:flex-start; min-width:0; max-width:100%; gap:3px; }
+:root[data-appearance="arcade"] .crew-session-details small { overflow-wrap:anywhere; white-space:normal; }
+:root[data-appearance="arcade"] .crew-session-details .crew-activity { font-weight:700; text-align:left; }
+:root[data-appearance="arcade"] .crew-session-row > .icon { width:14px; color:var(--crew-tint); }
+:root[data-appearance="arcade"] .crew-session-row:focus-visible { outline:2px solid var(--crew-tint); outline-offset:2px; }
+@media(hover:hover) and (pointer:fine) {
+  :root[data-appearance="arcade"] .crew-session-row:hover:not(:disabled) { border-color:var(--crew-tint); background:#23303c; transform:translateY(-1px); }
+}
+:root[data-appearance="arcade"] .crew-session-row:active:not(:disabled) { transform:translateY(1px); box-shadow:inset 0 2px 0 #0c151d; }
+:root[data-appearance="arcade"] .crew-session-row:disabled { opacity:.65; }
+:root[data-appearance="minimal"] .crew-role-ribbon { font-size:11px; color:var(--muted); }
+:root[data-appearance="arcade"] :is(.arcade-release-card,.decision-card,.workshop-banner) { border-radius:2px; }
+:root[data-appearance="arcade"] .arcade-release-art { border-radius:1px; box-shadow:inset 0 -4px 0 #09171c; }
+:root[data-appearance="arcade"] .arcade-release-art > span { border-radius:2px; }
+:root[data-appearance="arcade"] .arcade-release-copy h3 { color:var(--chapter-tone); }
+:root[data-appearance="arcade"] .decision-card-heading h3 { text-shadow:2px 2px 0 #101a20; }
+:root[data-appearance="arcade"] .decision-card-heading { border-bottom:2px solid #a58b5644; }
+:root[data-appearance="arcade"] .decision-actions > button,.workshop-quest-actions > button,.arcade-keycap { border-radius:3px; }
+.arcade-artifact-heading { display:flex; gap:7px; align-items:center; padding-bottom:7px; margin-bottom:9px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); }
+.arcade-artifact-heading > .icon { width:15px; height:15px; }
+:root[data-appearance="arcade"] .goblin-a2ui {
+  border-radius:2px; border-color:#546879; border-left:3px solid var(--arcade-lavender);
+  background:#182732; box-shadow:inset 0 -3px 0 #0d161f;
+}
+:root[data-appearance="arcade"] .arcade-artifact-heading { font:600 15px/1.3 "Pixelify Sans",Nunito,sans-serif; color:var(--arcade-lavender); }
+:root[data-appearance="arcade"] .goblin-a2ui :is(button,input,select,textarea):focus-visible { outline:2px solid var(--arcade-gold); outline-offset:2px; }
+@media(prefers-reduced-motion:reduce) {
+  :root[data-appearance="arcade"] .crew-session-row { transition:none !important; transform:none !important; }
+}
+@media(forced-colors:active) {
+  :root[data-appearance="arcade"] :is(.crew-heading,.crew-session-row,.crew-portrait-frame,.crew-role-ribbon,.goblin-a2ui) { background:Canvas; color:CanvasText; border:1px solid CanvasText; box-shadow:none; clip-path:none; }
+  :root[data-appearance="arcade"] .crew-session-row:focus-visible { outline:2px solid Highlight; }
+}
