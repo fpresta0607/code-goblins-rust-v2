@@ -1,6 +1,10 @@
 use super::types::*;
-use crate::state::{StateError, StateStore};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::{
+    resources::{WaitCode, WaitReason},
+    state::{StateError, StateStore},
+    worker_ledger::conflicting_worker_project,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 pub(super) async fn all(store: &StateStore) -> Result<Vec<StoredSession>> {
@@ -115,16 +119,83 @@ pub(super) async fn insert(store: &StateStore, value: &StoredSession) -> Result<
 pub(super) async fn save(store: &StateStore, value: &StoredSession, kind: &str) -> Result<()> {
     let value = value.clone();
     let kind = kind.to_owned();
-    store.call(move |connection,clock| {
-        let tx=connection.transaction()?;
-        if tx.execute("UPDATE sessions SET data=?2 WHERE id=?1",params![value.record.id,serde_json::to_string(&value)?])? != 1 {
-            return Err(StateError::InvalidInput("session disappeared while updating".into()));
-        }
-        tx.execute("INSERT INTO session_events(session_id,kind,payload,created_at_ms) VALUES(?1,?2,?3,?4)",
-            params![value.record.id,kind,serde_json::to_string(&value.record)?,clock.now_ms()])?;
-        tx.commit()?;
-        Ok(())
-    }).await?;
+    store
+        .call(move |connection, clock| {
+            let tx = connection.transaction()?;
+            persist(&tx, &value, &kind, clock.now_ms())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn claim_launch(store: &StateStore, value: &StoredSession) -> Result<bool> {
+    let value = value.clone();
+    Ok(store
+        .call(move |db, clock| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = clock.now_ms();
+            let data: String = tx.query_row(
+                "SELECT data FROM sessions WHERE id=?1",
+                [&value.record.id],
+                |row| row.get(0),
+            )?;
+            let mut queued: StoredSession = serde_json::from_str(&data)?;
+            if queued.record.launch_state != "queued"
+                || queued.record.reservation_held
+                || queued.request_digest != value.request_digest
+            {
+                return Ok(false);
+            }
+            if let Some(project) = conflicting_worker_project(&tx, &value.request.cwd)? {
+                let reasons = vec![WaitReason {
+                    code: WaitCode::ProjectWriter,
+                    message: format!(
+                        "A remote worker still holds the writer reservation for {project}"
+                    ),
+                    requested: None,
+                    available: None,
+                }];
+                if queued.record.queue_reasons != reasons {
+                    queued.record.queue_reasons = reasons;
+                    queued.record.updated_at_ms = now;
+                    persist(&tx, &queued, "session.waiting_project_writer", now)?;
+                }
+                tx.commit()?;
+                return Ok(false);
+            }
+            persist(&tx, &value, "session.launch_intent", now)?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await?)
+}
+
+fn persist(
+    db: &Connection,
+    value: &StoredSession,
+    kind: &str,
+    now: i64,
+) -> crate::state::Result<()> {
+    if db.execute(
+        "UPDATE sessions SET data=?2 WHERE id=?1",
+        params![value.record.id, serde_json::to_string(value)?],
+    )? != 1
+    {
+        return Err(StateError::InvalidInput(
+            "session disappeared while updating".into(),
+        ));
+    }
+    db.execute(
+        "INSERT INTO session_events(session_id,kind,payload,created_at_ms) VALUES(?1,?2,?3,?4)",
+        params![
+            value.record.id,
+            kind,
+            serde_json::to_string(&value.record)?,
+            now
+        ],
+    )?;
     Ok(())
 }
 

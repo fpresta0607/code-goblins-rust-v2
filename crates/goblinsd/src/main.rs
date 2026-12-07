@@ -16,6 +16,7 @@ use std::{
 use uuid::Uuid;
 
 mod commands;
+mod worker_client;
 
 #[derive(Parser)]
 #[command(
@@ -64,6 +65,14 @@ enum Command {
         /// Exact public HTTPS origin of the separate mobile gateway.
         #[arg(long, requires = "mobile_listen")]
         mobile_origin: Option<String>,
+        /// Separate worker gateway, on loopback behind a trusted HTTPS proxy.
+        #[arg(long)]
+        worker_listen: Option<SocketAddr>,
+    },
+    /// Manage a separate authenticated execution-worker identity.
+    Worker {
+        #[command(subcommand)]
+        command: worker_client::WorkerCommand,
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
@@ -326,6 +335,7 @@ async fn main() -> Result<()> {
             ui_dist,
             mobile_listen,
             mobile_origin,
+            worker_listen,
         } => {
             let policy = match policy {
                 Some(path) => serde_json::from_slice::<ResourcePolicy>(
@@ -335,8 +345,16 @@ async fn main() -> Result<()> {
                 None => ResourcePolicy::default(),
             };
             let sessions = SessionService::open(&state_dir, &hc, &hc_session, policy).await?;
-            control::serve(sessions, listen, ui_dist, mobile_listen.zip(mobile_origin)).await?;
+            control::serve(
+                sessions,
+                listen,
+                ui_dist,
+                mobile_listen.zip(mobile_origin),
+                worker_listen,
+            )
+            .await?;
         }
+        Command::Worker { command } => worker_client::run(&state_dir, command).await?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
