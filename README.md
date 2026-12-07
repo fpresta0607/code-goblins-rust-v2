@@ -129,13 +129,12 @@ The authoritative snapshot and source excerpts live in the private controller da
 
 ## Optional Redis 8 semantic retrieval and shared state
 
-Goblins uses SQLite WAL as its durable authority. Redis is optional and separately installed. It accelerates current-state retrieval and semantic search; neither Redis nor a cache hit grants execution authority. Graphiti-inspired temporal observations retain committed ordering and history without requiring Neo4j or another database.
+Goblins uses SQLite WAL as its durable authority. Redis is optional and separately installed. The daemon connects directly over an asynchronous loopback connection. Redis accelerates current-state retrieval and semantic search; neither Redis nor a cache hit grants execution authority. Graphiti-inspired temporal observations retain committed ordering and history without requiring Neo4j or another database.
 
 Configure the controller host before launching it. Use an explicitly installed local Redis 8 service with Search enabled, and an explicitly installed local Ollama embedding model. Pin the actual installed model name and SHA-256 digest from the local `/api/tags` response. Do not copy a digest from an example.
 
 ```sh
 export GOBLINS_REDIS_PORT=6379
-export GOBLINS_REDIS_CLI=/absolute/path/to/redis-cli
 # Optional restricted ACL identity and owner-only password file:
 # export GOBLINS_REDIS_USER=goblins
 # export GOBLINS_REDIS_PASSWORD_FILE=/private/path/redis-password

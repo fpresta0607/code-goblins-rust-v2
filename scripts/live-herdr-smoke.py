@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Verify restart and output recovery using a real, isolated Herdr Core."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+def wait_for(description, read, timeout=30):
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    while time.monotonic() < deadline:
+        try:
+            value = read()
+            if value:
+                print(f"Confirmed {description}", flush=True)
+                return value
+        except RuntimeError as error:
+            last_error = str(error)
+        time.sleep(0.2)
+    raise RuntimeError(f"Timed out waiting for {description}. {last_error}")
+
+
+def smoke(binary, herdr, root):
+    state, project = root / "state", root / "project"
+    project.mkdir()
+    session = "v2-qualification"
+    endpoint = hashlib.sha256(os.fsencode(state) + b"\0" + session.encode()).hexdigest()[:32]
+    socket_path = Path(f"/tmp/goblins-hc-{os.getuid()}/{endpoint}.sock")
+    policy = root / "policy.json"
+    policy.write_text(json.dumps({
+        "host_memory_reserve_bytes": 0, "host_memory_reserve_percent": 0,
+        "memory_budget_bytes": 64 * 1024 * 1024, "cpu_slot_budget": 1,
+        "max_concurrent_jobs": 1, "disk_floor_bytes": 0, "max_snapshot_age_ms": 5000,
+    }))
+    resources = root / "request.json"
+    resources.write_text(json.dumps({
+        "memory_bytes": 1024 * 1024, "cpu_slots": 1, "disk_bytes": 0,
+        "max_processes": 8, "enforcement": "admission_only",
+    }))
+    base = [binary, "--state-dir", state]
+    daemon = None
+    log = root / "daemon.log"
+
+    def cli(*args):
+        result = subprocess.run([*base, *args], capture_output=True, text=True, timeout=10)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip())
+        return json.loads(result.stdout)
+
+    def boot():
+        nonlocal daemon
+        with log.open("a") as output:
+            daemon = subprocess.Popen(
+                [*base, "serve", "--hc", herdr, "--hc-session", session, "--policy", policy],
+                stdout=output, stderr=output,
+            )
+        wait_for("the controller API", lambda: cli("resources"))
+
+    def stop_controller():
+        if daemon is not None and daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=15)
+
+    def status():
+        response = cli("session", "status", "live-terminal")
+        return response.get("session", response)
+
+    def running():
+        record = status()
+        if record["launch_state"] == "running" and (project / "launches").exists():
+            return record
+        if record.get("last_error"):
+            raise RuntimeError(record["last_error"])
+        return None
+
+    try:
+        boot()
+        cli("session", "start", "--id", "live-terminal", "--cwd", project, "--resources", resources,
+            "--", "/bin/sh", "-c",
+            "echo started >> launches; echo herdr-ready; "
+            "while [ ! -f release ]; do sleep 0.1; done; echo herdr-finished")
+        previous = wait_for("dispatch to real Herdr", running)
+        assert previous["address"], "Herdr did not assign a terminal address"
+        assert "herdr-ready" in json.dumps(cli("session", "read", "live-terminal"))
+        stop_controller()
+        boot()
+        restored = wait_for("the terminal after controller restart", running)
+        assert restored["address"] == previous["address"], "controller changed terminal identity"
+        (project / "release").touch()
+        wait_for("normal session termination", lambda: status()["launch_state"] == "finished")
+        assert (project / "launches").read_text().splitlines() == ["started"], "terminal was launched again"
+        assert "herdr-finished" in json.dumps(cli("session", "read", "live-terminal"))
+        print("Verified one launch, stable Herdr terminal identity, restart recovery, and retained output.")
+    except Exception:
+        for diagnostic in (log, *state.glob("herdr/herdr-core/*/core.log")):
+            if diagnostic.is_file():
+                print(diagnostic.read_text(), flush=True)
+        raise
+    finally:
+        try:
+            stop_controller()
+        finally:
+            if socket_path.is_socket():
+                env = dict(os.environ, HC_SOCKET=str(socket_path), XDG_STATE_HOME=str(state / "herdr"))
+                subprocess.run([herdr, "--session", session, "server", "stop"], env=env, timeout=15)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--goblinsd", type=Path, required=True)
+    parser.add_argument("--herdr", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="goblins-real-herdr-") as directory:
+        smoke(args.goblinsd.resolve(), args.herdr.resolve(), Path(directory))
