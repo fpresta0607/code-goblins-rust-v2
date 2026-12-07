@@ -67,21 +67,24 @@ impl ProjectService {
     pub async fn draft_summaries(&self, project: &str) -> Result<Vec<DraftSummary>> {
         self.get(project).await?;
         let project = project.to_owned();
-        Ok(self.store.call(move |db, _| {
-            let mut statement = db.prepare(
-                "SELECT id,revision,updated_at_ms,length(CAST(text AS BLOB))
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut statement = db.prepare(
+                    "SELECT id,revision,updated_at_ms,length(CAST(text AS BLOB))
                  FROM owner_drafts_v1 WHERE project_id=?1 ORDER BY updated_at_ms DESC,id LIMIT 32",
-            )?;
-            let rows = statement.query_map([project], |row| {
-                Ok(DraftSummary {
-                    id: row.get(0)?,
-                    revision: row.get(1)?,
-                    updated_at_ms: row.get(2)?,
-                    bytes: row.get(3)?,
-                })
-            })?;
-            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-        }).await?)
+                )?;
+                let rows = statement.query_map([project], |row| {
+                    Ok(DraftSummary {
+                        id: row.get(0)?,
+                        revision: row.get(1)?,
+                        updated_at_ms: row.get(2)?,
+                        bytes: row.get(3)?,
+                    })
+                })?;
+                Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+            })
+            .await?)
     }
 
     pub async fn draft(&self, project: &str, id: &str) -> Result<Draft> {
@@ -104,7 +107,9 @@ impl ProjectService {
         validate_id(id)?;
         bounded_text(&request.text, MAX_BYTES, true)?;
         ensure!(
-            request.expected_revision.is_none_or(|revision| revision > 0),
+            request
+                .expected_revision
+                .is_none_or(|revision| revision > 0),
             "invalid draft revision"
         );
         let (project, id) = (project.to_owned(), id.to_owned());
