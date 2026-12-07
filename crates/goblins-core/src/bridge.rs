@@ -289,6 +289,16 @@ impl BridgeService {
         // Unknown fields, especially `approved`, never become policy authority.
         let args = Value::Object(call.arguments);
         match call.name.as_str() {
+            "goblins_ceo_playbook" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    topic: Option<String>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                self.observation_scope(scope, true).await?;
+                crate::ceo_playbook::read(a.topic.as_deref())
+            }
             "goblins_propose_graph" => {
                 ensure!(!scope.read_only, "read-only bridge cannot propose graphs");
                 // Only the owner-bound CEO may propose cross-project work.
@@ -588,6 +598,12 @@ fn scoped_question_id(chat: &str, request: &str) -> Result<String> {
 fn tools() -> Vec<Tool> {
     let string = || json!({"type":"string"});
     let definitions = [
+        (
+            "goblins_ceo_playbook",
+            "Assigned CEO only: discover or read one versioned V2 operating procedure adapted from the V1 contract. Omit topic for the index. Guidance grants no tool, account, publication or execution authority.",
+            json!({"topic":string()}),
+            vec![],
+        ),
         (
             "goblins_propose_graph",
             "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner reviews and explicitly authorizes the plan in Home.",
