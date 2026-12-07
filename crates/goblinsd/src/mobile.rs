@@ -10,7 +10,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use goblins_core::{mobile::Device, questions::Answer};
+use goblins_core::{
+    harness::{ChatRecord, TurnRequest},
+    mobile::Device,
+    questions::Answer,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
@@ -107,12 +111,15 @@ pub fn router(app: Arc<Application>, origin: String) -> Result<Router> {
         )
         .route("/api/pair", post(pair))
         .route("/api/status", get(status))
+        .route("/api/ceo", get(ceo_status))
+        .route("/api/ceo/turns", post(ceo_turn))
+        .route("/api/ceo/turns/{id}/messages", get(ceo_messages))
         .route("/api/logout", post(logout))
         .route(
             "/api/projects/{project}/questions/{id}/answer",
             post(answer),
         )
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state))
 }
@@ -249,6 +256,148 @@ async fn status(State(state): State<Gateway>, headers: HeaderMap) -> Response {
     Json(json!({"device":device,"projects":projects,"tasks":tasks,"questions":questions}))
         .into_response()
 }
+// A project grant alone cannot reveal a portfolio coordinator's conversation.
+// Existing devices remain limited to the original task/decision projection.
+async fn authorized_ceo(
+    state: &Gateway,
+    headers: &HeaderMap,
+) -> std::result::Result<ChatRecord, Response> {
+    let device = device(state, headers).await?;
+    let forbidden = || error(StatusCode::FORBIDDEN, "explicit CEO access is required");
+    if !device.portfolio_ceo {
+        return Err(forbidden());
+    }
+    let binding = state
+        .app
+        .portfolio
+        .ceo()
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(forbidden)?;
+    if !device.permits(&binding.project_id) {
+        return Err(forbidden());
+    }
+    let project = state
+        .app
+        .projects
+        .get(&binding.project_id)
+        .await
+        .map_err(|_| forbidden())?;
+    let chat = state
+        .app
+        .chats
+        .status(&binding.chat_id)
+        .await
+        .map_err(|_| internal())?;
+    if chat.cwd != project.cwd {
+        return Err(forbidden());
+    }
+    Ok(chat)
+}
+
+async fn ceo_status(State(state): State<Gateway>, headers: HeaderMap) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let turns: Vec<_> = chat
+        .turns
+        .iter()
+        .rev()
+        .take(20)
+        .map(|turn| {
+            json!({
+                "id":turn.id,
+                "state":turn.state,
+                "text":turn.text.chars().take(8192).collect::<String>(),
+                "updated_at_ms":turn.updated_at_ms,
+            })
+        })
+        .collect();
+    Json(json!({"chat_id":chat.id,"turns":turns,"truncated":chat.turns.len()>20}))
+        .into_response()
+}
+
+async fn ceo_messages(
+    State(state): State<Gateway>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if !chat.turns.iter().rev().take(20).any(|turn| turn.id == id) {
+        return error(StatusCode::NOT_FOUND, "turn is not in the recent CEO conversation");
+    }
+    let mut text = String::new();
+    let mut cursor = 0;
+    let mut truncated = false;
+    // Bounded replay of normalized public text; never return the raw journal.
+    for page in 0..8 {
+        let rows = match state.app.chats.events(&chat.id, &id, cursor, 500).await {
+            Ok(rows) => rows,
+            Err(_) => return internal(),
+        };
+        for event in &rows {
+            cursor = event.seq;
+            if let Some(value) = &event.text {
+                if event.kind == "message" {
+                    text.clear();
+                    truncated = false;
+                }
+                if matches!(event.kind.as_str(), "message" | "text_delta") {
+                    for c in value.chars() {
+                        if text.len() + c.len_utf8() > 128 * 1024 {
+                            truncated = true;
+                            break;
+                        }
+                        text.push(c);
+                    }
+                }
+            }
+        }
+        if rows.len() < 500 {
+            break;
+        }
+        if page == 7 {
+            truncated = true;
+        }
+    }
+    // Recheck revocation before returning private conversation data.
+    if let Err(response) = authorized_ceo(&state, &headers).await {
+        return response;
+    }
+    Json(json!({"text":text,"truncated":truncated,"cursor":cursor})).into_response()
+}
+
+async fn ceo_turn(
+    State(state): State<Gateway>,
+    headers: HeaderMap,
+    Json(request): Json<TurnRequest>,
+) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if request.text.len() > 32 * 1024 || !request.id.starts_with("mobile-") {
+        return error(StatusCode::BAD_REQUEST, "invalid mobile turn identity or message size");
+    }
+    // ChatService owns durable idempotency, admission and conflict detection.
+    // The remote device does not acquire arbitrary tool or delivery authority.
+    match state.app.chats.turn(&chat.id, request).await {
+        Ok(turn) => (
+            StatusCode::ACCEPTED,
+            Json(json!({"id":turn.id,"state":turn.state})),
+        )
+            .into_response(),
+        Err(_) => error(
+            StatusCode::CONFLICT,
+            "message not accepted; reconcile the CEO conversation before retrying",
+        ),
+    }
+}
+
 async fn answer(
     State(state): State<Gateway>,
     headers: HeaderMap,
