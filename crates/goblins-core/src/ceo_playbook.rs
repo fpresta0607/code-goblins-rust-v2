@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 const REVISION: &str = "v2-ceo-playbook-1";
-const SOURCE: &str = "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8";
+const SOURCE: &str =
+    "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8";
 
 struct Procedure {
     name: &'static str,
