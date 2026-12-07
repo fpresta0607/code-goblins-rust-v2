@@ -1,5 +1,5 @@
 import type { GoblinRole } from "./GoblinArt";
-import type { Chat, CeoBinding, Project, TaskRecord } from "./workspace-api";
+import type { Chat, CeoBinding, Project } from "./workspace-api";
 
 export type CrewRole = GoblinRole | "neutral";
 export const ROLE_LABEL: Record<CrewRole, string> = {
@@ -12,7 +12,7 @@ const stageRole: Record<string, CrewRole> = {
 };
 
 /** Identity comes from controller bindings, never a provider or title guess. */
-export function roleForChat(id: string, ceo: CeoBinding | null, tasks: TaskRecord[]): CrewRole {
+export function roleForChat(id: string, ceo: CeoBinding | null, tasks: readonly { steps: readonly {kind:string;chat_id?:string|null}[] }[]): CrewRole {
   if (ceo?.chat_id === id) return "ceo";
   const roles = new Set<CrewRole>();
   for (const task of tasks) for (const step of task.steps) {

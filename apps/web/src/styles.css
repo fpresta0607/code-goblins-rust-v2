@@ -3212,3 +3212,5 @@ details > label + label {
 :root[data-appearance="minimal"] .brand strong { color:var(--accent); background:none; }
 @media (prefers-reduced-motion: reduce) { .arcade-launcher .tile-choice { transform:none !important; } }
 @media (max-width:760px) { .crew-pane { padding:12px; } .crew-session-row { min-height:56px; } .appearance-choice select { min-height:44px; } }
+
+.history-earlier { align-self:center; color:var(--muted); margin:8px auto; min-height:44px; }

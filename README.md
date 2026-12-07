@@ -14,7 +14,7 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 
 ## Arcade Workshop
 
-The [canonical Workshop design system](docs/design-system/README.md) and [UI contributor skill](.agents/skills/goblins-ui/SKILL.md) govern the application. This candidate restores licensed local Nunito and JetBrains Mono, the mint/sky/lavender gradient, a compact searchable tile launcher with exact-session suggestions, original Goblin portraits linked to controller roles, an optional Live crew tile, and Arcade/Minimal appearance. New saved-layout-free CEO projects start with the assigned conversation; existing layouts stay intact. Cross-project docking, expanded original artwork, shared event subscriptions and complete motion/registry acceptance remain open.
+The [canonical Workshop design system](docs/design-system/README.md) and [UI contributor skill](.agents/skills/goblins-ui/SKILL.md) govern the application. This candidate restores licensed local Nunito and JetBrains Mono, the mint/sky/lavender gradient, a compact searchable tile launcher with exact-session suggestions, original Goblin portraits linked to controller roles, an optional Live crew tile, and Arcade/Minimal appearance. New saved-layout-free CEO projects start with the assigned conversation; existing layouts stay intact. Cross-project docking, expanded original artwork, full AG-UI subscription transport and complete motion/registry acceptance remain open. Multiple views of one turn share a read-only journal observer, and long conversation histories open in batches.
 
 ## Application screenshots
 

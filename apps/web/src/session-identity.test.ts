@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { roleForChat, sessionActivity, projectForChat } from "./session-identity.ts";
-import type { Chat, TaskRecord } from "./workspace-api";
+import type { Chat } from "./workspace-api";
 
 const chat: Chat = { id:"same",title:"CEO Reviewer Builder",kind:"codex",cwd:"/project",created_at_ms:0,updated_at_ms:0,turns:[] };
-const task = (kind: string) => ({steps:[{kind,chat_id:chat.id}]} as TaskRecord);
+const task = (kind: string) => ({steps:[{kind,chat_id:chat.id}]});
 test("roles use actual bindings and stage identities, not model or title", () => {
   assert.equal(roleForChat(chat.id,null,[]),"neutral");
   assert.equal(roleForChat(chat.id,{chat_id:chat.id,project_id:"p"},[task("review")]),"ceo");

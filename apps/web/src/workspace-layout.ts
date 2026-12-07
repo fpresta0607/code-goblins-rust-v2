@@ -82,6 +82,8 @@ export function selectTool(view: ViewConfig, kind: ToolKind, reference?: string,
 }
 
 export function defaultLayout(project: string, ceoChatId?: string): IJsonModel {
+  const first = newView("chat", project, ceoChatId);
+  if (ceoChatId) first.name = "CEO";
   return {
     global: {
       tabEnablePopout: false,
@@ -103,7 +105,7 @@ export function defaultLayout(project: string, ceoChatId?: string): IJsonModel {
           id: "conversations",
           weight: ceoChatId ? 100 : 44,
           active: true,
-          children: [newView("chat", project, ceoChatId)],
+          children: [first],
         },
         ...(ceoChatId ? [] : [{
           type: "row" as const,

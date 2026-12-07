@@ -699,7 +699,7 @@ function DockWorkspace({
   onViewCount: (count: number) => void;
 }) {
   const { notify, chats, ceoBinding, taskRecords, crewFresh, connected } = useWorkspace();
-  const firstCeo = restoreCeoPreference() && ceoBinding?.project_id === project.id ? ceoBinding.chat_id : undefined;
+  const firstCeo = restoreCeoPreference() && crewFresh && ceoBinding?.project_id === project.id && chats.some(chat => chat.id === ceoBinding.chat_id && chat.cwd === project.cwd) ? ceoBinding.chat_id : undefined;
   const [model, setModel] = useState(() =>
     Model.fromJson(
       readLayout(getStored(layoutKey(project.id)), project.id) ||
