@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn connection_requires_a_private_file_and_loopback() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state");
+        let state = dir.path().canonicalize().unwrap().join("state");
         private_state(&state, true).unwrap();
         let path = state.join("connection.json");
         let record = |address: &str| serde_json::json!({

@@ -174,7 +174,7 @@ fn refresh(app: &AppHandle, start: bool) {
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let home = home_dir()?;
+            let home = home_dir().map_err(|error| std::io::Error::other(error.to_string()))?;
             let state = env::var_os("GOBLINS_STATE_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".local/state/goblins-v2"));

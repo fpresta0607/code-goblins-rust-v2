@@ -93,6 +93,10 @@ New chats accept an `execution_target` of `auto`, `local`, `remote` or `cloud`. 
 
 The full [release roadmap](docs/release-roadmap.md) covers the global CEO, provider migration, cloud spending limits, distributed recovery, native desktop, mobile pairing and platform releases.
 
+## Qualification on your own accounts and phone
+
+Use [ACP qualification](docs/release-checkpoint.md) for an explicit one-shot authenticated adapter check on your own machine. Use the [mobile HTTPS/WebKit workflow](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/mobile-webkit.yml) for real gateway integration with iPhone emulation. Physical iPhone and complete authenticated-provider acceptance remain separate.
+
 ## Native desktop development candidate
 
 The [Tauri shell](apps/desktop/README.md) is a thin client of the existing Rust controller, with local launch/reconnect and a disconnected setup screen. The [native desktop candidate workflow](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/native-desktop.yml) builds Linux and macOS development packages. This does not establish signed production installation, a Windows-native launcher or full lifecycle qualification.
