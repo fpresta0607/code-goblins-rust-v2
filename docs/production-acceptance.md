@@ -92,16 +92,18 @@ Acceptance: run real native and ACP turns, verify ordered events with stable ide
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
 - [ ] D02 Warm/cold retrieval with exact source provenance.
 - [x] D03 Redis 8 HNSW vector index and shared cache.
-- [ ] D04 Local embedding provider with configurable model.
+- [x] D04 Local embedding provider with configurable model.
 - [ ] D05 Project, revision and embedding-model isolation.
-- [ ] D06 Hybrid keyword and semantic retrieval.
+- [x] D06 Hybrid keyword and semantic retrieval.
 - [ ] D07 Context budgets, stow and compaction recovery.
 - [x] D08 Cache expiration, eviction and SQLite fallback.
 - [ ] D09 Memory health, hit rates and latency diagnostics.
 
 Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes, project boundaries, retention/expiry and pinned authority. Verify semantic recall and latency against a labeled corpus, with no external calls by default. Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation. Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation. Require live Redis 8 and multi-client latency/throughput qualification separately from inert cache fixtures. Return only current authorized durable records; no cache-controlled approvals or writer leases. Test single-machine operation without Redis.
 
-- Evidence D03 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, two independent loopback clients | Scoped HNSW ranking over 40 concurrent searches with measured latency and throughput, plus shared SQLite-backed snapshot reads | Deterministic vectors and a small corpus, with sustained production load and model recall still requiring separate evidence | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+- Evidence D03 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, two independent loopback clients | Scoped HNSW ranking across 40 searches in concurrent pairs with measured latency and throughput, plus shared SQLite-backed snapshot reads | Deterministic vectors and a small corpus, with sustained production load and model recall still requiring separate evidence | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+- Evidence D04 | PASS | 216cbab13dc930843eff6e3d43184e19b48ef728 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47937689684/job/147042604251>
+- Evidence D06 | PASS | 216cbab13dc930843eff6e3d43184e19b48ef728 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47937689684/job/147042604251>
 - Evidence D08 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, isolated local cache | Redis expiration, memory-pressure eviction, socket loss and a three-second pause preserve SQLite authority and the cache serves the latest revision after recovery | Single controller and an isolated Redis instance | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
 
 ## E. Desktop UI and development tools
@@ -120,7 +122,7 @@ Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes,
 
 Acceptance: reopen desktop after closing every window while work continues; distinguish UI restart, controller restart and engine stop. Independent project layouts and draft restoration; test keyboard, touch, focus, overflow, loading/error/stale states, contrast and reduced motion. Human and agent use the same authorized browser profile; test profile isolation, take-control/hand-back, console/network evidence, artifact rendering and annotations against immutable content hashes. Edits must be revision-bound, invalidate verification and respect project permissions. Use genuine captured application screens, not generated mockups. Controls for unavailable backends must be disabled or explain the boundary.
 
-- Evidence E02 | PASS | 6e9de5a0b1f308717ab102c3f08319db9e768434 | Ubuntu 24.04 x86_64 | Built React Home, FlexLayout 0.11.2, pinned Playwright Chromium | Drag an independent tile into another tabset, resize a splitter, maximize and restore focus to the layout, and verify the draft survives switching projects and reloading | Browser fixture with a simulated controller | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47938651915/job/147046118866>
+- Evidence E02 | PASS | 6e9de5a0b1f308717ab102c3f08319db9e768434 | Ubuntu 24.04 x86_64 | Built React Home, FlexLayout 0.11.2, pinned Playwright Chromium | Drag an independent tile into another tabset, resize a splitter, maximize and restore the tabset, and verify the draft across project switches and the tile count after a reload | Browser fixture with a simulated controller | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47938651915/job/147046118866>
 
 ## F. Distributed execution and storage
 
