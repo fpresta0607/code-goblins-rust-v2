@@ -71,8 +71,26 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
     };
   }, [api, chatId, turn.id]);
   const text = assistantText(events);
+  // Snapshots replace earlier reports, and are never interpreted as
+  // authorization, verification, or subscription allowance.
+  const latest = (kind: string) => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].kind === kind) return events[i].data;
+    }
+    return undefined;
+  };
+  const plan = latest("agent_plan");
+  const context = latest("context_usage");
+  const capability = latest("acp_capabilities");
+  const entries = Array.isArray(plan?.entries) ? plan.entries.slice(0, 32).filter((entry): entry is { content: string; status: string } =>
+    !!entry && typeof entry === "object" && typeof entry.content === "string" &&
+    ["pending", "in_progress", "completed"].includes(entry.status)) : [];
+  const used = context?.used;
+  const size = context?.size;
+  const contextKnown = typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&
+    typeof size === "number" && Number.isSafeInteger(size) && size > 0;
   const tools = events.filter((event) =>
-    ["tool_start", "tool_end", "permission_denied", "error"].includes(
+    ["tool_start", "tool_update", "tool_end", "permission_denied", "error"].includes(
       event.kind,
     ),
   );
@@ -88,6 +106,29 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
           <strong>{agent}</strong>
           <Status value={turn.state} />
         </div>
+        {entries.length > 0 && (
+          <details className="tool-activity" open={turn.state === "running"}>
+            <summary>Agent plan · {entries.filter(entry => entry.status === "completed").length}/{entries.length} reported complete</summary>
+            <ol>
+              {entries.map((entry, index) => (
+                <li key={index}><Status value={entry.status} /> {entry.content}</li>
+              ))}
+            </ol>
+            {plan?.truncated === true && <p className="muted small">Additional plan entries omitted.</p>}
+            <p className="muted small">Agent-reported progress, not verification.</p>
+          </details>
+        )}
+        {contextKnown && (
+          <p className="muted small">Context: {used.toLocaleString()} / {size.toLocaleString()} tokens (agent-reported, not account quota)</p>
+        )}
+        {capability && (
+          <details className="tool-activity">
+            <summary>ACP connection · v1</summary>
+            <p>Session loading: {capability.load_session === true ? "Advertised" : "Not advertised"}.</p>
+            <p>Permission callbacks: cancelled. Direct filesystem and terminal callbacks: disabled.</p>
+            <p className="muted small">Negotiated capabilities do not prove live account qualification.</p>
+          </details>
+        )}
         {tools.length > 0 && (
           <details className="tool-activity">
             <summary>
