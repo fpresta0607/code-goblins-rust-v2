@@ -184,13 +184,13 @@ async fn recognize_speech(
     wav: Bytes,
 ) -> ApiResult<Json<Value>> {
     c.app.projects.get(&id).await?;
-    ensure!(
-        headers
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            == Some("audio/wav"),
-        "expected audio/wav"
-    );
+    if headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        != Some("audio/wav")
+    {
+        return Err(anyhow::anyhow!("expected audio/wav").into());
+    }
     Ok(Json(
         json!({"entry":c.app.speech.recognize(id,&wav).await?}),
     ))
