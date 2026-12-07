@@ -1,0 +1,154 @@
+# V2.0 production acceptance plan
+
+Status: **development; production release blocked**. This is the tracked acceptance contract, not a statement that every feature is implemented. The owner approved the scope on December 6, 2026 (US Central). The standalone Rust repository remains independent of the Go V1 checkout. Do not modify V1 as part of this release.
+
+## Baselines and evidence
+
+- V1 reference: [c6c3449e321b7509906d52c9c83b48bb6b7c21e8](https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8). Read its [operator contract](https://github.com/fpresta0607/code-goblins/blob/c6c3449e321b7509906d52c9c83b48bb6b7c21e8/AGENTS.md), [native board](https://github.com/fpresta0607/code-goblins/blob/c6c3449e321b7509906d52c9c83b48bb6b7c21e8/docs/native-board.md), [skills inventory](https://github.com/fpresta0607/code-goblins/blob/c6c3449e321b7509906d52c9c83b48bb6b7c21e8/.agents/skills/README.md), and all relevant command and contract references before a parity change.
+- V2 source qualification: [main 5bfcafd6e0466bca9243eb63b1ef73430cf83dd9](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47750507189) passed pinned formatting, strict Clippy, workspace tests, Python tests, web unit tests, production web build, browser fixtures and optimized binary smoke checks. The preceding qualification revision passed 203 Rust and 23 Python tests. These runs do not certify live agents or a production install.
+- Genuine browser screenshots are in docs/screenshots, from deterministic fixtures rather than live authenticated accounts.
+- [Visual chat candidate aea47d27055aef8e2e9c694cef90885317b3906b](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47750864489) passed the full source and fixture qualification. Its seven bounded widget types are a preliminary renderer, not AG-UI/A2UI compliance.
+- Existing ACP qualification command, signed development staging, local project FTS and the fenced worker ledger are foundations, not complete production features.
+- See [release roadmap](release-roadmap.md) and [capability boundaries](capabilities.md) for more specific constraints. Where documentation conflicts with actual observed test results, preserve the dated evidence and fix the stale text.
+
+## Architecture decisions
+
+Use Rust for durable authority, policy, resource admission, routing, job identity and orchestration. Reuse Herdr for persistent terminal sessions; use official ACP v1 SDK for universal agent communication, native drivers for existing sessions until migration is verified, AG-UI for the UI event projection, and a bounded A2UI catalog for declarative surfaces. Do not build another terminal mux, protocol, browser engine, or model engine. Use official MCP SDK and existing compatible connectors, FlexLayout, xterm.js, Playwright, Tauri, a suitable editor/LSP, the original Scrawl/Lavish and Crawlee integrations, and the local dictation engine where supported. Consult Context7 for pinned library APIs and Mobbin for specific design screens; use the existing V1 design-method procedure rather than copying another product.
+
+SQLite WAL remains the authoritative durable state store. Git owns source identities and worktrees. Redis 8 is an optional, independently deployed cache and vector search service, not the authority for task leases or permissions. It offers an AGPLv3 licensing option; do not vendor Redis into the MIT application without license review. Store only derived project-scoped retrieval data. Bind every cache hit to source identity, revision and embedding model, enforce expiry and resource limits, and fall back to local FTS when unavailable. Never send project data to a remote embedding provider without explicit project policy. No independent cloud spend, credentials or subscription entitlements are inferred from this plan.
+
+A checked item requires implemented behavior **and** a recorded acceptance result on a known revision, platform and configuration. Fixture evidence must be labeled as such. Do not close a gate based only on a prototype, a passing unrelated test, a declared capability, or a rendered placeholder. Checkpoint merges may occur before production release if their own tests pass and capability documentation remains honest.
+
+## A. CEO and autonomous orchestration
+
+- [ ] A01 Persistent CEO identity and shared instructions across harnesses.
+- [ ] A02 Automatic backlog supervision and idle-capacity dispatch.
+- [ ] A03 Parent-child agent delegation with resource limits.
+- [ ] A04 Task dependency graphs with actual code integration between stages.
+- [ ] A05 AFK toggle, authority boundaries and return reports.
+- [ ] A06 Scheduled asks, missed-run recovery and recurring work.
+- [ ] A07 Pause, resume, switch, steer and recover agents without losing work.
+- [ ] A08 Root-issue detection, escalation and progress monitoring.
+
+Acceptance: three registered projects, one builder slot, a blocked owner question and another eligible task; preserve task identities, card history and exact once-only owner decisions across controller restart and two clients. Exercise child cap, independent routing, cancellation, priority and resource starvation. Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction. Preserve V1 directives, delivery posture and nondestructive cleanup.
+
+## B. Universal harness and intelligent routing
+
+- [ ] B01 Production ACP driver using the official Rust SDK.
+- [ ] B02 Claude Code, Codex, Pi and additional ACP agents.
+- [ ] B03 Native fallback for existing provider sessions.
+- [ ] B04 Isolated subscription accounts and guided login.
+- [ ] B05 Real quota monitoring and account allowance floors.
+- [ ] B06 Complete V1 smart-routing classifications.
+- [ ] B07 JEV classification, triage, evaluation and bounded spending.
+- [ ] B08 Model and reasoning-effort selection.
+- [ ] B09 Persistent permission requests, approval and cancellation.
+- [ ] B10 Plan, standard and explicitly authorized full-access modes.
+
+Acceptance: negotiate capabilities for each pinned adapter, account and version. Exercise streaming, tool calls, filesystem/terminal callbacks under explicit policy, approvals while UI is closed, session reconnect, cancellation, invalid/ambiguous effects, account revocation and quota exhaustion. Preserve native session identity. Do not silently fall back after dispatch. No undocumented provider quota scraping or token copying; unknown quota stays unknown. Cost-bound decision calls, calibrated confidence, deterministic fallback and issue triage are separate tests.
+
+## C. Chat and generative UI
+
+- [ ] C01 AG-UI streaming protocol and durable event reconciliation.
+- [ ] C02 A2UI component catalog using Goblins styling.
+- [ ] C03 Interactive charts, architecture diagrams and drawings.
+- [ ] C04 Tool-call cards, loading states and streaming animations.
+- [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
+- [ ] C06 File mentions, slash commands and skill commands.
+- [ ] C07 Queued messages, edit, cancel and send-now controls.
+- [ ] C08 Bash, shell and PowerShell execution with explicit authorization.
+- [ ] C09 Persistent drafts and conversation search.
+- [ ] C10 Local speech-to-text and speech history.
+
+Acceptance: run real native and ACP turns, verify ordered events with stable identities and reconnect deduplication, validate A2UI schemas and inert partial/invalid output, bind user choices to explicit drafts or exact permission decisions. Upload with project isolation, quotas, content identity, traversal/link protections and supported harness-specific image transport. Preserve composer state on refresh, mode switching and two clients; conflicts must not lose text or auto-send. Dictation is local by default, cancel and clear cannot restore late words, phone tap and desktop push-to-talk work. Execute shell only from explicit controls under scoped resources and permissions.
+
+## D. Memory and shared context
+
+- [ ] D01 Import V1 rulings, memory files and startup catalog.
+- [ ] D02 Warm/cold retrieval with exact source provenance.
+- [ ] D03 Redis 8 HNSW vector index and shared cache.
+- [ ] D04 Local embedding provider with configurable model.
+- [ ] D05 Project, revision and embedding-model isolation.
+- [ ] D06 Hybrid keyword and semantic retrieval.
+- [ ] D07 Context budgets, stow and compaction recovery.
+- [ ] D08 Cache expiration, eviction and SQLite fallback.
+- [ ] D09 Memory health, hit rates and latency diagnostics.
+
+Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes, project boundaries, retention/expiry and pinned authority. Verify semantic recall and latency against a labeled corpus, with no external calls by default. Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation. Return only current authorized durable records; no cache-controlled approvals or writer leases. Test single-machine operation without Redis.
+
+## E. Desktop UI and development tools
+
+- [ ] E01 Tauri native shell and system tray.
+- [ ] E02 Independent draggable, resizable and maximizable tiles.
+- [ ] E03 Mobbin-informed component and layout review.
+- [ ] E04 Code editor, syntax highlighting and LSP diagnostics.
+- [ ] E05 Editable Git diffs and inline review.
+- [ ] E06 Shared agent/human browser profiles.
+- [ ] E07 Browser tabs, screenshots, downloads and test evidence.
+- [ ] E08 Scrawl visual review and agent feedback.
+- [ ] E09 Image display, editing and generated artifacts.
+- [ ] E10 Original Goblin art, themes and reduced-motion support.
+- [ ] E11 Onboarding, alerts, settings and What's New modals.
+
+Acceptance: reopen desktop after closing every window while work continues; distinguish UI restart, controller restart and engine stop. Independent project layouts and draft restoration; test keyboard, touch, focus, overflow, loading/error/stale states, contrast and reduced motion. Human and agent use the same authorized browser profile; test profile isolation, take-control/hand-back, console/network evidence, artifact rendering and annotations against immutable content hashes. Edits must be revision-bound, invalidate verification and respect project permissions. Use genuine captured application screens, not generated mockups. Controls for unavailable backends must be disabled or explain the boundary.
+
+## F. Distributed execution and storage
+
+- [ ] F01 Trusted machine pairing and host identity verification.
+- [ ] F02 Remote host capacity and resource monitoring.
+- [ ] F03 Authenticated worker dispatch with fenced leases.
+- [ ] F04 Git worktree transfer and exact revision synchronization.
+- [ ] F05 Preservation of dirty and unmerged work.
+- [ ] F06 Shared package caches with isolated dependency environments.
+- [ ] F07 Credential grants scoped to project and machine.
+- [ ] F08 Cloud handoff and return through GitHub.
+- [ ] F09 Subscription-backed cloud execution where supported.
+- [ ] F10 Disconnect recovery without duplicate writers or operations.
+
+Acceptance: private pairing with pinned host identity, signed/authenticated messages, revocation and scoped grants; remote and local writers share one ownership contract. Disconnect a worker during a write, verify uncertain ownership remains held, reconcile or resume exactly once. Recover dirty work without overwriting user changes. Verify exact source and gate receipts at every handoff. Preserve V1 shared-cache and per-worktree environment rules; no implicit production env copy. For cloud paths, obtain separate approval for independent spend and enforce lifetime, capacity and cost caps. Use supported subscription interfaces only.
+
+## G. CI, review and delivery
+
+- [ ] G01 V1 no-mistakes delivery policy.
+- [ ] G02 Local heavy-test admission queue.
+- [ ] G03 Affected-project check selection and local CI runner.
+- [ ] G04 Independent review and bounded repair.
+- [ ] G05 Evidence-based test and gate receipts.
+- [ ] G06 Merge trains and explicit delivery authority.
+- [ ] G07 Shared local project services with resource accounting.
+- [ ] G08 Crawler and website reconstruction workflow.
+- [ ] G09 Safe cleanup, disk management and retained unlanded work.
+
+Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization. Prove a queued gate is progress, not a stalled task. Preserve independent test execution, environment digests, and evidence that checks apply to the delivered content. Reuse V1 Crawlee/Scrawl with pinned sources, permission and rate controls. Refuse destructive cleanup of unlanded work.
+
+## H. Mobile, installation and release
+
+- [ ] H01 Full mobile chat, terminal and browser interaction.
+- [ ] H02 Mobile code review and Command Center decisions.
+- [ ] H03 Private Tailscale access and device revocation.
+- [ ] H04 Push notifications and reconnect behavior.
+- [ ] H05 Linux, macOS and Windows/WSL2 installers.
+- [ ] H06 Dependency and harness setup wizard.
+- [ ] H07 Signed update packages and verified rollback.
+- [ ] H08 State backup, recovery and safe uninstall.
+- [ ] H09 Complete V1 migration rehearsal.
+- [ ] H10 Live multi-machine, multi-provider and performance tests.
+- [ ] H11 Updated README with actual final application screenshots.
+- [ ] H12 Publish verified V2.0 release from main.
+
+Acceptance: install on a clean supported platform; connect a real account and project; update during active work; crash/recover, verify old version and compatible state rollback; uninstall while preserving explicitly retained data and unlanded work. Real phone pairing over trusted HTTPS, notifications, revoked-device refusal and reconnect without duplicated decisions. Measure actual idle/startup/RAM/CPU/disk and sustained multi-project load. No unsupported native Windows or platform claim. Require platform-specific signing and release checks for every distributed artifact.
+
+## V1 owned skills to preserve
+
+18 repository-owned skills: ceo-afk, ceo-authentication, ceo-decisions, ceo-delivery, ceo-dispatch, ceo-home, ceo-root-issues, ceo-services, ceo-supervision, ceo-worktrees, smart-routing, stow, project-check, self-review, design-method, reverse-engineer-site, lavish, step-card. Adapt the procedures to supported V2 operations; preserve their original attribution. Reuse one reviewed version with project and stage scope, frozen hashes and no implicit grants. Inspect [V1 load map](https://github.com/fpresta0607/code-goblins/blob/c6c3449e321b7509906d52c9c83b48bb6b7c21e8/docs/load-map.md), avoid duplicating native instructions, and test discovery across all qualified harnesses.
+
+## Execution and publication order
+
+1. Preserve V1 behavior and migrate skills, policy, state and memory.
+2. Complete execution paths, ACP and owner authorization.
+3. Complete AG-UI/A2UI, composer, native desktop, editor, review and diagnostics.
+4. Complete Redis retrieval, trusted worker transport and worktree recovery.
+5. Package and verify supported platforms, real accounts, machines, mobile and update/recovery.
+6. Freeze the exact final source revision; rerun the full matrix and publish final application captures, signed packages and v2.0.0 from qualified main.
+
+For every checked item, record an evidence link with the exact source commit, test method, platform, result, limitations, and, when required, actual adapter/host/provider versions. A documented, owner-accepted scope change must explicitly update this checklist; do not redefine missing work as done. Source qualification is necessary but never sufficient for the release tag. Do not ship a production tag while required gates are open.
