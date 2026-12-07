@@ -882,6 +882,12 @@ impl TaskService {
                 String::from_utf8_lossy(&diff)
             );
         }
+        if !read_only
+            && request.kind == HarnessKind::Acp
+            && request.options.sandbox.mode == SandboxMode::Disabled
+        {
+            request.options.sandbox.mode = SandboxMode::ProjectWrite;
+        }
         if request.options.sandbox.mode != SandboxMode::Disabled {
             let cwd = request.cwd.clone();
             let common = tokio::task::spawn_blocking(move || workspace::inspect(&cwd))
@@ -1462,6 +1468,9 @@ fn restrict_review(profile: &mut ChatCreateRequest) {
         HarnessKind::Pi | HarnessKind::Acp => {}
     }
     if profile.kind == HarnessKind::Pi {
+        // The restricted native CLI supports explicit discovery controls.
+        // Reserve the configured RPC transport for writable stages.
+        profile.options.pi_rpc = false;
         // Pi's built-in MCP extension can load unrelated user server config;
         // restricted review uses native read tools and supplied diff/context.
         if let Some(bridge) = &profile.options.mcp_bridge

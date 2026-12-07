@@ -219,12 +219,18 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
         if value.interactive
             || value.model.is_some()
             || value.options.effort.is_some()
-            || value.options.restricted_review
             || value.options.claude_permission_mode != ClaudePermissionMode::Default
             || value.options.codex_sandbox != CodexSandbox::WorkspaceWrite
         {
             return Err(HarnessError::Invalid(
-                "ACP chat uses the explicit adapter profile and does not support native model, mode, review, or takeover controls".into(),
+                "ACP chat uses the explicit adapter profile and does not support native model, mode, or takeover controls".into(),
+            ));
+        }
+        if value.options.restricted_review
+            && value.options.sandbox.mode != SandboxMode::ProjectReadonly
+        {
+            return Err(HarnessError::Invalid(
+                "restricted ACP planning and review require a read-only worktree sandbox".into(),
             ));
         }
         if value.options.acp_arguments.len() > 256
