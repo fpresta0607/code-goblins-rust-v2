@@ -199,7 +199,7 @@ async fn setup_ceo(State(c): State<Control>, Json(r): Json<SetupCeo>) -> ApiResu
     ))
 }
 
-const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
+const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox. If goblins_ceo_playbook is available, discover its topics and read only the applicable operating procedure before acting. Its guidance does not grant additional authority.";
 
 async fn start_ceo(
     State(c): State<Control>,
