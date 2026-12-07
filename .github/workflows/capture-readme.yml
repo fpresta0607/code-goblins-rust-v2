@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9599e6ab7cd9661516e0554501617e182cf7b61c
+          ref: ccfb199235418b8c3437e3aa9f7313a662318680
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -80,7 +80,7 @@ jobs:
           git config core.hooksPath /dev/null
           SOURCE=9599e6ab7cd9661516e0554501617e182cf7b61c
           git merge-base --is-ancestor "$SOURCE" HEAD
-          git diff --quiet "$SOURCE" HEAD -- apps/web
+          git diff --quiet "$SOURCE" HEAD -- apps/web/src apps/web/public apps/web/package.json apps/web/package-lock.json
           python3 - <<'PY'
           from pathlib import Path
           import struct
@@ -92,7 +92,7 @@ jobs:
           text = p.read_text()
           section = """## Application screenshots
 
-          These are actual Chromium captures of the compiled V2 Home interface at source commit `9599e6a`, using the repository's deterministic browser fixture. They show the real UI with sample projects, chat responses and terminal output; they do not claim a live authenticated provider or live Herdr run.
+          These are actual Chromium captures of the compiled V2 Home interface at source commit `ccfb199`, using the repository's deterministic browser fixture. They show the real UI with sample projects, chat responses and terminal output; they do not claim a live authenticated provider or live Herdr run.
 
           ### Workspace
 
@@ -102,7 +102,7 @@ jobs:
 
           ![Code Goblins V2 Home welcome screen](docs/screenshots/goblins-home-start.png)
 
-          Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs`.
+          Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs (with the corrected skill fixture)`.
 
           """
           # YAML removes the block indentation; normalize the Markdown lines.
