@@ -457,6 +457,14 @@ fn candidate(
             "this vendor and protocol have no registered runtime driver",
         );
     }
+    if profile.protocol == HarnessProtocol::Acp && matches!(request.selection, RouteSelection::Auto)
+    {
+        block(
+            &mut reasons,
+            RouteReasonCode::DriverUnavailable,
+            "ACP chat requires explicit selection of a pinned adapter profile",
+        );
+    }
     if native_driver(profile) && !profile.arguments.is_empty() {
         block(
             &mut reasons,

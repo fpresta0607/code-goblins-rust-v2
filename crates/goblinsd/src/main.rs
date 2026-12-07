@@ -107,7 +107,7 @@ enum Command {
         #[command(subcommand)]
         command: commands::CatalogCommand,
     },
-    /// Use structured Claude Code, Codex, and Pi conversations.
+    /// Use structured native or ACP conversations.
     Chat {
         #[command(subcommand)]
         command: commands::ChatCommand,

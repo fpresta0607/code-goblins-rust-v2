@@ -264,7 +264,7 @@ export type QueueAction =
 export interface Chat {
   id: string;
   title?: string | null;
-  kind: "claude_code" | "codex" | "pi";
+  kind: "claude_code" | "codex" | "pi" | "acp";
   cwd: string;
   model?: string | null;
   created_at_ms: number;

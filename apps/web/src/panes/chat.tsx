@@ -166,7 +166,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
         Array.isArray(item.capabilities) &&
         item.capabilities.includes("structured_chat"),
     ) || [];
-  const harness = state.harness || harnesses[0]?.id || "";
+  const harness = state.harness || harnesses.find(item => item.protocol !== "acp")?.id || "";
   const active = activeTurn(chat);
   const pendingMessages = chat?.message_queue || [];
   const queueing = !!chat && (!!active || pendingMessages.length > 0 || !!chat.takeovers?.some(item => ["queued", "running", "cancelling", "uncertain"].includes(item.state)));
@@ -175,7 +175,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   );
   const lastTakeover = takeover || chat?.takeovers?.at(-1);
   const canTakeover =
-    !!chat?.turns.at(-1)?.provider_session_id && !active && !takeover && !pendingMessages.length;
+    chat?.kind !== "acp" && !!chat?.turns.at(-1)?.provider_session_id && !active && !takeover && !pendingMessages.length;
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
   const [editing, setEditing] = useState<{chat: string; id: string; revision: number; text: string} | null>(null);
@@ -188,7 +188,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const profile = harnesses.find((item) => item.id === harness);
   const isNew = !chat?.turns.length;
   const agentLabel = chat
-    ? ({ claude_code: "Claude Code", codex: "Codex", pi: "Pi" }[chat.kind] || chat.kind)
+    ? ({ claude_code: "Claude Code", codex: "Codex", pi: "Pi", acp: "ACP" }[chat.kind] || chat.kind)
     : String(profile?.name || profile?.label || "Agent");
   useEffect(() => {
     if (!toolsOpen) return;
@@ -233,7 +233,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           project_id: project.id,
           selection,
           execution_target: state.target || "auto",
-          ...(state.model.trim() ? { model: state.model.trim() } : {}),
+          ...(profile?.protocol !== "acp" && state.model.trim() ? { model: state.model.trim() } : {}),
         }));
       bind(current.id, current.title || "Chat");
       // Existing conversations use one submission path regardless of a
@@ -371,7 +371,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               value={state.model}
               onChange={(event) => patch({ model: event.target.value })}
               placeholder="Harness default"
-              disabled={!!chat}
+              disabled={!!chat || profile?.protocol === "acp"}
             />
           </label>
           <dl className="compact-definition">
