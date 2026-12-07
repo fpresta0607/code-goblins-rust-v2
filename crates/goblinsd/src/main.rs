@@ -75,6 +75,21 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
+    /// Explicitly run one ACP v1 prompt with all permission requests cancelled.
+    /// This launches a trusted local adapter and may use its provider allowance.
+    AcpQualify {
+        #[arg(long)]
+        cwd: PathBuf,
+        #[arg(long)]
+        prompt_file: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        timeout_seconds: u64,
+        /// Acknowledge possible provider usage and local adapter effects.
+        #[arg(long)]
+        allow_provider_call: bool,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<String>,
+    },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
     /// Register local projects, inspect files, and manage shared context.
@@ -252,6 +267,10 @@ async fn main() -> Result<()> {
             );
             return show(serde_json::to_value(reply)?);
         }
+        Command::AcpQualify { cwd, prompt_file, timeout_seconds, allow_provider_call, argv } => {
+            ensure!(*allow_provider_call, "qualification requires --allow-provider-call; the adapter may use a provider allowance or edit its own files");
+            return show(goblinsd::acp_qualification::qualify(argv, cwd, prompt_file, *timeout_seconds).await?);
+        }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;
             std::process::exit(code);
@@ -285,6 +304,7 @@ async fn main() -> Result<()> {
         | Command::InternalHarnessInteractive { .. }
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
+        | Command::AcpQualify { .. }
         | Command::Mcp { .. } => unreachable!(),
         Command::Serve {
             listen,

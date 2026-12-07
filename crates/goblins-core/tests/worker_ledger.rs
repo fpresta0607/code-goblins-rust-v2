@@ -1,0 +1,62 @@
+use goblins_core::{state::{Clock,StateStore},worker_ledger::{Demand,HostSample,LeaseRequest,WorkerLedger}};
+use std::sync::{Arc,atomic::{AtomicI64,Ordering}};
+
+struct TestClock(AtomicI64);
+impl Clock for TestClock { fn now_ms(&self)->i64 {self.0.load(Ordering::SeqCst)} }
+fn request(id:&str,worker:&str,project:&str)->LeaseRequest {
+    LeaseRequest {operation_id:id.into(),worker_id:worker.into(),project_id:project.into(),request_digest:"a".repeat(64),source_commit:"b".repeat(40),demand:Demand{memory_mib:256,disk_mib:128,cpu_slots:1}}
+}
+fn sample(now:i64)->HostSample {HostSample{observed_at_ms:now,free_memory_mib:1024,free_disk_mib:1024,free_cpu_slots:4}}
+
+#[tokio::test]
+async fn expired_and_revoked_workers_cannot_release_or_repeat_a_write() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("state.sqlite");
+    let clock=Arc::new(TestClock(AtomicI64::new(1_000_000)));
+    let store=StateStore::open_with_clock(&path,clock.clone()).unwrap();
+    let ledger=WorkerLedger::open(store).await.unwrap();
+    for id in ["a","b"] {
+        ledger.register(id.into(),2,vec!["atlas".into(),"other".into()]).await.unwrap();
+        ledger.heartbeat(id.into(),sample(clock.now_ms())).await.unwrap();
+    }
+    let first=request("op-a","a","atlas");let lease=ledger.reserve(first.clone()).await.unwrap();
+    assert_eq!(ledger.reserve(first.clone()).await.unwrap(),lease);
+    assert!(ledger.reserve(request("op-a","b","atlas")).await.is_err());
+    assert!(ledger.reserve(request("op-b","b","atlas")).await.is_err());
+    assert!(ledger.reserve(request("unknown","b","not-granted")).await.is_err());
+    ledger.mark_dispatched("op-a".into(),"a".into(),lease.fence).await.unwrap();
+    assert!(ledger.mark_dispatched("op-a".into(),"a".into(),lease.fence).await.is_err());
+    assert!(ledger.finish("op-a".into(),"b".into(),lease.fence,"c".repeat(64)).await.is_err());
+    clock.0.fetch_add(60_001,Ordering::SeqCst);
+    drop(ledger);
+    let ledger=WorkerLedger::open(StateStore::open_with_clock(&path,clock.clone()).unwrap()).await.unwrap();
+    ledger.heartbeat("b".into(),sample(clock.now_ms())).await.unwrap();
+    assert_eq!(ledger.status("op-a".into()).await.unwrap().unwrap().state,"uncertain");
+    assert!(ledger.reserve(request("op-b","b","atlas")).await.is_err());
+    assert!(ledger.finish("op-a".into(),"a".into(),lease.fence,"c".repeat(64)).await.is_err());
+    ledger.reconcile_stopped("op-a".into(),"a".into(),lease.fence,"operator confirmed stopped invocation".into()).await.unwrap();
+    let second=ledger.reserve(request("op-b","b","atlas")).await.unwrap();
+    assert!(second.fence>lease.fence);
+    ledger.mark_dispatched("op-b".into(),"b".into(),second.fence).await.unwrap();
+    ledger.revoke("b".into()).await.unwrap();
+    assert_eq!(ledger.status("op-b".into()).await.unwrap().unwrap().state,"uncertain");
+    assert!(ledger.renew("op-b".into(),"b".into(),second.fence).await.is_err());
+}
+
+#[tokio::test]
+async fn resource_grants_and_fresh_samples_are_required() {
+    let root=tempfile::tempdir().unwrap();let clock=Arc::new(TestClock(AtomicI64::new(50_000)));
+    let ledger=WorkerLedger::open(StateStore::open_with_clock(root.path().join("state.sqlite"),clock.clone()).unwrap()).await.unwrap();
+    ledger.register("a".into(),1,vec!["atlas".into(),"other".into()]).await.unwrap();
+    assert!(ledger.reserve(request("op","a","atlas")).await.is_err());
+    assert!(ledger.heartbeat("a".into(),sample(49_999-30_000)).await.is_err());
+    assert!(ledger.heartbeat("a".into(),sample(50_001)).await.is_err());
+    ledger.heartbeat("a".into(),sample(50_000)).await.unwrap();
+    let mut oversized=request("large","a","atlas");oversized.demand.memory_mib=2048;
+    assert!(ledger.reserve(oversized).await.is_err());
+    let lease=ledger.reserve(request("op","a","atlas")).await.unwrap();
+    assert!(ledger.reserve(request("other-op","a","other")).await.is_err());
+    ledger.mark_dispatched("op".into(),"a".into(),lease.fence).await.unwrap();
+    ledger.finish("op".into(),"a".into(),lease.fence,"c".repeat(64)).await.unwrap();
+    assert_eq!(ledger.status("op".into()).await.unwrap().unwrap().state,"completed");
+    assert!(ledger.reserve(request("other-op","a","other")).await.is_ok());
+}

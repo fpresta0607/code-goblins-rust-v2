@@ -70,3 +70,8 @@ Subscription login directories and local runtime dependencies outside system pat
 - [Bubblewrap command reference](https://github.com/containers/bubblewrap/blob/main/bwrap.xml)
 
 The fixtures exercise actual local subprocess, inherited PTY, and stdin/JSONL behavior without provider credentials. The compiled-daemon test preserves an interactive provider and scoped MCP bridge across a controller restart, delivers a real PTY Ctrl+C, and returns to a structured turn using the original conversation ID. Provider protocol/configuration contracts are source-verified; fake-provider tests do not establish paid-provider authentication or live remote MCP availability. The Linux containment test additionally executes the real installed Bubblewrap when the kernel permits its namespaces and otherwise verifies that the required profile fails closed.
+
+
+## ACP qualification before migration
+
+`goblinsd acp-qualify` now adds an explicit one-shot ACP v1 prompt exchange through the pinned SDK. It cancels permission callbacks and reports bounded session-specific message and tool counts. It does not register a production ACP driver or persist a Herdr-backed chat. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification) for invocation and live qualification limits.

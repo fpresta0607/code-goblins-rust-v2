@@ -26,7 +26,7 @@ Before dispatch, the queue persists a launch identity, exact normalized argv/cwd
 
 A controller restart preserves jobs when their independently owned Herdr core and holders remain alive. The Linux service template and [operations guide](operations.md#optional-linux-user-service) explain the separate service ownership needed for service restarts. On restart, chats and gates reconcile with the saved sessions and receipts. Turn IDs and control operation IDs are stable across retries. An unknown input or tool result is not interpreted as a failed action that can safely be repeated.
 
-The controller exclusively owns its private state directory. This is local ownership, not a distributed lease protocol. Delivery uses monotonically increasing local fencing tokens and checks exact receipt/HEAD identity before external effects. Multi-host admission and distributed delivery ownership are not enabled by this ledger.
+The controller exclusively owns its private state directory. This is local ownership, not a distributed lease protocol. Delivery uses monotonically increasing local fencing tokens and checks exact receipt/HEAD identity before external effects. Multi-host admission and distributed delivery ownership are not enabled by this ledger. The separate `WorkerLedger` module implements prospective remote-only reservation and fencing primitives; it is not registered as a runtime execution target until authenticated worker transport and unified writer arbitration are qualified.
 
 ## Autonomous tasks
 

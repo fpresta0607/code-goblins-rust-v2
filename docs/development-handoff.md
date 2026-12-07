@@ -1,3 +1,7 @@
+# Current source checkpoint: release primitives
+
+Extends `078e111` with ACP v1 single-session qualification, signed development archive installation and rollback selection, automatic private quota snapshot ingestion, six portable V2 skills and remote writer fencing primitives. See [release-checkpoint](release-checkpoint.md). 23 Python and eight dependency-free web tests passed. New Rust tests are authored, not compiled here. All production release gates and exact-history publication remain open.
+
 # Development handoff
 
 ## Decision models, accounts, delegation and archive integrity checkpoint

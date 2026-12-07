@@ -95,6 +95,51 @@ class ImportTests(unittest.TestCase):
                 POLICY.record_quota(result, [invalid], 2000)
         self.assertEqual(result["quota"], [newer, second])
 
+    def test_skill_pack_is_atomic_scoped_and_compatible(self):
+        result = POLICY.convert_v1(source(), {"codex": "c", "claude": "a"})
+        pack_path = Path(__file__).resolve().parents[1] / "examples/v2-skill-pack.json"
+        pack = json.loads(pack_path.read_text())
+        imported = POLICY.add_skill_pack(result, pack, ["atlas"])
+        self.assertEqual(result["skills"], {})
+        self.assertEqual(len(imported["skills"]), len(pack["skills"]))
+        self.assertTrue(all(s["projects"] == ["atlas"] for s in imported["skills"].values()))
+        bad = {"schema": 1, "skills": [pack["skills"][0], {"name": "bad", "body": "x", "stages": ["verify"]}]}
+        with self.assertRaises(ValueError):
+            POLICY.add_skill_pack(result, bad, ["atlas"])
+        self.assertEqual(result["skills"], {})
+        with self.assertRaises(ValueError):
+            POLICY.add_skill_pack(imported, pack, ["other"])
+        self.assertEqual(POLICY.add_skill_pack(imported, pack, ["other"], replace=True)["skills"][pack["skills"][0]["name"]]["projects"], ["other"])
+
+    def test_watcher_preserves_timestamps_and_rejects_bad_snapshots(self):
+        with tempfile.TemporaryDirectory() as root:
+            policy = Path(root) / "dispatch-policy.json"
+            exporter = Path(root) / "quota.json"
+            POLICY.update_private(policy, lambda _: POLICY.convert_v1(source(), {"codex": ["personal", "work"], "claude": "claude"}))
+            observation = {"profile_id": "personal", "model": "writer", "window": "weekly", "remaining_percent": 7, "observed_at_ms": 1000}
+            def write(row):
+                exporter.write_text(json.dumps({"observations": [row]}))
+                exporter.chmod(0o600)
+            write(observation)
+            digest, status = POLICY.poll_quota(policy, exporter, now_ms=2000)
+            self.assertEqual(status, "imported")
+            original = policy.read_bytes()
+            self.assertEqual(POLICY.poll_quota(policy, exporter, digest, now_ms=3000), (digest, "unchanged"))
+            self.assertEqual(policy.read_bytes(), original)
+            for invalid in [{**observation, "observed_at_ms": 999}, {**observation, "observed_at_ms": 4000}, {**observation, "profile_id": "not-granted"}]:
+                write(invalid)
+                with self.assertRaises(ValueError):
+                    POLICY.poll_quota(policy, exporter, digest, now_ms=3000)
+                self.assertEqual(policy.read_bytes(), original)
+            write({**observation, "observed_at_ms": 2500, "remaining_percent": 3})
+            new_digest, status = POLICY.poll_quota(policy, exporter, digest, now_ms=3000)
+            self.assertNotEqual(new_digest, digest)
+            self.assertEqual(status, "imported")
+            self.assertEqual(POLICY.read_json(policy, private=True)["quota"][0]["observed_at_ms"], 2500)
+            exporter.chmod(0o644)
+            with self.assertRaises(ValueError):
+                POLICY.poll_quota(policy, exporter, new_digest, now_ms=3000)
+
     def test_public_state_directory_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
             os.chmod(root, 0o755)

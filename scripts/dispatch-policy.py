@@ -6,6 +6,7 @@ provider, create an account or dispatch a task. Linux/macOS/WSL only.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -119,6 +120,24 @@ def add_skill(policy, name, body, projects, stages, replace=False):
     return policy
 
 
+def add_skill_pack(policy, pack, projects, replace=False):
+    """All-or-nothing import of explicitly reviewed portable task instructions.
+
+    A pack cannot grant new tools, infer project scope, or load references.
+    """
+    require(isinstance(pack, dict) and set(pack) == {"schema", "skills"} and type(pack["schema"]) is int and pack["schema"] == 1, "unsupported skill pack schema")
+    entries = pack["skills"]
+    require(isinstance(entries, list) and 0 < len(entries) <= 32, "expected 1-32 reviewed skills")
+    require(all(isinstance(entry, dict) and set(entry) == {"name", "body", "stages"} and safe_id(entry["name"]) for entry in entries), "invalid skill entry")
+    require(len({entry["name"] for entry in entries}) == len(entries), "duplicate skill pack name")
+    # Do not mutate the supplied policy on any validation failure.
+    staged = json.loads(json.dumps(policy))
+    for entry in entries:
+        require(isinstance(entry["stages"], list), "expected explicit stages list")
+        add_skill(staged, entry["name"], entry["body"], projects, entry["stages"], replace)
+    return staged
+
+
 def record_quota(policy, incoming, now_ms):
     """Upsert exact account/model/window observations from a trusted exporter.
 
@@ -189,6 +208,49 @@ def update_private(path, update):
                 temp.unlink(missing_ok=True)
 
 
+
+def poll_quota(policy_path, source_path, previous_digest=None, now_ms=None):
+    """Import a private exporter snapshot without refreshing its timestamps.
+
+    Missing, malformed, stale, or conflicting snapshots never fabricate quota
+    or replace accepted measurements. An unchanged snapshot does not rewrite
+    the policy. The caller keeps its last accepted digest only on success.
+    """
+    data = read_regular(source_path, MAX_POLICY, private=True)
+    digest = hashlib.sha256(data).hexdigest()
+    if digest == previous_digest:
+        return digest, "unchanged"
+    source = json.loads(data.decode("utf-8"))
+    require(isinstance(source, dict) and set(source) == {"observations"}, "expected observations object")
+    observed_now = int(time.time() * 1000) if now_ms is None else now_ms
+
+    def update(existing):
+        require(existing is not None, "configure routing first")
+        return record_quota(existing, source["observations"], observed_now)
+
+    update_private(policy_path, update)
+    return digest, "imported"
+
+
+def watch_quota(policy_path, source_path, interval, once=False):
+    require(5 <= interval <= 300, "watch interval must be 5-300 seconds")
+    last_digest = None
+    last_status = None
+    while True:
+        try:
+            last_digest, status = poll_quota(policy_path, source_path, last_digest)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            # Do not print raw exporter contents, credentials or file names.
+            # Last valid observations age out under the controller's policy.
+            status = "snapshot-unavailable-or-rejected"
+        if status != last_status:
+            print(json.dumps({"quota_import": status, "provider_queried": False}), flush=True)
+            last_status = status
+        if once:
+            return 0 if status != "snapshot-unavailable-or-rejected" else 1
+        time.sleep(interval)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, required=True, help="private controller dispatch-policy.json")
@@ -203,8 +265,16 @@ def main():
     skill.add_argument("--project", action="append", required=True)
     skill.add_argument("--stage", action="append", required=True, choices=sorted(STAGES))
     skill.add_argument("--replace", action="store_true")
+    pack = sub.add_parser("import-skill-pack", help="import reviewed portable instruction text atomically")
+    pack.add_argument("source", type=Path)
+    pack.add_argument("--project", action="append", required=True)
+    pack.add_argument("--replace", action="store_true")
     quota = sub.add_parser("record-quota")
     quota.add_argument("source", type=Path, help="JSON object with observations array from a trusted quota exporter")
+    watch = sub.add_parser("watch-quota", help="import private exporter snapshots periodically; no provider calls")
+    watch.add_argument("source", type=Path)
+    watch.add_argument("--interval-seconds", type=int, default=15)
+    watch.add_argument("--once", action="store_true")
     args = parser.parse_args()
     try:
         if args.action == "import-v1-routing":
@@ -223,6 +293,19 @@ def main():
                 return converted
             update_private(args.policy, update)
             print("Imported routing lanes. Review unsupported V1 semantics in docs/dispatch-policy.md before using Auto.")
+        elif args.action == "import-skill-pack":
+            reviewed = read_json(args.source)
+            def update(existing):
+                require(existing is not None, "configure routing first")
+                return add_skill_pack(existing, reviewed, args.project, args.replace)
+            update_private(args.policy, update)
+            print("Imported reviewed portable skill pack. No tools or permissions were granted.")
+        elif args.action == "watch-quota":
+            try:
+                code = watch_quota(args.policy, args.source, args.interval_seconds, args.once)
+            except KeyboardInterrupt:
+                code = 0
+            raise SystemExit(code)
         elif args.action == "record-quota":
             source = read_json(args.source)
             require(set(source) == {"observations"}, "expected observations object")

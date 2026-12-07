@@ -6,6 +6,10 @@ A standalone Rust application for developing projects with Claude Code, Codex, a
 
 Goblins owns project coordination and policy. Herdr Core owns persistent terminals. Each coding harness keeps its own model, login, conversation, and coding tools. The legacy Go application is not a build or runtime dependency.
 
+## Latest development checkpoint
+
+See [release-checkpoint](docs/release-checkpoint.md) for the exact evidence and uncompleted release gates. New in this source: an explicit ACP v1 prompt qualification command (permission cancellation by default), signed side-by-side development archive installation and selection/rollback, periodic private quota snapshot ingestion, a six-skill portable pack, and a fenced worker lease foundation. None enables unqualified production ACP or remote routing. The installer does not restart an engine or migrate state. Full Rust and dependency-backed web validation remains required before publication.
+
 ## What is implemented
 
 | Area | Behavior |

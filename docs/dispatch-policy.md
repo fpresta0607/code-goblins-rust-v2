@@ -34,6 +34,15 @@ python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
 
 The exact UTF-8 text is copied as an instruction snapshot, including any front matter. The importer does not resolve linked scripts, references or plugin dependencies. Each project and stage must be granted explicitly. Use `--project '*'` only for a deliberate global grant. A repeated name requires `--replace`; built-ins cannot be overwritten. Import writes are atomic, with private ownership and permissions enforced. Selecting the skill in Home freezes its text/hash for that new task. Existing active tasks are unchanged.
 
+A reviewed portable pack can be imported atomically instead of one skill at a time:
+
+```sh
+python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
+  import-skill-pack examples/v2-skill-pack.json --project atlas
+```
+
+The six supplied instructions adapt V1 operational intent to the existing Rust stage and tool boundaries. Review the exact text first. They do not install linked skills, dispatch agents, grant tools or reproduce every V1 skill. The import refuses duplicates and applies the same explicit project scope to every entry.
+
 ## Multi-account allowance and decision models
 
 A lane may include `"alternate_profiles": ["codex-secondary", "codex-third"]`. These refer to real, independently configured integration profiles with separate authentication/environment settings. Each candidate must be catalog-eligible for the project and have the same vendor as the primary profile. An account change preserves the lane model and effort. Only pre-admission selection is supported. Existing sessions never silently change their login or retry accepted turns. Profiles sharing the same provider login do not create extra allowance.
@@ -43,6 +52,15 @@ For an owner-managed quota exporter, periodically call the atomic importer with 
 ```sh
 python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" record-quota /path/to/observations.json
 ```
+
+For continuous ingestion while an owner-configured supported exporter is running, use:
+
+```sh
+python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
+  watch-quota /private/path/to/observations.json --interval-seconds 15
+```
+
+The snapshot must be a private regular file owned by the controller user. The watcher never invokes a provider or exporter itself. It suppresses unchanged writes, retains source timestamps, and leaves prior data to age out if the exporter fails. Use `--once` for a single checked import. The controller's existing `require_fresh_quota` setting can hold automatic starts when observations become unknown.
 
 Example input shape (timestamps below are illustrative, not real provider measurements):
 
