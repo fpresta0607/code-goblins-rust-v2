@@ -74,7 +74,10 @@ impl SshProfile {
             !self.username.is_empty()
                 && self.username.len() <= 64
                 && !self.username.starts_with('-')
-                && self.username.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
+                && self
+                    .username
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
             "invalid SSH username"
         );
         ensure!(self.port != 0, "invalid SSH port");
@@ -149,7 +152,9 @@ impl SshProfile {
 }
 
 fn validate_attempt(id: &str) -> Result<()> {
-    let parsed = id.strip_prefix("ssh-").and_then(|v| Uuid::parse_str(v).ok());
+    let parsed = id
+        .strip_prefix("ssh-")
+        .and_then(|v| Uuid::parse_str(v).ok());
     ensure!(
         parsed.is_some_and(|uuid| format!("ssh-{uuid}") == id),
         "expected a stable SSH attempt UUID"
@@ -179,7 +184,10 @@ pub struct SshConnections {
 }
 
 impl SshConnections {
-    pub async fn open(projects: Arc<ProjectService>, sessions: Arc<SessionService>) -> Result<Self> {
+    pub async fn open(
+        projects: Arc<ProjectService>,
+        sessions: Arc<SessionService>,
+    ) -> Result<Self> {
         let store = sessions.store.clone();
         store
             .call(|db, _| {
@@ -201,22 +209,38 @@ impl SshConnections {
         let _guard = self.operations.lock().await;
         let project = project.to_owned();
         let encoded = serde_json::to_string(&profile)?;
-        self.store.call(move |db, _| {
-            let previous: Option<String> = db.query_row(
-                "SELECT profile FROM ssh_hosts_v1 WHERE project_id=?1 AND id=?2",
-                params![project,profile.id], |r| r.get(0)
-            ).optional()?;
-            if let Some(previous) = previous {
-                if previous != encoded {
-                    return Err(StateError::InvalidInput("SSH host ID already describes a different profile".into()));
+        self.store
+            .call(move |db, _| {
+                let previous: Option<String> = db
+                    .query_row(
+                        "SELECT profile FROM ssh_hosts_v1 WHERE project_id=?1 AND id=?2",
+                        params![project, profile.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(previous) = previous {
+                    if previous != encoded {
+                        return Err(StateError::InvalidInput(
+                            "SSH host ID already describes a different profile".into(),
+                        ));
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            let count:i64=db.query_row("SELECT count(*) FROM ssh_hosts_v1 WHERE project_id=?1",[&project],|r|r.get(0))?;
-            if count>=64 {return Err(StateError::InvalidInput("SSH profile limit reached".into()));}
-            db.execute("INSERT INTO ssh_hosts_v1 VALUES(?1,?2,?3,1)",params![project,profile.id,encoded])?;
-            Ok(())
-        }).await?;
+                let count: i64 = db.query_row(
+                    "SELECT count(*) FROM ssh_hosts_v1 WHERE project_id=?1",
+                    [&project],
+                    |r| r.get(0),
+                )?;
+                if count >= 64 {
+                    return Err(StateError::InvalidInput("SSH profile limit reached".into()));
+                }
+                db.execute(
+                    "INSERT INTO ssh_hosts_v1 VALUES(?1,?2,?3,1)",
+                    params![project, profile.id, encoded],
+                )?;
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 
@@ -268,14 +292,32 @@ impl SshConnections {
         let project_id = project.id.clone();
         let host_id = host.to_owned();
         let attempt_id = id.clone();
-        let (encoded, enabled, existing) = self.store.call(move |db,_| {
-            let (profile,enabled):(String,bool)=db.query_row("SELECT profile,enabled FROM ssh_hosts_v1 WHERE project_id=?1 AND id=?2",params![project_id,host_id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-            let existing:Option<(String,String,String)>=db.query_row("SELECT project_id,host_id,request FROM ssh_attempts_v1 WHERE id=?1",[attempt_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-            if existing.as_ref().is_some_and(|(p,h,_)|p!=&project_id || h!=&host_id) {
-                return Err(StateError::InvalidInput("SSH attempt belongs to a different project or host".into()));
-            }
-            Ok((profile,enabled,existing.map(|(_,_,request)|request)))
-        }).await?;
+        let (encoded, enabled, existing) = self
+            .store
+            .call(move |db, _| {
+                let (profile, enabled): (String, bool) = db.query_row(
+                    "SELECT profile,enabled FROM ssh_hosts_v1 WHERE project_id=?1 AND id=?2",
+                    params![project_id, host_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let existing: Option<(String, String, String)> = db
+                    .query_row(
+                        "SELECT project_id,host_id,request FROM ssh_attempts_v1 WHERE id=?1",
+                        [attempt_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                if existing
+                    .as_ref()
+                    .is_some_and(|(p, h, _)| p != &project_id || h != &host_id)
+                {
+                    return Err(StateError::InvalidInput(
+                        "SSH attempt belongs to a different project or host".into(),
+                    ));
+                }
+                Ok((profile, enabled, existing.map(|(_, _, request)| request)))
+            })
+            .await?;
         let request = if let Some(existing) = existing {
             let request: SessionStartRequest = serde_json::from_str(&existing)?;
             match self.sessions.status_matching(&request.id, &request).await {
@@ -295,10 +337,15 @@ impl SshConnections {
             let attempt = request.id.clone();
             let project_id = project.id;
             let host_id = host.to_owned();
-            self.store.call(move |db,clock| {
-                db.execute("INSERT INTO ssh_attempts_v1 VALUES(?1,?2,?3,?4,?5)",params![attempt,project_id,host_id,encoded,clock.now_ms()])?;
-                Ok(())
-            }).await?;
+            self.store
+                .call(move |db, clock| {
+                    db.execute(
+                        "INSERT INTO ssh_attempts_v1 VALUES(?1,?2,?3,?4,?5)",
+                        params![attempt, project_id, host_id, encoded, clock.now_ms()],
+                    )?;
+                    Ok(())
+                })
+                .await?;
             request
         };
         // Only an explicit owner action retries a saved admission intent.
@@ -312,11 +359,18 @@ impl SshConnections {
         let _guard = self.operations.lock().await;
         let project = project.to_owned();
         let host = host.to_owned();
-        self.store.call(move |db,_| {
-            let changed=db.execute("UPDATE ssh_hosts_v1 SET enabled=0 WHERE project_id=?1 AND id=?2",params![project,host])?;
-            if changed!=1{return Err(StateError::InvalidInput("SSH profile not found".into()));}
-            Ok(())
-        }).await?;
+        self.store
+            .call(move |db, _| {
+                let changed = db.execute(
+                    "UPDATE ssh_hosts_v1 SET enabled=0 WHERE project_id=?1 AND id=?2",
+                    params![project, host],
+                )?;
+                if changed != 1 {
+                    return Err(StateError::InvalidInput("SSH profile not found".into()));
+                }
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 }
@@ -347,7 +401,12 @@ mod tests {
             assert!(request.argv.iter().any(|arg| arg == option));
         }
         assert_eq!(request.argv.last().unwrap(), "host.example");
-        for value in ["-oProxyCommand=bad", "user@host", "host;echo bad", "ssh://host"] {
+        for value in [
+            "-oProxyCommand=bad",
+            "user@host",
+            "host;echo bad",
+            "ssh://host",
+        ] {
             let mut invalid = profile.clone();
             invalid.hostname = value.into();
             assert!(invalid.validate().is_err());

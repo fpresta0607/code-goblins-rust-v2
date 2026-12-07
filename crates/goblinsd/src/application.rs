@@ -183,8 +183,13 @@ impl Application {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
-        let ssh = goblins_core::integrations::ssh::SshConnections::open(projects.clone(), sessions.clone()).await?;
-        let workers = goblins_core::worker_ledger::WorkerLedger::open(sessions.store.clone()).await?;
+        let ssh = goblins_core::integrations::ssh::SshConnections::open(
+            projects.clone(),
+            sessions.clone(),
+        )
+        .await?;
+        let workers =
+            goblins_core::worker_ledger::WorkerLedger::open(sessions.store.clone()).await?;
         let mut support = RuntimeSupport::default();
         for vendor in [
             HarnessVendor::ClaudeCode,

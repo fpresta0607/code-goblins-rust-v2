@@ -204,7 +204,9 @@ async fn open_ssh(
     Path((id, host)): Path<(String, String)>,
     Json(request): Json<OpenSsh>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"session":c.app.ssh.connect(&id,&host,request.operation_id).await?})))
+    Ok(Json(
+        json!({"session":c.app.ssh.connect(&id,&host,request.operation_id).await?}),
+    ))
 }
 
 async fn revoke_ssh(
@@ -212,12 +214,16 @@ async fn revoke_ssh(
     Path((id, host)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     c.app.ssh.revoke(&id, &host).await?;
-    Ok(Json(json!({"revoked":true,"running_sessions_changed":false})))
+    Ok(Json(
+        json!({"revoked":true,"running_sessions_changed":false}),
+    ))
 }
 
 async fn worker_hosts(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     c.app.projects.get(&id).await?;
-    Ok(Json(json!({"workers":c.app.workers.inventory(id).await?,"transport_available":false})))
+    Ok(Json(
+        json!({"workers":c.app.workers.inventory(id).await?,"transport_available":false}),
+    ))
 }
 
 async fn revoke_worker(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
