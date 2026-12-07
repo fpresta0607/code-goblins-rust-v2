@@ -210,6 +210,14 @@ async fn exchange(
                 if init.protocol_version != ProtocolVersion::V1 {
                     return Err(Error::invalid_params());
                 }
+                {
+                    let mut journal = journal.lock().map_err(|_| Error::internal_error())?;
+                    let advertised = serde_json::to_value(&init)
+                        .map_err(|_| Error::invalid_params())?;
+                    journal
+                        .emit("acp_capabilities", None, capability_snapshot(&advertised))
+                        .map_err(|_| Error::internal_error())?;
+                }
                 if let Some(id) = resume {
                     if !init.agent_capabilities.load_session {
                         return Err(Error::invalid_params());
@@ -285,7 +293,118 @@ fn project_update(journal: &mut Journal, update: &Value) -> Result<()> {
             };
             journal.emit(kind, None, json!({"id": update.get("toolCallId"), "name": update.get("title"), "status": status}))?;
         }
+        Some("plan") => {
+            if let Some(entries) = update.get("entries").and_then(Value::as_array) {
+                journal.emit("agent_plan", None, plan_snapshot(entries))?;
+            }
+        }
+        Some("usage_update") => {
+            if let Some(usage) = context_usage(update) {
+                journal.emit("context_usage", None, usage)?;
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+// Only publish the known capability fields needed to explain the current
+// connection. Never copy raw authentication methods or arbitrary metadata.
+fn capability_snapshot(init: &Value) -> Value {
+    let supported = |path: &str| init.pointer(path).and_then(Value::as_bool) == Some(true);
+    json!({
+        "protocol_version": 1,
+        "load_session": supported("/agentCapabilities/loadSession"),
+        "prompt_image": supported("/agentCapabilities/promptCapabilities/image"),
+        "prompt_audio": supported("/agentCapabilities/promptCapabilities/audio"),
+        "prompt_embedded_context": supported("/agentCapabilities/promptCapabilities/embeddedContext"),
+        "auth_method_count": init.get("authMethods").and_then(Value::as_array).map_or(0, Vec::len),
+        "permission_policy": "cancel_all",
+        "filesystem_callbacks": false,
+        "terminal_callbacks": false,
+    })
+}
+
+// A plan is the latest reported snapshot, not an authoritative task graph.
+// Bound content before adding it to the existing redacted event journal.
+fn plan_snapshot(entries: &[Value]) -> Value {
+    let items: Vec<_> = entries
+        .iter()
+        .take(32)
+        .filter_map(|entry| {
+            let content: String = entry.get("content")?.as_str()?.chars().take(256).collect();
+            let status = match entry.get("status")?.as_str()? {
+                "pending" => "pending",
+                "in_progress" => "in_progress",
+                "completed" => "completed",
+                _ => return None,
+            };
+            Some(json!({"content":content,"status":status}))
+        })
+        .collect();
+    json!({"entries":items,"truncated":entries.len() > 32})
+}
+
+// ACP context consumption is distinct from billing or subscription quota.
+// Do not forward raw cost metadata or guess a missing value.
+fn context_usage(update: &Value) -> Option<Value> {
+    let used = update.get("used")?.as_u64()?;
+    let size = update.get("size")?.as_u64()?;
+    if size == 0 {
+        return None;
+    }
+    Some(json!({"used":used,"size":size}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_do_not_publish_auth_secrets_or_unknown_fields() {
+        let snapshot = capability_snapshot(&json!({
+            "agentCapabilities": {
+                "loadSession": true,
+                "promptCapabilities": {"image": true},
+                "extra": "private"
+            },
+            "authMethods": [{"id":"private","url":"private"}]
+        }));
+        assert_eq!(snapshot["load_session"], true);
+        assert_eq!(snapshot["prompt_image"], true);
+        assert_eq!(snapshot["prompt_audio"], false);
+        assert_eq!(snapshot["auth_method_count"], 1);
+        assert!(!snapshot.to_string().contains("private"));
+    }
+
+    #[test]
+    fn plan_is_bounded_and_ignores_raw_metadata() {
+        let entry = json!({
+            "content": "x".repeat(300),
+            "status": "in_progress",
+            "_meta": "private"
+        });
+        let snapshot = plan_snapshot(&vec![entry; 40]);
+        assert_eq!(snapshot["entries"].as_array().unwrap().len(), 32);
+        assert_eq!(
+            snapshot["entries"][0]["content"].as_str().unwrap().len(),
+            256
+        );
+        assert_eq!(snapshot["truncated"], true);
+        assert!(!snapshot.to_string().contains("private"));
+        assert_eq!(
+            plan_snapshot(&[json!({"content":"x","status":"unknown"})])["entries"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn usage_is_optional_and_never_a_quota_estimate() {
+        assert_eq!(
+            context_usage(&json!({"used":12,"size":100,"cost":{"amount":1}})),
+            Some(json!({"used":12,"size":100}))
+        );
+        assert!(context_usage(&json!({"used":12,"size":0})).is_none());
+        assert!(context_usage(&json!({"size":100})).is_none());
+    }
 }
