@@ -91,15 +91,18 @@ Acceptance: run real native and ACP turns, verify ordered events with stable ide
 
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
 - [ ] D02 Warm/cold retrieval with exact source provenance.
-- [ ] D03 Redis 8 HNSW vector index and shared cache.
+- [x] D03 Redis 8 HNSW vector index and shared cache.
 - [ ] D04 Local embedding provider with configurable model.
 - [ ] D05 Project, revision and embedding-model isolation.
 - [ ] D06 Hybrid keyword and semantic retrieval.
 - [ ] D07 Context budgets, stow and compaction recovery.
-- [ ] D08 Cache expiration, eviction and SQLite fallback.
+- [x] D08 Cache expiration, eviction and SQLite fallback.
 - [ ] D09 Memory health, hit rates and latency diagnostics.
 
 Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes, project boundaries, retention/expiry and pinned authority. Verify semantic recall and latency against a labeled corpus, with no external calls by default. Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation. Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation. Require live Redis 8 and multi-client latency/throughput qualification separately from inert cache fixtures. Return only current authorized durable records; no cache-controlled approvals or writer leases. Test single-machine operation without Redis.
+
+- Evidence D03 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, two independent loopback clients | Scoped HNSW ranking over 40 concurrent searches with measured latency and throughput, plus shared SQLite-backed snapshot reads | Deterministic vectors and a small corpus; sustained production load and model recall require separate evidence | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+- Evidence D08 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, isolated local cache | Redis expiration, memory-pressure eviction, socket loss and a three-second pause all preserve the authoritative SQLite snapshot; the resumed cache serves the latest revision | Single controller and an isolated Redis instance | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
 
 ## E. Desktop UI and development tools
 
