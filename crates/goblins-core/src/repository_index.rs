@@ -308,7 +308,10 @@ impl ProjectService {
             .call(move |db, _| {
                 let tx = db.transaction()?;
                 tx.execute("DELETE FROM semantic_chunks_v1 WHERE project_id=?1", [&id])?;
-                tx.execute("DELETE FROM semantic_manifest_v1 WHERE project_id=?1", [&id])?;
+                tx.execute(
+                    "DELETE FROM semantic_manifest_v1 WHERE project_id=?1",
+                    [&id],
+                )?;
                 tx.execute(
                     "DELETE FROM repository_search_v1 WHERE project_id=?1",
                     [&id],
