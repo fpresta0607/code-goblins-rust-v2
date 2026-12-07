@@ -11,6 +11,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - Structured Claude Code, Codex, and Pi conversations with exact request identities, ordered bounded events, provider session IDs, cancellation, restart reconciliation, and interactive takeover through Herdr.
 - A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.
 - Project registration, safe relative text-file views, changes, managed worktree lifecycle, context notes, and SQLite FTS5 search.
+- Temporal task/session/turn/takeover observations with transactional SQLite history, revision-checked optional local Redis read caching, and authenticated cursor replay. This implementation requires source qualification. It does not enable distributed execution, a native Redis connection pool, vector indexing, or a real-time performance guarantee. See [temporal coordination](temporal-coordination.md).
 - A versioned integration catalog with capability routing, declared login readiness, explicit credential references, environment handling, MCP allowlists, and browser profiles.
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
 - Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.

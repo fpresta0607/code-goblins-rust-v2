@@ -43,6 +43,7 @@ pub struct Application {
     pub gates: Arc<GateService>,
     pub mcp: Arc<McpService>,
     pub bridge: Arc<BridgeService>,
+    pub orchestration: Arc<goblins_core::orchestration::Orchestration>,
     pub tasks: Arc<TaskService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     executable: PathBuf,
@@ -226,13 +227,17 @@ impl Application {
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
         let decision_model = DecisionService::open(sessions.store.clone()).await?;
         let tasks = TaskService::open(
-            sessions,
+            sessions.clone(),
             chats.clone(),
             gates.clone(),
             projects.clone(),
             bridge.clone(),
         )
         .await?;
+        let orchestration = Arc::new(
+            goblins_core::orchestration::Orchestration::open(sessions.store.clone()).await?,
+        );
+        bridge.attach_orchestration(orchestration.clone())?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -245,6 +250,7 @@ impl Application {
             gates,
             mcp,
             bridge,
+            orchestration,
             tasks,
             executable,
             dispatch_policy_path,

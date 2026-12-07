@@ -9,6 +9,7 @@ pub mod herdr;
 pub mod integrations;
 pub mod mcp;
 pub mod mobile;
+pub mod orchestration;
 pub mod portfolio;
 pub mod portfolio_queue;
 pub mod projects;
