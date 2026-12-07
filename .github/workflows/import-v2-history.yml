@@ -1,0 +1,71 @@
+name: Import verified V2 history
+on:
+  push:
+    branches: ['import/v2-history']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  import:
+    if: github.repository == 'fpresta0607/code-goblins-rust-v2' && github.ref == 'refs/heads/import/v2-history'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Restore verified Git objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config core.hooksPath /dev/null
+          SOURCE=901158b4446109f0089fe378a62ea38cd705585e
+          TREE=6df30fa1be14f53367f8fbdc4a1ae6622e230f04
+          INITIAL=2f7527076ebdb5bfd6a5ea2baa262cf5d0bdfce3
+          printf '%s  %s\n' 3903a76e929b0a1cec2cf1780abe3f8c56436dff463f435cc1fc28da18224f81 .transfer/code-goblins-v2.bundle | sha256sum --check --strict
+          git bundle verify .transfer/code-goblins-v2.bundle
+          git fetch .transfer/code-goblins-v2.bundle refs/heads/development/v2-rust:refs/heads/recovered/v2-rust
+          test "$(git rev-parse refs/heads/recovered/v2-rust)" = "$SOURCE"
+          test "$(git rev-parse "$SOURCE^{tree}")" = "$TREE"
+          git fsck --strict --no-reflogs
+          git fetch origin refs/heads/main:refs/remotes/origin/main
+          CURRENT=$(git rev-parse refs/remotes/origin/main)
+          if git merge-base --is-ancestor "$SOURCE" "$CURRENT" && test "$(git rev-parse "$CURRENT^{tree}")" = "$TREE"; then exit 0; fi
+          test "$CURRENT" = "$INITIAL" || { echo "Main changed; refusing overwrite"; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          MERGE=$(printf '%s\n\n%s\n' 'Import Code Goblins Rust V2 development source' 'Preserve original history and initial GitHub commit. Not a qualified production release.' | git commit-tree "$TREE" -p "$INITIAL" -p "$SOURCE")
+          git push --atomic origin "$MERGE:refs/heads/main" "$SOURCE:refs/heads/development/v2-rust"
+  qualify:
+    needs: import
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development/v2-rust
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 901158b4446109f0089fe378a62ea38cd705585e
+      - run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm --prefix apps/web ci --include=dev
+      - run: sh scripts/check.sh
+      - name: Browser tests
+        working-directory: apps/web
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:browser
+      - run: |
+          cargo build --locked --release
+          ./target/release/goblinsd --version
+          ./target/release/goblinsd --help
