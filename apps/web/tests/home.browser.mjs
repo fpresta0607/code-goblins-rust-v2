@@ -893,11 +893,11 @@ try {
   await help.getByText(/2 active and 1 queued jobs/).waitFor();
   await help.getByLabel("Execution environment",{exact:true}).selectOption("windows");
   await help.getByText(/Confirm your distribution uses version 2/).waitFor();
-  await help.getByLabel("Setup topic",{exact:true}).selectOption("SSH host trust");
-  await expect(help.getByLabel("Guide request",{exact:true})).toHaveValue(/ssh host trust for Windows/);
+  await help.getByRole("combobox",{name:"Setup topic",exact:true}).selectOption("SSH host trust");
+  await expect(help.getByRole("textbox",{name:"Guide request",exact:true})).toHaveValue(/ssh host trust for Windows/);
   await help.getByLabel("Execution environment",{exact:true}).selectOption("linux");
   await help.getByText(/Redis is optional/).first().waitFor();
-  await expect(help.getByLabel("Guide request",{exact:true})).toHaveValue(/ssh host trust for Linux/);
+  await expect(help.getByRole("textbox",{name:"Guide request",exact:true})).toHaveValue(/ssh host trust for Linux/);
   await shot("goblins-home-setup.png");
   await page.keyboard.press("Escape");
   await help.waitFor({ state: "hidden" });
