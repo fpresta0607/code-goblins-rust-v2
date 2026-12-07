@@ -601,7 +601,16 @@ await page.route(`${origin}/**`, async (route) => {
         deliveryRecords[kind].push(record);
         value = { [kind]: record };
       }
-    } else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
+    } else if (parts[2] === "projects" && parts[4] === "task-skills" && method === "GET") {
+      assert.ok(projects.some((project) => project.id === parts[3]));
+      value = { skills: [
+        { name: "project-check", stages: ["plan"], sha256: "a".repeat(64), automatic: true },
+        { name: "implementation-hygiene", stages: ["implement", "repair"], sha256: "b".repeat(64), automatic: true },
+        { name: "independent-review", stages: ["review"], sha256: "c".repeat(64), automatic: true },
+        ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
+      ] };
+    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: null };
+    else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
     else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
     else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
     else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
@@ -875,6 +884,12 @@ try {
   await board.getByLabel("Task reviewer").selectOption("codex");
   await board.getByLabel("Verification program").fill("just");
   await board.getByLabel("Verification arguments, one per line").fill("verify");
+  await board.locator("summary").filter({hasText: "Base, models & skills"}).click();
+  const mandatory = board.getByRole("checkbox", {name: /project-check/});
+  await expect(mandatory).toBeChecked();
+  await expect(mandatory).toBeDisabled();
+  await board.getByRole("checkbox", {name: /atlas-conventions/}).check();
+
   await board
     .getByRole("button", { name: "Start development task", exact: true })
     .click();
@@ -884,6 +899,7 @@ try {
   ).body;
   assert.deepEqual(submittedTask.repair_budget, { per_signature: 3, total: 3 });
   assert.deepEqual(submittedTask.gate.argv, ["just", "verify"]);
+  assert.deepEqual(submittedTask.skills, ["atlas-conventions"]);
   assert.deepEqual(submittedTask.reviewer.selection, {
     mode: "explicit",
     profile_id: "codex",
