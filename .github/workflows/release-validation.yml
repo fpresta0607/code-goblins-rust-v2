@@ -17,6 +17,11 @@ on:
       - 'Cargo.*'
       - '.github/workflows/release-validation.yml'
   workflow_dispatch:
+    inputs:
+      qualify_local_embeddings:
+        description: Run real Ollama embedding and hybrid retrieval qualification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +47,8 @@ jobs:
           node-version: '24'
       - name: Redis 8 HNSW, eviction and fallback qualification
         shell: bash
+        env:
+          QUALIFY_LOCAL_EMBEDDINGS: ${{ inputs.qualify_local_embeddings }}
         run: |
           set -euo pipefail
           image=docker.io/library/redis:8.12.0
@@ -61,6 +68,30 @@ jobs:
           printf 'Redis qualification source commit: %s\n' "$(git rev-parse HEAD)"
           GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
             cargo test --locked -p goblins-core --lib live_ -- --nocapture --test-threads=1
+          if [[ "$QUALIFY_LOCAL_EMBEDDINGS" == true ]]; then
+            provider="$(mktemp -d)"
+            curl --fail --silent --show-error --location --retry 2 --max-time 540 \
+              https://github.com/ollama/ollama/releases/download/v0.32.1/ollama-linux-amd64.tar.zst \
+              --output "$provider/ollama.tar.zst"
+            (cd "$provider" && printf '%s\n' '83b1f22841eb7f6c4900c6797f960ebaa09466874442ea5b8ae3da6980d3914c  ollama.tar.zst' | sha256sum --check)
+            tar --zstd -xf "$provider/ollama.tar.zst" -C "$provider"
+            export OLLAMA_HOST=127.0.0.1:48984 OLLAMA_MODELS="$provider/models" OLLAMA_NO_CLOUD=1
+            "$provider/bin/ollama" serve >"$provider/ollama.log" 2>&1 &
+            provider_pid=$!
+            trap 'kill "$provider_pid" 2>/dev/null || true; docker rm -f goblins-ci-redis >/dev/null 2>&1 || true' EXIT
+            for attempt in {1..30}; do
+              if curl --fail --silent --max-time 2 "http://$OLLAMA_HOST/api/version" >"$provider/version"; then break; fi
+              kill -0 "$provider_pid"
+              sleep 1
+            done
+            test -s "$provider/version"
+            cat "$provider/version"
+            export GOBLINS_EMBED_MODEL=all-minilm:22m GOBLINS_EMBED_PORT=48984
+            export GOBLINS_EMBED_DIGEST=1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef
+            "$provider/bin/ollama" pull "$GOBLINS_EMBED_MODEL"
+            GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_EMBEDDING=1 \
+              cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --nocapture
+          fi
       - name: Build exact-source development archive
         run: |
           mkdir -p "$RUNNER_TEMP/goblins-candidate"

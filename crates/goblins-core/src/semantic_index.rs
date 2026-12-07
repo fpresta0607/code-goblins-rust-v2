@@ -3,7 +3,7 @@
 use crate::{
     projects::{ProjectService, bounded_text},
     redis_cache::Redis,
-    repository_index::{RepositoryHit, RepositorySearch, head},
+    repository_index::{MAX_HITS, RepositoryHit, RepositorySearch, head},
 };
 use anyhow::{Context, Result, ensure};
 use redis::Value as RedisValue;
@@ -18,6 +18,7 @@ const MAX_CHUNKS: usize = 512;
 const CHUNK_BYTES: usize = 1600;
 const TTL: &str = "3600";
 const MAX_REPLY: usize = 8 * 1024 * 1024;
+const SEMANTIC_RESERVE: usize = 5;
 static REBUILDS: Semaphore = Semaphore::const_new(1);
 static SEARCHES: Semaphore = Semaphore::const_new(4);
 
@@ -345,6 +346,22 @@ struct Manifest {
     dimension: usize,
 }
 
+fn add_semantic_hits(lexical: &mut Vec<RepositoryHit>, semantic: Vec<RepositoryHit>) {
+    // Reserve room for semantic matches even when FTS fills the page.
+    let mut seen: BTreeSet<_> = lexical
+        .iter()
+        .map(|hit| (hit.path.clone(), hit.excerpt.clone()))
+        .collect();
+    let semantic_slots = (MAX_HITS - lexical.len()).max(SEMANTIC_RESERVE);
+    let supplement: Vec<_> = semantic
+        .into_iter()
+        .filter(|hit| seen.insert((hit.path.clone(), hit.excerpt.clone())))
+        .take(semantic_slots)
+        .collect();
+    lexical.truncate(MAX_HITS - supplement.len());
+    lexical.extend(supplement);
+}
+
 impl ProjectService {
     /// Owner-only explicit build. No remote embeddings, automatic downloads,
     /// or agent-initiated indexing. Existing FTS remains usable on failure.
@@ -503,21 +520,7 @@ impl ProjectService {
             .semantic_candidates(id, query, &result.current_head)
             .await
         {
-            // Keep exact lexical matches and add semantic candidates, with a
-            // shared response budget. No Redis text is ever rendered.
-            let mut seen: BTreeSet<_> = result
-                .hits
-                .iter()
-                .map(|h| (h.path.clone(), h.excerpt.clone()))
-                .collect();
-            for hit in semantic {
-                if result.hits.len() >= 20 {
-                    break;
-                }
-                if seen.insert((hit.path.clone(), hit.excerpt.clone())) {
-                    result.hits.push(hit);
-                }
-            }
+            add_semantic_hits(&mut result.hits, semantic);
         }
         let project = self.get(id).await?;
         let observed = head(&project.cwd).await?;
@@ -577,6 +580,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn hybrid_hits_reserve_space_for_unique_semantic_results() {
+        let hit = |path: String| RepositoryHit {
+            path,
+            excerpt: "example".into(),
+        };
+        let mut lexical = (0..MAX_HITS)
+            .map(|index| hit(format!("lexical-{index}")))
+            .collect();
+        let semantic = std::iter::once(hit("lexical-0".into()))
+            .chain((0..MAX_HITS).map(|index| hit(format!("semantic-{index}"))))
+            .collect();
+
+        add_semantic_hits(&mut lexical, semantic);
+
+        let paths: Vec<_> = lexical.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths.len(), MAX_HITS);
+        assert_eq!(paths[0], "lexical-0");
+        assert_eq!(paths[MAX_HITS - SEMANTIC_RESERVE], "semantic-0");
+        assert_eq!(paths.last(), Some(&"semantic-4"));
     }
 
     /// Optional integration test against an explicitly provisioned Redis 8.
