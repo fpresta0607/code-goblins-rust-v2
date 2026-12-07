@@ -1,0 +1,1226 @@
+// Browser contract test. HTTP/provider output and PTY bytes below are explicit
+// fixtures; this validates Home, not a live provider or a real Herdr daemon.
+import assert from "node:assert/strict";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { chromium, expect } from "@playwright/test";
+
+const root = path.resolve(import.meta.dirname, "../dist");
+const origin = "http://127.0.0.1:49000";
+const output = process.env.GOBLINS_SCREENSHOT_DIR;
+const requests = [],
+  frames = [],
+  errors = [];
+const gib = 1024 ** 3;
+const projects = [
+  { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 },
+  { id: "studio", name: "Studio", cwd: "/projects/studio", created_at_ms: 0 },
+];
+const sessions = ["api-cleanup", "tests-watch"].map((id) => ({
+  id,
+  cwd: projects[0].cwd,
+  core_id: "fixture-core",
+  address: `terminal-${id}`,
+  launch_state: "running",
+  resources: {
+    memory_bytes: 2 * gib,
+    cpu_slots: 1,
+    disk_bytes: 256 * 1024 ** 2,
+    max_processes: 512,
+    enforcement: "admission_only",
+  },
+  priority: 0,
+  queue_reasons: [],
+  terminal: {},
+  verification: "not_run",
+  reservation_held: true,
+  last_error: null,
+  unresolved_operations: [],
+  created_at_ms: 0,
+  updated_at_ms: 0,
+}));
+sessions.push({
+  ...sessions[0],
+  id: "docs-update",
+  launch_state: "queued",
+  core_id: null,
+  address: null,
+  reservation_held: false,
+  queue_reasons: [
+    {
+      code: "memory_budget",
+      message: "Waiting for 2 GiB of available capacity.",
+    },
+  ],
+});
+sessions.push({
+  ...sessions[0],
+  id: "format-check",
+  launch_state: "finished",
+  reservation_held: false,
+  terminal: { exit_code: 0 },
+});
+const resources = {
+  snapshot: {
+    measured_at_ms: Date.now(),
+    total_memory_bytes: 16 * gib,
+    available_memory_bytes: 10 * gib,
+    logical_cpus: 8,
+    cpu_usage_percent: 12,
+    disk_available_bytes: 120 * gib,
+    disk_path: "/state",
+    measurement_scope: "linux_container",
+    notes: [],
+  },
+  policy: { max_concurrent_jobs: 4 },
+  budget: {
+    host_memory_reserve_bytes: 4 * gib,
+    memory_budget_bytes: 12 * gib,
+    memory_reserved_bytes: 4 * gib,
+    memory_available_for_jobs_bytes: 8 * gib,
+    cpu_slot_budget: 8,
+    cpu_slots_reserved: 2,
+    disk_reserved_bytes: 512 * 1024 ** 2,
+  },
+  active_jobs: 2,
+  queued_jobs: 1,
+  enforcement: {
+    available: false,
+    backend: null,
+    reason: "No delegated hard-limit boundary is available.",
+  },
+};
+const workflows = [
+  {
+    id: "release-plan",
+    title: "Release review",
+    state: "waiting_approval",
+    verification: "not_run",
+    nodes: [
+      {
+        id: "independent-review",
+        depends_on: [],
+        session_id: null,
+        state: "awaiting_approval",
+        exit_code: null,
+        last_error: null,
+        approval_message: "Continue with the reviewed changes?",
+      },
+    ],
+  },
+];
+const catalog = {
+  schema_version: 1,
+  revision: 0,
+  document: {
+    harnesses: [
+      {
+        id: "claude-code",
+        label: "Claude Code",
+        vendor: "claude_code",
+        enabled: true,
+        executable: "claude",
+        arguments: [],
+        protocol: "json_lines",
+        capabilities: ["coding", "structured_chat", "streaming", "resume"],
+        rank: 0,
+        project_roots: [],
+        mcp_server_ids: [],
+        environment_id: "local",
+        auth_profile_id: "claude-login",
+      },
+      {
+        id: "codex",
+        label: "Codex",
+        vendor: "codex",
+        enabled: true,
+        executable: "codex",
+        arguments: [],
+        protocol: "json_lines",
+        capabilities: ["coding", "structured_chat", "streaming", "resume"],
+        rank: 0,
+        project_roots: [],
+        mcp_server_ids: [],
+      },
+    ],
+    auth_profiles: [
+      {
+        id: "claude-login",
+        label: "Claude login",
+        enabled: true,
+        kind: "external_login",
+        readiness: "declared_ready",
+        project_roots: [],
+      },
+    ],
+    environments: [
+      {
+        id: "local",
+        label: "Local",
+        enabled: true,
+        backend: "local_herdr",
+        mode: "inherit_core",
+        inherit: [],
+        unset: [],
+        set: {},
+        project_roots: [],
+      },
+    ],
+    mcp_servers: [
+      {
+        id: "browser-tools",
+        label: "Browser tools",
+        enabled: true,
+        transport: {
+          kind: "stdio",
+          executable: "playwright-mcp",
+          arguments: [],
+        },
+        allowed_tools: [
+          "browser_snapshot",
+          "browser_navigate",
+          "browser_take_screenshot",
+        ],
+        approval_required: true,
+        project_roots: [],
+      },
+    ],
+    browsers: [
+      {
+        id: "local-preview",
+        label: "Atlas preview",
+        enabled: true,
+        kind: "preview",
+        url: "http://localhost:3000",
+        project_roots: [],
+      },
+      {
+        id: "controlled",
+        label: "Controlled browser",
+        enabled: true,
+        kind: "controlled",
+        control_protocol: "mcp",
+        mcp_server_id: "browser-tools",
+        url: "https://example.org",
+        project_roots: [],
+      },
+    ],
+  },
+  runtime: {
+    harness_drivers: [
+      {
+        vendor: "claude_code",
+        protocol: "json_lines",
+        capabilities: ["structured_chat", "streaming", "resume"],
+      },
+    ],
+    mcp_transports: ["stdio"],
+    browser_controls: ["mcp"],
+  },
+};
+const tasks = [];
+const operations = [];
+const deliveryRecords = { commit: [], ship: [], merge: [] };
+let head = "abc123def456";
+const chats = [],
+  context = [
+    {
+      id: "conventions",
+      title: "Project conventions",
+      body: "Use Rust for the controller. Keep view state separate from job state.",
+      updated_at_ms: 1,
+    },
+  ],
+  gates = [],
+  approvals = [];
+const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
+const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+page.on("pageerror", (error) => errors.push(error.message));
+page.on("dialog", (dialog) => dialog.accept());
+await page.routeWebSocket(
+  /ws:\/\/127\.0\.0\.1:49000\/v2\/sessions\/[^/]+\/terminal\/ws/,
+  (ws) => {
+    const id = new URL(ws.url()).pathname.split("/")[3];
+    frames.push({ type: "attached", url: ws.url() });
+    ws.onMessage((data) => {
+      const frame = JSON.parse(String(data));
+      frames.push({ id, ...frame });
+    });
+    ws.send(JSON.stringify({ type: "ready" }));
+    ws.send(
+      Buffer.from(
+        `\x1b[32m${id}\x1b[0m ~/projects/atlas\r\n$ cargo check\r\n    Checking atlas v0.1.0\r\n    Finished dev profile in 0.42s\r\n$ `,
+      ),
+    );
+  },
+);
+await page.route("http://localhost:3000/**", (route) =>
+  route.fulfill({
+    contentType: "text/html",
+    body: '<html><body style="font:16px system-ui;padding:30px;background:#eff5f1;color:#164633"><h2>Atlas preview</h2><p>Project preview fixture</p></body></html>',
+  }),
+);
+await page.route(`${origin}/**`, async (route) => {
+  const request = route.request(),
+    url = new URL(request.url()),
+    method = request.method();
+  if (url.pathname.startsWith("/v2/")) {
+    assert.equal(request.headers()["x-goblins-token"], "browser-test-token");
+    assert.ok(!url.search.includes("token"));
+    const body = method === "POST" ? request.postDataJSON() : undefined;
+    if (body) requests.push({ path: url.pathname, body });
+    let value;
+    const parts = url.pathname.split("/");
+    if (url.pathname === "/v2/mcp/operations")
+      value = {
+        operations: operations.filter(
+          (operation) =>
+            operation.project_id === url.searchParams.get("project_id"),
+        ),
+      };
+    else if (parts[2] === "mcp" && parts[5] === "operations")
+      value = {
+        operation: operations.find(
+          (operation) => operation.operation_id === parts[6],
+        ),
+      };
+    else if (url.pathname === "/v2/tasks" && method === "GET")
+      value = { tasks };
+    else if (url.pathname === "/v2/tasks" && method === "POST") {
+      const task = {
+        id: body.id,
+        project_id: body.project_id,
+        title: body.title,
+        state: "preparing",
+        worktree: null,
+        worktree_project_id: "atlas-worktree",
+        steps: [],
+        repairs_used: 0,
+        repairs_by_signature: {},
+        freshness_restarts: 0,
+        gate_id: null,
+        verified_fingerprint: null,
+        plan: null,
+        review: null,
+        cleanup: "retained",
+        last_error: null,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      };
+      tasks.push(task);
+      value = { task };
+    } else if (parts[2] === "tasks" && parts[4] === "cancel") {
+      const task = tasks.find((t) => t.id === parts[3]);
+      task.state = "cancelled";
+      value = { task };
+    } else if (parts[2] === "tasks" && parts[4] === "cleanup") {
+      const task = tasks.find((t) => t.id === parts[3]);
+      task.cleanup = "removed";
+      value = { task };
+    } else if (parts[2] === "tasks" && parts[4] === "resume") {
+      const task = tasks.find((t) => t.id === parts[3]);
+      assert.equal(task.state, "needs_attention");
+      task.state = body.instruction ? "repairing" : "verifying";
+      if (body.reset_repair_budget)
+        task.repair_epoch = (task.repair_epoch || 0) + 1;
+      value = { task };
+    } else if (url.pathname === "/v2/projects" && method === "GET")
+      value = { projects };
+    else if (url.pathname === "/v2/projects" && method === "POST") {
+      projects.push({ ...body, created_at_ms: 0 });
+      value = { project: projects.at(-1) };
+    } else if (url.pathname === "/v2/sessions" && method === "GET")
+      value = { sessions };
+    else if (url.pathname === "/v2/sessions" && method === "POST") {
+      const session = {
+        ...sessions[0],
+        ...body,
+        launch_state: "queued",
+        address: null,
+        reservation_held: false,
+      };
+      sessions.push(session);
+      value = { session };
+    } else if (url.pathname === "/v2/resources") value = resources;
+    else if (url.pathname === "/v2/workflows" && method === "GET")
+      value = { workflows };
+    else if (url.pathname === "/v2/workflows" && method === "POST") {
+      value = { workflow: { id: body.id, ...body.spec } };
+    } else if (url.pathname.endsWith("/approve")) {
+      workflows[0].state = "succeeded";
+      workflows[0].nodes[0].state = "approved";
+      value = { workflow: workflows[0] };
+    } else if (url.pathname === "/v2/catalog" && method === "GET")
+      value = catalog;
+    else if (url.pathname === "/v2/catalog" && method === "POST") {
+      assert.equal(body.expected_revision, catalog.revision);
+      catalog.document = body.document;
+      catalog.revision++;
+      value = catalog;
+    } else if (url.pathname === "/v2/chats" && method === "GET")
+      value = { chats };
+    else if (url.pathname === "/v2/chats" && method === "POST") {
+      const chat = {
+        id: body.id,
+        title: body.title,
+        kind: "claude_code",
+        cwd: projects.find((p) => p.id === body.project_id).cwd,
+        model: null,
+        created_at_ms: 0,
+        updated_at_ms: Date.now(),
+        turns: [],
+        takeovers: [],
+      };
+      chats.push(chat);
+      value = { chat };
+    } else if (
+      parts[2] === "chats" &&
+      parts[4] === "turns" &&
+      parts.length === 5 &&
+      method === "POST"
+    ) {
+      const chat = chats.find((c) => c.id === parts[3]);
+      const turn = {
+        id: body.id,
+        text: body.text,
+        session_id: "api-cleanup",
+        state: "completed",
+        provider_session_id: "fixture-provider-session",
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      };
+      chat.turns.push(turn);
+      value = { turn };
+    } else if (parts[2] === "chats" && parts[4] === "takeover") {
+      const chat = chats.find((c) => c.id === parts[3]);
+      const takeover = {
+        operation_id: body.operation_id,
+        session_id: "interactive-takeover",
+        provider_session_id: "fixture-provider-session",
+        state: "running",
+        exit_code: null,
+        error: null,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      };
+      chat.takeovers.push(takeover);
+      sessions.push({
+        ...sessions[0],
+        id: takeover.session_id,
+        unresolved_operations: [],
+      });
+      value = { takeover };
+    } else if (
+      parts[2] === "chats" &&
+      parts[4] === "takeovers" &&
+      parts[6] === "cancel"
+    ) {
+      const takeover = chats
+        .find((chat) => chat.id === parts[3])
+        .takeovers.find((item) => item.operation_id === parts[5]);
+      takeover.state = "cancelled";
+      value = { takeover };
+    } else if (parts[2] === "chats" && parts.at(-1) === "events") {
+      const all = [
+        {
+          seq: 1,
+          turn_id: parts[5],
+          kind: "text_delta",
+          text: "I checked the project. ",
+          data: {},
+          created_at_ms: 0,
+        },
+        {
+          seq: 2,
+          turn_id: parts[5],
+          kind: "tool_end",
+          text: "cargo check",
+          data: { exit_code: 0 },
+          created_at_ms: 0,
+        },
+        {
+          seq: 3,
+          turn_id: parts[5],
+          kind: "message",
+          text: "I checked the project.\n\nThe controller and web workspace are connected.\n\n### Next steps\n\n- Review the pending changes.\n- Run the project's verification command.\n- Create a draft pull request when you're ready.\n\nThe active terminal is available in its own tile.",
+          data: {},
+          created_at_ms: 0,
+        },
+      ];
+      value = {
+        events: all.filter(
+          (event) => event.seq > Number(url.searchParams.get("after_seq")),
+        ),
+      };
+    } else if (url.pathname.endsWith("/terminal/ticket"))
+      value = {
+        ticket: `fixture-ticket-${requests.length}`,
+        protocol: "goblins-terminal",
+        path: `/v2/sessions/${parts[3]}/terminal/ws`,
+        observe: body.observe,
+      };
+    else if (url.pathname.endsWith("/read"))
+      value = {
+        text: `Snapshot of ${parts[3]}`,
+        complete: true,
+        how: "history",
+      };
+    else if (
+      url.pathname.endsWith("/send") ||
+      url.pathname.endsWith("/interrupt")
+    )
+      value = { status: "idle" };
+    else if (url.pathname.endsWith("/acknowledge")) {
+      sessions.find((s) => s.id === parts[3]).unresolved_operations = [];
+      value = { session: sessions.find((s) => s.id === parts[3]) };
+    } else if (parts[2] === "projects" && parts[4] === "files")
+      value = {
+        files: [
+          { path: "README.md", kind: "file" },
+          { path: "src/main.rs", kind: "file" },
+          { path: "Cargo.toml", kind: "file" },
+        ],
+        truncated: false,
+      };
+    else if (parts[2] === "projects" && parts[4] === "file")
+      value = {
+        path: url.searchParams.get("path"),
+        content: "# Atlas\n\nA local project connected to Goblins.\n",
+        sha256: "fixture-sha",
+      };
+    else if (parts[2] === "projects" && parts[4] === "changes")
+      value = {
+        head,
+        branch: "feature/workspace",
+        summary: " M src/main.rs",
+        diff: "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn workspace() {}",
+        truncated: false,
+      };
+    else if (
+      parts[2] === "projects" &&
+      parts[4] === "context" &&
+      method === "GET"
+    )
+      value = { entries: context };
+    else if (
+      parts[2] === "projects" &&
+      parts[4] === "context" &&
+      method === "POST"
+    ) {
+      const existing = context.findIndex((e) => e.id === body.id);
+      const entry = { ...body, updated_at_ms: Date.now() };
+      if (existing >= 0) context[existing] = entry;
+      else context.push(entry);
+      value = { entry };
+    } else if (
+      parts[2] === "projects" &&
+      parts[4] === "gates" &&
+      method === "GET"
+    )
+      value = { gates };
+    else if (
+      parts[2] === "projects" &&
+      parts[4] === "gates" &&
+      method === "POST"
+    ) {
+      const gate = {
+        id: body.id,
+        project_id: parts[3],
+        session_id: "format-check",
+        status: "passed",
+        command: body.argv,
+        verified_fingerprint: "fixture-tree",
+        head,
+        created_at_ms: Date.now(),
+        updated_at_ms: Date.now(),
+        error: null,
+      };
+      gates.push(gate);
+      value = { gate };
+    } else if (
+      parts[2] === "projects" &&
+      ["commit", "ship", "merge"].includes(parts[4])
+    ) {
+      const kind = parts[4];
+      if (method === "GET") {
+        const record = deliveryRecords[kind].find(
+          (record) => record.operation_id === parts[5],
+        );
+        if (!record) {
+          await route.fulfill({
+            status: 404,
+            json: { error: "operation not found" },
+          });
+          return;
+        }
+        value = { [kind]: record };
+      } else {
+        let record;
+        if (kind === "commit") {
+          head = "committed456789";
+          gates.forEach((gate) => {
+            gate.status = "stale";
+          });
+          record = {
+            operation_id: body.operation_id,
+            project_id: parts[3],
+            branch: body.branch,
+            state: "committed",
+            head,
+            fingerprint: body.expected_fingerprint,
+            error: null,
+            fence: 1,
+            created_at_ms: Date.now(),
+          };
+        } else if (kind === "ship")
+          record = {
+            operation_id: body.operation_id,
+            project_id: parts[3],
+            gate_id: body.gate_id,
+            head,
+            state: "created",
+            url: "https://example.org/pull/42",
+            error: null,
+            created_at_ms: Date.now(),
+            fence: 2,
+          };
+        else
+          record = {
+            operation_id: body.operation_id,
+            project_id: parts[3],
+            gate_id: body.gate_id,
+            head: body.expected_head,
+            state: "merged",
+            url: "https://example.org/pull/42",
+            auto: body.auto,
+            error: null,
+            fence: 3,
+            created_at_ms: Date.now(),
+          };
+        deliveryRecords[kind].push(record);
+        value = { [kind]: record };
+      }
+    } else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
+    else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
+    else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
+    else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
+    else if (url.pathname === "/v2/questions") value = { questions: [question] };
+    else if (url.pathname === "/v2/projects/atlas/questions/release-order/answer") {
+      question.answer = body;
+      value = { recorded: true };
+    } else if (url.pathname === "/v2/approvals") value = { approvals };
+    else if (url.pathname.endsWith("/decide")) {
+      const approval = approvals.find((a) => a.operation_id === parts[3]);
+      approval.state = "complete";
+      value = {
+        ...approval,
+        state: body.approve ? "complete" : "denied",
+        result: {
+          content: [{ type: "text", text: "Approved fixture operation" }],
+        },
+        error: null,
+      };
+    } else if (parts[2] === "mcp" && parts[5] === "tools" && method === "GET") {
+      assert.equal(url.searchParams.get("project_id"), "atlas");
+      value = {
+        tools: [
+          {
+            name: "browser_snapshot",
+            description: "Read the browser accessibility tree.",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+      };
+    } else if (
+      (parts[2] === "mcp" && method === "POST") ||
+      (parts[2] === "browser" && method === "POST")
+    ) {
+      assert.equal(body.project_id, "atlas");
+      const result = {
+        operation_id: body.operation_id,
+        project_id: body.project_id,
+        server_id: "browser-tools",
+        tool: parts[2] === "browser" ? `browser_${body.action}` : parts[6],
+        state: body.approved ? "complete" : "awaiting_approval",
+        result: body.approved
+          ? {
+              content: [
+                {
+                  type: "text",
+                  text: "# Browser snapshot\nMain: Atlas preview",
+                },
+              ],
+            }
+          : null,
+        error: null,
+      };
+      operations.push(result);
+      if (!body.approved)
+        approvals.push({
+          ...result,
+          arguments: body.arguments || {},
+          created_at_ms: Date.now(),
+        });
+      value = result;
+    } else throw new Error(`Unexpected fixture API: ${method} ${url.pathname}`);
+    await route.fulfill({ json: value });
+    return;
+  }
+  const relative = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+  let content = await readFile(path.join(root, relative));
+  if (relative === "index.html")
+    content = Buffer.from(
+      content
+        .toString()
+        .replace(
+          "</head>",
+          '<meta name="goblins-instance" content="browser-test-token"></head>',
+        ),
+    );
+  await route.fulfill({
+    body: content,
+    contentType: relative.endsWith(".html")
+      ? "text/html"
+      : relative.endsWith(".js")
+        ? "text/javascript"
+        : relative.endsWith(".css")
+          ? "text/css"
+          : relative.endsWith(".webp")
+            ? "image/webp"
+            : relative.endsWith(".png")
+              ? "image/png"
+              : relative.endsWith(".svg")
+                ? "image/svg+xml"
+                : relative.endsWith(".woff2")
+                  ? "font/woff2"
+                  : "text/plain",
+  });
+});
+const shot = async (name) => {
+  if (output) {
+    await mkdir(output, { recursive: true });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
+    });
+    await page.screenshot({ path: path.join(output, name), fullPage: true });
+  }
+};
+const addTile = async (name, placement = "New tab") => {
+  if (placement === "New tab") {
+    await page.getByRole("button", { name: "Add tile", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: "Workspace layout", exact: true }).click();
+    await page.getByRole("menuitem", { name: placement === "Split right" ? "New tile to the right" : "New tile below", exact: true }).click();
+  }
+  const picker = page.getByRole("region", { name: "Choose a workspace tile", exact: true });
+  await picker.waitFor();
+  await picker.getByRole("button", { name, exact: true }).click();
+  await picker.waitFor({state: "hidden"});
+};
+try {
+  await page.goto(origin);
+  await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
+  await shot("goblins-home-start.png");
+  // Help is an in-app guide, not a privileged host lifecycle action.
+  const help = page.getByRole("dialog", { name: "Help & setup", exact: true });
+  const mutationsBeforeHelp = requests.length;
+  await page.getByRole("button", { name: "Help & setup", exact: true }).click();
+  await help.waitFor();
+  await help.getByText("Controller connected.", { exact: true }).waitFor();
+  await help.getByText(/1 enabled login profile/).waitFor();
+  await help.getByText(/2 active and 1 queued jobs/).waitFor();
+  await page.keyboard.press("Escape");
+  await help.waitFor({ state: "hidden" });
+  assert.equal(requests.length, mutationsBeforeHelp);
+
+  // The composer menu opens real existing tools; it does not send prompts or
+  // imply that local files have been attached to an agent conversation.
+  await page.getByRole("button", { name: "Open project tools", exact: true }).click();
+  const composerMenu = page.getByRole("menu", { name: "Project tools", exact: true });
+  await composerMenu.getByRole("menuitem", { name: "Files", exact: true }).waitFor();
+  const beforeMenuRequests = requests.filter((request) => request.method === "POST").length;
+  await page.keyboard.press("Escape");
+  assert.equal(await composerMenu.count(), 0);
+  assert.equal(requests.filter((request) => request.method === "POST").length, beforeMenuRequests);
+  await page.getByLabel("Message", { exact: true }).fill("Keep this draft while browsing files");
+  await page.getByRole("button", { name: "Open project tools", exact: true }).click();
+  await composerMenu.getByRole("menuitem", { name: "Files", exact: true }).click();
+  await page.locator(".file-workspace").waitFor();
+  assert.equal(await page.getByLabel("Message", { exact: true }).inputValue(), "Keep this draft while browsing files");
+  assert.equal(await page.getByLabel("Message", { exact: true }).isVisible(), true);
+  assert.equal(requests.filter((request) => request.method === "POST").length, beforeMenuRequests);
+  await page.locator(".flexlayout__tab_button").filter({ hasText: "Board" }).first().click();
+  await page
+    .getByLabel("Message", { exact: true })
+    .fill("Review the workspace and suggest the next steps.");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page
+    .getByText("The controller and web workspace are connected.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await page
+      .locator(".markdown")
+      .getByText("I checked the project.", { exact: true })
+      .count(),
+    1,
+  );
+  assert.deepEqual(
+    requests.find((r) => r.path === "/v2/chats").body.selection,
+    { mode: "explicit", profile_id: "claude-code" },
+  );
+  assert.equal(
+    requests.find((r) => r.path === "/v2/chats").body.executable,
+    undefined,
+  );
+  await page
+    .getByLabel("Terminal session", { exact: true })
+    .selectOption("api-cleanup");
+  await page.getByText("Live terminal", { exact: true }).waitFor();
+  assert.ok(
+    frames.some(
+      (frame) => frame.type === "attached" && !frame.url.includes("ticket"),
+    ),
+  );
+  assert.equal(
+    requests.find((request) => request.path.endsWith("/terminal/ticket")).body
+      .observe,
+    false,
+  );
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("pwd");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(120);
+  assert.ok(frames.some((frame) => frame.type === "credit" && frame.bytes > 0));
+  assert.ok(
+    frames.some((frame) => frame.type === "input" && frame.data.includes("p")),
+  );
+  await shot("goblins-home-desktop.png");
+  if (output) {
+    const measurements = await page.evaluate(() => {
+      const rect = (selector) => {
+        const box = (
+          typeof selector === "string"
+            ? document.querySelector(selector)
+            : selector
+        )?.getBoundingClientRect();
+        if (!box) throw new Error(`Missing measured region: ${selector}`);
+        return {
+          x: (box.x / innerWidth) * 100,
+          y: (box.y / innerHeight) * 100,
+          w: (box.width / innerWidth) * 100,
+          h: (box.height / innerHeight) * 100,
+        };
+      };
+      return {
+        width: innerWidth,
+        height: innerHeight,
+        chat: rect(".chat-pane"),
+        tools: rect('section[aria-label="Board"]'),
+        navigation: rect(".recent-chats button"),
+        composer: rect(".chat-compose"),
+        brand: rect(".brand"),
+        new_chat: rect(".sidebar-new-chat"),
+        agent: rect(".message-author"),
+      };
+    });
+    await writeFile(
+      path.join(output, "desktop-measurements.json"),
+      JSON.stringify(measurements, null, 2),
+    );
+  }
+  if (process.env.GOBLINS_CAPTURE_ONLY === "1") {
+    await browser.close();
+    process.exit(0);
+  }
+
+  sessions[0].unresolved_operations = [
+    { operation_id: "uncertain-input", kind: "send", state: "uncertain" },
+  ];
+  await page
+    .getByRole("button", { name: "Refresh board", exact: true })
+    .click();
+  await page.getByText("Observe only", { exact: true }).waitFor();
+  const beforeObservedInput = frames.filter(
+    (frame) => frame.type === "input",
+  ).length;
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("must not send");
+  assert.equal(
+    frames.filter((frame) => frame.type === "input").length,
+    beforeObservedInput,
+  );
+  assert.equal(
+    requests
+      .filter((request) => request.path.endsWith("/terminal/ticket"))
+      .at(-1).body.observe,
+    true,
+  );
+  await page
+    .getByRole("button", { name: "Acknowledge after inspection", exact: true })
+    .click();
+  await page.getByText("Live terminal", { exact: true }).waitFor();
+
+  const board = page.getByRole("region", { name: "Board", exact: true });
+  await board.getByRole("button", { name: "New task", exact: true }).click();
+  await board.getByText(/A host login alone/).waitFor();
+  await board.getByLabel("Task title", { exact: true }).fill("Build settings");
+  await board
+    .getByLabel("Task instruction", { exact: true })
+    .fill("Implement settings with tests and independent review.");
+  await board.getByLabel("Task worker").selectOption("claude-code");
+  await board.getByLabel("Task reviewer").selectOption("codex");
+  await board.getByLabel("Verification program").fill("just");
+  await board.getByLabel("Verification arguments, one per line").fill("verify");
+  await board
+    .getByRole("button", { name: "Start development task", exact: true })
+    .click();
+  await board.getByText("Build settings", { exact: true }).waitFor();
+  const submittedTask = requests.find(
+    (request) => request.path === "/v2/tasks",
+  ).body;
+  assert.deepEqual(submittedTask.repair_budget, { per_signature: 3, total: 3 });
+  assert.deepEqual(submittedTask.gate.argv, ["just", "verify"]);
+  assert.deepEqual(submittedTask.reviewer.selection, {
+    mode: "explicit",
+    profile_id: "codex",
+  });
+  assert.equal(submittedTask.worker.executable, undefined);
+  assert.equal(submittedTask.reviewer.sandbox, undefined);
+  await shot("goblins-home-task.png");
+  tasks[0].state = "needs_attention";
+  await page
+    .getByRole("button", { name: "Refresh board", exact: true })
+    .click();
+  await board.getByText("Resume after inspection", { exact: true }).click();
+  await board
+    .getByRole("button", { name: "Resume verification", exact: true })
+    .click();
+  await board.getByText("Verifying", { exact: true }).waitFor();
+  assert.deepEqual(
+    requests.filter((request) => request.path.endsWith("/resume")).at(-1).body,
+    {
+      reset_repair_budget: false,
+    },
+  );
+  tasks[0].state = "needs_attention";
+  await page
+    .getByRole("button", { name: "Refresh board", exact: true })
+    .click();
+  await board.getByText("Resume after inspection", { exact: true }).click();
+  await board
+    .getByLabel("Repair instruction (optional)")
+    .fill("Handle the new settings validation case.");
+  await board
+    .getByLabel("Renew the repair budget and retain its history")
+    .check();
+  await board
+    .getByRole("button", { name: "Resume with repair", exact: true })
+    .click();
+  await board.getByText("Repairing", { exact: true }).waitFor();
+  assert.deepEqual(
+    requests.filter((request) => request.path.endsWith("/resume")).at(-1).body,
+    {
+      instruction: "Handle the new settings validation case.",
+      reset_repair_budget: true,
+    },
+  );
+  await board.getByRole("button", { name: "Cancel task", exact: true }).click();
+  await board
+    .getByRole("button", { name: "Clean up worktree", exact: true })
+    .click();
+  await board.getByText("Worktree removed", { exact: true }).waitFor();
+
+  const beforeResize = await page.evaluate(() =>
+    localStorage.getItem("goblins.workspace.layout.v2.atlas"),
+  );
+  const splitter = page.locator(".flexlayout__splitter").first();
+  const splitBox = await splitter.boundingBox();
+  assert.ok(splitBox);
+  await page.mouse.move(
+    splitBox.x + splitBox.width / 2,
+    splitBox.y + splitBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    splitBox.x + splitBox.width / 2 + 55,
+    splitBox.y + splitBox.height / 2,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  assert.notEqual(
+    await page.evaluate(() =>
+      localStorage.getItem("goblins.workspace.layout.v2.atlas"),
+    ),
+    beforeResize,
+  );
+
+  await addTile("Chat", "Split right");
+  const newChat = page.getByRole("region", { name: "New chat", exact: true });
+  await newChat
+    .getByLabel("Message", { exact: true })
+    .fill("A separate conversation draft");
+  await page.getByRole("button", { name: "Studio", exact: true }).click();
+  await page.getByRole("button", { name: "Atlas", exact: true }).click();
+  assert.equal(
+    await page
+      .getByRole("region", { name: "New chat", exact: true })
+      .getByLabel("Message", { exact: true })
+      .inputValue(),
+    "A separate conversation draft",
+  );
+  const viewCount = await page.locator(".flexlayout__tab_button").count();
+  assert.ok(viewCount >= 6);
+  await page.reload();
+  await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
+  assert.equal(
+    await page.locator(".flexlayout__tab_button").count(),
+    viewCount,
+  );
+  assert.equal(requests.filter((r) => r.path.endsWith("/kill")).length, 0);
+
+  await addTile("Context");
+  const contextPane = page.getByRole("region", {
+    name: "Context",
+    exact: true,
+  });
+  await contextPane.getByLabel("Title", { exact: true }).fill("Release notes");
+  await contextPane
+    .getByLabel("Context", { exact: true })
+    .fill("Use the verification receipt before shipping.");
+  await contextPane.getByRole("button", { name: "Save context" }).click();
+  await page.getByText("Project context saved.", { exact: true }).waitFor();
+  assert.ok(context.some((entry) => entry.title === "Release notes"));
+  await addTile("Verification");
+  const verify = page.getByRole("region", {
+    name: "Verification",
+    exact: true,
+  });
+  await verify.getByLabel("Check program").fill("cargo");
+  await verify.getByLabel("Arguments, one per line").fill("test");
+  await verify
+    .getByRole("button", { name: "Run verification", exact: true })
+    .click();
+  await verify
+    .locator("summary")
+    .filter({ hasText: "Commit & merge controls" })
+    .click();
+  await verify.getByLabel("Branch", { exact: true }).fill("goblins/workspace");
+  await verify
+    .getByLabel("Commit message", { exact: true })
+    .fill("Build the workspace");
+  await verify
+    .getByRole("button", { name: "Stage and commit", exact: true })
+    .click();
+  await verify
+    .getByRole("button", { name: "Verify committed changes", exact: true })
+    .click();
+  await verify.locator(".gate-card .status-passed").waitFor();
+  assert.equal(
+    requests.find((request) => request.path.endsWith("/commit")).body
+      .expected_fingerprint,
+    "fixture-tree",
+  );
+  await verify
+    .getByRole("button", { name: "Create draft PR", exact: true })
+    .click();
+  await verify.getByLabel("Title", { exact: true }).fill("Workspace changes");
+  await verify
+    .getByRole("button", { name: "Push and create draft PR", exact: true })
+    .click();
+  await verify.getByRole("link", { name: "Open draft pull request" }).waitFor();
+  assert.equal(requests.find((r) => r.path.endsWith("/ship")).body.draft, true);
+  await verify.getByLabel("Mark the draft PR ready for review").check();
+  await verify
+    .getByRole("button", { name: "Request merge", exact: true })
+    .click();
+  await verify.locator(".status-merged").waitFor();
+  const mergeRequest = requests.find((request) =>
+    request.path.endsWith("/merge"),
+  ).body;
+  assert.equal(mergeRequest.auto, false);
+  assert.equal(mergeRequest.ready, true);
+  assert.equal(mergeRequest.expected_head, head);
+  const deliveryCount = requests.filter((request) =>
+    /\/(commit|ship|merge)$/.test(request.path),
+  ).length;
+
+  await addTile("Connections");
+  const connections = page.getByRole("region", {
+    name: "Connections",
+    exact: true,
+  });
+  await connections.getByRole("button", { name: "MCP", exact: true }).click();
+  await connections
+    .getByRole("button", { name: "Browser tools", exact: false })
+    .click();
+  await connections
+    .getByLabel("MCP tool", { exact: true })
+    .selectOption("browser_snapshot");
+  await connections.getByLabel("Approve this exact tool call").check();
+  await connections.getByRole("button", { name: "Run approved tool" }).click();
+  await connections.getByText("# Browser snapshot", { exact: false }).waitFor();
+  assert.equal(
+    requests.find((r) => r.path.includes("/mcp/")).body.project_id,
+    "atlas",
+  );
+  await shot("goblins-home-connections.png");
+  const toolPosts = requests.filter((request) =>
+    request.path.includes("/mcp/"),
+  ).length;
+  operations.push({
+    operation_id: "unknown-tool",
+    project_id: "atlas",
+    server_id: "browser-tools",
+    tool: "browser_navigate",
+    state: "uncertain",
+    result: null,
+    error: "Connection ended before a result arrived",
+  });
+  await page.reload();
+  const recovered = page.getByRole("region", {
+    name: "Connections",
+    exact: true,
+  });
+  await recovered
+    .getByText("1 tool operation has an unresolved outcome.", { exact: false })
+    .waitFor();
+  await recovered
+    .locator("summary")
+    .filter({ hasText: "Tool history" })
+    .click();
+  await recovered
+    .getByRole("button", { name: "browser_navigate", exact: false })
+    .click();
+  await recovered
+    .getByText("Connection ended before a result arrived", { exact: true })
+    .waitFor();
+  assert.equal(
+    requests.filter((request) => request.path.includes("/mcp/")).length,
+    toolPosts,
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel("Focused workspace pane").waitFor();
+  assert.equal(await page.locator(".mobile-pane>.pane").count(), 1);
+  const paneOptions = await page
+    .getByLabel("Focused workspace pane")
+    .locator("option")
+    .allTextContents();
+  const conversationIndex = paneOptions.findIndex((label) =>
+    label.startsWith("Chat · Review"),
+  );
+  await page
+    .getByLabel("Focused workspace pane")
+    .selectOption({ index: conversationIndex });
+  await page
+    .getByText("The controller and web workspace are connected.", {
+      exact: true,
+    })
+    .waitFor();
+  await page
+    .getByLabel("Message", { exact: true })
+    .fill("Mobile draft stays with this chat");
+  await page.getByRole("button", { name: "Take over", exact: true }).click();
+  await page.getByLabel("Terminal session", { exact: true }).waitFor();
+  await expect(page.getByLabel("Terminal session", { exact: true })).toHaveValue("interactive-takeover");
+  const takeoverRequest = requests
+    .filter((request) => request.path.endsWith("/takeover"))
+    .at(-1).body;
+  assert.deepEqual(Object.keys(takeoverRequest), ["operation_id"]);
+  assert.equal(typeof takeoverRequest.operation_id, "string");
+  await page
+    .getByLabel("Focused workspace pane")
+    .selectOption({ index: conversationIndex });
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.getByRole("button", { name: "Take over", exact: true }).waitFor();
+  assert.ok(
+    requests.some(
+      (request) =>
+        request.path.includes("/takeovers/") &&
+        request.path.endsWith("/cancel"),
+    ),
+  );
+  chats[0].takeovers[0].state = "uncertain";
+  await page
+    .getByText("The terminal handoff needs inspection before another turn.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Send message", exact: true })
+      .isDisabled(),
+    true,
+  );
+  chats[0].takeovers[0].state = "completed";
+  await page.getByRole("button", { name: "Take over", exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Send message", exact: true })
+      .isEnabled(),
+    true,
+  );
+  await shot("goblins-home-mobile.png");
+  await addTile("Resources");
+  await page.getByRole("region", { name: "Resources", exact: true }).waitFor();
+  assert.equal(await page.locator(".mobile-pane>.pane").count(), 1);
+  await page
+    .getByLabel("Focused workspace pane")
+    .selectOption({ index: conversationIndex });
+  assert.equal(
+    await page.getByLabel("Message", { exact: true }).inputValue(),
+    "Mobile draft stays with this chat",
+  );
+  const kills = requests.filter((r) => r.path.endsWith("/kill")).length;
+  await page
+    .getByRole("button", { name: "Close focused view", exact: true })
+    .click();
+  assert.equal(requests.filter((r) => r.path.endsWith("/kill")).length, kills);
+  await page.getByRole("button", { name: "Toggle project navigation", exact: true }).click();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await page.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Message", { exact: true }).inputValue(), "");
+  assert.equal(requests.filter((r) => r.path.endsWith("/kill")).length, kills);
+  await shot("goblins-home-mobile-start.png");
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  assert.equal(
+    requests.filter((request) => /\/(commit|ship|merge)$/.test(request.path))
+      .length,
+    deliveryCount,
+  );
+  await addTile("Command Center");
+  const commandCenter = page.getByRole("region", {name: "Command Center", exact: true});
+  await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
+  await commandCenter.getByRole("button", {name: "Send decision"}).click();
+  await commandCenter.getByText("Decision history (1)").click();
+  await commandCenter.getByText("Run checks", {exact: true}).waitFor();
+  assert.deepEqual(question.answer, {kind: "choice", index: 0});
+  // First-run help remains accessible before any project exists, at phone width.
+  projects.length = 0;
+  await page.reload();
+  await page.getByRole("heading", { name: "Open a project", exact: true }).waitFor();
+  await page.locator(".first-project").getByRole("button", { name: "Help & setup", exact: true }).click();
+  await help.waitFor();
+  await help.getByText("Select an existing project on the machine running Goblins.", { exact: true }).waitFor();
+  await help.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add project", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Close project form", exact: true }).click();
+  assert.deepEqual(errors, []);
+  console.log(
+    "Home browser check passed: native chat and explicit takeover, authenticated live PTY + credits, resize and independent layouts, bounded task resume, context, fresh verification/commit/ship/merge, durable MCP approval history, mobile focus, and view-close isolation.",
+  );
+} catch (error) {
+  await shot("goblins-home-failure.png");
+  console.error(await page.locator("body").innerText());
+  throw error;
+} finally {
+  await browser.close();
+}

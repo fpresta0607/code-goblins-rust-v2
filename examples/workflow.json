@@ -1,0 +1,23 @@
+{
+  "title": "Project checks and review",
+  "nodes": [
+    {
+      "id": "checks",
+      "depends_on": [],
+      "action": {
+        "type": "session",
+        "cwd": "/absolute/path/to/your/project",
+        "argv": ["cargo", "test"],
+        "priority": 0
+      }
+    },
+    {
+      "id": "review-result",
+      "depends_on": ["checks"],
+      "action": {
+        "type": "approval",
+        "message": "Inspect the check output and the changes before approving this result."
+      }
+    }
+  ]
+}

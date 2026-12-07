@@ -1,0 +1,741 @@
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, Subcommand};
+use goblins_core::{
+    resources::{ResourcePolicy, ResourceRequest},
+    session::{SessionService, SessionStartRequest},
+    workflow::WorkflowSpec,
+};
+use goblinsd::control::{self, ConnectionInfo};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+mod commands;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Goblins: Rust orchestration and resource scheduling over Herdr Core"
+)]
+struct Args {
+    /// Private state directory, separate from your project checkouts.
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Private provider wrapper launched only through an owned Herdr session.
+    #[command(hide = true)]
+    InternalHarnessRun { descriptor: PathBuf },
+    /// Private interactive provider resume inside an owned Herdr PTY.
+    #[command(hide = true)]
+    InternalHarnessInteractive { descriptor: PathBuf },
+    /// Serve project-scoped MCP over stdio using a private bridge descriptor.
+    Mcp {
+        #[arg(long)]
+        bridge: PathBuf,
+    },
+    /// Start the local controller and Home. Herdr Core is required.
+    Serve {
+        #[arg(long, default_value_t = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))]
+        listen: SocketAddr,
+        /// Path to the pinned hc executable, or hc on PATH.
+        #[arg(long, default_value = "hc")]
+        hc: PathBuf,
+        #[arg(long, default_value = "goblins-v2")]
+        hc_session: String,
+        /// Resource admission policy JSON. Defaults reserve host headroom.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Built apps/web directory containing index.html.
+        #[arg(long)]
+        ui_dist: Option<PathBuf>,
+        /// Optional separate phone gateway; must be loopback behind an HTTPS proxy.
+        #[arg(long, requires = "mobile_origin")]
+        mobile_listen: Option<SocketAddr>,
+        /// Exact public HTTPS origin of the separate mobile gateway.
+        #[arg(long, requires = "mobile_listen")]
+        mobile_origin: Option<String>,
+    },
+    /// Inspect resource headroom, reservations, queue and enforcement capabilities.
+    Resources,
+    /// List agent distributions from the official ACP registry.
+    AcpRegistry,
+    /// Negotiate ACP v1 with an installed adapter on stdio and print its advertised capabilities.
+    AcpProbe {
+        /// Trusted local executable followed by its exact arguments.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<String>,
+    },
+    /// Explicitly run one ACP v1 prompt with all permission requests cancelled.
+    /// This launches a trusted local adapter and may use its provider allowance.
+    AcpQualify {
+        #[arg(long)]
+        cwd: PathBuf,
+        #[arg(long)]
+        prompt_file: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        timeout_seconds: u64,
+        /// Acknowledge possible provider usage and local adapter effects.
+        #[arg(long)]
+        allow_provider_call: bool,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<String>,
+    },
+    /// Inspect actual runtime capabilities and routing without calling a model.
+    Doctor,
+    /// Register local projects, inspect files, and manage shared context.
+    Project {
+        #[command(subcommand)]
+        command: commands::ProjectCommand,
+    },
+    /// Ask an owner question, view recorded decisions or answer an open question.
+    Question {
+        #[command(subcommand)]
+        command: commands::QuestionCommand,
+    },
+    /// Export, import, and explain the integration catalog.
+    Catalog {
+        #[command(subcommand)]
+        command: commands::CatalogCommand,
+    },
+    /// Use structured Claude Code, Codex, and Pi conversations.
+    Chat {
+        #[command(subcommand)]
+        command: commands::ChatCommand,
+    },
+    /// Schedule owner-authorized cross-project task graphs.
+    Portfolio {
+        #[command(subcommand)]
+        command: commands::PortfolioCommand,
+    },
+    /// Issue or revoke project-scoped phone access.
+    Mobile {
+        #[command(subcommand)]
+        command: commands::MobileCommand,
+    },
+    /// Run the development policy from planning through independent review.
+    Task {
+        #[command(subcommand)]
+        command: commands::TaskCommand,
+    },
+    /// Run repository verification commands and inspect their freshness receipts.
+    Gate {
+        #[command(subcommand)]
+        command: commands::GateCommand,
+    },
+    /// Explicit publication actions; no task automatically ships its changes.
+    Ship {
+        #[command(subcommand)]
+        command: commands::ShipCommand,
+    },
+    /// Start and control persistent Herdr-backed sessions.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+    /// Coordinate dependency graphs and explicit approval gates.
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkflowCommand {
+    /// Validate and persist a WorkflowSpec JSON file before queueing its nodes.
+    Submit {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    List,
+    Status {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+    /// Approve one node that is already waiting for human approval.
+    Approve {
+        id: String,
+        node: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Durably queue a command. Arguments after -- are an exact argv vector.
+    Start {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        cwd: PathBuf,
+        /// ResourceRequest JSON; omitted fields use the documented defaults.
+        #[arg(long)]
+        resources: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        priority: i32,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    List,
+    Status {
+        id: String,
+    },
+    /// Read a terminal text snapshot; this is not a structured chat transcript.
+    Read {
+        id: String,
+        #[arg(long, default_value_t = 100)]
+        lines: usize,
+    },
+    /// Paste and submit text. Reuse operation-id after an uncertain response.
+    Send {
+        id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Request the terminal's stop key; observed outcome may remain unknown.
+    Interrupt {
+        id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Cancel a queued session or end its owned terminal; retained files remain.
+    Kill {
+        id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Follow a fresh Herdr snapshot and live events. Ctrl-C only detaches.
+    Events {
+        id: String,
+    },
+    /// Accept an unknown outcome after inspecting the session; never replays the action.
+    Acknowledge {
+        id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        note: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    // A required global clap argument is propagated into every subcommand and
+    // can reject a value supplied before the subcommand. Keep the option global
+    // and enforce the controller requirement once after command parsing.
+    match &args.command {
+        Command::AcpRegistry => {
+            return show(serde_json::to_value(
+                goblinsd::acp_registry::discover().await?,
+            )?);
+        }
+        Command::AcpProbe { argv } => {
+            use agent_client_protocol::{
+                AcpAgent, Client, schema::ProtocolVersion, v1::schema::InitializeRequest,
+            };
+            let adapter = AcpAgent::from_args(argv)?;
+            let exchange = Client
+                .v1()
+                .name("goblins")
+                .connect_with(adapter, async |connection| {
+                    connection
+                        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                        .block_task()
+                        .await
+                });
+            let reply = tokio::time::timeout(Duration::from_secs(15), exchange)
+                .await
+                .context("ACP initialization timed out")??;
+            ensure!(
+                reply.protocol_version == ProtocolVersion::V1,
+                "adapter did not negotiate ACP v1"
+            );
+            return show(serde_json::to_value(reply)?);
+        }
+        Command::AcpQualify { cwd, prompt_file, timeout_seconds, allow_provider_call, argv } => {
+            ensure!(*allow_provider_call, "qualification requires --allow-provider-call; the adapter may use a provider allowance or edit its own files");
+            return show(goblinsd::acp_qualification::qualify(argv, cwd, prompt_file, *timeout_seconds).await?);
+        }
+        Command::InternalHarnessRun { descriptor } => {
+            let code = goblins_core::harness::run_wrapper(descriptor).await?;
+            std::process::exit(code);
+        }
+        Command::InternalHarnessInteractive { descriptor } => {
+            let code = goblins_core::harness::run_interactive(descriptor).await?;
+            std::process::exit(code);
+        }
+        Command::Mcp { bridge } => {
+            // A provider's terminal interrupt also reaches pipe-based MCP
+            // children in its foreground group. The provider controls this
+            // connection through stdin EOF; do not tear it down on Ctrl+C
+            // while the native application is handling its own interruption.
+            // Direct interactive CLI use and SIGTERM retain normal behavior.
+            #[cfg(unix)]
+            let _interrupt = {
+                use std::io::IsTerminal;
+                (!std::io::stdin().is_terminal())
+                    .then(|| {
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                    })
+                    .transpose()?
+            };
+            return goblins_core::bridge::serve_stdio(bridge.clone()).await;
+        }
+        _ => {}
+    }
+    let state_dir = args.state_dir.context("--state-dir is required")?;
+    match args.command {
+        Command::InternalHarnessRun { .. }
+        | Command::InternalHarnessInteractive { .. }
+        | Command::AcpRegistry
+        | Command::AcpProbe { .. }
+        | Command::AcpQualify { .. }
+        | Command::Mcp { .. } => unreachable!(),
+        Command::Serve {
+            listen,
+            hc,
+            hc_session,
+            policy,
+            ui_dist,
+            mobile_listen,
+            mobile_origin,
+        } => {
+            let policy = match policy {
+                Some(path) => serde_json::from_slice::<ResourcePolicy>(
+                    &std::fs::read(&path).context("read resource policy")?,
+                )
+                .context("parse resource policy")?,
+                None => ResourcePolicy::default(),
+            };
+            let sessions = SessionService::open(&state_dir, &hc, &hc_session, policy).await?;
+            control::serve(sessions, listen, ui_dist, mobile_listen.zip(mobile_origin)).await?;
+        }
+        Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
+        Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
+        Command::Question { command } => commands::question(&state_dir, command).await?,
+        Command::Project { command } => commands::project(&state_dir, command).await?,
+        Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
+        Command::Chat { command } => commands::chat(&state_dir, command).await?,
+        Command::Portfolio { command } => commands::portfolio(&state_dir, command).await?,
+        Command::Mobile { command } => commands::mobile(&state_dir, command).await?,
+        Command::Task { command } => commands::task(&state_dir, command).await?,
+        Command::Gate { command } => commands::gate(&state_dir, command).await?,
+        Command::Ship { command } => commands::ship(&state_dir, command).await?,
+        Command::Session { command } => session_command(&state_dir, command).await?,
+        Command::Workflow { command } => workflow_command(&state_dir, command).await?,
+    }
+    Ok(())
+}
+
+async fn workflow_command(state_dir: &Path, command: WorkflowCommand) -> Result<()> {
+    let value = match command {
+        WorkflowCommand::Submit { id, file } => {
+            safe_id(&id)?;
+            let spec: WorkflowSpec =
+                serde_json::from_slice(&std::fs::read(file).context("read workflow file")?)
+                    .context("parse workflow file")?;
+            call(
+                state_dir,
+                "POST",
+                "/v2/workflows",
+                Some(json!({"id":id,"spec":spec})),
+            )
+            .await?
+        }
+        WorkflowCommand::List => call(state_dir, "GET", "/v2/workflows", None).await?,
+        WorkflowCommand::Status { id } => {
+            call(
+                state_dir,
+                "GET",
+                &format!("/v2/workflows/{}", safe_id(&id)?),
+                None,
+            )
+            .await?
+        }
+        WorkflowCommand::Cancel { id } => {
+            call(
+                state_dir,
+                "POST",
+                &format!("/v2/workflows/{}/cancel", safe_id(&id)?),
+                None,
+            )
+            .await?
+        }
+        WorkflowCommand::Approve { id, node } => {
+            call(
+                state_dir,
+                "POST",
+                &format!(
+                    "/v2/workflows/{}/nodes/{}/approve",
+                    safe_id(&id)?,
+                    safe_id(&node)?
+                ),
+                None,
+            )
+            .await?
+        }
+    };
+    show(value)
+}
+
+async fn session_command(state_dir: &Path, command: SessionCommand) -> Result<()> {
+    match command {
+        SessionCommand::Start {
+            id,
+            cwd,
+            resources,
+            priority,
+            argv,
+        } => {
+            safe_id(&id)?;
+            let resources = match resources {
+                Some(path) => serde_json::from_slice::<ResourceRequest>(
+                    &std::fs::read(path).context("read resource request")?,
+                )
+                .context("parse resource request")?,
+                None => ResourceRequest::default(),
+            };
+            let request = SessionStartRequest {
+                id,
+                cwd: cwd.canonicalize().context("resolve session directory")?,
+                argv,
+                resources,
+                priority,
+            };
+            show(
+                call(
+                    state_dir,
+                    "POST",
+                    "/v2/sessions",
+                    Some(serde_json::to_value(request)?),
+                )
+                .await?,
+            )?;
+        }
+        SessionCommand::List => show(call(state_dir, "GET", "/v2/sessions", None).await?)?,
+        SessionCommand::Status { id } => show(
+            call(
+                state_dir,
+                "GET",
+                &format!("/v2/sessions/{}", safe_id(&id)?),
+                None,
+            )
+            .await?,
+        )?,
+        SessionCommand::Read { id, lines } => show(
+            call(
+                state_dir,
+                "GET",
+                &format!("/v2/sessions/{}/read?lines={lines}", safe_id(&id)?),
+                None,
+            )
+            .await?,
+        )?,
+        SessionCommand::Send {
+            id,
+            text,
+            operation_id,
+        } => {
+            let operation_id = operation(operation_id);
+            show(
+                call(
+                    state_dir,
+                    "POST",
+                    &format!("/v2/sessions/{}/send", safe_id(&id)?),
+                    Some(json!({"operation_id":operation_id,"text":text})),
+                )
+                .await?,
+            )?;
+        }
+        SessionCommand::Interrupt { id, operation_id } => {
+            let operation_id = operation(operation_id);
+            show(
+                call(
+                    state_dir,
+                    "POST",
+                    &format!("/v2/sessions/{}/interrupt", safe_id(&id)?),
+                    Some(json!({"operation_id":operation_id})),
+                )
+                .await?,
+            )?;
+        }
+        SessionCommand::Kill { id, operation_id } => {
+            let operation_id = operation(operation_id);
+            show(
+                call(
+                    state_dir,
+                    "POST",
+                    &format!("/v2/sessions/{}/kill", safe_id(&id)?),
+                    Some(json!({"operation_id":operation_id})),
+                )
+                .await?,
+            )?;
+        }
+        SessionCommand::Events { id } => follow_events(state_dir, &id).await?,
+        SessionCommand::Acknowledge {
+            id,
+            operation_id,
+            note,
+        } => show(
+            call(
+                state_dir,
+                "POST",
+                &format!(
+                    "/v2/sessions/{}/operations/{}/acknowledge",
+                    safe_id(&id)?,
+                    safe_id(&operation_id)?
+                ),
+                Some(json!({"note":note})),
+            )
+            .await?,
+        )?,
+    }
+    Ok(())
+}
+
+fn operation(value: Option<String>) -> String {
+    let id = value.unwrap_or_else(|| Uuid::new_v4().to_string());
+    eprintln!("operation_id={id}; retain this value when retrying an uncertain response");
+    id
+}
+
+fn safe_id(id: &str) -> Result<&str> {
+    ensure!(
+        !id.is_empty()
+            && id != "."
+            && id != ".."
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)),
+        "ID must use letters, numbers, dots, underscores or hyphens"
+    );
+    Ok(id)
+}
+
+fn connection(state_dir: &Path) -> Result<ConnectionInfo> {
+    let info: ConnectionInfo = serde_json::from_slice(
+        &std::fs::read(state_dir.join("connection.json"))
+            .context("no running controller; start goblinsd serve first")?,
+    )?;
+    ensure!(
+        info.protocol_version == 1 && info.address.ip().is_loopback(),
+        "invalid local controller connection file"
+    );
+    Ok(info)
+}
+
+async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    let info = connection(state_dir)?;
+    let origin = format!("http://{}", info.address);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(120))
+        .build()?;
+    let mut request = client
+        .request(method.parse()?, format!("{origin}{path}"))
+        .header("X-Goblins-Token", info.instance)
+        .header("Origin", &origin);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await?;
+    let status = response.status();
+    let value: Value = response.json().await?;
+    if !status.is_success() {
+        bail!("controller refused request ({status}): {value}");
+    }
+    Ok(value)
+}
+
+async fn follow_events(state_dir: &Path, id: &str) -> Result<()> {
+    let info = connection(state_dir)?;
+    let origin = format!("http://{}", info.address);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .build()?;
+    let request = client
+        .get(format!(
+            "{origin}/v2/sessions/{}/events/stream",
+            safe_id(id)?
+        ))
+        .header("X-Goblins-Token", info.instance)
+        .header("Origin", &origin)
+        .header("Accept", "text/event-stream");
+    let mut response = tokio::time::timeout(Duration::from_secs(30), request.send())
+        .await
+        .context("event connection timed out")??;
+    let status = response.status();
+    if !status.is_success() {
+        let value: Value = response.json().await?;
+        bail!("controller refused event subscription ({status}): {value}");
+    }
+    ensure!(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.starts_with("text/event-stream")),
+        "controller did not return events"
+    );
+    let mut parser = EventPrinter::default();
+    let mut pending = Vec::new();
+    loop {
+        tokio::select! {
+            signal = tokio::signal::ctrl_c() => { signal?; return Ok(()); }
+            chunk = response.chunk() => {
+                let Some(chunk) = chunk? else {
+                    ensure!(pending.is_empty() && parser.data.is_empty(), "event stream ended in a partial event");
+                    return Ok(());
+                };
+                pending.extend_from_slice(&chunk);
+                while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                    ensure!(end <= MAX_EVENT_BYTES, "event line is too large");
+                    let line = std::str::from_utf8(&pending[..end]).context("event contains invalid UTF-8")?.trim_end_matches('\r');
+                    if let Some(value) = parser.line(line)? {
+                        println!("{}", serde_json::to_string(&value)?);
+                        std::io::stdout().flush()?;
+                    }
+                    pending.drain(..=end);
+                }
+                ensure!(pending.len() <= MAX_EVENT_BYTES, "event line is too large");
+            }
+        }
+    }
+}
+
+const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
+#[derive(Default)]
+struct EventPrinter {
+    kind: Option<String>,
+    data: String,
+}
+impl EventPrinter {
+    fn line(&mut self, line: &str) -> Result<Option<Value>> {
+        if line.is_empty() {
+            let kind = self.kind.take().unwrap_or_else(|| "message".into());
+            if self.data.is_empty() {
+                return Ok(None);
+            }
+            let data = std::mem::take(&mut self.data);
+            let data = data.strip_suffix('\n').unwrap_or(&data);
+            let value: Value = serde_json::from_str(data).context("event is not JSON")?;
+            return Ok(Some(json!({"event":kind,"data":value})));
+        }
+        if line.starts_with(':') {
+            return Ok(None);
+        }
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => self.kind = Some(value.into()),
+            "data" => {
+                ensure!(
+                    self.data.len() + value.len() < MAX_EVENT_BYTES,
+                    "event is too large"
+                );
+                self.data.push_str(value);
+                self.data.push('\n');
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
+
+fn show(value: Value) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use clap::{CommandFactory, Parser};
+    use std::path::Path;
+
+    #[test]
+    fn complete_cli_has_consistent_arguments() {
+        Args::command().debug_assert();
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "chat",
+                "send",
+                "chat-1",
+                "--turn-id",
+                "turn-1",
+                "--text",
+                "one\ntwo"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "chat",
+                "send",
+                "chat-1",
+                "--turn-id",
+                "turn-1",
+                "--text",
+                "text",
+                "--file",
+                "prompt.txt"
+            ])
+            .is_err()
+        );
+        assert!(
+            Args::try_parse_from(["goblinsd", "mcp", "--bridge", "/private/bridge.json"]).is_ok()
+        );
+        assert!(
+            Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn state_directory_is_accepted_before_or_after_nested_commands() {
+        for argv in [
+            vec!["goblinsd", "--state-dir", "/tmp/goblins-cli", "serve"],
+            vec!["goblinsd", "serve", "--state-dir", "/tmp/goblins-cli"],
+            vec![
+                "goblinsd",
+                "--state-dir",
+                "/tmp/goblins-cli",
+                "session",
+                "list",
+            ],
+            vec![
+                "goblinsd",
+                "session",
+                "list",
+                "--state-dir",
+                "/tmp/goblins-cli",
+            ],
+        ] {
+            let args = Args::try_parse_from(argv).unwrap();
+            assert_eq!(
+                args.state_dir.as_deref(),
+                Some(Path::new("/tmp/goblins-cli"))
+            );
+        }
+    }
+}

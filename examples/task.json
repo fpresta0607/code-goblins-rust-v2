@@ -1,0 +1,33 @@
+{
+  "id": "demo-dev-guide",
+  "project_id": "demo",
+  "title": "Document local development",
+  "instruction": "Inspect the project's existing build and test configuration. Add or improve a concise README section explaining the actual local setup, build, and test commands. Keep application behavior and dependencies unchanged, and do not invent commands. Explain which existing configuration supports the documentation.",
+  "base": "HEAD",
+  "worker": {
+    "selection": {
+      "mode": "explicit",
+      "profile_id": "codex"
+    },
+    "timeout_seconds": 1800
+  },
+  "reviewer": {
+    "selection": {
+      "mode": "explicit",
+      "profile_id": "codex"
+    },
+    "timeout_seconds": 1800
+  },
+  "gate": {
+    "argv": [
+      "cargo",
+      "test",
+      "--locked"
+    ],
+    "environment_digest": "demo-rust-toolchain-v1"
+  },
+  "repair_budget": {
+    "per_signature": 3,
+    "total": 3
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "skills": [
+    {
+      "name": "v2-smart-routing",
+      "stages": ["plan"],
+      "body": "Assess the requested task itself, its risk, complexity and necessary verification rather than incidental terminology. Use the assigned model and account. If the task is broader or riskier than anticipated, report the concrete reason and proposed decomposition to the owner; do not change credentials, bypass routing or silently retry an accepted invocation."
+    },
+    {
+      "name": "v2-safe-delegation",
+      "stages": ["plan"],
+      "body": "For substantial work, identify separable nodes with explicit prerequisites, expected outputs, ownership boundaries, exact checks and integration order. Distinguish scheduling dependencies from merged code. Do not start arbitrary agents or treat a proposal as execution approval. Only the assigned CEO may use the scoped graph-proposal tool, and the owner must authorize the exact graph."
+    },
+    {
+      "name": "v2-self-review",
+      "stages": ["implement", "repair"],
+      "body": "Inspect the actual diff and relevant untracked files against the task. Look for correctness, security, accidental changes, failure paths and missing regression tests. Fix concrete defects and add appropriate tests. Record what was actually run. Never approve your own independent review, weaken the configured gate or publish."
+    },
+    {
+      "name": "v2-owner-step",
+      "stages": ["implement", "repair"],
+      "body": "If an operation needs a decision or credential only the owner can supply, use goblins_ask_owner if that exact tool is available in your scoped MCP bridge. Supply one stable request ID, the specific decision and distinct choices. Retrieve only the matching decision using goblins_owner_decision. Do not treat Skip or an unavailable tool as permission, and do not ask for passwords or tokens in a chat. If blocked, report it rather than repeating the action."
+    },
+    {
+      "name": "v2-context-stow",
+      "stages": ["implement", "repair"],
+      "body": "When the task yields durable project knowledge, summarize the relevant verified facts, current commit or evidence, and any unresolved work. If available and authorized, use the scoped context tools to read the existing entry before an exact-revision update. Do not overwrite unrelated knowledge, store credentials or publish another project's material. Never claim that saving context means delivery is complete."
+    },
+    {
+      "name": "v2-delivery-readiness",
+      "stages": ["review"],
+      "body": "Review the frozen candidate against its requirements and deterministic check evidence. Distinguish locally Ready from committed, pushed, PR created and merged. Inspect the actual diff and identify findings with reproducible evidence. Respect the independent read-only boundary and return the coordinator's required verdict schema. Do not write, change the review gate or approve a different revision."
+    }
+  ]
+}

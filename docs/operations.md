@@ -1,0 +1,347 @@
+# Running Goblins V2
+
+Goblins runs one Rust controller and serves Home to your browser. Herdr Core owns the persistent terminals and provider processes. Claude Code, Codex, and Pi remain separately installed and authenticated applications. The CLI and Home call the same local API and use the same durable queue.
+
+These instructions target a native local controller on Linux or macOS, or a Linux controller inside WSL2. They do not configure a remote execution node. A browser on another computer does not, by itself, give the controller access to that computer's project files.
+
+## Build and start
+
+Use Rust 1.95 or newer, Git, and the exact pinned Herdr Core 0.1.23 executable. Node.js 24 and npm are needed for the React build. Node may also be required by an installed provider or MCP server; it is not needed to serve the built Home application.
+
+From the repository root:
+
+```sh
+cargo build --locked --release
+npm --prefix apps/web ci --include=dev
+npm --prefix apps/web run build
+
+./target/release/goblinsd \
+  --state-dir "$HOME/.local/state/goblins-v2" \
+  serve \
+  --hc /absolute/path/to/hc \
+  --ui-dist apps/web/dist
+```
+
+Use the loopback URL printed by the controller. Supply `--listen 127.0.0.1:4729` if you prefer a stable local port. The controller refuses a nonloopback listener. The API token is in the private state directory and is never put into a browser URL.
+
+Keep the executable at a stable path while jobs are running: native turns and scoped MCP bridges invoke that executable. Keep state outside a project checkout so tasks cannot change it through ordinary project edits. The directory is private to the account; an existing state directory must already have private permissions. Use a distinct state directory for a second installation.
+
+The following examples use a shell function to avoid repeating that path:
+
+```sh
+goblins() {
+  /absolute/path/to/goblinsd --state-dir "$HOME/.local/state/goblins-v2" "$@"
+}
+```
+
+This function forwards an argument vector. It does not build or evaluate a command string.
+
+## Check the actual runtime
+
+```sh
+goblins doctor
+goblins resources
+```
+
+`doctor` reports the controller version, platform, required Herdr version, actual resource capabilities, catalog revision, and routing decisions for registered projects. It does not send a paid provider request or log into an account. A declared login and a working executable are not evidence that a remote model request will succeed.
+
+`resources` separates measured capacity, job reservations, queue waits, and available enforcement. Measurements describe the operating environment running Goblins. In a Linux guest they do not describe all resources or processes of the outer Windows or Mac host.
+
+## Register a project and inspect it
+
+Registration points at an existing directory; it does not copy, clone, or containerize it.
+
+```sh
+goblins project add --id app --name "My application" --cwd /absolute/path/to/app
+goblins project list
+goblins project files app --prefix src
+goblins project file app src/main.rs
+goblins project changes app
+```
+
+The file APIs enforce the registered project boundary and limit text output. Git-backed changes include the current branch, HEAD, and diff. Detached HEAD is supported for inspection and task worktrees; publication requires an explicitly chosen branch.
+
+To keep a reusable project note, save this as `context.json`:
+
+```json
+{
+  "id": "development",
+  "title": "Development checks",
+  "body": "Use cargo test for deterministic checks.\nKeep database migrations backward compatible.\n"
+}
+```
+
+```sh
+goblins project context app put --file context.json
+goblins project context app
+goblins project context app search "database migrations"
+```
+
+An update can include `expected_updated_at_ms` from the existing entry to reject a conflicting edit. Files preserve literal newlines. Any JSON `--file` input can use `-` to read stdin.
+
+## Configure harnesses, authentication, MCP, and browsers
+
+The initial catalog includes native JSON chat and terminal profiles for Claude Code, Codex, and Pi. Missing executables produce routing blockers. Existing login profiles start as `unchecked` and block routing. After completing the provider's login in the execution environment, explicitly set that auth profile's `readiness` to `declared_ready`. Goblins records your declaration; it does not silently claim to have authenticated the provider.
+
+```sh
+goblins catalog export --file catalog.json
+```
+
+Edit the exported `document`, retaining `revision` and `schema_version`. Import the snapshot when ready:
+
+```sh
+goblins catalog import --file catalog.json
+```
+
+The import replaces the catalog only if its revision still matches. Another edit requires a new export and reconciliation. Export never overwrites an existing file. A plain `CatalogDocument` can also be imported with an explicit `--expected-revision`; this replaces the entire document, so preserve the entries you need.
+
+Each harness profile selects its executable, protocol, allowed project roots, environment/auth profiles, declared capabilities, optional MCP server IDs, browser profile, and routing rank. Native structured profiles use `json_lines` with empty argument templates; custom executable arguments belong to terminal profiles. Effective capabilities come from the installed Goblins runtime, so a catalog cannot enable an unimplemented driver merely by declaring one.
+
+For example, save the following as `route.json`:
+
+```json
+{
+  "project_dir": "/absolute/path/to/app",
+  "selection": {"mode": "auto"},
+  "required_capabilities": ["structured_chat", "coding"]
+}
+```
+
+```sh
+goblins catalog route --file route.json
+```
+
+The result explains why each profile is eligible or blocked. For a fixed choice, use `{"mode":"explicit","profile_id":"codex"}` as the selection.
+
+Credentials belong in the provider's own login storage, a private credential file, or a named environment variable. Catalog secret references name those locations; do not put token values in literal environment entries or command arguments. A secret file must belong to the account and deny group/other access. An `external_login` profile uses the existing provider login and removes competing provider API-key overrides where the runtime knows their names. Marking a login `declared_ready` records your declaration, not a verified remote login check.
+
+MCP registry entries use the official SDK client over stdio or streamable HTTP. Their exact `allowed_tools` list and project scope control what Goblins exposes; an empty allowlist permits no tool calls. Tools requiring approval appear in Home's approval flow. The scoped provider bridge is generated automatically for chats and never receives the global controller token. A browser URL tile is a viewer or link. Actual browser control requires a configured MCP browser server and its supported tools; registering a URL alone does not add automation.
+
+## Start a structured conversation
+
+Save `chat.json`:
+
+```json
+{
+  "id": "app-chat",
+  "project_id": "app",
+  "title": "Application work",
+  "selection": {"mode": "explicit", "profile_id": "codex"}
+}
+```
+
+```sh
+goblins chat create --file chat.json
+goblins chat send app-chat --turn-id turn-001 --text "Explain the application entry point."
+goblins chat events app-chat turn-001 --follow
+goblins chat status app-chat
+```
+
+For longer text, use `chat send app-chat --turn-id turn-002 --file prompt.txt`. No whitespace is trimmed. A new turn uses the saved provider conversation identity; it does not guess the last conversation in a project. Each chat accepts one active turn at a time.
+
+The event stream contains structured user, assistant, tool-lifecycle, usage, and outcome records. It is separate from a terminal snapshot. `--follow` prints JSON Lines and stops on a terminal or uncertain turn; Ctrl-C only stops following. Use `--after-seq` to continue reading from a known cursor. A `message` event contains authoritative message text; consumers rendering deltas should reconcile it instead of appending the same text twice.
+
+Turn IDs are exact-message idempotency keys. If an HTTP response is lost, retry the same ID with the same text. A different message needs a new ID. A turn with an unknown outcome is not automatically replayed.
+
+```sh
+goblins chat cancel app-chat turn-002 --operation-id cancel-turn-002
+```
+
+Retain an operation ID when retrying a control request whose response was lost. Cancellation can leave partial edits. A successful provider invocation does not by itself establish verification or delivery.
+
+### Take over the same native conversation
+
+After a structured invocation has ended and released its resource reservation:
+
+```sh
+goblins chat takeover app-chat --operation-id manual-001
+goblins chat takeovers app-chat
+```
+
+The response contains a Herdr `session_id`. Home's **Take over** action opens that session in the existing terminal tile. Claude and Codex resume the confirmed conversation ID; Pi opens the same dedicated session file. The provider receives the chat's frozen model, environment, auth references, MCP bridge, resource request, sandbox, and timeout. Goblins never sends an invented prompt to the interactive application.
+
+A pending or running takeover blocks further structured turns, including during a controller restart. Reusing `manual-001` returns the same invocation. Close the provider normally, or cancel explicitly:
+
+```sh
+goblins chat cancel-takeover app-chat manual-001 --operation-id stop-manual-001
+goblins chat send app-chat --turn-id turn-003 --text "Continue after my interactive changes."
+```
+
+Closing the terminal tile only detaches; it does not end the provider. A missing receipt, unknown exit, or unresolved session operation remains visible and blocks continuation. Interactive output is terminal content, not a fabricated structured chat transcript. The handoff remains bound to its original provider session; manually switching or forking conversations inside the provider does not retarget Goblins. Restricted review conversations cannot enter interactive mode because that could weaken their native configuration restrictions. A task interrupted by manual takeover requires an explicit task resume and fresh verification.
+
+## Run an autonomous development task
+
+A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation. Reaching `ready` requires fresh deterministic evidence and an approved structured review; it does not commit, push, merge, or deploy.
+
+Save `task.json`, replacing the instruction and repository command:
+
+```json
+{
+  "id": "fix-parser",
+  "project_id": "app",
+  "title": "Handle empty parser input",
+  "instruction": "Handle empty input without panicking. Add a regression test and keep the public API unchanged.",
+  "base": "HEAD",
+  "worker": {
+    "selection": {"mode": "explicit", "profile_id": "codex"}
+  },
+  "reviewer": {
+    "selection": {"mode": "explicit", "profile_id": "codex"}
+  },
+  "gate": {
+    "argv": ["cargo", "test", "--locked"],
+    "environment_digest": "rust-toolchain-and-lockfiles-v1"
+  },
+  "repair_budget": {"per_signature": 3, "total": 3}
+}
+```
+
+```sh
+goblins task submit --file task.json
+goblins task list
+goblins task status fix-parser
+```
+
+Using the same provider for worker and reviewer still uses separate conversations. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
+
+The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
+
+```sh
+goblins task cancel fix-parser
+goblins task cleanup fix-parser
+```
+
+Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
+
+A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
+
+## Verification and explicit publication
+
+For an existing project or a task worktree project, save `gate.json`:
+
+```json
+{
+  "id": "verify-001",
+  "argv": ["cargo", "test", "--locked"],
+  "environment_digest": "rust-toolchain-and-lockfiles-v1"
+}
+```
+
+```sh
+goblins gate run app --file gate.json
+goblins gate status app verify-001
+```
+
+Choose the repository's actual command: `just verify`, `lefthook run verify`, a native test runner, or another exact argv. Goblins does not infer all CI requirements from the project. Include toolchain/configuration inputs outside Git in your chosen `environment_digest`.
+
+A passing receipt covers the actual tracked and nonignored untracked content plus the observed HEAD. Edits or a new commit invalidate it. To stop a running gate, use `gate cancel app verify-001 --operation-id cancel-check-001`.
+
+Publication commands require explicit JSON requests. The ordinary sequence is:
+
+1. Inspect the ready worktree and its `verified_fingerprint`.
+2. `ship commit <worktree-project> --file commit.json`, with `operation_id`, a task `branch`, the exact `message`, and `expected_fingerprint`.
+3. Run a new gate after the commit, because HEAD changed.
+4. `ship create <worktree-project> --file ship.json`, with `operation_id`, the fresh `gate_id`, PR `title`, `body`, and `draft` (default true).
+5. Optionally `ship merge <worktree-project> --file merge.json`, with `operation_id`, `ship_operation_id`, `gate_id`, `expected_head`, `auto:false`, and an explicit `ready` choice. `ready:true` authorizes marking a draft ready. Persistent `auto:true` is rejected before effects: evidence for an exact verified head cannot authorize later commits. A repository's required merge queue may accept the request without reporting an observed merge; inspect the receipt.
+
+`ship commit-status`, `ship status`, and `ship merge-status` take the project and operation ID. These operations preserve durable intent, verify the current ownership/freshness, and report uncertainty instead of silently repeating a potentially completed effect. Merge checks the exact PR head and uses the normal GitHub CLI path; it does not bypass repository protections. GitHub authentication and required checks must already be configured. No real GitHub writes are part of the automated fixture tests.
+
+## Terminals and command graphs
+
+For an interactive shell, build tool, or generic terminal harness:
+
+```sh
+goblins session start --id local-shell --cwd /absolute/path/to/app -- /bin/bash
+goblins session read local-shell
+goblins session events local-shell
+```
+
+Home's terminal tile attaches through Herdr's framed byte protocol. Closing a tile detaches the viewer. It does not kill the session. Terminal text is never substituted for a structured assistant transcript.
+
+`workflow submit --id checks --file examples/workflow.json` runs a dependency graph of sessions and explicit approvals. Use `workflow --help` for status, cancellation, and node approval. This is the generic command graph; `task` adds the development-specific policy and verification loop over the same session queue.
+
+## Linux resource limits and filesystem isolation
+
+Job resource requests default to admission reservations. To require OS limits, set `resources.enforcement` to `required`; the job must enter a supported systemd user scope. The controller checks delegated controllers and rejects unsupported required enforcement. A pending resource wait consumes no provider invocation. An uncertain job keeps its reservation until its lifetime is reconciled.
+
+Filesystem sandboxing is a separate chat/task-agent `sandbox` option. `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces. Choose explicit `runtime_readonly_paths` for runtime dependencies outside standard system locations and `credential_mounts` for the provider's login storage. A credential mount can be writable when token refresh needs it. Do not expose your entire home directory or the Goblins state directory; those broad mounts are rejected.
+
+### Provider login mounts
+
+An existing login outside the sandbox is not automatically visible inside its empty home directory. The task reviewer defaults matter here: Claude and Pi require the Linux filesystem profile, whereas native Codex read-only review can use its existing login without Bubblewrap. Declaring host login readiness is not evidence that a sandbox has the necessary mounts.
+
+| Provider | Documented account location | Explicit sandbox choice |
+| --- | --- | --- |
+| Claude Code on Linux | `~/.claude/.credentials.json`, or `.credentials.json` under `CLAUDE_CONFIG_DIR`; `~/.claude.json` holds additional account/configuration state | Select the actual Claude account directory as a credential mount, plus the account-state file if that installation needs it. A writable account directory allows credential/session refresh. |
+| Codex | `auth.json` under its existing Codex account directory, normally `~/.codex`, or the OS credential store | Native Codex review needs no additional Goblins mount. For Bubblewrap, explicitly supply the account directory/file used by that Linux installation; an outer host's keychain does not become available through a file mount. |
+| Pi | `auth.json` under its agent directory, normally `~/.pi/agent`; `PI_CODING_AGENT_DIR` can select another directory | Select the actual agent directory as a credential mount when OAuth refresh needs directory writes. Restricted Pi review disables discovered extensions and MCP even when this directory is mounted. |
+
+For example, a Linux Pi reviewer using `/home/alex/.pi/agent` could include:
+
+```json
+{
+  "sandbox": {
+    "mode": "project_readonly",
+    "credential_mounts": [
+      {"path": "/home/alex/.pi/agent", "writable": true}
+    ],
+    "runtime_readonly_paths": []
+  }
+}
+```
+
+Replace the path with an existing private directory belonging to the execution account. Add only the installed provider's needed package/runtime directories to `runtime_readonly_paths` when they live outside standard system paths; a Node-based executable may need its package tree as well as the executable file. This depends on your installation, so Goblins does not invent or auto-mount a package-manager path. Missing mounts or unavailable credentials fail the turn; there is no silent expansion to the whole home directory. Mounting a refreshable credential directory permits that provider to update those credentials and its colocated state; choose a dedicated provider profile if you need to separate it from your normal interactive configuration.
+
+The paths above come from [Claude authentication and Linux credential storage](https://code.claude.com/docs/en/authentication), [Claude configuration locations](https://code.claude.com/docs/en/settings), [Codex configuration/auth locations](https://developers.openai.com/codex/config-advanced/), and [Pi configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md). Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
+
+The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
+
+On WSL2, put state, repositories, and worktrees in the Linux filesystem, such as `~/projects`, for native filesystem behavior. Check actual systemd/controller/namespace capabilities with the running environment. A Windows path mounted under `/mnt` is not automatically shared into a Bubblewrap job.
+
+## Optional Linux user service
+
+The template at `deploy/systemd/goblinsd.service` expects:
+
+| Item | Template location |
+| --- | --- |
+| Goblins executable | `~/.local/bin/goblinsd` |
+| Pinned Herdr executable | `~/.local/bin/hc` |
+| Built Home files | `~/.local/share/goblins-v2/web` |
+| Private state | `~/.local/state/goblins-v2` |
+| Browser URL | `http://127.0.0.1:4729` |
+
+Install the built Goblins binary and Home files at those paths, or edit the template's `ExecStart`. Keep the pinned `hc` binary installed separately. Then, if you choose to enable the service:
+
+```sh
+mkdir -p "$HOME/.config/systemd/user"
+cp deploy/systemd/goblinsd.service "$HOME/.config/systemd/user/goblinsd.service"
+systemctl --user daemon-reload
+systemctl --user enable --now goblinsd.service
+systemctl --user status goblinsd.service
+journalctl --user -u goblinsd.service -f
+```
+
+The template keeps `KillMode=control-group` for the controller service. Pinned Herdr starts separate transient `hc-serve-*.service` and `hc-hold-*.service` user units and remains their lifecycle owner. The template explicitly selects `/run/user/<uid>` as `XDG_RUNTIME_DIR`, requires that user's manager socket and `/usr/bin/systemd-run`, and searches system tools first. These checks matter: with a custom runtime directory or missing `systemd-run`, pinned Herdr falls back to detached children. Detaching with `setsid` does not move a process out of the controller's cgroup, so a service restart could then kill the core and its providers. A failure to start the transient unit is surfaced; Goblins does not install a second Herdr supervisor.
+
+Before relying on restart survival, start one disposable session and inspect the actual service ownership:
+
+```sh
+systemctl --user list-units --all --type=service 'hc-serve-*' 'hc-hold-*'
+systemctl --user show goblinsd.service --property=MainPID --property=ControlGroup
+```
+
+Use `systemctl --user show <unit-name> --property=MainPID --property=ControlGroup` with the reported Herdr unit names. The relevant core and holder groups must be separate from `goblinsd.service`; their provider processes must not remain under the controller's group. A core already running from an earlier launch is reused, so installing this template cannot move it into another cgroup. If ownership is wrong, finish or cancel existing jobs before stopping that core and starting a fresh installation under the corrected service environment. Do not use `KillMode=process` to hide incorrect ownership.
+
+System logout or host/guest shutdown can still stop jobs; enable user lingering only if your operating policy permits running after logout. A Linux user service does not itself keep an outer WSL VM or Mac VM running indefinitely.
+
+These are installation instructions and a template; the build does not install services or change your login configuration. This service ownership has been checked against source, not exercised with a live Herdr binary in this build environment. For the underlying behavior, see the [pinned Herdr startup path](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/client.rs), [systemd adapter](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/platform/systemd.rs), and [systemd process cleanup documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+
+## Recovery and diagnosis
+
+Restart the controller with the same private state directory and pinned Herdr endpoint. It reconciles saved session identities rather than launching duplicate work. Live jobs survive only when their Herdr owner remains alive; for a systemd installation, verify the separate service ownership described above. A completed turn without a durable receipt is uncertain; a failed connection is not proof that its process never ran. Inspect the session/turn/task before issuing a distinct replacement action.
+
+Common blockers are a missing or mismatched `hc`, an unavailable provider executable, insufficient resource headroom, missing credential/runtime mounts, an unsupported native review flag, and a stale verification receipt. Home and the CLI expose these as actual waits/errors. Provider raw stderr is not copied into public transcript or terminal output because it may contain credentials. Inspect provider configuration directly without placing secrets in bug reports.
+
+Preserve the complete private state directory when backing up an installation, including SQLite WAL companions and private chat/bridge files. A backup copied during active writes needs a consistent filesystem/database snapshot; copying only `state.sqlite3` from a running process is insufficient. Do not restore a copied state directory onto a second live controller and expect it to own the first controller's processes.
+
+Validation in this repository uses real local subprocesses, protocol fixtures, loopback API clients, and a real Bubblewrap test when supported. A compiled-daemon composition test keeps an actual native wrapper and MCP bridge alive across a controller restart, checks rotated scoped capabilities, and proves that replaying the accepted turn ID does not create a second invocation. Its Herdr peer and model provider remain isolated fixtures. These tests do not establish a successful live Claude/Codex/Pi login, an installed Herdr binary on your machine, or real GitHub delivery. Those boundaries are reported explicitly in [validation evidence](validation.md).

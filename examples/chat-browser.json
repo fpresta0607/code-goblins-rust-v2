@@ -1,0 +1,14 @@
+{
+  "id": "demo-browser-chat",
+  "project_id": "demo",
+  "title": "Inspect the local application",
+  "selection": {
+    "mode": "explicit",
+    "profile_id": "codex"
+  },
+  "required_mcp_server_ids": [
+    "example-browser-tools"
+  ],
+  "browser_profile_id": "example-controlled-browser",
+  "timeout_seconds": 1800
+}

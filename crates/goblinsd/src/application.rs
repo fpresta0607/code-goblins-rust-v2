@@ -1,0 +1,447 @@
+//! The application composition root. Runtime implementations, not client
+//! declarations, determine which integration capabilities can be routed.
+
+use anyhow::Result;
+use goblins_core::{
+    bridge::{BridgeScope, BridgeService},
+    decision_model::DecisionService,
+    delivery_policy::{DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify, freeze_skills},
+    gates::{GateService, RunGate},
+    harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
+    integrations::{
+        BrowserControlProtocol, Capability, DriverSupport, HarnessProtocol, HarnessVendor,
+        IntegrationService, McpTransportKind, ResolveRequest, RouteRequest, RouteSelection,
+        RuntimeSupport,
+    },
+    mcp::McpService,
+    projects::ProjectService,
+    resources::ResourceRequest,
+    session::SessionService,
+    tasks::{CreateTask, RepairBudget, TaskService, TaskStepKind},
+};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Instant,
+};
+use tokio::sync::Mutex;
+
+pub struct Application {
+    pub projects: Arc<ProjectService>,
+    pub portfolio: goblins_core::portfolio::Portfolio,
+    pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
+    pub questions: goblins_core::questions::QuestionInbox,
+    pub mobile: goblins_core::mobile::MobileService,
+    pub mobile_origin: std::sync::OnceLock<String>,
+    pub catalog: Arc<IntegrationService>,
+    pub chats: Arc<ChatService>,
+    pub gates: Arc<GateService>,
+    pub mcp: Arc<McpService>,
+    pub bridge: Arc<BridgeService>,
+    pub tasks: Arc<TaskService>,
+    pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
+    executable: PathBuf,
+    dispatch_policy_path: PathBuf,
+    decision_model: DecisionService,
+}
+
+pub(crate) struct TerminalTicket {
+    pub session_id: String,
+    pub expires: Instant,
+    pub observe: bool,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateChat {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub selection: RouteSelection,
+    #[serde(default)]
+    pub execution_target: goblins_core::integrations::ExecutionTarget,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub resources: ResourceRequest,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub required_mcp_server_ids: Vec<String>,
+    #[serde(default)]
+    pub browser_profile_id: Option<String>,
+    #[serde(default)]
+    pub sandbox: SandboxPolicy,
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskAgent {
+    #[serde(default)]
+    pub selection: RouteSelection,
+    #[serde(default)]
+    pub execution_target: goblins_core::integrations::ExecutionTarget,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub resources: ResourceRequest,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub required_mcp_server_ids: Vec<String>,
+    #[serde(default)]
+    pub browser_profile_id: Option<String>,
+    #[serde(default)]
+    pub sandbox: SandboxPolicy,
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskGate {
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub resources: ResourceRequest,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default = "default_environment")]
+    pub environment_digest: String,
+}
+fn default_environment() -> String {
+    "local-default-v1".into()
+}
+fn default_base() -> String {
+    "HEAD".into()
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRequest {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub instruction: String,
+    #[serde(default = "default_base")]
+    pub base: String,
+    pub worker: TaskAgent,
+    pub reviewer: TaskAgent,
+    pub gate: TaskGate,
+    #[serde(default)]
+    pub repair_budget: RepairBudget,
+    #[serde(default)]
+    pub skills: Vec<String>,
+}
+impl TaskAgent {
+    fn automatic(&self) -> bool {
+        matches!(&self.selection, RouteSelection::Auto) && self.model.is_none() && self.effort.is_none()
+    }
+    fn chat(self, id: String, project_id: String) -> CreateChat {
+        CreateChat {
+            id,
+            project_id,
+            title: None,
+            selection: self.selection,
+            execution_target: self.execution_target,
+            model: self.model,
+            effort: self.effort,
+            resources: self.resources,
+            priority: self.priority,
+            required_mcp_server_ids: self.required_mcp_server_ids,
+            browser_profile_id: self.browser_profile_id,
+            sandbox: self.sandbox,
+            timeout_seconds: self.timeout_seconds,
+        }
+    }
+}
+
+impl Application {
+    pub async fn open(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+    ) -> Result<Arc<Self>> {
+        let projects =
+            ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
+        let catalog = IntegrationService::open(sessions.store.clone()).await?;
+        let mut support = RuntimeSupport::default();
+        for vendor in [
+            HarnessVendor::ClaudeCode,
+            HarnessVendor::Codex,
+            HarnessVendor::Pi,
+        ] {
+            support.harness_drivers.push(DriverSupport {
+                vendor,
+                protocol: HarnessProtocol::JsonLines,
+                capabilities: BTreeSet::from([
+                    Capability::Coding,
+                    Capability::Review,
+                    Capability::StructuredChat,
+                    Capability::Streaming,
+                    Capability::Resume,
+                    Capability::McpTools,
+                    Capability::BrowserControl,
+                ]),
+            });
+        }
+        support.environment_profiles = true;
+        support.secret_files = cfg!(unix);
+        support.inherited_secret_variables = true;
+        support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
+        support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
+        catalog.set_runtime_support(support)?;
+        let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
+        let gates = GateService::open(sessions.clone(), projects.clone()).await?;
+        let mcp =
+            McpService::open(sessions.store.clone(), catalog.clone(), projects.clone()).await?;
+        let bridge = BridgeService::open(
+            sessions.store.clone(),
+            projects.clone(),
+            mcp.clone(),
+            &sessions.state_dir,
+            origin,
+        )
+        .await?;
+        let portfolio = goblins_core::portfolio::Portfolio::open(sessions.store.clone()).await?;
+        let questions =
+            goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
+        let mobile = goblins_core::mobile::MobileService::open(sessions.store.clone()).await?;
+        let portfolio_queue = goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
+        let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
+        let decision_model = DecisionService::open(sessions.store.clone()).await?;
+        let tasks = TaskService::open(
+            sessions,
+            chats.clone(),
+            gates.clone(),
+            projects.clone(),
+            bridge.clone(),
+        )
+        .await?;
+        Ok(Arc::new(Self {
+            projects,
+            portfolio,
+            portfolio_queue,
+            questions,
+            mobile,
+            mobile_origin: std::sync::OnceLock::new(),
+            catalog,
+            chats,
+            gates,
+            mcp,
+            bridge,
+            tasks,
+            executable,
+            dispatch_policy_path,
+            decision_model,
+            tickets: Mutex::new(BTreeMap::new()),
+        }))
+    }
+
+    /// Freeze an eligible route into a typed native request. The browser never
+    /// supplies executable argv, credentials, or a controller bearer token.
+    pub async fn resolve_chat(&self, request: CreateChat) -> Result<ChatCreateRequest> {
+        self.resolve_chat_for(request, None, None).await
+    }
+
+    async fn route_request(&self, request: &CreateChat, capability: Option<Capability>) -> Result<RouteRequest> {
+        let project = self.projects.get(&request.project_id).await?;
+        let mut required_capabilities = BTreeSet::from([Capability::StructuredChat]);
+        required_capabilities.extend(capability);
+        Ok(RouteRequest {
+            project_dir: project.cwd,
+            selection: request.selection.clone(),
+            execution_target: request.execution_target,
+            required_capabilities,
+            required_mcp_server_ids: request.required_mcp_server_ids.clone(),
+            browser_profile_id: request.browser_profile_id.clone(),
+        })
+    }
+
+    async fn resolve_chat_for(&self, request: CreateChat, capability: Option<Capability>, expected_revision: Option<u64>) -> Result<ChatCreateRequest> {
+        let route = self.route_request(&request, capability).await?;
+        let decision = self.catalog.route(&route).await?;
+        anyhow::ensure!(expected_revision.is_none_or(|revision| revision == decision.catalog_revision), "integration catalog changed during task routing; retry admission");
+        anyhow::ensure!(request.effort.is_none() || request.model.is_some(), "explicit effort requires an explicit model");
+        let resolved = self
+            .catalog
+            .resolve(&ResolveRequest {
+                catalog_revision: decision.catalog_revision,
+                session_id: request.id.clone(),
+                route,
+                resources: request.resources,
+                priority: request.priority,
+            })
+            .await?;
+        anyhow::ensure!(request.effort.is_none() || matches!(resolved.harness.vendor, HarnessVendor::Codex | HarnessVendor::ClaudeCode), "effort is not supported by this native driver");
+        let descriptor = self
+            .bridge
+            .prepare(BridgeScope {
+                chat_id: request.id.clone(),
+                project_id: request.project_id,
+                server_ids: resolved.mcp_servers.iter().map(|s| s.id.clone()).collect(),
+                browser_ids: resolved.browser.iter().map(|b| b.id.clone()).collect(),
+                read_only: false,
+            })
+            .await?;
+        let mut sandbox = request.sandbox;
+        sandbox
+            .runtime_readonly_paths
+            .push(descriptor.parent().unwrap().to_owned());
+        let options = HarnessOptions {
+            effort: request.effort,
+            mcp_bridge: Some(McpBridgeConfig {
+                command: self.executable.clone(),
+                args: vec![
+                    "mcp".into(),
+                    "--bridge".into(),
+                    descriptor.to_string_lossy().into_owned(),
+                ],
+            }),
+            sandbox,
+            timeout_seconds: request.timeout_seconds,
+            claude_strict_mcp: resolved.harness.vendor == HarnessVendor::ClaudeCode,
+            ..HarnessOptions::default()
+        };
+        Ok(resolved.to_chat_request(request.id, request.title, request.model, options)?)
+    }
+
+    pub async fn tick(&self) -> Result<()> {
+        self.chats.tick().await?;
+        self.gates.tick().await?;
+        self.tasks.tick().await?;
+        let observed = self.tasks.list().await?.into_iter().map(|task| (task.id, task.state)).collect();
+        if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
+            let result = match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                Ok(request) => self.create_task(request).await,
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = result {
+                self.portfolio_queue.dispatch_error(dispatch.plan_id, dispatch.task_id, error.to_string()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Auto routing is optional and owner-managed. Resolve all stages before
+    /// worktree creation, retaining the chosen policy evidence with the task.
+    async fn resolve_task_agent(
+        &self,
+        mut chat: CreateChat,
+        capability: Capability,
+        policy: Option<(&DispatchPolicy, &[String], &[DispatchChoice])>,
+    ) -> Result<(ChatCreateRequest, Option<DispatchChoice>)> {
+        if let Some((policy, order, exclude)) = policy {
+            let route = self.route_request(&chat, Some(capability)).await?;
+            let decision = self.catalog.route(&route).await?;
+            let choice = policy.choose(order, &decision.candidates, goblins_core::state::now_ms(), exclude)?;
+            chat.selection = RouteSelection::Explicit { profile_id: choice.profile_id.clone() };
+            chat.model = Some(choice.model.clone());
+            chat.effort = choice.effort;
+            let request = self.resolve_chat_for(chat, Some(capability), Some(decision.catalog_revision)).await?;
+            Ok((request, Some(choice)))
+        } else {
+            Ok((self.resolve_chat_for(chat, Some(capability), None).await?, None))
+        }
+    }
+
+    pub fn account_quota_status(&self) -> Result<Vec<goblins_core::delivery_policy::AccountQuotaStatus>> {
+        Ok(DispatchPolicy::load(&self.dispatch_policy_path)?.map(|policy| policy.quota_status(goblins_core::state::now_ms())).unwrap_or_default())
+    }
+
+    pub async fn task_skills(&self, project_id: &str) -> Result<Vec<SkillSummary>> {
+        self.projects.get(project_id).await?;
+        let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
+        Ok(available_skills(policy.as_ref(), project_id))
+    }
+
+    pub async fn create_task(
+        &self,
+        request: TaskRequest,
+    ) -> Result<goblins_core::tasks::TaskRecord> {
+        let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
+        let skills = freeze_skills(policy.as_ref(), &request.project_id, &request.skills)?;
+        let auto_worker = request.worker.automatic();
+        // Resolve the registered project before allowing any optional model call.
+        self.projects.get(&request.project_id).await?;
+        anyhow::ensure!(!request.title.trim().is_empty() && request.title.len() <= 128 && !request.instruction.trim().is_empty() && request.instruction.len() <= 64 * 1024 && !request.gate.argv.is_empty(), "task requires a bounded title, instruction, and verification command");
+        let (class, decision_note) = if let Some(config) = policy.as_ref().filter(|_| auto_worker).and_then(|p| p.decide.as_ref()) {
+            let (class, note) = self.decision_model.classify_task(config, &request.id, &request.project_id, &request.instruction).await?;
+            (class, Some(note))
+        } else { (classify(&request.instruction), None) };
+        let lead_order = policy.as_ref().map(|p| p.lead_order(class)).unwrap_or_default();
+        let auto_reviewer = request.reviewer.automatic();
+        let worker_policy = policy.as_ref().filter(|_| auto_worker).map(|p| (p, lead_order.as_slice(), &[][..]));
+        let (worker, mut lead) = self.resolve_task_agent(
+            request.worker.clone().chat(format!("{}-worker-template", request.id), request.project_id.clone()),
+            Capability::Coding, worker_policy,
+        ).await?;
+        if let (Some(choice), Some(note)) = (&mut lead, decision_note) { choice.notes.insert(0, note); }
+        let mut routing = BTreeMap::new();
+        let mut implementer = None;
+        let mut repairer = None;
+        if let (Some(policy), Some(lead)) = (policy.as_ref(), lead.as_ref()) {
+            routing.insert("plan".into(), lead.clone());
+            for (stage, name, target) in [(TaskStepKind::Implement, "implement", &mut implementer), (TaskStepKind::Repair, "repair", &mut repairer)] {
+                let order = policy.role_order(lead, stage);
+                let (agent, choice) = self.resolve_task_agent(
+                    request.worker.clone().chat(format!("{}-{name}-template", request.id), request.project_id.clone()),
+                    Capability::Coding, Some((policy, &order, &[])),
+                ).await?;
+                *target = Some(agent);
+                if let Some(choice) = choice { routing.insert(name.into(), choice); }
+            }
+        }
+        // Independent review excludes the lead and every writer chosen by the
+        // policy. Explicit user choices retain the prior separate read-only
+        // review semantics and are not silently overridden.
+        let review_order = policy.as_ref().map(|p| {
+            if let Some(lead) = lead.as_ref() { p.role_order(lead, TaskStepKind::Review) }
+            else {
+                let mut order = vec![p.review_lane.clone()];
+                order.extend(p.fallbacks.get(&p.review_lane).into_iter().flatten().cloned());
+                order
+            }
+        }).unwrap_or_default();
+        let exclude = routing.values().cloned().collect::<Vec<_>>();
+        let reviewer_policy = policy.as_ref().filter(|_| auto_reviewer).map(|p| (p, review_order.as_slice(), exclude.as_slice()));
+        let (reviewer, review_choice) = self.resolve_task_agent(
+            request.reviewer.chat(format!("{}-reviewer-template", request.id), request.project_id.clone()),
+            Capability::Review, reviewer_policy,
+        ).await?;
+        if let Some(choice) = review_choice { routing.insert("review".into(), choice); }
+        let gate = RunGate {
+            id: "verify".into(),
+            argv: request.gate.argv,
+            resources: request.gate.resources,
+            priority: request.gate.priority,
+            environment_digest: request.gate.environment_digest,
+        };
+        self.tasks
+            .create(CreateTask {
+                id: request.id,
+                project_id: request.project_id,
+                title: request.title,
+                instruction: request.instruction,
+                base: request.base,
+                worker,
+                reviewer,
+                implementer,
+                repairer,
+                skills,
+                routing,
+                gate,
+                repair_budget: request.repair_budget,
+            })
+            .await
+    }
+}

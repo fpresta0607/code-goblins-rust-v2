@@ -1,0 +1,22 @@
+{
+  "id": "demo-chat",
+  "project_id": "demo",
+  "title": "Explore the project",
+  "selection": {
+    "mode": "explicit",
+    "profile_id": "codex"
+  },
+  "required_mcp_server_ids": [],
+  "resources": {
+    "memory_bytes": 2147483648,
+    "cpu_slots": 1,
+    "disk_bytes": 268435456,
+    "max_processes": 512,
+    "enforcement": "admission_only"
+  },
+  "sandbox": {
+    "mode": "disabled",
+    "network": "shared"
+  },
+  "timeout_seconds": 1800
+}

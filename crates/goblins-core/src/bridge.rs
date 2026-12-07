@@ -1,0 +1,732 @@
+//! A per-chat MCP bridge. Its capability grants one project's tools, never the
+//! controller API. The descriptor is the only state a sandbox needs to mount.
+
+use crate::{
+    controller::{private_dir, write_json},
+    mcp::{McpCallRequest, McpService},
+    projects::{ProjectService, WriteContext, validate_id},
+    state::{StateError, StateStore},
+};
+use anyhow::{Context, Result, ensure};
+use rmcp::{
+    ErrorData as McpError, ServerHandler, ServiceExt,
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    },
+    service::{RequestContext, RoleServer},
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeScope {
+    pub chat_id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub server_ids: BTreeSet<String>,
+    #[serde(default)]
+    pub browser_ids: BTreeSet<String>,
+    /// Reviewers can read context but cannot change it or invoke external tools.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+// Do not derive Debug: the descriptor contains a bearer capability.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BridgeDescriptor {
+    version: u32,
+    origin: String,
+    project_id: String,
+    capability_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentToolCall {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+}
+
+pub struct BridgeService {
+    store: StateStore,
+    projects: Arc<ProjectService>,
+    mcp: Arc<McpService>,
+    questions: crate::questions::QuestionInbox,
+    root: PathBuf,
+    origin: String,
+    mutations: Mutex<()>,
+}
+
+impl BridgeService {
+    pub async fn open(
+        store: StateStore,
+        projects: Arc<ProjectService>,
+        mcp: Arc<McpService>,
+        state_dir: &Path,
+        origin: String,
+    ) -> Result<Arc<Self>> {
+        validate_origin(&origin)?;
+        let root = state_dir.join("bridges");
+        private_dir(&root)?;
+        let scopes = store.call(|db, _| {
+            db.execute_batch("CREATE TABLE IF NOT EXISTS chat_bridges_v1(chat_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE,scope TEXT NOT NULL CHECK(json_valid(scope)));")?;
+            let mut statement = db.prepare("SELECT scope FROM chat_bridges_v1")?;
+            statement.query_map([], |r| r.get::<_, String>(0))?
+                .map(|r| Ok(serde_json::from_str::<BridgeScope>(&r?)?))
+                .collect::<std::result::Result<Vec<_>, StateError>>()
+        }).await?;
+        let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
+        let service = Arc::new(Self {
+            questions,
+            store,
+            projects,
+            mcp,
+            root,
+            origin,
+            mutations: Mutex::new(()),
+        });
+        // A controller restart changes its port and rotates capabilities. Each
+        // bridge reads the descriptor again for every request, including resume.
+        for scope in scopes {
+            service.rotate(&scope).await?;
+        }
+        Ok(service)
+    }
+
+    pub async fn prepare(&self, scope: BridgeScope) -> Result<PathBuf> {
+        validate_id(&scope.chat_id)?;
+        self.projects.get(&scope.project_id).await?;
+        for id in scope.server_ids.iter().chain(scope.browser_ids.iter()) {
+            validate_id(id)?;
+        }
+        let _guard = self.mutations.lock().await;
+        let id = scope.chat_id.clone();
+        let previous = self
+            .store
+            .call(move |db, _| {
+                let saved = db
+                    .query_row(
+                        "SELECT scope FROM chat_bridges_v1 WHERE chat_id=?1",
+                        [id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                saved
+                    .map(|v| serde_json::from_str::<BridgeScope>(&v).map_err(StateError::from))
+                    .transpose()
+            })
+            .await?;
+        if let Some(previous) = previous {
+            ensure!(
+                previous == scope,
+                "chat tool scope is already bound; create another chat for a different scope"
+            );
+            let path = self.path(&scope.chat_id);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+        self.rotate(&scope).await
+    }
+
+    /// A task stage gets a separate capability for its own worktree. A review
+    /// stage cannot inherit a worker's external tools or context write access.
+    pub async fn rebind(
+        &self,
+        source_chat_id: &str,
+        chat_id: &str,
+        project_id: &str,
+        read_only: bool,
+    ) -> Result<PathBuf> {
+        let source = source_chat_id.to_owned();
+        let previous = self
+            .store
+            .call(move |db, _| {
+                let saved = db
+                    .query_row(
+                        "SELECT scope FROM chat_bridges_v1 WHERE chat_id=?1",
+                        [source],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                saved
+                    .map(|v| serde_json::from_str::<BridgeScope>(&v).map_err(StateError::from))
+                    .transpose()
+            })
+            .await?;
+        let mut scope = previous.unwrap_or(BridgeScope {
+            chat_id: chat_id.into(),
+            project_id: project_id.into(),
+            server_ids: BTreeSet::new(),
+            browser_ids: BTreeSet::new(),
+            read_only,
+        });
+        scope.chat_id = chat_id.into();
+        scope.project_id = project_id.into();
+        scope.read_only = read_only;
+        if read_only {
+            scope.server_ids.clear();
+            scope.browser_ids.clear();
+        }
+        self.prepare(scope).await
+    }
+
+    fn path(&self, chat_id: &str) -> PathBuf {
+        self.root.join(chat_id).join("bridge.json")
+    }
+
+    async fn rotate(&self, scope: &BridgeScope) -> Result<PathBuf> {
+        validate_id(&scope.chat_id)?;
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let token_hash = hash_token(&token);
+        let saved = scope.clone();
+        self.store.call(move |db, _| {
+            db.execute("INSERT INTO chat_bridges_v1 VALUES(?1,?2,?3) ON CONFLICT(chat_id) DO UPDATE SET token_hash=excluded.token_hash,scope=excluded.scope",
+                params![saved.chat_id, token_hash, serde_json::to_string(&saved)?])?;
+            Ok(())
+        }).await?;
+        let path = self.path(&scope.chat_id);
+        private_dir(path.parent().context("bridge directory missing")?)?;
+        write_json(
+            &path,
+            &BridgeDescriptor {
+                version: 1,
+                origin: self.origin.clone(),
+                project_id: scope.project_id.clone(),
+                capability_token: token,
+            },
+        )?;
+        Ok(path)
+    }
+
+    pub async fn authenticate(&self, token: &str) -> Result<BridgeScope> {
+        ensure!(
+            token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid tool capability"
+        );
+        let digest = hash_token(token);
+        let scope = self
+            .store
+            .call(move |db, _| {
+                let text = db
+                    .query_row(
+                        "SELECT scope FROM chat_bridges_v1 WHERE token_hash=?1",
+                        [digest],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                text.map(|v| serde_json::from_str::<BridgeScope>(&v).map_err(StateError::from))
+                    .transpose()
+            })
+            .await?
+            .context("invalid or expired tool capability")?;
+        self.projects.get(&scope.project_id).await?;
+        Ok(scope)
+    }
+
+    pub async fn has_uncertain_operations(&self, project_id: &str) -> Result<bool> {
+        self.mcp.has_unresolved_effects(project_id).await
+    }
+
+    pub async fn pending_approvals(&self, project_id: &str) -> Result<bool> {
+        Ok(self
+            .mcp
+            .approvals()
+            .await?
+            .iter()
+            .any(|approval| approval.call.project_id == project_id))
+    }
+
+    pub async fn call(&self, scope: &BridgeScope, call: AgentToolCall) -> Result<Value> {
+        // Unknown fields, especially `approved`, never become policy authority.
+        let args = Value::Object(call.arguments);
+        match call.name.as_str() {
+            "goblins_propose_graph" => {
+                ensure!(!scope.read_only, "read-only bridge cannot propose graphs");
+                // Only the owner-bound CEO may propose cross-project work.
+                // This grants no access to other projects' contents or tools.
+                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+                let ceo = portfolio.ceo().await?.context("no CEO is assigned")?;
+                ensure!(ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id, "only the assigned CEO can propose a portfolio graph");
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    plan: crate::portfolio_queue::PlanSpec,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+                let proposal = queue.propose(id, scope.chat_id.clone(), a.plan).await?;
+                Ok(json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}))
+            }
+            "goblins_ask_owner" => {
+                ensure!(!scope.read_only, "read-only bridge cannot create questions");
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    prompt: String,
+                    choices: Vec<String>,
+                    recommended: Option<usize>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                self.questions
+                    .ask(crate::questions::Question {
+                        id: id.clone(),
+                        project_id: scope.project_id.clone(),
+                        prompt: a.prompt,
+                        choices: a.choices,
+                        recommended: a.recommended,
+                    })
+                    .await?;
+                let answer = self
+                    .questions
+                    .decision(scope.project_id.clone(), id)
+                    .await?;
+                Ok(json!({"id":a.id, "answer":answer}))
+            }
+            "goblins_owner_decision" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                Ok(
+                    json!({"id":a.id,"answer":self.questions.decision(scope.project_id.clone(),id).await?}),
+                )
+            }
+            "goblins_context_search" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    query: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                Ok(
+                    json!({"entries":self.projects.search_context(Some(&scope.project_id), &a.query).await?}),
+                )
+            }
+            "goblins_repository_search" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    query: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                Ok(serde_json::to_value(
+                    self.projects.search_repository_index(&scope.project_id, &a.query).await?,
+                )?)
+            }
+            "goblins_context_list" => {
+                empty(args)?;
+                Ok(json!({"entries":self.projects.context(&scope.project_id).await?}))
+            }
+            "goblins_context_write" => {
+                ensure!(!scope.read_only, "review context is read-only");
+                let a: WriteContext = serde_json::from_value(args)?;
+                Ok(json!({"entry":self.projects.put_context(&scope.project_id,a).await?}))
+            }
+            "goblins_files" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    #[serde(default)]
+                    prefix: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                Ok(serde_json::to_value(
+                    self.projects.files(&scope.project_id, &a.prefix).await?,
+                )?)
+            }
+            "goblins_file_read" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    path: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                Ok(serde_json::to_value(
+                    self.projects.read_file(&scope.project_id, &a.path).await?,
+                )?)
+            }
+            "goblins_changes" => {
+                empty(args)?;
+                Ok(serde_json::to_value(
+                    self.projects.changes(&scope.project_id).await?,
+                )?)
+            }
+            "goblins_mcp_tools" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    server_id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                ensure!(
+                    !scope.read_only && scope.server_ids.contains(&a.server_id),
+                    "server is outside this chat's tool scope"
+                );
+                Ok(json!({"tools":self.mcp.tools(&scope.project_id,&a.server_id).await?}))
+            }
+            "goblins_mcp_call" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    server_id: String,
+                    tool: String,
+                    operation_id: String,
+                    #[serde(default)]
+                    arguments: Map<String, Value>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                ensure!(
+                    !scope.read_only && scope.server_ids.contains(&a.server_id),
+                    "server is outside this chat's tool scope"
+                );
+                Ok(serde_json::to_value(
+                    self.mcp
+                        .call(
+                            &a.server_id,
+                            &a.tool,
+                            McpCallRequest {
+                                project_id: scope.project_id.clone(),
+                                operation_id: a.operation_id,
+                                arguments: a.arguments,
+                                approved: false,
+                            },
+                        )
+                        .await?,
+                )?)
+            }
+            "goblins_operation_status" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    server_id: String,
+                    operation_id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                ensure!(
+                    !scope.read_only && scope.server_ids.contains(&a.server_id),
+                    "server is outside this chat's tool scope"
+                );
+                Ok(
+                    json!({"operation":self.mcp.operation(&scope.project_id,&a.server_id,&a.operation_id).await?}),
+                )
+            }
+            "goblins_browser" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    profile_id: String,
+                    operation_id: String,
+                    action: String,
+                    #[serde(default)]
+                    url: Option<String>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                ensure!(
+                    !scope.read_only && scope.browser_ids.contains(&a.profile_id),
+                    "browser is outside this chat's tool scope"
+                );
+                Ok(serde_json::to_value(
+                    self.mcp
+                        .browser_action(
+                            &a.profile_id,
+                            &scope.project_id,
+                            &a.operation_id,
+                            &a.action,
+                            a.url.as_deref(),
+                            false,
+                        )
+                        .await?,
+                )?)
+            }
+            _ => anyhow::bail!("unknown Goblins tool"),
+        }
+    }
+}
+
+fn empty(value: Value) -> Result<()> {
+    ensure!(
+        value.as_object().is_some_and(Map::is_empty),
+        "this tool has no arguments"
+    );
+    Ok(())
+}
+fn hash_token(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+fn validate_origin(origin: &str) -> Result<()> {
+    let url = url::Url::parse(origin)?;
+    ensure!(
+        url.scheme() == "http"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/"
+            && matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || url.scheme() == "http"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.path() == "/"
+                && matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback()),
+        "tool bridge must use a numeric loopback HTTP origin"
+    );
+    Ok(())
+}
+
+fn scoped_question_id(chat: &str, request: &str) -> Result<String> {
+    validate_id(request)?;
+    Ok(format!(
+        "agent-{}",
+        hash_token(&serde_json::to_string(&(chat, request))?)
+    ))
+}
+
+fn tools() -> Vec<Tool> {
+    let string = || json!({"type":"string"});
+    let definitions = [
+        (
+            "goblins_propose_graph",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner reviews and explicitly authorizes the plan in Home.",
+            json!({"id":string(),"plan":{"type":"object"}}),
+            vec!["id", "plan"],
+        ),
+        (
+            "goblins_ask_owner",
+            "Ask the owner a project question. Keep id stable across retries. A null answer is pending.",
+            json!({"id":string(),"prompt":string(),"choices":{"type":"array","items":string()},"recommended":{"type":"integer","minimum":0}}),
+            vec!["id", "prompt", "choices"],
+        ),
+        (
+            "goblins_owner_decision",
+            "Read the owner's response to this chat's question. Skip does not authorize a tool action.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
+            "goblins_context_search",
+            "Search this project's shared context.",
+            json!({"query":string()}),
+            vec!["query"],
+        ),
+        (
+            "goblins_repository_search",
+            "Search the owner-enabled committed source index for this project. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
+            json!({"query":string()}),
+            vec!["query"],
+        ),
+        (
+            "goblins_context_list",
+            "Read this project's shared context entries.",
+            json!({}),
+            vec![],
+        ),
+        (
+            "goblins_context_write",
+            "Save project context. Updating an entry requires its current expected_updated_at_ms.",
+            json!({"id":string(),"title":string(),"body":string(),"expected_updated_at_ms":{"type":"integer"}}),
+            vec!["id", "title", "body"],
+        ),
+        (
+            "goblins_files",
+            "List tracked and unignored project files.",
+            json!({"prefix":string()}),
+            vec![],
+        ),
+        (
+            "goblins_file_read",
+            "Read a text file inside this project's root.",
+            json!({"path":string()}),
+            vec!["path"],
+        ),
+        (
+            "goblins_changes",
+            "Read this project's current Git diff and status.",
+            json!({}),
+            vec![],
+        ),
+        (
+            "goblins_mcp_tools",
+            "Discover allowed tools from a server assigned to this chat.",
+            json!({"server_id":string()}),
+            vec!["server_id"],
+        ),
+        (
+            "goblins_mcp_call",
+            "Request a tool call with a stable operation_id. If awaiting_approval, ask the user to approve in Goblins. Never invent a new ID to retry an uncertain operation.",
+            json!({"server_id":string(),"tool":string(),"operation_id":string(),"arguments":{"type":"object"}}),
+            vec!["server_id", "tool", "operation_id"],
+        ),
+        (
+            "goblins_operation_status",
+            "Read an existing tool operation without executing it again.",
+            json!({"server_id":string(),"operation_id":string()}),
+            vec!["server_id", "operation_id"],
+        ),
+        (
+            "goblins_browser",
+            "Request a browser navigate, snapshot, or screenshot action through an assigned MCP profile.",
+            json!({"profile_id":string(),"operation_id":string(),"action":{"type":"string","enum":["navigate","snapshot","screenshot"]},"url":string()}),
+            vec!["profile_id", "operation_id", "action"],
+        ),
+    ];
+    definitions.into_iter().map(|(name,description,properties,required)| {
+        let schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        Tool::new(name, description, schema.as_object().unwrap().clone())
+    }).collect()
+}
+
+struct LocalBridge {
+    descriptor: PathBuf,
+    client: reqwest_mcp::Client,
+}
+
+impl LocalBridge {
+    async fn request(&self, request: CallToolRequestParams) -> Result<Value> {
+        // Re-read the file rather than caching credentials/ports across restart.
+        let path = self.descriptor.clone();
+        let descriptor = tokio::task::spawn_blocking(move || read_descriptor(&path)).await??;
+        let response = self
+            .client
+            .post(format!(
+                "{}/v2/agent/tools/call",
+                descriptor.origin.trim_end_matches('/')
+            ))
+            .header("Origin", &descriptor.origin)
+            .bearer_auth(&descriptor.capability_token)
+            .json(&AgentToolCall {
+                name: request.name.to_string(),
+                arguments: request.arguments.unwrap_or_default(),
+            })
+            .send()
+            .await
+            .context("Goblins controller is unreachable; do not replay an uncertain tool action")?;
+        ensure!(
+            response.status().is_success(),
+            "Goblins refused the tool request; inspect its scope and controller status"
+        );
+        ensure!(
+            response
+                .content_length()
+                .is_none_or(|n| n <= 5 * 1024 * 1024),
+            "tool response exceeds the bridge limit"
+        );
+        let mut response = response;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= 5 * 1024 * 1024,
+                "tool response exceeds the bridge limit"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+impl ServerHandler for LocalBridge {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("goblins",env!("CARGO_PKG_VERSION")))
+            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run.")
+    }
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> std::result::Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        tools().into_iter().find(|tool| tool.name == name)
+    }
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResponse, McpError> {
+        let result = match self.request(request).await {
+            Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+        };
+        Ok(result.into())
+    }
+}
+
+fn read_descriptor(path: &Path) -> Result<BridgeDescriptor> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(path)
+        .context("tool bridge descriptor is unavailable")?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= 16 * 1024,
+        "invalid tool bridge descriptor"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
+            "tool bridge descriptor must be owner-only"
+        );
+    }
+    let mut bytes = Vec::new();
+    file.take(16 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 16 * 1024,
+        "tool bridge descriptor is too large"
+    );
+    let descriptor: BridgeDescriptor = serde_json::from_slice(&bytes)?;
+    ensure!(
+        descriptor.version == 1,
+        "unsupported tool bridge descriptor"
+    );
+    validate_origin(&descriptor.origin)?;
+    Ok(descriptor)
+}
+
+pub async fn serve_stdio(descriptor: PathBuf) -> Result<()> {
+    read_descriptor(&descriptor)?;
+    let client = reqwest_mcp::Client::builder()
+        .no_proxy()
+        .redirect(reqwest_mcp::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(140))
+        .build()?;
+    let service = LocalBridge { descriptor, client }
+        .serve(rmcp::transport::stdio())
+        .await?;
+    service.waiting().await?;
+    Ok(())
+}

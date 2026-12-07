@@ -1,0 +1,52 @@
+# Current source checkpoint: release primitives
+
+Extends `078e111` with ACP v1 single-session qualification, signed development archive installation and rollback selection, automatic private quota snapshot ingestion, six portable V2 skills and remote writer fencing primitives. See [release-checkpoint](release-checkpoint.md). 23 Python and eight dependency-free web tests passed. New Rust tests are authored, not compiled here. All production release gates and exact-history publication remain open.
+
+# Development handoff
+
+## Decision models, accounts, delegation and archive integrity checkpoint
+
+Extends `3d84468` with an optional JEV System One/chat classifier, a durable no-replay rolling request allowance, same-model account pools and explicit current-observation routing, atomic quota ingestion and freshness reporting, assigned-CEO graph proposals, an owner review UI, and development archive signature verification. The decision-model policy is off by default; no actual OpenRouter or subscription call was made. The graph proposes independent worktree tasks; it does not perform cross-worktree code integration. A signed development archive is not a production installer. Thirteen Python tests (including actual Ed25519 sign/verify and tamper rejection) and eight dependency-free frontend tests passed in this environment; 31 TS/TSX modules transpiled without syntax diagnostics. Rust tests covering the new policy, decision reservations, proposal immutability and bridge scope are authored but not executed. Full Rust and dependency-backed frontend checks, provider qualification, real browser tests, remote workers/cloud execution, native desktop/IDE/browser, original V1 skill parity, provider quota adapters, production code signing/installers and updates remain open. See the release roadmap. No paid resources or GitHub publication are claimed.
+
+## V1 import and standalone publication checkpoint
+
+Adds an owner-only V1 lane/role policy importer and portable `SKILL.md` import, atomic private policy writes, dependency-free importer tests, and a qualification-gated exact-SHA development publication script. This preserves the previous routing, graph, and mobile changes. Import is deliberately limited: no active paid last-resort routing, arbitrary skill dependencies, live quota discovery, or account migration is implied. Six Python importer tests and eight dependency-free web tests passed in this environment. The 31 TypeScript/TSX modules transpiled without syntax errors, and the two new pure modules passed strict typechecking. Added native provider argv and full task-stage skill/model integration tests are authored but were not run. Full dependency-backed frontend tests, Rust compilation, clippy, real browser fixtures, live providers and platform qualification remain blocked. The public V2 repository was confirmed to have no branches; no source push or release is claimed.
+
+## Routing, skills and graph checkpoint
+
+This checkpoint extends `9609694` with optional private dispatch policy, model and effort selection for native Codex/Claude, role-specific agent templates, model-scoped imported quota observations, independent automatic review selection, a project-scoped skill inventory and picker, frozen skills and fingerprints, a read-only portfolio dependency diagram, and explicit resource measurement freshness. See [dispatch policy](dispatch-policy.md). This is source implementation, not a live account or V1 parity claim. Authored Rust tests still require the Rust toolchain. Full release qualification and GitHub publication remain open. The original standalone Git history is retained in the exported bundle.
+
+## Portfolio and mobile checkpoint
+
+This checkpoint extends `cd186a1` with a durable cross-project scheduler and a separately scoped mobile gateway. It adds owner CLI/API/UI controls, an example task graph, bounded recurrence, restart reconciliation, project-scoped pairing, revocation, static-only mobile caching, and authored tests. See [portfolio and mobile setup](portfolio-and-mobile.md). The browser fixture was attempted but Chromium blocked loopback navigation by administrator policy. Rust compilation, formatting, clippy, full frontend dependency-backed checks, live provider and HTTPS/phone qualification remain unverified. No provider dispatch, paid provisioning, remote publication or production release is claimed.
+
+## Earlier repository retrieval checkpoint
+
+This checkpoint extends `23bdedd` on `development/v2-rust`. It preserves the standalone repository, the original main branch and the legacy-independent architecture. It is not a V2.0 release.
+
+## Changes in this checkpoint
+
+- Owner-controlled, bounded SQLite FTS5 retrieval of committed source, exposed through authenticated HTTP, CLI, Context UI and a read-only project-scoped MCP tool.
+- Index metadata identifies the committed HEAD; no search results are returned when HEAD changed. Only explicitly refreshed registered Git roots are indexed. No untracked files, symlinks, submodule content, large/binary files or common credential paths are indexed. The allowlist is not a secret scanner.
+- Project indexes can be cleared; managed worktree removal also clears its active index. Logical deletion does not guarantee forensic erasure from backups or the SQLite WAL.
+- Core integration and daemon HTTP tests cover repository index lifecycle, freshness, project scope, exclusions and protected mutation routes.
+- GitHub Actions source-check workflow and an exact-commit development packaging script, which builds in an isolated checkout and excludes provider credentials and runtime state.
+
+## Current validation
+
+The editing environment has Git, Python, Chromium and Node 22, but no cargo/rustc/rustfmt, no installed web dependencies and no DNS access to package registries or GitHub. Five dependency-free web unit tests passed. The full frontend suite could not load `flexlayout-react`. TypeScript syntax-only transpilation of the changed modules, CSS and CI YAML parsing, Git tree parsing, SQLite FTS query/delete smoke checks and shell syntax checks passed. These are not Rust compile results, frontend typechecking, a browser fixture run, a release build, or live integration evidence. The new Rust tests are authored but not run here. The historical validation record remains unchanged.
+
+On a connected machine with Rust 1.95+, Node 24, Git and Python 3:
+
+```sh
+cargo fmt --all
+npm --prefix apps/web ci --include=dev
+sh scripts/check.sh
+cd apps/web && npx --no-install playwright install chromium && npm run test:browser
+```
+
+Review any formatting changes before committing. With a clean committed checkout, `sh scripts/package-dev.sh /absolute/output/directory` makes a development runtime archive. The GitHub Actions workflow runs locked checks, browser fixtures and a release-mode build; it does not publish or authorize spending.
+
+## Open release gates
+
+The [completion roadmap](release-roadmap.md) still governs. Persistent CEO binding and owner questions exist, but owner-authorized graph scheduling and bounded recurring work now have source implementations; autonomous CEO delegation, cross-project policy, exact question-to-task resumption and full attention cards remain incomplete. ACP discovery and initialization exist, not a qualified generic ACP task driver. Authenticated provider qualification, account quota/failover, isolated native browser, editable IDE/LSP, Tauri lifecycle, remote worker fencing/dispatch, cloud budget enforcement, Redis distributed retrieval, full mobile features, live phone pairing qualification and push, signed multi-platform installers/updates, V1 migration and sustained benchmarks remain open. A source package must not be represented as a complete V2 release.

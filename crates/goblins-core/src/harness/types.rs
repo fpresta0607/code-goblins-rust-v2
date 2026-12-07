@@ -1,0 +1,296 @@
+use crate::{resources::ResourceRequest, session::SessionError, state::StateError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::PathBuf};
+use thiserror::Error;
+
+pub type Result<T> = std::result::Result<T, HarnessError>;
+
+#[derive(Debug, Error)]
+pub enum HarnessError {
+    #[error("invalid harness request: {0}")]
+    Invalid(String),
+    #[error("harness request conflicts with durable state: {0}")]
+    Conflict(String),
+    #[error("chat or turn does not exist: {0}")]
+    NotFound(String),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+impl From<std::io::Error> for HarnessError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Other(value.into())
+    }
+}
+impl From<serde_json::Error> for HarnessError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Other(value.into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessKind {
+    ClaudeCode,
+    Codex,
+    Pi,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentMode {
+    /// Preserve Herdr's existing account/login environment, then apply overrides.
+    #[default]
+    InheritCore,
+    /// Clear the actual provider child's environment, copying only named keys.
+    Allowlist,
+}
+
+/// Values in `set` are declared nonsecret. Credentials must be referenced by
+/// owner-only files and are resolved only inside the Herdr-owned wrapper.
+/// This is environment hygiene, not a filesystem/network security boundary.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChildEnvironment {
+    #[serde(default)]
+    pub mode: EnvironmentMode,
+    #[serde(default)]
+    pub inherit: Vec<String>,
+    #[serde(default)]
+    pub set: BTreeMap<String, String>,
+    #[serde(default)]
+    pub unset: Vec<String>,
+    #[serde(default)]
+    pub secret_files: BTreeMap<String, PathBuf>,
+    /// target child key -> source key inherited by the wrapper. Values are
+    /// resolved in the actual execution environment, before allowlist clearing.
+    #[serde(default)]
+    pub secret_environment: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodexSandbox {
+    ReadOnly,
+    #[default]
+    WorkspaceWrite,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ClaudePermissionMode {
+    #[default]
+    Default,
+    AcceptEdits,
+    Plan,
+}
+
+/// Server-owned local bridge invocation. Contains no prompt or secret values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpBridgeConfig {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    #[default]
+    Disabled,
+    ProjectReadonly,
+    ProjectWrite,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxNetwork {
+    #[default]
+    Shared,
+    Disabled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialMount {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub writable: bool,
+}
+
+/// An opt-in required filesystem boundary. Unsupported hosts or failed bwrap
+/// creation fail before the provider starts; there is no uncontained fallback.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxPolicy {
+    #[serde(default)]
+    pub mode: SandboxMode,
+    #[serde(default)]
+    pub network: SandboxNetwork,
+    #[serde(default)]
+    pub runtime_readonly_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub credential_mounts: Vec<CredentialMount>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<crate::delivery_policy::Effort>,
+    /// Restrict native review tools and configuration discovery. This does not
+    /// itself isolate network access; use an explicit filesystem sandbox too.
+    #[serde(default)]
+    pub restricted_review: bool,
+    #[serde(default)]
+    pub mcp_bridge: Option<McpBridgeConfig>,
+    #[serde(default)]
+    pub sandbox: SandboxPolicy,
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub codex_sandbox: CodexSandbox,
+    #[serde(default)]
+    pub claude_permission_mode: ClaudePermissionMode,
+    #[serde(default)]
+    pub claude_mcp_config: Option<PathBuf>,
+    #[serde(default)]
+    pub claude_strict_mcp: bool,
+    #[serde(default)]
+    pub pi_provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCreateRequest {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub kind: HarnessKind,
+    pub executable: PathBuf,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub resources: ResourceRequest,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub environment: ChildEnvironment,
+    #[serde(default)]
+    pub options: HarnessOptions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnRequest {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeoverRequest {
+    pub operation_id: String,
+}
+
+/// An interactive invocation of the saved provider conversation. Completion
+/// means the terminal invocation ended, not that its edits passed verification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TakeoverRecord {
+    pub operation_id: String,
+    pub session_id: String,
+    pub provider_session_id: String,
+    pub state: TurnState,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnState {
+    Queued,
+    Running,
+    Cancelling,
+    Cancelled,
+    Completed,
+    Failed,
+    Uncertain,
+}
+impl TurnState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Cancelled | Self::Completed | Self::Failed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnRecord {
+    pub id: String,
+    pub session_id: String,
+    pub state: TurnState,
+    pub text: String,
+    pub provider_session_id: Option<String>,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatRecord {
+    pub id: String,
+    pub title: Option<String>,
+    pub kind: HarnessKind,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    pub turns: Vec<TurnRecord>,
+    #[serde(default)]
+    pub takeovers: Vec<TakeoverRecord>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Public projection of a provider event. Raw protocol records, environment,
+/// provider reasoning, and tool input/output are deliberately not copied here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatEvent {
+    pub seq: u64,
+    pub turn_id: String,
+    pub kind: String,
+    pub text: Option<String>,
+    pub data: Value,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct LaunchDescriptor {
+    pub version: u32,
+    #[serde(default)]
+    pub interactive: bool,
+    pub turn_id: String,
+    pub kind: HarnessKind,
+    pub executable: PathBuf,
+    pub cwd: PathBuf,
+    pub text: String,
+    pub model: Option<String>,
+    pub resume_id: Option<String>,
+    pub pi_session_file: PathBuf,
+    pub environment: ChildEnvironment,
+    pub options: HarnessOptions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct TurnReceipt {
+    pub version: u32,
+    pub turn_id: String,
+    pub state: TurnState,
+    pub provider_session_id: Option<String>,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+}

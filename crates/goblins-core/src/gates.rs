@@ -1,0 +1,696 @@
+//! Verification receipts and explicit shipping over existing repository tools.
+//! A zero exit is accepted only while the actual worktree fingerprint is fresh.
+
+mod delivery;
+pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
+
+#[derive(Debug, thiserror::Error)]
+#[error("delivery operation not found")]
+pub struct OperationNotFound;
+
+use crate::{
+    projects::{ProjectService, bounded_text, git_read, run_read, validate_id},
+    resources::ResourceRequest,
+    session::{SessionService, SessionStartRequest},
+    state::{StateError, StateStore, now_ms},
+    workspace::{self, WorkspaceFingerprint},
+};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::{process::Command, sync::Mutex};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunGate {
+    pub id: String,
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub resources: ResourceRequest,
+    #[serde(default)]
+    pub priority: i32,
+    /// Caller-supplied identity of toolchain/configuration inputs outside Git.
+    #[serde(default = "default_environment")]
+    pub environment_digest: String,
+}
+fn default_environment() -> String {
+    "local-default-v1".into()
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GateRecord {
+    pub id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub status: String,
+    pub command: Vec<String>,
+    pub verified_fingerprint: Option<String>,
+    pub head: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub error: Option<String>,
+    pub input: WorkspaceFingerprint,
+    pub environment_digest: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredGate {
+    record: GateRecord,
+    request: SessionStartRequest,
+    digest: String,
+    #[serde(default)]
+    cancel_operation: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShipRequest {
+    pub operation_id: String,
+    pub gate_id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default = "default_true")]
+    pub draft: bool,
+}
+fn default_true() -> bool {
+    true
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShipRecord {
+    pub operation_id: String,
+    pub project_id: String,
+    pub gate_id: String,
+    pub head: String,
+    pub state: String,
+    pub url: Option<String>,
+    pub error: Option<String>,
+    pub created_at_ms: i64,
+    pub fence: u64,
+}
+pub struct GateService {
+    store: StateStore,
+    sessions: Arc<SessionService>,
+    projects: Arc<ProjectService>,
+    mutations: Mutex<()>,
+    shipping: Mutex<()>,
+}
+
+impl GateService {
+    pub async fn open(
+        sessions: Arc<SessionService>,
+        projects: Arc<ProjectService>,
+    ) -> Result<Arc<Self>> {
+        let store = sessions.store.clone();
+        store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS gates_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));
+          CREATE TABLE IF NOT EXISTS ships_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,operation_id));
+          CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
+          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);")?;Ok(())}).await?;
+        store.call(|db,_| {
+            let mut statement=db.prepare("SELECT data FROM ships_v1")?;
+            let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
+            drop(statement);
+            for text in saved {
+                let mut record:ShipRecord=serde_json::from_str(&text)?;
+                if record.state=="pending" {
+                    record.state="uncertain".into();record.error=Some("controller restarted during shipping; inspect remote branch and pull request before retrying".into());
+                    db.execute("UPDATE ships_v1 SET data=?1 WHERE project_id=?2 AND operation_id=?3",params![serde_json::to_string(&record)?,record.project_id,record.operation_id])?;
+                }
+            }
+            Ok(())
+        }).await?;
+        delivery::initialize(&store).await?;
+        Ok(Arc::new(Self {
+            store,
+            sessions,
+            projects,
+            mutations: Mutex::new(()),
+            shipping: Mutex::new(()),
+        }))
+    }
+    pub async fn list(&self, project_id: &str) -> Result<Vec<GateRecord>> {
+        self.projects.get(project_id).await?;
+        Ok(self
+            .stored_all()
+            .await?
+            .into_iter()
+            .filter(|g| g.record.project_id == project_id)
+            .map(|g| g.record)
+            .collect())
+    }
+    pub async fn get(&self, project_id: &str, id: &str) -> Result<GateRecord> {
+        self.list(project_id)
+            .await?
+            .into_iter()
+            .find(|g| g.id == id)
+            .context("verification gate does not exist")
+    }
+    pub async fn run(&self, project_id: &str, request: RunGate) -> Result<GateRecord> {
+        validate_id(&request.id)?;
+        bounded_text(&request.environment_digest, 512, false)?;
+        ensure!(!request.argv.is_empty(), "verification command is required");
+        request.resources.validate()?;
+        let project = self.projects.get(project_id).await?;
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let _guard = self.mutations.lock().await;
+        if let Some(old) = self
+            .stored_all()
+            .await?
+            .into_iter()
+            .find(|g| g.record.id == request.id && g.record.project_id == project_id)
+        {
+            ensure!(
+                old.digest == digest,
+                "gate id is already bound to another request"
+            );
+            return Ok(old.record);
+        }
+        self.ensure_writers_idle(&project.cwd, None).await?;
+        let cwd = project.cwd.clone();
+        let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&cwd)).await??;
+        let session_id = format!("gate-{}", Uuid::new_v4());
+        let now = now_ms();
+        let session = SessionStartRequest {
+            id: session_id.clone(),
+            cwd: project.cwd.clone(),
+            argv: request.argv.clone(),
+            resources: request.resources,
+            priority: request.priority,
+        };
+        let normalized = self.sessions.normalize_request(session)?;
+        let record = GateRecord {
+            id: request.id,
+            project_id: project_id.into(),
+            session_id,
+            status: "dispatching".into(),
+            command: normalized.argv.clone(),
+            verified_fingerprint: None,
+            head: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+            error: None,
+            input,
+            environment_digest: request.environment_digest,
+        };
+        let mut stored = StoredGate {
+            record,
+            request: normalized,
+            digest,
+            cancel_operation: None,
+        };
+        self.save(&stored).await?; // Durable intent before enqueue; restart can finish it.
+        self.sessions.start(stored.request.clone()).await?;
+        stored.record.status = "queued".into();
+        self.save(&stored).await?;
+        Ok(stored.record)
+    }
+    pub async fn tick(&self) -> Result<()> {
+        let _guard = self.mutations.lock().await;
+        for mut gate in self.stored_all().await? {
+            if let Err(error) = self.advance_gate(&mut gate).await {
+                gate.record.status = "uncertain".into();
+                gate.record.error = Some(format!(
+                    "verification could not be reconciled; inspect this gate before another invocation: {error}"
+                ));
+                gate.record.updated_at_ms = now_ms();
+                self.save(&gate).await?;
+            }
+        }
+        Ok(())
+    }
+    async fn advance_gate(&self, gate: &mut StoredGate) -> Result<()> {
+        if let Some(operation) = gate.cancel_operation.clone() {
+            if gate.record.status == "cancelling" {
+                self.advance_cancel(gate, &operation).await?;
+            }
+            return Ok(());
+        }
+        if !["dispatching", "queued", "running"].contains(&gate.record.status.as_str()) {
+            return Ok(());
+        }
+        if gate.record.status == "dispatching" {
+            self.sessions.start(gate.request.clone()).await?;
+            gate.record.status = "queued".into();
+            self.save(gate).await?;
+        }
+        let session = self
+            .sessions
+            .status_matching(&gate.record.session_id, &gate.request)
+            .await?;
+        match session.launch_state.as_str() {
+            "queued" => gate.record.status = "queued".into(),
+            "running" => gate.record.status = "running".into(),
+            "uncertain" => {
+                gate.record.status = "uncertain".into();
+                gate.record.error = Some("verification invocation needs reconciliation".into());
+            }
+            "cancelled" => gate.record.status = "cancelled".into(),
+            "finished" => {
+                let code = session
+                    .terminal
+                    .as_ref()
+                    .and_then(|t| t.get("exit_code"))
+                    .and_then(Value::as_i64);
+                if !session.unresolved_operations.is_empty() {
+                    gate.record.status = "uncertain".into();
+                    gate.record.error =
+                        Some("verification has an unresolved control operation".into());
+                } else if code == Some(0) {
+                    let cwd = gate.request.cwd.clone();
+                    let scanned = tokio::task::spawn_blocking(move || {
+                        Ok::<_, anyhow::Error>((
+                            workspace::fingerprint(&cwd)?,
+                            workspace::inspect(&cwd)?,
+                        ))
+                    })
+                    .await?;
+                    match scanned {
+                        Ok((current, info)) if current == gate.record.input => {
+                            gate.record.status = "passed".into();
+                            gate.record.verified_fingerprint = Some(current.digest);
+                            gate.record.head = info.head;
+                            gate.record.error = None;
+                        }
+                        Ok(_) => {
+                            gate.record.status = "stale".into();
+                            gate.record.error = Some(
+                                "files changed while the command ran; run verification again"
+                                    .into(),
+                            );
+                        }
+                        Err(_) => {
+                            gate.record.status = "stale".into();
+                            gate.record.error = Some(
+                                "worktree could not be fingerprinted after verification".into(),
+                            );
+                        }
+                    }
+                } else {
+                    gate.record.status = "failed".into();
+                    gate.record.error = Some(format!(
+                        "verification command exited with {}",
+                        code.map_or("an unknown outcome".into(), |v| v.to_string())
+                    ));
+                }
+            }
+            _ => return Ok(()),
+        }
+        gate.record.updated_at_ms = now_ms();
+        self.save(gate).await?;
+        Ok(())
+    }
+    pub async fn cancel(
+        &self,
+        project_id: &str,
+        gate_id: &str,
+        operation_id: &str,
+    ) -> Result<GateRecord> {
+        validate_id(operation_id)?;
+        self.projects.get(project_id).await?;
+        let _guard = self.mutations.lock().await;
+        let mut gate = self
+            .stored_all()
+            .await?
+            .into_iter()
+            .find(|g| g.record.project_id == project_id && g.record.id == gate_id)
+            .context("verification gate does not exist")?;
+        if let Some(saved) = &gate.cancel_operation {
+            ensure!(
+                saved == operation_id,
+                "gate cancellation already has another operation identity"
+            );
+        }
+        if ["passed", "failed", "stale", "cancelled", "uncertain"]
+            .contains(&gate.record.status.as_str())
+        {
+            return Ok(gate.record);
+        }
+        gate.cancel_operation = Some(operation_id.into());
+        gate.record.status = "cancelling".into();
+        gate.record.updated_at_ms = now_ms();
+        self.save(&gate).await?;
+        self.advance_cancel(&mut gate, operation_id).await?;
+        Ok(gate.record)
+    }
+    async fn advance_cancel(&self, gate: &mut StoredGate, operation_id: &str) -> Result<()> {
+        match self
+            .sessions
+            .status_matching(&gate.record.session_id, &gate.request)
+            .await
+        {
+            Err(crate::session::SessionError::NotFound(_)) => {
+                gate.record.status = "cancelled".into();
+                gate.record.error = None;
+            }
+            Err(error) => {
+                gate.record.status = "uncertain".into();
+                gate.record.error = Some(format!("gate cancellation needs inspection: {error}"));
+            }
+            Ok(_) => match self
+                .sessions
+                .kill(
+                    &gate.record.session_id,
+                    crate::session::SessionActionRequest {
+                        operation_id: operation_id.into(),
+                    },
+                )
+                .await
+            {
+                Ok(session)
+                    if !session.reservation_held && session.unresolved_operations.is_empty() =>
+                {
+                    gate.record.status = "cancelled".into();
+                    gate.record.error = None;
+                }
+                Ok(_) => {
+                    gate.record.status = "uncertain".into();
+                    gate.record.error = Some(
+                        "gate cancellation is unconfirmed; its session keeps any reservation"
+                            .into(),
+                    );
+                }
+                Err(error) => {
+                    gate.record.status = "uncertain".into();
+                    gate.record.error =
+                        Some(format!("gate cancellation needs inspection: {error}"));
+                }
+            },
+        }
+        gate.record.updated_at_ms = now_ms();
+        self.save(gate).await
+    }
+    pub async fn assert_fresh(&self, project_id: &str, gate_id: &str) -> Result<GateRecord> {
+        let gate = self.get(project_id, gate_id).await?;
+        ensure!(gate.status == "passed", "gate has not passed");
+        let project = self.projects.get(project_id).await?;
+        self.ensure_writers_idle(&project.cwd, None).await?;
+        let cwd = project.cwd;
+        let (fingerprint, info) = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>((workspace::fingerprint(&cwd)?, workspace::inspect(&cwd)?))
+        })
+        .await??;
+        ensure!(
+            gate.verified_fingerprint.as_deref() == Some(fingerprint.digest.as_str())
+                && gate.head == info.head,
+            "verification receipt is stale; files or HEAD changed"
+        );
+        Ok(gate)
+    }
+    pub async fn ship(&self, project_id: &str, request: ShipRequest) -> Result<ShipRecord> {
+        validate_id(&request.operation_id)?;
+        bounded_text(&request.title, 256, false)?;
+        bounded_text(&request.body, 64 * 1024, true)?;
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let _guard = self.shipping.lock().await;
+        let project = self.projects.get(project_id).await?;
+        if let Some((old_digest, record)) =
+            self.ship_record(project_id, &request.operation_id).await?
+        {
+            ensure!(
+                old_digest == digest,
+                "ship operation id belongs to a different request"
+            );
+            return Ok(record);
+        }
+        let gate = self.assert_fresh(project_id, &request.gate_id).await?;
+        let head = gate.head.context("shipping requires a committed HEAD")?;
+        let cwd = project.cwd.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let branch = info
+            .branch
+            .context("create a named branch before shipping this detached worktree")?;
+        ensure!(
+            !["main", "master"].contains(&branch.as_str()),
+            "shipping requires a task branch, not the default branch"
+        );
+        let clean = git_read(
+            &project.cwd,
+            &["status", "--porcelain", "--untracked-files=normal"],
+            1024 * 1024,
+        )
+        .await?
+        .checked()?;
+        ensure!(
+            clean.is_empty(),
+            "commit the verified changes and run verification again before shipping"
+        );
+        let mut record = ShipRecord {
+            operation_id: request.operation_id.clone(),
+            project_id: project_id.into(),
+            gate_id: request.gate_id.clone(),
+            head: head.clone(),
+            state: "pending".into(),
+            url: None,
+            error: None,
+            created_at_ms: now_ms(),
+            fence: 0,
+        };
+        let to_save = record.clone();
+        let digest_to_save = digest.clone();
+        record.fence = self
+            .store
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                tx.execute(
+                    "UPDATE ship_fence_v1 SET token=token+1 WHERE singleton=1",
+                    [],
+                )?;
+                let token: i64 = tx.query_row(
+                    "SELECT token FROM ship_fence_v1 WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let mut saved = to_save;
+                saved.fence = token as u64;
+                tx.execute(
+                    "INSERT INTO ships_v1 VALUES(?1,?2,?3,?4)",
+                    params![
+                        saved.project_id,
+                        saved.operation_id,
+                        digest_to_save,
+                        serde_json::to_string(&saved)?
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(token as u64)
+            })
+            .await?;
+        let outcome = self
+            .perform_ship(&project.cwd, &branch, &request, &record)
+            .await;
+        match outcome {
+            Ok(url) => {
+                record.state = "created".into();
+                record.url = Some(url);
+            }
+            Err(_) => {
+                record.state = "uncertain".into();
+                record.error=Some("shipping stopped after durable intent; inspect the branch and pull request before taking another action".into());
+            }
+        }
+        self.save_ship(&record).await?;
+        Ok(record)
+    }
+    async fn perform_ship(
+        &self,
+        cwd: &PathBuf,
+        branch: &str,
+        request: &ShipRequest,
+        record: &ShipRecord,
+    ) -> Result<String> {
+        self.assert_ship_fence(record).await?;
+        self.assert_fresh(&record.project_id, &request.gate_id)
+            .await?;
+        let push = format!("{}:refs/heads/{branch}", record.head);
+        run_read(
+            Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(["push", "--porcelain", "origin", &push])
+                .env("GIT_TERMINAL_PROMPT", "0"),
+            128 * 1024,
+            Duration::from_secs(120),
+        )
+        .await?
+        .checked()?;
+        self.assert_ship_fence(record).await?;
+        self.assert_fresh(&record.project_id, &request.gate_id)
+            .await?;
+        let existing = run_read(
+            Command::new("gh").current_dir(cwd).args([
+                "pr",
+                "view",
+                branch,
+                "--json",
+                "url,headRefOid",
+            ]),
+            64 * 1024,
+            Duration::from_secs(30),
+        )
+        .await?;
+        if existing.status == 0 {
+            let value: Value = serde_json::from_slice(&existing.stdout)?;
+            ensure!(
+                value["headRefOid"].as_str() == Some(record.head.as_str()),
+                "existing PR head differs from verified commit"
+            );
+            return value["url"]
+                .as_str()
+                .map(str::to_owned)
+                .context("PR URL missing");
+        }
+        let directory = self.sessions.state_dir.join("shipping");
+        crate::controller::private_dir(&directory)?;
+        let plain = directory.join(format!("{}.md", Uuid::new_v4()));
+        {
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&plain)?;
+            file.write_all(request.body.as_bytes())?;
+            file.sync_all()?;
+        }
+        let mut command = Command::new("gh");
+        command
+            .current_dir(cwd)
+            .args([
+                "pr",
+                "create",
+                "--head",
+                branch,
+                "--title",
+                &request.title,
+                "--body-file",
+            ])
+            .arg(&plain);
+        if request.draft {
+            command.arg("--draft");
+        }
+        let result = run_read(&mut command, 64 * 1024, Duration::from_secs(120)).await;
+        let _ = std::fs::remove_file(plain);
+        let output = result?.checked()?;
+        let url = String::from_utf8(output)?.trim().to_owned();
+        let parsed = url::Url::parse(&url)?;
+        ensure!(
+            parsed.scheme() == "https",
+            "gh returned an unexpected PR URL"
+        );
+        let observed = run_read(
+            Command::new("gh")
+                .current_dir(cwd)
+                .args(["pr", "view", &url, "--json", "headRefOid"]),
+            64 * 1024,
+            Duration::from_secs(30),
+        )
+        .await?
+        .checked()?;
+        let observed: Value = serde_json::from_slice(&observed)?;
+        ensure!(
+            observed["headRefOid"].as_str() == Some(record.head.as_str()),
+            "created PR HEAD differs from the verified commit"
+        );
+        Ok(url)
+    }
+    async fn assert_ship_fence(&self, record: &ShipRecord) -> Result<()> {
+        let expected = record.fence;
+        self.store
+            .call(move |db, _| {
+                let token: i64 = db.query_row(
+                    "SELECT token FROM ship_fence_v1 WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if token as u64 != expected {
+                    return Err(StateError::InvalidInput(
+                        "shipping ownership changed".into(),
+                    ));
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+    pub async fn ship_status(&self, project_id: &str, operation_id: &str) -> Result<ShipRecord> {
+        self.ship_record(project_id, operation_id)
+            .await?
+            .map(|(_, r)| r)
+            .ok_or_else(|| OperationNotFound.into())
+    }
+    async fn ship_record(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<(String, ShipRecord)>> {
+        let p = project_id.to_owned();
+        let id = operation_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let found = db
+                    .query_row(
+                        "SELECT digest,data FROM ships_v1 WHERE project_id=?1 AND operation_id=?2",
+                        params![p, id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?;
+                found
+                    .map(|(digest, data)| Ok((digest, serde_json::from_str(&data)?)))
+                    .transpose()
+            })
+            .await?)
+    }
+    async fn save_ship(&self, record: &ShipRecord) -> Result<()> {
+        let record = record.clone();
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "UPDATE ships_v1 SET data=?3 WHERE project_id=?1 AND operation_id=?2",
+                    params![
+                        record.project_id,
+                        record.operation_id,
+                        serde_json::to_string(&record)?
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+    async fn ensure_writers_idle(&self, cwd: &PathBuf, except: Option<&str>) -> Result<()> {
+        for session in self.sessions.list().await? {
+            if session.cwd == *cwd
+                && Some(session.id.as_str()) != except
+                && (session.reservation_held
+                    || ["queued", "running", "uncertain"].contains(&session.launch_state.as_str()))
+            {
+                bail!(
+                    "wait for project sessions to finish or use an isolated worktree before verification/shipping"
+                );
+            }
+        }
+        Ok(())
+    }
+    async fn stored_all(&self) -> Result<Vec<StoredGate>> {
+        Ok(self
+            .store
+            .call(|db, _| {
+                let mut statement =
+                    db.prepare("SELECT data FROM gates_v1 ORDER BY project_id,id")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str(&r?)?))
+                    .collect()
+            })
+            .await?)
+    }
+    async fn save(&self, gate: &StoredGate) -> Result<()> {
+        let gate = gate.clone();
+        self.store.call(move|db,_|{db.execute("INSERT INTO gates_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![gate.record.project_id,gate.record.id,serde_json::to_string(&gate)?])?;Ok(())}).await?;
+        Ok(())
+    }
+}

@@ -1,0 +1,737 @@
+import {
+  createClient,
+  createRequester,
+  object,
+  type ResourceRequest,
+} from "./client";
+
+export interface Project {
+  id: string;
+  name: string;
+  cwd: string;
+  created_at_ms: number;
+}
+export interface TaskRecord {
+  id: string;
+  project_id: string;
+  title: string;
+  state: string;
+  worktree: {
+    id: string;
+    project_id: string;
+    path: string;
+    base_head: string;
+    state: string;
+  } | null;
+  worktree_project_id: string;
+  steps: {
+    id: string;
+    kind: string;
+    state: string;
+    chat_id?: string | null;
+    turn_id?: string | null;
+    gate_id?: string | null;
+    summary?: string | null;
+  }[];
+  routing?: Record<string, {
+    wanted: string; selected: string; profile_id: string; vendor: string;
+    model: string; effort?: string | null; notes: string[];
+  }>;
+  skill_digests?: Record<string, string>;
+  repairs_used: number;
+  repair_epoch?: number;
+  lifetime_repairs?: number;
+  repairs_by_signature: Record<string, number>;
+  freshness_restarts: number;
+  gate_id?: string | null;
+  verified_fingerprint?: string | null;
+  plan?: string | null;
+  review?: {
+    verdict: "approved" | "changes_requested";
+    summary: string;
+    findings: string[];
+  } | null;
+  cleanup: "retained" | "pending" | "removed";
+  last_error?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+export interface AccountQuotaStatus {
+  profile_id: string;
+  model: string;
+  lanes: string[];
+  windows: { window: string; remaining_percent: number; observed_at_ms: number; resets_at_ms: number | null; fresh: boolean }[];
+  minimum_fresh_percent: number | null;
+  state: "at_reserve" | "observed_above_reserve" | "unknown" | "stale_or_reset";
+  start_floor_percent: number;
+  require_fresh_quota: boolean;
+}
+export interface SkillSummary {
+  name: string;
+  stages: string[];
+  sha256: string;
+  automatic: boolean;
+}
+export interface TaskRequest {
+  id: string;
+  project_id: string;
+  title: string;
+  instruction: string;
+  base: string;
+  worker: { selection: RouteSelection; model?: string };
+  reviewer: {
+    selection: RouteSelection;
+    model?: string;
+    sandbox?: SandboxPolicy;
+  };
+  gate: { argv: string[]; environment_digest?: string };
+  repair_budget: { per_signature: number; total: number };
+  skills?: string[];
+}
+export interface PortfolioNode {
+  id: string;
+  task_id: string;
+  project_id: string;
+  title: string;
+  priority: number;
+  depends_on: string[];
+  phase: "pending" | "dispatching" | "linked" | "uncertain" | "stopped";
+  task_state: string | null;
+  reason: string | null;
+}
+export interface PortfolioPlan {
+  id: string;
+  title: string;
+  max_active: number;
+  deadline_ms: number | null;
+  total_runs: number;
+  stopped: boolean;
+  runs: { number: number; due_at_ms: number; completed_at_ms: number | null; nodes: PortfolioNode[] }[];
+}
+export interface PortfolioSpec {
+  id: string;
+  title: string;
+  max_active: number;
+  not_before_ms?: number;
+  deadline_ms?: number;
+  repeat?: { runs: number; interval_seconds: number };
+  nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+}
+export interface PortfolioProposalSummary {
+  id: string;
+  chat_id: string;
+  created_at_ms: number;
+  plan_id: string;
+  title: string;
+  node_count: number;
+  project_ids: string[];
+}
+export interface PortfolioProposal {
+  id: string;
+  chat_id: string;
+  created_at_ms: number;
+  spec: PortfolioSpec;
+}
+export interface MobileDevice {
+  id: string;
+  label: string;
+  project_ids: string[];
+  created_at_ms: number;
+  expires_at_ms: number;
+  status: "pending" | "paired" | "expired" | "revoked";
+}
+export interface MobileDevices {
+  origin: string | null;
+  devices: MobileDevice[];
+}
+export interface MobilePairTicket {
+  origin: string;
+  ticket: { code: string; device: MobileDevice };
+}
+export interface SandboxPolicy {
+  mode: "disabled" | "project_readonly" | "project_write";
+  network: "shared" | "disabled";
+  runtime_readonly_paths: string[];
+  credential_mounts: { path: string; writable: boolean }[];
+}
+export interface ProjectFile {
+  path: string;
+  kind: "file";
+}
+export interface FileContent {
+  path: string;
+  content: string;
+  sha256: string;
+}
+export interface Changes {
+  head: string | null;
+  branch: string | null;
+  summary: string;
+  diff: string;
+  truncated: boolean;
+}
+export interface ContextEntry {
+  id: string;
+  title: string;
+  body: string;
+  updated_at_ms: number;
+  project_id?: string;
+}
+export interface RepositorySnapshot {
+  head: string;
+  indexed_at_ms: number;
+  indexed_files: number;
+  indexed_bytes: number;
+  skipped_files: number;
+}
+export interface RepositorySearch {
+  current_head: string;
+  snapshot: RepositorySnapshot | null;
+  stale: boolean;
+  hits: { path: string; excerpt: string }[];
+}
+export interface Gate {
+  id: string;
+  project_id: string;
+  session_id: string;
+  status: string;
+  command: string[];
+  verified_fingerprint: unknown;
+  head: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  error: string | null;
+}
+export interface Ship {
+  operation_id: string;
+  project_id: string;
+  gate_id: string;
+  head: string;
+  state: "pending" | "created" | "uncertain";
+  url: string | null;
+  error: string | null;
+  created_at_ms: number;
+  fence: number;
+}
+export interface Commit {
+  operation_id: string;
+  project_id: string;
+  branch: string;
+  state: "pending" | "committed" | "uncertain";
+  head: string | null;
+  fingerprint: string;
+  error: string | null;
+  fence: number;
+  created_at_ms: number;
+}
+export interface Merge {
+  operation_id: string;
+  project_id: string;
+  gate_id: string;
+  head: string;
+  url: string;
+  state: "pending" | "requested" | "merged" | "uncertain" | "head_changed";
+  auto: boolean;
+  error: string | null;
+  fence: number;
+  created_at_ms: number;
+}
+export interface ChatTurn {
+  id: string;
+  session_id: string;
+  state: string;
+  text: string;
+  provider_session_id?: string | null;
+  exit_code?: number | null;
+  error?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+export interface Chat {
+  id: string;
+  title?: string | null;
+  kind: "claude_code" | "codex" | "pi";
+  cwd: string;
+  model?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  turns: ChatTurn[];
+  takeovers?: ChatTakeover[];
+}
+export interface ChatTakeover {
+  operation_id: string;
+  session_id: string;
+  provider_session_id: string;
+  state: string;
+  exit_code?: number | null;
+  error?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+export interface ChatEvent {
+  seq: number;
+  turn_id: string;
+  kind: string;
+  text?: string | null;
+  data: Record<string, unknown>;
+  created_at_ms: number;
+}
+export type ExecutionTarget = "auto" | "local" | "remote" | "cloud";
+
+export type RouteSelection =
+  { mode: "auto" } | { mode: "explicit"; profile_id: string };
+export interface CatalogItem {
+  id: string;
+  name?: string;
+  label?: string;
+  enabled?: boolean;
+  [field: string]: unknown;
+}
+export interface CatalogDocument {
+  harnesses: CatalogItem[];
+  auth_profiles: CatalogItem[];
+  environments: CatalogItem[];
+  mcp_servers: CatalogItem[];
+  browsers: CatalogItem[];
+  [field: string]: unknown;
+}
+export interface Catalog {
+  schema_version?: number;
+  revision: number;
+  document: CatalogDocument;
+  runtime?: {
+    harness_drivers: {
+      vendor: string;
+      protocol: string;
+      capabilities: string[];
+    }[];
+    mcp_transports: string[];
+    browser_controls: string[];
+    [field: string]: unknown;
+  };
+}
+export interface McpTool {
+  name: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+}
+export interface McpCall {
+  operation_id: string;
+  project_id: string;
+  server_id: string;
+  tool: string;
+  state: "awaiting_approval" | "pending" | "complete" | "uncertain" | "denied";
+  result: unknown;
+  error: string | null;
+}
+export interface AcpListing {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  distributions: string[];
+}
+export interface CeoBinding { project_id: string; chat_id: string }
+export type OwnerAnswer = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
+export interface OwnerQuestion {
+  id: string;
+  project_id: string;
+  prompt: string;
+  choices: string[];
+  recommended: number | null;
+  answer: OwnerAnswer | null;
+}
+export interface Approval {
+  operation_id: string;
+  project_id: string;
+  server_id: string;
+  tool: string;
+  state: string;
+  arguments: Record<string, unknown>;
+  created_at_ms: number;
+}
+export interface RouteDecision {
+  catalog_revision: number;
+  project_dir: string;
+  selected_profile_id: string | null;
+  candidates: {
+    profile_id: string;
+    label: string;
+    vendor: string;
+    protocol: string;
+    eligible: boolean;
+    rank: number;
+    declared_capabilities: string[];
+    effective_capabilities: string[];
+    reasons: { code: string; severity: string; message: string }[];
+  }[];
+}
+
+function list<T>(value: unknown, key: string): T[] {
+  const rows = object(value)[key];
+  if (!Array.isArray(rows))
+    throw new Error(`The controller did not return ${key}.`);
+  return rows as T[];
+}
+function record<T>(value: unknown, key: string): T {
+  return object(object(value)[key]) as T;
+}
+const segment = encodeURIComponent;
+
+/** Every pane uses this authenticated controller client; layout storage never owns runtime work. */
+export function createWorkspaceClient(token: string) {
+  const request = createRequester(token);
+  return {
+    ...createClient(token),
+    commit: async (
+      project: string,
+      input: {
+        operation_id: string;
+        branch: string;
+        message: string;
+        expected_fingerprint: string;
+      },
+    ) =>
+      record<Commit>(
+        await request(`/projects/${segment(project)}/commit`, input),
+        "commit",
+      ),
+    commitStatus: async (project: string, operation: string) =>
+      record<Commit>(
+        await request(
+          `/projects/${segment(project)}/commit/${segment(operation)}`,
+        ),
+        "commit",
+      ),
+    merge: async (
+      project: string,
+      input: {
+        operation_id: string;
+        ship_operation_id: string;
+        gate_id: string;
+        expected_head: string;
+        auto: false;
+        ready: boolean;
+      },
+    ) =>
+      record<Merge>(
+        await request(`/projects/${segment(project)}/merge`, input),
+        "merge",
+      ),
+    mergeStatus: async (project: string, operation: string) =>
+      record<Merge>(
+        await request(
+          `/projects/${segment(project)}/merge/${segment(operation)}`,
+        ),
+        "merge",
+      ),
+    mobileDevices: async (signal?: AbortSignal) =>
+      object(await request("/mobile/devices", undefined, signal)) as unknown as MobileDevices,
+    issueMobilePairing: async (input: { label: string; project_ids: string[] }) =>
+      object(await request("/mobile/pairing", input)) as unknown as MobilePairTicket,
+    revokeMobileDevice: async (id: string) =>
+      record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
+    accountQuotas: async (signal?: AbortSignal) =>
+      list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
+    portfolioProposals: async (signal?: AbortSignal) =>
+      list<PortfolioProposalSummary>(await request("/portfolio/proposals", undefined, signal), "proposals"),
+    portfolioProposal: async (id: string) =>
+      record<PortfolioProposal>(await request(`/portfolio/proposals/${segment(id)}`), "proposal"),
+    portfolioPlans: async (signal?: AbortSignal) =>
+      list<PortfolioPlan>(await request("/portfolio/plans", undefined, signal), "plans"),
+    submitPortfolioPlan: async (input: PortfolioSpec) =>
+      record<PortfolioPlan>(await request("/portfolio/plans", input), "plan"),
+    stopPortfolioPlan: async (id: string) =>
+      record<PortfolioPlan>(await request(`/portfolio/plans/${segment(id)}/stop`, {}), "plan"),
+    tasks: async (signal?: AbortSignal) =>
+      list<TaskRecord>(await request("/tasks", undefined, signal), "tasks"),
+    taskSkills: async (project: string, signal?: AbortSignal) =>
+      list<SkillSummary>(await request(`/projects/${segment(project)}/task-skills`, undefined, signal), "skills"),
+    createTask: async (input: TaskRequest) =>
+      record<TaskRecord>(await request("/tasks", input), "task"),
+    taskAction: async (id: string, action: "cancel" | "cleanup") =>
+      record<TaskRecord>(
+        await request(`/tasks/${segment(id)}/${action}`, {}),
+        "task",
+      ),
+    resumeTask: async (
+      id: string,
+      input: { instruction?: string; reset_repair_budget: boolean },
+    ) =>
+      record<TaskRecord>(
+        await request(`/tasks/${segment(id)}/resume`, input),
+        "task",
+      ),
+    submitWorkflow: (id: string, spec: unknown) =>
+      request("/workflows", { id, spec }),
+    projects: async (signal?: AbortSignal) =>
+      list<Project>(await request("/projects", undefined, signal), "projects"),
+    registerProject: async (project: Pick<Project, "id" | "name" | "cwd">) =>
+      request("/projects", project),
+    catalog: async (signal?: AbortSignal) =>
+      object(
+        await request("/catalog", undefined, signal),
+      ) as unknown as Catalog,
+    saveCatalog: async (catalog: Catalog) =>
+      request("/catalog", {
+        expected_revision: catalog.revision,
+        document: catalog.document,
+      }),
+    route: async (
+      cwd: string,
+      selection: RouteSelection,
+      required: string[] = [],
+    ) =>
+      object(
+        await request("/route", {
+          project_dir: cwd,
+          selection,
+          required_capabilities: required,
+        }),
+      ) as unknown as RouteDecision,
+    files: async (id: string, prefix = "", signal?: AbortSignal) =>
+      object(
+        await request(
+          `/projects/${segment(id)}/files?prefix=${segment(prefix)}`,
+          undefined,
+          signal,
+        ),
+      ) as unknown as { files: ProjectFile[]; truncated: boolean },
+    file: async (id: string, path: string, signal?: AbortSignal) =>
+      object(
+        await request(
+          `/projects/${segment(id)}/file?path=${segment(path)}`,
+          undefined,
+          signal,
+        ),
+      ) as unknown as FileContent,
+    changes: async (id: string, signal?: AbortSignal) =>
+      object(
+        await request(`/projects/${segment(id)}/changes`, undefined, signal),
+      ) as unknown as Changes,
+    context: async (id: string, signal?: AbortSignal) =>
+      list<ContextEntry>(
+        await request(`/projects/${segment(id)}/context`, undefined, signal),
+        "entries",
+      ),
+    saveContext: async (
+      id: string,
+      entry: {
+        id: string;
+        title: string;
+        body: string;
+        expected_updated_at_ms?: number;
+      },
+    ) => request(`/projects/${segment(id)}/context`, entry),
+    searchContext: async (id: string, query: string, signal?: AbortSignal) =>
+      list<ContextEntry>(
+        await request(
+          `/context/search?project_id=${segment(id)}&q=${segment(query)}`,
+          undefined,
+          signal,
+        ),
+        "entries",
+      ),
+    refreshRepositoryIndex: async (id: string) =>
+      object(await request(`/projects/${segment(id)}/repository-index`, {})) as unknown as RepositorySnapshot,
+    searchRepositoryIndex: async (id: string, q: string, signal?: AbortSignal) =>
+      object(await request(`/projects/${segment(id)}/repository-index?q=${segment(q)}`, undefined, signal)) as unknown as RepositorySearch,
+    clearRepositoryIndex: async (id: string) =>
+      request(`/projects/${segment(id)}/repository-index/clear`, {}),
+    gates: async (id: string, signal?: AbortSignal) =>
+      list<Gate>(
+        await request(`/projects/${segment(id)}/gates`, undefined, signal),
+        "gates",
+      ),
+    runGate: async (
+      id: string,
+      gate: {
+        id: string;
+        argv: string[];
+        resources?: ResourceRequest;
+        priority?: number;
+      },
+    ) =>
+      record<Gate>(
+        await request(`/projects/${segment(id)}/gates`, gate),
+        "gate",
+      ),
+    ship: async (
+      id: string,
+      input: {
+        operation_id: string;
+        gate_id: string;
+        title: string;
+        body: string;
+        draft: true;
+      },
+    ) =>
+      record<Ship>(
+        await request(`/projects/${segment(id)}/ship`, input),
+        "ship",
+      ),
+    shipStatus: async (id: string, operation: string) =>
+      record<Ship>(
+        await request(`/projects/${segment(id)}/ship/${segment(operation)}`),
+        "ship",
+      ),
+    chats: async (signal?: AbortSignal) =>
+      list<Chat>(await request("/chats", undefined, signal), "chats"),
+    createChat: async (input: {
+      id: string;
+      title: string;
+      project_id: string;
+      selection: RouteSelection;
+      execution_target?: ExecutionTarget;
+      model?: string;
+    }) => record<Chat>(await request("/chats", input), "chat"),
+    chat: async (id: string, signal?: AbortSignal) =>
+      record<Chat>(
+        await request(`/chats/${segment(id)}`, undefined, signal),
+        "chat",
+      ),
+    sendTurn: async (id: string, turn: { id: string; text: string }) =>
+      record<ChatTurn>(
+        await request(`/chats/${segment(id)}/turns`, turn),
+        "turn",
+      ),
+    turnEvents: async (
+      chat: string,
+      turn: string,
+      after = 0,
+      signal?: AbortSignal,
+    ) =>
+      list<ChatEvent>(
+        await request(
+          `/chats/${segment(chat)}/turns/${segment(turn)}/events?after_seq=${after}&limit=500`,
+          undefined,
+          signal,
+        ),
+        "events",
+      ),
+    cancelTurn: async (chat: string, turn: string, operation: string) =>
+      request(`/chats/${segment(chat)}/turns/${segment(turn)}/cancel`, {
+        operation_id: operation,
+      }),
+    takeoverChat: async (chat: string, operation: string) =>
+      record<ChatTakeover>(
+        await request(`/chats/${segment(chat)}/takeover`, {
+          operation_id: operation,
+        }),
+        "takeover",
+      ),
+    cancelTakeover: async (chat: string, takeover: string, operation: string) =>
+      record<ChatTakeover>(
+        await request(
+          `/chats/${segment(chat)}/takeovers/${segment(takeover)}/cancel`,
+          {
+            operation_id: operation,
+          },
+        ),
+        "takeover",
+      ),
+    mcpTools: async (project: string, server: string, signal?: AbortSignal) =>
+      list<McpTool>(
+        await request(
+          `/mcp/servers/${segment(server)}/tools?project_id=${segment(project)}`,
+          undefined,
+          signal,
+        ),
+        "tools",
+      ),
+    callMcp: async (
+      project: string,
+      server: string,
+      tool: string,
+      operation: string,
+      args: unknown,
+      approved: boolean,
+    ) =>
+      object(
+        await request(
+          `/mcp/servers/${segment(server)}/tools/${segment(tool)}`,
+          {
+            project_id: project,
+            operation_id: operation,
+            arguments: args,
+            approved,
+          },
+        ),
+      ) as unknown as McpCall,
+    ceo: async (signal?: AbortSignal) => {
+      const result = object(await request("/portfolio/ceo", undefined, signal));
+      return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
+    },
+    bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
+    acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
+    questions: async (signal?: AbortSignal) =>
+      list<OwnerQuestion>(await request("/questions", undefined, signal), "questions"),
+    answerQuestion: (card: OwnerQuestion, answer: OwnerAnswer) =>
+      request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, answer),
+    approvals: async (signal?: AbortSignal) =>
+      list<Approval>(
+        await request("/approvals", undefined, signal),
+        "approvals",
+      ),
+    decideApproval: async (approval: Approval, approve: boolean) =>
+      object(
+        await request(`/approvals/${segment(approval.operation_id)}/decide`, {
+          project_id: approval.project_id,
+          server_id: approval.server_id,
+          approve,
+        }),
+      ) as unknown as McpCall,
+    browserAction: async (
+      project: string,
+      profile: string,
+      operation: string,
+      action: "navigate" | "snapshot" | "screenshot",
+      url: string | undefined,
+      approved: boolean,
+    ) =>
+      object(
+        await request(`/browser/${segment(profile)}/action`, {
+          project_id: project,
+          operation_id: operation,
+          action,
+          ...(url ? { url } : {}),
+          approved,
+        }),
+      ) as unknown as McpCall,
+    mcpOperations: async (project: string, signal?: AbortSignal) =>
+      list<McpCall>(
+        await request(
+          `/mcp/operations?project_id=${segment(project)}`,
+          undefined,
+          signal,
+        ),
+        "operations",
+      ),
+    mcpOperation: async (project: string, server: string, operation: string) =>
+      record<McpCall>(
+        await request(
+          `/mcp/servers/${segment(server)}/operations/${segment(operation)}?project_id=${segment(project)}`,
+        ),
+        "operation",
+      ),
+    terminalTicket: async (
+      id: string,
+      cols: number,
+      rows: number,
+      observe: boolean,
+    ) =>
+      object(
+        await request(`/sessions/${segment(id)}/terminal/ticket`, {
+          cols,
+          rows,
+          observe,
+        }),
+      ) as unknown as {
+        ticket: string;
+        protocol: "goblins-terminal";
+        path: string;
+        observe: boolean;
+      },
+  };
+}
+export type WorkspaceClient = ReturnType<typeof createWorkspaceClient>;
