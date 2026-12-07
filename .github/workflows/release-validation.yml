@@ -40,7 +40,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Redis 8 binary HNSW and scope smoke
+      - name: Redis 8 HNSW, eviction and fallback qualification
         shell: bash
         run: |
           set -euo pipefail
@@ -58,8 +58,9 @@ jobs:
           docker exec goblins-ci-redis redis-cli --raw COMMAND INFO FT.SEARCH | grep -qi 'ft.search'
           port="$(docker port goblins-ci-redis 6379/tcp)"
           [[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          printf 'Redis qualification source commit: %s\n' "$(git rev-parse HEAD)"
           GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
-            cargo test --locked -p goblins-core --lib live_ -- --nocapture
+            cargo test --locked -p goblins-core --lib live_ -- --nocapture --test-threads=1
       - name: Build exact-source development archive
         run: |
           mkdir -p "$RUNNER_TEMP/goblins-candidate"

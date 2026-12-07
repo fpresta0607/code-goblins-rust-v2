@@ -593,14 +593,38 @@ mod tests {
         let scope = "b".repeat(64);
         let other = "c".repeat(64);
         let id = "d".repeat(64);
+        let other_id = "e".repeat(64);
+        let distant_id = "f".repeat(64);
         let vector = vec![1.0; 8];
         index.put(&redis, &scope, &id, &vector).await.unwrap();
         index
-            .put(&redis, &other, &"e".repeat(64), &vector)
+            .put(&redis, &scope, &distant_id, &[-1.0; 8])
             .await
             .unwrap();
-        let found = index.nearest(&redis, &scope, &vector).await.unwrap();
-        assert_eq!(found, vec![id]);
+        index.put(&redis, &other, &other_id, &vector).await.unwrap();
+        let peer = Redis::configured().unwrap();
+        let expected = [id, distant_id];
+        let expected_other = [other_id];
+        let start = std::time::Instant::now();
+        let mut latencies = [std::time::Duration::ZERO; 20];
+        for latency in &mut latencies {
+            let batch_started = std::time::Instant::now();
+            let (primary, secondary) = tokio::join!(
+                index.nearest(&redis, &scope, &vector),
+                index.nearest(&peer, &other, &vector),
+            );
+            *latency = batch_started.elapsed();
+            assert_eq!(primary.unwrap(), expected);
+            assert_eq!(secondary.unwrap(), expected_other);
+        }
+        let elapsed = start.elapsed();
+        latencies.sort_unstable();
+        println!(
+            "Redis HNSW two-client fixture: {} searches, {:.2} searches/s, paired search p95 {:.2} ms",
+            latencies.len() * 2,
+            (latencies.len() * 2) as f64 / elapsed.as_secs_f64(),
+            latencies[18].as_secs_f64() * 1000.0,
+        );
         redis
             .request::<()>(redis::cmd("FT.DROPINDEX").arg(&index.name).arg("DD"))
             .await
