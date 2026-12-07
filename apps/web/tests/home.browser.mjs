@@ -143,6 +143,19 @@ const catalog = {
         project_roots: [],
         mcp_server_ids: [],
       },
+      {
+        id: "acp-fixture",
+        label: "Fixture ACP",
+        vendor: "custom",
+        enabled: false,
+        executable: "/fixture/adapter",
+        arguments: [],
+        protocol: "acp",
+        capabilities: ["structured_chat", "streaming"],
+        rank: 0,
+        project_roots: [],
+        mcp_server_ids: [],
+      },
     ],
     auth_profiles: [
       {
@@ -359,6 +372,21 @@ await page.route(`${origin}/**`, async (route) => {
       value = { workflow: workflows[0] };
     } else if (url.pathname === "/v2/catalog" && method === "GET")
       value = catalog;
+    else if (url.pathname === "/v2/doctor") value = {
+      catalog_revision: catalog.revision,
+      harnesses: [{
+        project_id: "atlas",
+        acp_catalog_revision: catalog.revision,
+        acp_qualification: "configuration_only",
+        acp_profiles: [{
+          profile_id: "acp-fixture", label: "Fixture ACP", vendor: "custom", protocol: "acp",
+          eligible: false, rank: 0, declared_capabilities: ["structured_chat"],
+          effective_capabilities: [],
+          reasons: [{code: "disabled", severity: "blocker", message: "Profile is disabled."}],
+        }],
+        acp_error: null,
+      }],
+    };
     else if (url.pathname === "/v2/catalog" && method === "POST") {
       assert.equal(body.expected_revision, catalog.revision);
       catalog.document = body.document;
@@ -1153,6 +1181,11 @@ try {
     name: "Connections",
     exact: true,
   });
+  await connections.getByText("ACP connection Doctor", {exact:true}).click();
+  await connections.getByRole("button", {name:"Check ACP readiness", exact:true}).click();
+  await connections.getByText("Configuration blocked", {exact:true}).waitFor();
+  await connections.getByText("Profile is disabled.", {exact:true}).waitFor();
+  await connections.getByRole("button", {name:"Edit Fixture ACP",exact:true}).click();
   await connections.getByRole("button", { name: "MCP", exact: true }).click();
   await connections
     .getByRole("button", { name: "Browser tools", exact: false })
