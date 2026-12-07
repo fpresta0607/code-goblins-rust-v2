@@ -58,14 +58,14 @@ impl Projection {
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
                 self.message_chunks += 1;
-                if update["content"]["type"] == "text" {
-                    if let Some(text) = update["content"]["text"].as_str() {
-                        let remaining = MAX_TEXT.saturating_sub(self.assistant_text.len());
-                        if text.len() <= remaining {
-                            self.assistant_text.push_str(text);
-                        } else {
-                            self.truncated = true;
-                        }
+                if update["content"]["type"] == "text"
+                    && let Some(text) = update["content"]["text"].as_str()
+                {
+                    let remaining = MAX_TEXT.saturating_sub(self.assistant_text.len());
+                    if text.len() <= remaining {
+                        self.assistant_text.push_str(text);
+                    } else {
+                        self.truncated = true;
                     }
                 }
             }
