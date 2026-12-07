@@ -8,7 +8,12 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -36,6 +41,7 @@ pub struct Observation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
     pub revision: i64,
+    pub cursor: i64,
     pub project_id: Option<String>,
     pub observations: Vec<Observation>,
     pub truncated: bool,
@@ -53,6 +59,25 @@ pub struct History {
     pub next: i64,
     pub more: bool,
     pub observations: Vec<Observation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CacheDiagnostics {
+    pub enabled: bool,
+    pub hits: u64,
+    pub sqlite_reads: u64,
+    pub redis_errors: u64,
+    pub rejected_values: u64,
+    pub busy_fallbacks: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    hits: AtomicU64,
+    sqlite_reads: AtomicU64,
+    redis_errors: AtomicU64,
+    rejected_values: AtomicU64,
+    busy_fallbacks: AtomicU64,
 }
 
 fn digest(data: &[u8]) -> String {
@@ -95,7 +120,8 @@ impl Redis {
         let executable = std::env::var_os("GOBLINS_REDIS_CLI")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("redis-cli"));
-        let executable = crate::controller::executable_path(&executable, &std::env::current_dir().ok()?).ok()?;
+        let executable =
+            crate::controller::executable_path(&executable, &std::env::current_dir().ok()?).ok()?;
         Some(Self { executable, port })
     }
 
@@ -203,6 +229,8 @@ impl Redis {
 pub struct Orchestration {
     store: StateStore,
     redis: Option<Redis>,
+    redis_admission: tokio::sync::Semaphore,
+    counters: Counters,
 }
 
 impl Orchestration {
@@ -217,7 +245,21 @@ impl Orchestration {
         Ok(Self {
             store,
             redis: Redis::configured(),
+            redis_admission: tokio::sync::Semaphore::new(4),
+            counters: Counters::default(),
         })
+    }
+
+    pub fn diagnostics(&self) -> CacheDiagnostics {
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        CacheDiagnostics {
+            enabled: self.redis.is_some(),
+            hits: read(&self.counters.hits),
+            sqlite_reads: read(&self.counters.sqlite_reads),
+            redis_errors: read(&self.counters.redis_errors),
+            rejected_values: read(&self.counters.rejected_values),
+            busy_fallbacks: read(&self.counters.busy_fallbacks),
+        }
     }
 
     async fn authorize(projects: &ProjectService, project: Option<&str>) -> Result<()> {
@@ -226,6 +268,20 @@ impl Orchestration {
             projects.get(id).await?;
         }
         Ok(())
+    }
+
+    async fn revision_matches(&self, revision: i64) -> Result<bool> {
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let current: i64 = db.query_row(
+                    "SELECT revision FROM orchestration_meta_v1 WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok(current == revision)
+            })
+            .await?)
     }
 
     /// None is reserved for the local authenticated owner and the bound CEO.
@@ -237,6 +293,21 @@ impl Orchestration {
     ) -> Result<Current> {
         Self::authorize(projects, project).await?;
         let scope = project.map(str::to_owned);
+        if let Some(redis) = &self.redis {
+            if let Ok(_permit) = self.redis_admission.try_acquire() {
+                return self.cached_current(projects, scope, redis).await;
+            }
+            self.counters.busy_fallbacks.fetch_add(1, Ordering::Relaxed);
+        }
+        self.sqlite_current(scope).await
+    }
+
+    async fn cached_current(
+        &self,
+        projects: &ProjectService,
+        scope: Option<String>,
+        redis: &Redis,
+    ) -> Result<Current> {
         let scope_key = scope.as_ref().map_or_else(
             || "owner".to_owned(),
             |p| format!("project:{}", digest(p.as_bytes())),
@@ -252,54 +323,70 @@ impl Orchestration {
             Ok((namespace, revision, expected))
         }).await?;
         let key = format!("goblins:orch:v1:{namespace}:{scope_key}");
-        if let (Some(redis), Some(expected)) = (&self.redis, expected)
-            && let Ok(bytes) = redis.get(&key).await
-            && digest(&bytes) == expected
-            && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&bytes)
-            && snapshot.revision == revision
-            && snapshot.project_id == scope
-        {
-            // The revision can change while the network call is in flight.
-            let unchanged = self.store.call(move |db, _| {
-                Ok(db.query_row("SELECT revision FROM orchestration_meta_v1 WHERE singleton=1", [], |r| r.get::<_, i64>(0))? == revision)
-            }).await?;
-            if unchanged {
-                Self::authorize(projects, project).await?;
-                return Ok(Current {
-                    source: "redis",
-                    snapshot,
-                });
+        if let Some(expected) = expected {
+            match redis.get(&key).await {
+                Ok(bytes) => {
+                    if digest(&bytes) == expected
+                        && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&bytes)
+                        && snapshot.revision == revision
+                        && snapshot.project_id == scope
+                    {
+                        Self::authorize(projects, scope.as_deref()).await?;
+                        if self.revision_matches(revision).await? {
+                            self.counters.hits.fetch_add(1, Ordering::Relaxed);
+                            return Ok(Current {
+                                source: "redis",
+                                snapshot,
+                            });
+                        }
+                    } else if !bytes.is_empty() {
+                        self.counters.rejected_values.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Err(_) => {
+                    self.counters.redis_errors.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
-        let snapshot = self.sql_current(scope).await?;
-        if let Some(redis) = &self.redis {
-            let bytes = serde_json::to_vec(&snapshot)?;
-            if bytes.len() <= MAX_BYTES && redis.put(&key, &bytes).await.is_ok() {
+        let result = self.sqlite_current(scope.clone()).await?;
+        let snapshot = &result.snapshot;
+        let bytes = serde_json::to_vec(snapshot)?;
+        if bytes.len() <= MAX_BYTES {
+            if redis.put(&key, &bytes).await.is_ok() {
                 let rev = snapshot.revision;
                 let hash = digest(&bytes);
                 self.store.call(move |db, _| {
                     db.execute("INSERT INTO orchestration_cache_digests_v1(scope,revision,digest) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM orchestration_meta_v1 WHERE singleton=1 AND revision=?2) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,digest=excluded.digest WHERE excluded.revision>=orchestration_cache_digests_v1.revision", params![scope_key,rev,hash])?;
                     Ok(())
                 }).await?;
+            } else {
+                self.counters.redis_errors.fetch_add(1, Ordering::Relaxed);
             }
         }
-        Self::authorize(projects, project).await?;
-        Ok(Current {
-            source: "sqlite",
-            snapshot,
-        })
+        Self::authorize(projects, scope.as_deref()).await?;
+        if !self.revision_matches(snapshot.revision).await? {
+            // Never return a snapshot known to have been superseded during I/O.
+            return self.sqlite_current(scope).await;
+        }
+        Ok(result)
     }
 
-    async fn sql_current(&self, scope: Option<String>) -> Result<Snapshot> {
-        Ok(self.store.call(move |db, _| {
+    async fn sqlite_current(&self, scope: Option<String>) -> Result<Current> {
+        self.counters.sqlite_reads.fetch_add(1, Ordering::Relaxed);
+        let snapshot = self.store.call(move |db, _| {
             let revision = db.query_row("SELECT revision FROM orchestration_meta_v1 WHERE singleton=1", [], |r| r.get(0))?;
             let sql = format!("SELECT {FIELDS} FROM orchestration_current_v1 c JOIN orchestration_events_v1 e ON e.seq=c.seq WHERE {SCOPE} ORDER BY e.seq DESC LIMIT ?2");
             let mut stmt = db.prepare(&sql)?;
             let mut observations = stmt.query_map(params![scope, (LIMIT+1) as i64], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
             let truncated = observations.len() > LIMIT;
             observations.truncate(LIMIT);
-            Ok(Snapshot { revision, project_id: scope, observations, truncated })
-        }).await?)
+            let cursor = observations.first().map_or(0, |e| e.seq);
+            Ok(Snapshot { revision, cursor, project_id: scope, observations, truncated })
+        }).await?;
+        Ok(Current {
+            source: "sqlite",
+            snapshot,
+        })
     }
 
     /// Replay observations in committed order; no cache or wall clock is authoritative.
