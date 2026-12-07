@@ -497,12 +497,12 @@ impl PortfolioQueue {
                         run.completed_at_ms = Some(now);
                     }
                     if !record.stopped
-                        && run.completed_at_ms.is_some()
                         && run.number < record.total_runs
+                        && let Some(completed_at_ms) = run.completed_at_ms
                     {
                         let interval =
                             i64::from(plan.spec.repeat.as_ref().unwrap().interval_seconds) * 1000;
-                        let due = run.completed_at_ms.unwrap().saturating_add(interval);
+                        let due = completed_at_ms.saturating_add(interval);
                         if record.deadline_ms.is_none_or(|deadline| due < deadline) {
                             let number = run.number + 1;
                             record.runs.push(new_run(&plan.spec, number, due));
