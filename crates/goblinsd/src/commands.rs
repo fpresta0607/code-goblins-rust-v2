@@ -568,16 +568,39 @@ pub async fn chat(state: &Path, command: ChatCommand) -> Result<()> {
 #[derive(Subcommand)]
 pub enum PortfolioCommand {
     List,
-    Submit { #[arg(long)] file: PathBuf },
+    Submit {
+        #[arg(long)]
+        file: PathBuf,
+    },
     /// Stop future dispatch; running tasks are not cancelled.
-    Stop { id: String },
+    Stop {
+        id: String,
+    },
 }
 
 pub async fn portfolio(state: &Path, command: PortfolioCommand) -> Result<()> {
     let value = match command {
         PortfolioCommand::List => call(state, "GET", "/v2/portfolio/plans", None).await?,
-        PortfolioCommand::Submit { file } => call(state, "POST", "/v2/portfolio/plans", Some(typed_json::<goblins_core::portfolio_queue::PlanSpec>(&file)?)).await?,
-        PortfolioCommand::Stop { id } => call(state, "POST", &format!("/v2/portfolio/plans/{}/stop", safe_id(&id)?), None).await?,
+        PortfolioCommand::Submit { file } => {
+            call(
+                state,
+                "POST",
+                "/v2/portfolio/plans",
+                Some(typed_json::<goblins_core::portfolio_queue::PlanSpec>(
+                    &file,
+                )?),
+            )
+            .await?
+        }
+        PortfolioCommand::Stop { id } => {
+            call(
+                state,
+                "POST",
+                &format!("/v2/portfolio/plans/{}/stop", safe_id(&id)?),
+                None,
+            )
+            .await?
+        }
     };
     show(value)
 }
@@ -585,15 +608,38 @@ pub async fn portfolio(state: &Path, command: PortfolioCommand) -> Result<()> {
 #[derive(Subcommand)]
 pub enum MobileCommand {
     List,
-    Pair { #[arg(long)] label: String, #[arg(long, required = true)] project: Vec<String> },
-    Revoke { id: String },
+    Pair {
+        #[arg(long)]
+        label: String,
+        #[arg(long, required = true)]
+        project: Vec<String>,
+    },
+    Revoke {
+        id: String,
+    },
 }
 
 pub async fn mobile(state: &Path, command: MobileCommand) -> Result<()> {
     let value = match command {
         MobileCommand::List => call(state, "GET", "/v2/mobile/devices", None).await?,
-        MobileCommand::Pair { label, project } => call(state, "POST", "/v2/mobile/pairing", Some(json!({"label":label,"project_ids":project}))).await?,
-        MobileCommand::Revoke { id } => call(state, "POST", &format!("/v2/mobile/devices/{}/revoke", safe_id(&id)?), None).await?,
+        MobileCommand::Pair { label, project } => {
+            call(
+                state,
+                "POST",
+                "/v2/mobile/pairing",
+                Some(json!({"label":label,"project_ids":project})),
+            )
+            .await?
+        }
+        MobileCommand::Revoke { id } => {
+            call(
+                state,
+                "POST",
+                &format!("/v2/mobile/devices/{}/revoke", safe_id(&id)?),
+                None,
+            )
+            .await?
+        }
     };
     show(value)
 }

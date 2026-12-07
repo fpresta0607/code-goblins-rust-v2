@@ -5,7 +5,10 @@ use anyhow::Result;
 use goblins_core::{
     bridge::{BridgeScope, BridgeService},
     decision_model::DecisionService,
-    delivery_policy::{DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify, freeze_skills},
+    delivery_policy::{
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify,
+        freeze_skills,
+    },
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
     integrations::{
@@ -144,7 +147,9 @@ pub struct TaskRequest {
 }
 impl TaskAgent {
     fn automatic(&self) -> bool {
-        matches!(&self.selection, RouteSelection::Auto) && self.model.is_none() && self.effort.is_none()
+        matches!(&self.selection, RouteSelection::Auto)
+            && self.model.is_none()
+            && self.effort.is_none()
     }
     fn chat(self, id: String, project_id: String) -> CreateChat {
         CreateChat {
@@ -216,7 +221,8 @@ impl Application {
         let questions =
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
         let mobile = goblins_core::mobile::MobileService::open(sessions.store.clone()).await?;
-        let portfolio_queue = goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
+        let portfolio_queue =
+            goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
         let decision_model = DecisionService::open(sessions.store.clone()).await?;
         let tasks = TaskService::open(
@@ -253,7 +259,11 @@ impl Application {
         self.resolve_chat_for(request, None, None).await
     }
 
-    async fn route_request(&self, request: &CreateChat, capability: Option<Capability>) -> Result<RouteRequest> {
+    async fn route_request(
+        &self,
+        request: &CreateChat,
+        capability: Option<Capability>,
+    ) -> Result<RouteRequest> {
         let project = self.projects.get(&request.project_id).await?;
         let mut required_capabilities = BTreeSet::from([Capability::StructuredChat]);
         required_capabilities.extend(capability);
@@ -267,11 +277,22 @@ impl Application {
         })
     }
 
-    async fn resolve_chat_for(&self, request: CreateChat, capability: Option<Capability>, expected_revision: Option<u64>) -> Result<ChatCreateRequest> {
+    async fn resolve_chat_for(
+        &self,
+        request: CreateChat,
+        capability: Option<Capability>,
+        expected_revision: Option<u64>,
+    ) -> Result<ChatCreateRequest> {
         let route = self.route_request(&request, capability).await?;
         let decision = self.catalog.route(&route).await?;
-        anyhow::ensure!(expected_revision.is_none_or(|revision| revision == decision.catalog_revision), "integration catalog changed during task routing; retry admission");
-        anyhow::ensure!(request.effort.is_none() || request.model.is_some(), "explicit effort requires an explicit model");
+        anyhow::ensure!(
+            expected_revision.is_none_or(|revision| revision == decision.catalog_revision),
+            "integration catalog changed during task routing; retry admission"
+        );
+        anyhow::ensure!(
+            request.effort.is_none() || request.model.is_some(),
+            "explicit effort requires an explicit model"
+        );
         let resolved = self
             .catalog
             .resolve(&ResolveRequest {
@@ -282,7 +303,14 @@ impl Application {
                 priority: request.priority,
             })
             .await?;
-        anyhow::ensure!(request.effort.is_none() || matches!(resolved.harness.vendor, HarnessVendor::Codex | HarnessVendor::ClaudeCode), "effort is not supported by this native driver");
+        anyhow::ensure!(
+            request.effort.is_none()
+                || matches!(
+                    resolved.harness.vendor,
+                    HarnessVendor::Codex | HarnessVendor::ClaudeCode
+                ),
+            "effort is not supported by this native driver"
+        );
         let descriptor = self
             .bridge
             .prepare(BridgeScope {
@@ -319,14 +347,22 @@ impl Application {
         self.chats.tick().await?;
         self.gates.tick().await?;
         self.tasks.tick().await?;
-        let observed = self.tasks.list().await?.into_iter().map(|task| (task.id, task.state)).collect();
+        let observed = self
+            .tasks
+            .list()
+            .await?
+            .into_iter()
+            .map(|task| (task.id, task.state))
+            .collect();
         if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
             let result = match serde_json::from_value::<TaskRequest>(dispatch.task) {
                 Ok(request) => self.create_task(request).await,
                 Err(error) => Err(error.into()),
             };
             if let Err(error) = result {
-                self.portfolio_queue.dispatch_error(dispatch.plan_id, dispatch.task_id, error.to_string()).await?;
+                self.portfolio_queue
+                    .dispatch_error(dispatch.plan_id, dispatch.task_id, error.to_string())
+                    .await?;
             }
         }
         Ok(())
@@ -343,19 +379,35 @@ impl Application {
         if let Some((policy, order, exclude)) = policy {
             let route = self.route_request(&chat, Some(capability)).await?;
             let decision = self.catalog.route(&route).await?;
-            let choice = policy.choose(order, &decision.candidates, goblins_core::state::now_ms(), exclude)?;
-            chat.selection = RouteSelection::Explicit { profile_id: choice.profile_id.clone() };
+            let choice = policy.choose(
+                order,
+                &decision.candidates,
+                goblins_core::state::now_ms(),
+                exclude,
+            )?;
+            chat.selection = RouteSelection::Explicit {
+                profile_id: choice.profile_id.clone(),
+            };
             chat.model = Some(choice.model.clone());
             chat.effort = choice.effort;
-            let request = self.resolve_chat_for(chat, Some(capability), Some(decision.catalog_revision)).await?;
+            let request = self
+                .resolve_chat_for(chat, Some(capability), Some(decision.catalog_revision))
+                .await?;
             Ok((request, Some(choice)))
         } else {
-            Ok((self.resolve_chat_for(chat, Some(capability), None).await?, None))
+            Ok((
+                self.resolve_chat_for(chat, Some(capability), None).await?,
+                None,
+            ))
         }
     }
 
-    pub fn account_quota_status(&self) -> Result<Vec<goblins_core::delivery_policy::AccountQuotaStatus>> {
-        Ok(DispatchPolicy::load(&self.dispatch_policy_path)?.map(|policy| policy.quota_status(goblins_core::state::now_ms())).unwrap_or_default())
+    pub fn account_quota_status(
+        &self,
+    ) -> Result<Vec<goblins_core::delivery_policy::AccountQuotaStatus>> {
+        Ok(DispatchPolicy::load(&self.dispatch_policy_path)?
+            .map(|policy| policy.quota_status(goblins_core::state::now_ms()))
+            .unwrap_or_default())
     }
 
     pub async fn task_skills(&self, project_id: &str) -> Result<Vec<SkillSummary>> {
@@ -373,52 +425,119 @@ impl Application {
         let auto_worker = request.worker.automatic();
         // Resolve the registered project before allowing any optional model call.
         self.projects.get(&request.project_id).await?;
-        anyhow::ensure!(!request.title.trim().is_empty() && request.title.len() <= 128 && !request.instruction.trim().is_empty() && request.instruction.len() <= 64 * 1024 && !request.gate.argv.is_empty(), "task requires a bounded title, instruction, and verification command");
-        let (class, decision_note) = if let Some(config) = policy.as_ref().filter(|_| auto_worker).and_then(|p| p.decide.as_ref()) {
-            let (class, note) = self.decision_model.classify_task(config, &request.id, &request.project_id, &request.instruction).await?;
+        anyhow::ensure!(
+            !request.title.trim().is_empty()
+                && request.title.len() <= 128
+                && !request.instruction.trim().is_empty()
+                && request.instruction.len() <= 64 * 1024
+                && !request.gate.argv.is_empty(),
+            "task requires a bounded title, instruction, and verification command"
+        );
+        let (class, decision_note) = if let Some(config) = policy
+            .as_ref()
+            .filter(|_| auto_worker)
+            .and_then(|p| p.decide.as_ref())
+        {
+            let (class, note) = self
+                .decision_model
+                .classify_task(
+                    config,
+                    &request.id,
+                    &request.project_id,
+                    &request.instruction,
+                )
+                .await?;
             (class, Some(note))
-        } else { (classify(&request.instruction), None) };
-        let lead_order = policy.as_ref().map(|p| p.lead_order(class)).unwrap_or_default();
+        } else {
+            (classify(&request.instruction), None)
+        };
+        let lead_order = policy
+            .as_ref()
+            .map(|p| p.lead_order(class))
+            .unwrap_or_default();
         let auto_reviewer = request.reviewer.automatic();
-        let worker_policy = policy.as_ref().filter(|_| auto_worker).map(|p| (p, lead_order.as_slice(), &[][..]));
-        let (worker, mut lead) = self.resolve_task_agent(
-            request.worker.clone().chat(format!("{}-worker-template", request.id), request.project_id.clone()),
-            Capability::Coding, worker_policy,
-        ).await?;
-        if let (Some(choice), Some(note)) = (&mut lead, decision_note) { choice.notes.insert(0, note); }
+        let worker_policy = policy
+            .as_ref()
+            .filter(|_| auto_worker)
+            .map(|p| (p, lead_order.as_slice(), &[][..]));
+        let (worker, mut lead) = self
+            .resolve_task_agent(
+                request.worker.clone().chat(
+                    format!("{}-worker-template", request.id),
+                    request.project_id.clone(),
+                ),
+                Capability::Coding,
+                worker_policy,
+            )
+            .await?;
+        if let (Some(choice), Some(note)) = (&mut lead, decision_note) {
+            choice.notes.insert(0, note);
+        }
         let mut routing = BTreeMap::new();
         let mut implementer = None;
         let mut repairer = None;
         if let (Some(policy), Some(lead)) = (policy.as_ref(), lead.as_ref()) {
             routing.insert("plan".into(), lead.clone());
-            for (stage, name, target) in [(TaskStepKind::Implement, "implement", &mut implementer), (TaskStepKind::Repair, "repair", &mut repairer)] {
+            for (stage, name, target) in [
+                (TaskStepKind::Implement, "implement", &mut implementer),
+                (TaskStepKind::Repair, "repair", &mut repairer),
+            ] {
                 let order = policy.role_order(lead, stage);
-                let (agent, choice) = self.resolve_task_agent(
-                    request.worker.clone().chat(format!("{}-{name}-template", request.id), request.project_id.clone()),
-                    Capability::Coding, Some((policy, &order, &[])),
-                ).await?;
+                let (agent, choice) = self
+                    .resolve_task_agent(
+                        request.worker.clone().chat(
+                            format!("{}-{name}-template", request.id),
+                            request.project_id.clone(),
+                        ),
+                        Capability::Coding,
+                        Some((policy, &order, &[])),
+                    )
+                    .await?;
                 *target = Some(agent);
-                if let Some(choice) = choice { routing.insert(name.into(), choice); }
+                if let Some(choice) = choice {
+                    routing.insert(name.into(), choice);
+                }
             }
         }
         // Independent review excludes the lead and every writer chosen by the
         // policy. Explicit user choices retain the prior separate read-only
         // review semantics and are not silently overridden.
-        let review_order = policy.as_ref().map(|p| {
-            if let Some(lead) = lead.as_ref() { p.role_order(lead, TaskStepKind::Review) }
-            else {
-                let mut order = vec![p.review_lane.clone()];
-                order.extend(p.fallbacks.get(&p.review_lane).into_iter().flatten().cloned());
-                order
-            }
-        }).unwrap_or_default();
+        let review_order = policy
+            .as_ref()
+            .map(|p| {
+                if let Some(lead) = lead.as_ref() {
+                    p.role_order(lead, TaskStepKind::Review)
+                } else {
+                    let mut order = vec![p.review_lane.clone()];
+                    order.extend(
+                        p.fallbacks
+                            .get(&p.review_lane)
+                            .into_iter()
+                            .flatten()
+                            .cloned(),
+                    );
+                    order
+                }
+            })
+            .unwrap_or_default();
         let exclude = routing.values().cloned().collect::<Vec<_>>();
-        let reviewer_policy = policy.as_ref().filter(|_| auto_reviewer).map(|p| (p, review_order.as_slice(), exclude.as_slice()));
-        let (reviewer, review_choice) = self.resolve_task_agent(
-            request.reviewer.chat(format!("{}-reviewer-template", request.id), request.project_id.clone()),
-            Capability::Review, reviewer_policy,
-        ).await?;
-        if let Some(choice) = review_choice { routing.insert("review".into(), choice); }
+        let reviewer_policy = policy
+            .as_ref()
+            .filter(|_| auto_reviewer)
+            .map(|p| (p, review_order.as_slice(), exclude.as_slice()));
+        let (reviewer, review_choice) = self
+            .resolve_task_agent(
+                request.reviewer.chat(
+                    format!("{}-reviewer-template", request.id),
+                    request.project_id.clone(),
+                ),
+                Capability::Review,
+                reviewer_policy,
+            )
+            .await?;
+        if let Some(choice) = review_choice {
+            routing.insert("review".into(), choice);
+        }
         let gate = RunGate {
             id: "verify".into(),
             argv: request.gate.argv,

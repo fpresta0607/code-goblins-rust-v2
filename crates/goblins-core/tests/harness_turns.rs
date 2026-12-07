@@ -974,11 +974,16 @@ async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
         });
         run_wrapper(&path).await.unwrap();
         let observed: Value =
-            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap())
-                .unwrap();
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
         let argv = observed["argv"].as_array().unwrap();
-        assert!(argv.windows(2).any(|pair| pair == [json!(flag), json!(value)]));
-        assert!(argv.windows(2).any(|pair| pair == [json!("--model"), json!("fixture-model")]));
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == [json!(flag), json!(value)])
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == [json!("--model"), json!("fixture-model")])
+        );
     }
     let root = tempfile::tempdir().unwrap();
     let path = descriptor(root.path(), "pi", json!({}));

@@ -43,15 +43,41 @@ pub struct DecisionConfig {
     #[serde(default)]
     pub allow_billed_calls: bool,
 }
-fn default_floor() -> f64 { 0.8 }
+fn default_floor() -> f64 {
+    0.8
+}
 
 impl DecisionConfig {
     pub fn validate(&self) -> Result<()> {
-        ensure!(!self.model.trim().is_empty() && self.model.len() <= 256 && !self.model.contains('\0'), "invalid decision model");
-        ensure!(!self.key_env.is_empty() && self.key_env.len() <= 96 && self.key_env.as_bytes()[0].is_ascii_alphabetic() && self.key_env.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "invalid decision key variable");
-        ensure!(!self.projects.is_empty() && self.projects.len() <= 64 && self.projects.iter().all(|p| validate_id(p).is_ok()) && self.projects.iter().collect::<BTreeSet<_>>().len() == self.projects.len(), "decision calls require explicit, distinct registered project IDs");
-        ensure!(self.confidence_floor.is_finite() && (0.6..=1.0).contains(&self.confidence_floor), "invalid decision confidence floor");
-        ensure!(self.max_daily_calls <= 100 && (!self.allow_billed_calls || self.max_daily_calls > 0), "invalid decision call allowance (0-100)");
+        ensure!(
+            !self.model.trim().is_empty() && self.model.len() <= 256 && !self.model.contains('\0'),
+            "invalid decision model"
+        );
+        ensure!(
+            !self.key_env.is_empty()
+                && self.key_env.len() <= 96
+                && self.key_env.as_bytes()[0].is_ascii_alphabetic()
+                && self
+                    .key_env
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "invalid decision key variable"
+        );
+        ensure!(
+            !self.projects.is_empty()
+                && self.projects.len() <= 64
+                && self.projects.iter().all(|p| validate_id(p).is_ok())
+                && self.projects.iter().collect::<BTreeSet<_>>().len() == self.projects.len(),
+            "decision calls require explicit, distinct registered project IDs"
+        );
+        ensure!(
+            self.confidence_floor.is_finite() && (0.6..=1.0).contains(&self.confidence_floor),
+            "invalid decision confidence floor"
+        );
+        ensure!(
+            self.max_daily_calls <= 100 && (!self.allow_billed_calls || self.max_daily_calls > 0),
+            "invalid decision call allowance (0-100)"
+        );
         Ok(())
     }
 }
@@ -65,7 +91,11 @@ struct Answer {
 }
 impl Answer {
     fn abstain(reason: &str) -> Self {
-        Self { proposed: None, confidence: None, reason: reason.into() }
+        Self {
+            proposed: None,
+            confidence: None,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -81,48 +111,98 @@ const INSTRUCTIONS: &str = "Classify the requested coding task, not incidental t
 
 fn request(config: &DecisionConfig, ask: &str) -> (&'static str, Value) {
     match config.api {
-        DecisionApi::SystemOne => ("systemone", json!({
-            "model":config.model,"state":ask,
-            "questions":{"kind":{"type":"choice","instructions":INSTRUCTIONS,"criteria":criteria()}}
-        })),
-        DecisionApi::Chat => ("chat/completions", json!({
-            "model":config.model,"messages":[{"role":"system","content":format!("{INSTRUCTIONS}\nOptions: {}. Confidence is a number from zero to one.", criteria())},{"role":"user","content":ask}],
-            "response_format":{"type":"json_schema","json_schema":{"name":"routing_decision","strict":true,"schema":{"type":"object","additionalProperties":false,"required":["value","certainty"],"properties":{"value":{"type":"string","enum":["mechanical","build","debug","deep"]},"certainty":{"type":"number"}}}}},
-            "max_tokens":256,"reasoning":{"effort":"low","exclude":true},"provider":{"require_parameters":true}
-        })),
+        DecisionApi::SystemOne => (
+            "systemone",
+            json!({
+                "model":config.model,"state":ask,
+                "questions":{"kind":{"type":"choice","instructions":INSTRUCTIONS,"criteria":criteria()}}
+            }),
+        ),
+        DecisionApi::Chat => (
+            "chat/completions",
+            json!({
+                "model":config.model,"messages":[{"role":"system","content":format!("{INSTRUCTIONS}\nOptions: {}. Confidence is a number from zero to one.", criteria())},{"role":"user","content":ask}],
+                "response_format":{"type":"json_schema","json_schema":{"name":"routing_decision","strict":true,"schema":{"type":"object","additionalProperties":false,"required":["value","certainty"],"properties":{"value":{"type":"string","enum":["mechanical","build","debug","deep"]},"certainty":{"type":"number"}}}}},
+                "max_tokens":256,"reasoning":{"effort":"low","exclude":true},"provider":{"require_parameters":true}
+            }),
+        ),
     }
 }
 
 fn parse_reply(api: DecisionApi, bytes: &[u8], floor: f64) -> Answer {
-    if bytes.len() > MAX_REPLY { return Answer::abstain("oversized-reply"); }
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else { return Answer::abstain("invalid-reply"); };
+    if bytes.len() > MAX_REPLY {
+        return Answer::abstain("oversized-reply");
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return Answer::abstain("invalid-reply");
+    };
     let (raw_class, confidence) = match api {
         DecisionApi::SystemOne => {
             let result = &value["answers"]["kind"];
-            if result["type"].as_str() != Some("choice") { return Answer::abstain("invalid-reply"); }
+            if result["type"].as_str() != Some("choice") {
+                return Answer::abstain("invalid-reply");
+            }
             (result["choice"].clone(), result["confidence"].as_f64())
         }
         DecisionApi::Chat => {
-            let Some(body) = value["choices"][0]["message"]["content"].as_str() else { return Answer::abstain("invalid-reply"); };
-            let Ok(result) = serde_json::from_str::<Value>(body) else { return Answer::abstain("invalid-reply"); };
+            let Some(body) = value["choices"][0]["message"]["content"].as_str() else {
+                return Answer::abstain("invalid-reply");
+            };
+            let Ok(result) = serde_json::from_str::<Value>(body) else {
+                return Answer::abstain("invalid-reply");
+            };
             (result["value"].clone(), result["certainty"].as_f64())
         }
     };
-    let (Ok(proposed), Some(confidence)) = (serde_json::from_value::<TaskClass>(raw_class), confidence) else { return Answer::abstain("invalid-reply"); };
-    if !(0.0..=1.0).contains(&confidence) { return Answer::abstain("invalid-confidence"); }
-    if confidence < floor { return Answer { proposed: None, confidence: Some(confidence), reason: "below-confidence-floor".into() }; }
-    Answer { proposed: Some(proposed), confidence: Some(confidence), reason: "answered".into() }
+    let (Ok(proposed), Some(confidence)) =
+        (serde_json::from_value::<TaskClass>(raw_class), confidence)
+    else {
+        return Answer::abstain("invalid-reply");
+    };
+    if !(0.0..=1.0).contains(&confidence) {
+        return Answer::abstain("invalid-confidence");
+    }
+    if confidence < floor {
+        return Answer {
+            proposed: None,
+            confidence: Some(confidence),
+            reason: "below-confidence-floor".into(),
+        };
+    }
+    Answer {
+        proposed: Some(proposed),
+        confidence: Some(confidence),
+        reason: "answered".into(),
+    }
 }
 
 async fn ask(config: &DecisionConfig, input: &str, key: &str) -> Answer {
-    let Ok(client) = reqwest_mcp::Client::builder().timeout(Duration::from_secs(10)).redirect(reqwest_mcp::redirect::Policy::none()).build() else { return Answer::abstain("client-unavailable"); };
+    let Ok(client) = reqwest_mcp::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest_mcp::redirect::Policy::none())
+        .build()
+    else {
+        return Answer::abstain("client-unavailable");
+    };
     let (endpoint, body) = request(config, input);
-    let Ok(mut response) = client.post(format!("{API}/{endpoint}")).bearer_auth(key).json(&body).send().await else { return Answer::abstain("request-failed-or-uncertain"); };
-    if !response.status().is_success() { return Answer::abstain("provider-rejected"); }
+    let Ok(mut response) = client
+        .post(format!("{API}/{endpoint}"))
+        .bearer_auth(key)
+        .json(&body)
+        .send()
+        .await
+    else {
+        return Answer::abstain("request-failed-or-uncertain");
+    };
+    if !response.status().is_success() {
+        return Answer::abstain("provider-rejected");
+    }
     let mut bytes = Vec::new();
     loop {
         match response.chunk().await {
-            Ok(Some(chunk)) if chunk.len() <= MAX_REPLY - bytes.len() => bytes.extend_from_slice(&chunk),
+            Ok(Some(chunk)) if chunk.len() <= MAX_REPLY - bytes.len() => {
+                bytes.extend_from_slice(&chunk)
+            }
             Ok(Some(_)) => return Answer::abstain("oversized-reply"),
             Ok(None) => break,
             Err(_) => return Answer::abstain("incomplete-reply"),
@@ -153,10 +233,20 @@ impl DecisionService {
                 CREATE INDEX IF NOT EXISTS routing_decisions_started ON routing_decisions_v1(started_at_ms);")?;
             Ok(())
         }).await?;
-        Ok(Self { store, serial: Mutex::new(()) })
+        Ok(Self {
+            store,
+            serial: Mutex::new(()),
+        })
     }
 
-    async fn reserve(&self, task: String, project: String, digest: String, model: String, limit: u32) -> Result<Reservation> {
+    async fn reserve(
+        &self,
+        task: String,
+        project: String,
+        digest: String,
+        model: String,
+        limit: u32,
+    ) -> Result<Reservation> {
         Ok(self.store.call(move |db, clock| {
             let tx = db.transaction()?;
             let old: Option<(String, String, String, Option<String>)> = tx.query_row(
@@ -184,24 +274,50 @@ impl DecisionService {
 
     /// Only Auto task admission uses this. No model can reduce a locally
     /// detected high-risk classification or substitute an unsupported lane.
-    pub async fn classify_task(&self, config: &DecisionConfig, task: &str, project: &str, brief: &str) -> Result<(TaskClass, String)> {
+    pub async fn classify_task(
+        &self,
+        config: &DecisionConfig,
+        task: &str,
+        project: &str,
+        brief: &str,
+    ) -> Result<(TaskClass, String)> {
         config.validate()?;
         validate_id(task)?;
         validate_id(project)?;
         let baseline = classify(brief);
         let fallback = |why: &str| (baseline, format!("rules: {why}"));
-        if !config.allow_billed_calls || config.max_daily_calls == 0 || !config.projects.iter().any(|p| p == project) {
+        if !config.allow_billed_calls
+            || config.max_daily_calls == 0
+            || !config.projects.iter().any(|p| p == project)
+        {
             return Ok(fallback("decision calls not authorized for this project"));
         }
         let input = task_ask(brief);
-        if input.is_empty() || input.len() > MAX_INPUT { return Ok(fallback("decision input empty or oversized")); }
+        if input.is_empty() || input.len() > MAX_INPUT {
+            return Ok(fallback("decision input empty or oversized"));
+        }
         let digest = hex::encode(Sha256::digest(brief.as_bytes()));
         let _serial = self.serial.lock().await;
         // Check the key before consuming the allowance. Never log its value.
-        let Ok(key) = std::env::var(&config.key_env) else { return Ok(fallback("decision key unavailable")); };
-        if key.trim().is_empty() { return Ok(fallback("decision key unavailable")); }
-        let (model, answer) = match self.reserve(task.into(), project.into(), digest, config.model.clone(), config.max_daily_calls).await? {
-            Reservation::Exhausted => return Ok(fallback("decision daily call allowance exhausted")),
+        let Ok(key) = std::env::var(&config.key_env) else {
+            return Ok(fallback("decision key unavailable"));
+        };
+        if key.trim().is_empty() {
+            return Ok(fallback("decision key unavailable"));
+        }
+        let (model, answer) = match self
+            .reserve(
+                task.into(),
+                project.into(),
+                digest,
+                config.model.clone(),
+                config.max_daily_calls,
+            )
+            .await?
+        {
+            Reservation::Exhausted => {
+                return Ok(fallback("decision daily call allowance exhausted"));
+            }
             Reservation::Reuse(model, answer) => (model, answer),
             Reservation::New => {
                 let answer = ask(config, &input, &key).await;
@@ -226,7 +342,13 @@ fn settle(baseline: TaskClass, model: &str, answer: Answer) -> (TaskClass, Strin
         (_, Some(proposed)) => proposed,
         (_, None) => baseline,
     };
-    (class, format!("decision {model}: {}; rules={baseline:?}, selected={class:?}, confidence={:?}", answer.reason, answer.confidence))
+    (
+        class,
+        format!(
+            "decision {model}: {}; rules={baseline:?}, selected={class:?}, confidence={:?}",
+            answer.reason, answer.confidence
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -236,19 +358,44 @@ mod tests {
     #[test]
     fn system_one_and_chat_accept_only_closed_set_high_confidence() {
         let one = br#"{"answers":{"kind":{"type":"choice","choice":"deep","confidence":0.96}}}"#;
-        assert_eq!(parse_reply(DecisionApi::SystemOne, one, 0.8).proposed, Some(TaskClass::Deep));
-        assert_eq!(parse_reply(DecisionApi::SystemOne, one, 0.99).proposed, None);
+        assert_eq!(
+            parse_reply(DecisionApi::SystemOne, one, 0.8).proposed,
+            Some(TaskClass::Deep)
+        );
+        assert_eq!(
+            parse_reply(DecisionApi::SystemOne, one, 0.99).proposed,
+            None
+        );
         let chat = json!({"choices":[{"message":{"content":"{\"value\":\"mechanical\",\"certainty\":0.9}"}}]});
-        assert_eq!(parse_reply(DecisionApi::Chat, &serde_json::to_vec(&chat).unwrap(), 0.8).proposed, Some(TaskClass::Mechanical));
-        for bad in [br#"{"answers":{"kind":{"type":"choice","choice":"execute","confidence":1}}}"#.as_slice(), br#"{"answers":{"kind":{"type":"choice","choice":"deep","confidence":2}}}"#.as_slice(), b"not json".as_slice()] {
-            assert!(parse_reply(DecisionApi::SystemOne, bad, 0.8).proposed.is_none());
+        assert_eq!(
+            parse_reply(DecisionApi::Chat, &serde_json::to_vec(&chat).unwrap(), 0.8).proposed,
+            Some(TaskClass::Mechanical)
+        );
+        for bad in [
+            br#"{"answers":{"kind":{"type":"choice","choice":"execute","confidence":1}}}"#
+                .as_slice(),
+            br#"{"answers":{"kind":{"type":"choice","choice":"deep","confidence":2}}}"#.as_slice(),
+            b"not json".as_slice(),
+        ] {
+            assert!(
+                parse_reply(DecisionApi::SystemOne, bad, 0.8)
+                    .proposed
+                    .is_none()
+            );
         }
     }
 
     #[test]
     fn decision_cannot_downgrade_high_risk_rules() {
-        let answer = Answer { proposed: Some(TaskClass::Mechanical), confidence: Some(0.99), reason: "answered".into() };
-        assert_eq!(settle(TaskClass::Deep, "jev", answer.clone()).0, TaskClass::Deep);
+        let answer = Answer {
+            proposed: Some(TaskClass::Mechanical),
+            confidence: Some(0.99),
+            reason: "answered".into(),
+        };
+        assert_eq!(
+            settle(TaskClass::Deep, "jev", answer.clone()).0,
+            TaskClass::Deep
+        );
         assert_eq!(settle(TaskClass::Debug, "jev", answer).0, TaskClass::Debug);
     }
 
@@ -257,10 +404,44 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path().join("state.sqlite")).unwrap();
         let svc = DecisionService::open(store.clone()).await.unwrap();
-        assert!(matches!(svc.reserve("first".into(), "p".into(), "digest".into(), "jev".into(), 1).await.unwrap(), Reservation::New));
+        assert!(matches!(
+            svc.reserve("first".into(), "p".into(), "digest".into(), "jev".into(), 1)
+                .await
+                .unwrap(),
+            Reservation::New
+        ));
         let restarted = DecisionService::open(store).await.unwrap();
-        assert!(matches!(restarted.reserve("first".into(), "p".into(), "digest".into(), "jev".into(), 1).await.unwrap(), Reservation::Reuse(_, Answer { proposed: None, .. })));
-        assert!(matches!(restarted.reserve("second".into(), "p".into(), "digest".into(), "jev".into(), 1).await.unwrap(), Reservation::Exhausted));
-        assert!(restarted.reserve("first".into(), "other".into(), "digest".into(), "jev".into(), 1).await.is_err());
+        assert!(matches!(
+            restarted
+                .reserve("first".into(), "p".into(), "digest".into(), "jev".into(), 1)
+                .await
+                .unwrap(),
+            Reservation::Reuse(_, Answer { proposed: None, .. })
+        ));
+        assert!(matches!(
+            restarted
+                .reserve(
+                    "second".into(),
+                    "p".into(),
+                    "digest".into(),
+                    "jev".into(),
+                    1
+                )
+                .await
+                .unwrap(),
+            Reservation::Exhausted
+        ));
+        assert!(
+            restarted
+                .reserve(
+                    "first".into(),
+                    "other".into(),
+                    "digest".into(),
+                    "jev".into(),
+                    1
+                )
+                .await
+                .is_err()
+        );
     }
 }

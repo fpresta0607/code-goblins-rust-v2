@@ -199,7 +199,9 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
         ));
     }
     if value.options.effort.is_some() && (value.kind == HarnessKind::Pi || value.model.is_none()) {
-        return Err(HarnessError::Invalid("explicit effort requires a model and a supported native Codex or Claude driver".into()));
+        return Err(HarnessError::Invalid(
+            "explicit effort requires a model and a supported native Codex or Claude driver".into(),
+        ));
     }
     if value
         .options
@@ -326,7 +328,10 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     if let Some(effort) = d.options.effort {
         match d.kind {
             HarnessKind::ClaudeCode => args.extend(["--effort".into(), effort.as_str().into()]),
-            HarnessKind::Codex => args.extend(["-c".into(), format!("model_reasoning_effort={}", effort.as_str())]),
+            HarnessKind::Codex => args.extend([
+                "-c".into(),
+                format!("model_reasoning_effort={}", effort.as_str()),
+            ]),
             HarnessKind::Pi => unreachable!("effort validated before launch"),
         }
     }

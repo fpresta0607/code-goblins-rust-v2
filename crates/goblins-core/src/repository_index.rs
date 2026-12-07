@@ -40,17 +40,19 @@ pub struct RepositorySearch {
 }
 
 pub(crate) async fn initialize(store: &StateStore) -> Result<()> {
-    store.call(|db, _| {
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS repository_snapshots_v1 (
+    store
+        .call(|db, _| {
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS repository_snapshots_v1 (
                 project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),
                 snapshot TEXT NOT NULL CHECK(json_valid(snapshot))
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS repository_search_v1
                 USING fts5(project_id UNINDEXED, path, body);",
-        )?;
-        Ok(())
-    }).await?;
+            )?;
+            Ok(())
+        })
+        .await?;
     Ok(())
 }
 
@@ -59,14 +61,25 @@ fn valid_oid(oid: &str) -> bool {
 }
 
 async fn head(root: &Path) -> Result<String> {
-    let top = git_read(root, &["--no-replace-objects", "rev-parse", "--show-toplevel"], 8192)
-        .await?
-        .checked()?;
+    let top = git_read(
+        root,
+        &["--no-replace-objects", "rev-parse", "--show-toplevel"],
+        8192,
+    )
+    .await?
+    .checked()?;
     let top = std::str::from_utf8(&top)?.trim_end_matches('\n');
-    ensure!(Path::new(top) == root, "indexing requires the registered Git root");
-    let revision = git_read(root, &["--no-replace-objects", "rev-parse", "--verify", "HEAD"], 128)
-        .await?
-        .checked()?;
+    ensure!(
+        Path::new(top) == root,
+        "indexing requires the registered Git root"
+    );
+    let revision = git_read(
+        root,
+        &["--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+        128,
+    )
+    .await?
+    .checked()?;
     let revision = String::from_utf8(revision)?.trim().to_owned();
     ensure!(valid_oid(&revision), "invalid Git revision");
     Ok(revision)
@@ -78,7 +91,10 @@ fn indexable(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     if lower.split('/').any(|part| {
         part.starts_with('.')
-            || matches!(part, "node_modules" | "vendor" | "dist" | "target" | "secrets" | "credentials")
+            || matches!(
+                part,
+                "node_modules" | "vendor" | "dist" | "target" | "secrets" | "credentials"
+            )
             || part.contains("secret")
             || part.contains("credential")
             || part.contains("private_key")
@@ -89,10 +105,41 @@ fn indexable(path: &str) -> bool {
     if file.ends_with(".lock") || file.starts_with("env.") || file.starts_with("id_rsa") {
         return false;
     }
-    matches!(file, "readme" | "makefile" | "dockerfile" | "license" | "justfile")
-        || file.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(ext, "rs" | "go" | "py" | "js" | "jsx" | "ts" | "tsx" | "java" | "kt" | "swift" | "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "rb" | "php" | "sh" | "sql" | "md" | "rst" | "txt" | "html" | "css" | "scss" | "vue" | "svelte")
-        })
+    matches!(
+        file,
+        "readme" | "makefile" | "dockerfile" | "license" | "justfile"
+    ) || file.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext,
+            "rs" | "go"
+                | "py"
+                | "js"
+                | "jsx"
+                | "ts"
+                | "tsx"
+                | "java"
+                | "kt"
+                | "swift"
+                | "c"
+                | "cc"
+                | "cpp"
+                | "h"
+                | "hpp"
+                | "cs"
+                | "rb"
+                | "php"
+                | "sh"
+                | "sql"
+                | "md"
+                | "rst"
+                | "txt"
+                | "html"
+                | "css"
+                | "scss"
+                | "vue"
+                | "svelte"
+        )
+    })
 }
 
 struct Blob {
@@ -123,23 +170,43 @@ fn tree_blobs(tree: &[u8]) -> Result<(Vec<Blob>, usize)> {
             skipped += 1;
             continue;
         }
-        files.push(Blob { path: path.into(), oid: fields[2].into(), size });
+        files.push(Blob {
+            path: path.into(),
+            oid: fields[2].into(),
+            size,
+        });
         bytes += size;
     }
     Ok((files, skipped))
 }
 
 async fn collect(root: &Path, revision: &str) -> Result<(Vec<(String, String)>, usize, usize)> {
-    let tree = git_read(root, &["--no-replace-objects", "ls-tree", "-r", "-l", "-z", "--full-tree", revision], MAX_TREE_BYTES)
-        .await?
-        .checked()?;
+    let tree = git_read(
+        root,
+        &[
+            "--no-replace-objects",
+            "ls-tree",
+            "-r",
+            "-l",
+            "-z",
+            "--full-tree",
+            revision,
+        ],
+        MAX_TREE_BYTES,
+    )
+    .await?
+    .checked()?;
     let (blobs, mut skipped) = tree_blobs(&tree)?;
     let mut files = Vec::new();
     let mut bytes = 0;
     for blob in blobs {
-        let content = git_read(root, &["--no-replace-objects", "cat-file", "blob", &blob.oid], MAX_FILE_BYTES)
-            .await?
-            .checked()?;
+        let content = git_read(
+            root,
+            &["--no-replace-objects", "cat-file", "blob", &blob.oid],
+            MAX_FILE_BYTES,
+        )
+        .await?
+        .checked()?;
         ensure!(content.len() == blob.size, "Git blob length changed");
         if content.contains(&0) {
             skipped += 1;
@@ -162,11 +229,14 @@ impl ProjectService {
         let _guard = self.mutations.lock().await;
         let project = self.get(id).await?;
         let revision = head(&project.cwd).await?;
-        let (files, bytes, skipped) = tokio::time::timeout(
-            Duration::from_secs(45),
-            collect(&project.cwd, &revision),
-        ).await.context("repository index collection exceeded 45 seconds")??;
-        ensure!(head(&project.cwd).await? == revision, "HEAD changed; refresh the index again");
+        let (files, bytes, skipped) =
+            tokio::time::timeout(Duration::from_secs(45), collect(&project.cwd, &revision))
+                .await
+                .context("repository index collection exceeded 45 seconds")??;
+        ensure!(
+            head(&project.cwd).await? == revision,
+            "HEAD changed; refresh the index again"
+        );
         let snapshot = self.store.call(move |db, clock| {
             let tx = db.transaction()?;
             let snapshot = RepositorySnapshot {
@@ -192,9 +262,12 @@ impl ProjectService {
 
     pub async fn search_repository_index(&self, id: &str, query: &str) -> Result<RepositorySearch> {
         bounded_text(query, 512, false)?;
-        let expression = query.split_whitespace().take(16)
+        let expression = query
+            .split_whitespace()
+            .take(16)
             .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-            .collect::<Vec<_>>().join(" AND ");
+            .collect::<Vec<_>>()
+            .join(" AND ");
         let project = self.get(id).await?;
         let current_head = head(&project.cwd).await?;
         let expected = current_head.clone();
@@ -210,11 +283,17 @@ impl ProjectService {
             Ok((snapshot, hits))
         }).await?;
         let observed = head(&project.cwd).await?;
-        let stale = observed != current_head || snapshot.as_ref().is_some_and(|s| s.head != observed);
+        let stale =
+            observed != current_head || snapshot.as_ref().is_some_and(|s| s.head != observed);
         if stale {
             hits.clear();
         }
-        Ok(RepositorySearch { current_head: observed, snapshot, stale, hits })
+        Ok(RepositorySearch {
+            current_head: observed,
+            snapshot,
+            stale,
+            hits,
+        })
     }
 
     /// Remove an owner-enabled index from active storage.
@@ -222,13 +301,21 @@ impl ProjectService {
         let _guard = self.mutations.lock().await;
         self.get(id).await?;
         let id = id.to_owned();
-        self.store.call(move |db, _| {
-            let tx = db.transaction()?;
-            tx.execute("DELETE FROM repository_search_v1 WHERE project_id=?1", [&id])?;
-            tx.execute("DELETE FROM repository_snapshots_v1 WHERE project_id=?1", [&id])?;
-            tx.commit()?;
-            Ok(())
-        }).await?;
+        self.store
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                tx.execute(
+                    "DELETE FROM repository_search_v1 WHERE project_id=?1",
+                    [&id],
+                )?;
+                tx.execute(
+                    "DELETE FROM repository_snapshots_v1 WHERE project_id=?1",
+                    [&id],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 }

@@ -1,6 +1,9 @@
 //! Revocable, project-scoped mobile credentials. Only hashes are persisted.
 //! The public gateway never receives the controller's owner token.
-use crate::{projects::validate_id, state::{Result, StateError, StateStore}};
+use crate::{
+    projects::validate_id,
+    state::{Result, StateError, StateStore},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,21 +44,42 @@ pub struct PairTicket {
 
 pub struct MobileService(StateStore);
 
-fn invalid(message: &str) -> StateError { StateError::InvalidInput(message.into()) }
-fn secret() -> String { format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()) }
-fn hash(value: &str) -> String { hex::encode(Sha256::digest(value.as_bytes())) }
+fn invalid(message: &str) -> StateError {
+    StateError::InvalidInput(message.into())
+}
+fn secret() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+fn hash(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
 fn valid_secret(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<Device>> {
     let row: Option<(String, String, String, i64, i64, String)> = db.query_row(
         "SELECT id,label,scope,created_at_ms,expires_at_ms,status FROM mobile_devices_v1 WHERE id=?1",
         [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
     ).optional()?;
-    row.map(|(id, label, scope, created_at_ms, expires_at_ms, mut status)| {
-        if status != "revoked" && expires_at_ms <= now { status = "expired".into(); }
-        Ok(Device {id,label,project_ids:serde_json::from_str(&scope)?,created_at_ms,expires_at_ms,status})
-    }).transpose()
+    row.map(
+        |(id, label, scope, created_at_ms, expires_at_ms, mut status)| {
+            if status != "revoked" && expires_at_ms <= now {
+                status = "expired".into();
+            }
+            Ok(Device {
+                id,
+                label,
+                project_ids: serde_json::from_str(&scope)?,
+                created_at_ms,
+                expires_at_ms,
+                status,
+            })
+        },
+    )
+    .transpose()
 }
 
 impl MobileService {
@@ -77,11 +101,21 @@ impl MobileService {
 
     pub async fn issue(&self, mut request: PairRequest) -> Result<PairTicket> {
         request.label = request.label.trim().to_owned();
-        if request.label.is_empty() || request.label.len() > 128 || request.label.chars().any(char::is_control)
-            || request.project_ids.is_empty() || request.project_ids.len() > 32
-            || request.project_ids.iter().any(|id| validate_id(id).is_err())
-            || request.project_ids.iter().collect::<BTreeSet<_>>().len() != request.project_ids.len() {
-            return Err(invalid("pairing requires a device label and 1-32 distinct project grants"));
+        if request.label.is_empty()
+            || request.label.len() > 128
+            || request.label.chars().any(char::is_control)
+            || request.project_ids.is_empty()
+            || request.project_ids.len() > 32
+            || request
+                .project_ids
+                .iter()
+                .any(|id| validate_id(id).is_err())
+            || request.project_ids.iter().collect::<BTreeSet<_>>().len()
+                != request.project_ids.len()
+        {
+            return Err(invalid(
+                "pairing requires a device label and 1-32 distinct project grants",
+            ));
         }
         request.project_ids.sort();
         self.0.call(move |db, clock| {
@@ -105,7 +139,9 @@ impl MobileService {
 
     /// One transaction consumes the one-time code and binds a new device token.
     pub async fn redeem(&self, code: String) -> Result<Option<(Device, String)>> {
-        if !valid_secret(&code) { return Ok(None); }
+        if !valid_secret(&code) {
+            return Ok(None);
+        }
         self.0.call(move |db, clock| {
             let tx = db.transaction()?;
             let now = clock.now_ms();
@@ -122,7 +158,9 @@ impl MobileService {
     }
 
     pub async fn authenticate(&self, token: String) -> Result<Option<Device>> {
-        if !valid_secret(&token) { return Ok(None); }
+        if !valid_secret(&token) {
+            return Ok(None);
+        }
         self.0.call(move |db, clock| {
             let now = clock.now_ms();
             let id: Option<String> = db.query_row("SELECT id FROM mobile_devices_v1 WHERE token_hash=?1 AND status='paired' AND expires_at_ms>?2",
@@ -143,11 +181,20 @@ impl MobileService {
     }
 
     pub async fn list(&self) -> Result<Vec<Device>> {
-        self.0.call(|db, clock| {
-            let now = clock.now_ms();
-            let mut stmt = db.prepare("SELECT id FROM mobile_devices_v1 ORDER BY created_at_ms DESC,id")?;
-            let ids = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            ids.into_iter().map(|id| read_device(db, &id, now)?.ok_or_else(|| invalid("device record missing"))).collect()
-        }).await
+        self.0
+            .call(|db, clock| {
+                let now = clock.now_ms();
+                let mut stmt =
+                    db.prepare("SELECT id FROM mobile_devices_v1 ORDER BY created_at_ms DESC,id")?;
+                let ids = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                ids.into_iter()
+                    .map(|id| {
+                        read_device(db, &id, now)?.ok_or_else(|| invalid("device record missing"))
+                    })
+                    .collect()
+            })
+            .await
     }
 }

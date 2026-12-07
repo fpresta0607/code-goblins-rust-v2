@@ -261,7 +261,10 @@ impl BridgeService {
                 // This grants no access to other projects' contents or tools.
                 let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
                 let ceo = portfolio.ceo().await?.context("no CEO is assigned")?;
-                ensure!(ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id, "only the assigned CEO can propose a portfolio graph");
+                ensure!(
+                    ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id,
+                    "only the assigned CEO can propose a portfolio graph"
+                );
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Args {
@@ -270,9 +273,12 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let id = scoped_question_id(&scope.chat_id, &a.id)?;
-                let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+                let queue =
+                    crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
                 let proposal = queue.propose(id, scope.chat_id.clone(), a.plan).await?;
-                Ok(json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}))
+                Ok(
+                    json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}),
+                )
             }
             "goblins_ask_owner" => {
                 ensure!(!scope.read_only, "read-only bridge cannot create questions");
@@ -332,7 +338,9 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 Ok(serde_json::to_value(
-                    self.projects.search_repository_index(&scope.project_id, &a.query).await?,
+                    self.projects
+                        .search_repository_index(&scope.project_id, &a.query)
+                        .await?,
                 )?)
             }
             "goblins_context_list" => {
