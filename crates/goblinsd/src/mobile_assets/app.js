@@ -1,14 +1,18 @@
 "use strict";
 const el = id => document.getElementById(id);
 const connection = el("connection"), notice = el("notice"), dashboard = el("dashboard"), pairing = el("pair");
-let busy = false, refreshing = false, previous = "";
+let busy = false, refreshing = false, previous = "", activeTab = "decisions", ceoAllowed = false, pendingTurn = null;
+let ceoBusy = false, ceoRefresh = false, ceoEpoch = 0;
 function node(tag, text, parent) { const item = document.createElement(tag); if (text != null) item.textContent = text; if (parent) parent.append(item); return item; }
-function clearDashboard() { previous = ""; dashboard.hidden = true; el("questions").replaceChildren(); el("projects").replaceChildren(); el("device").textContent = ""; }
+function clearDashboard() { previous = ""; dashboard.hidden = true; el("questions").replaceChildren(); el("projects").replaceChildren(); el("device").textContent = ""; ceoAllowed = false; ceoEpoch++; el("ceo-history").replaceChildren(); el("ceo-status").textContent = ""; el("ceo-message").value = ""; pendingTurn = null; switchTab("decisions"); }
 async function request(path, input) {
   const res = await fetch(path, { credentials:"same-origin", cache:"no-store", ...(input === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)}) });
   const data = await res.json(); if (!res.ok) { const error = new Error(data.error || "Request failed"); error.status = res.status; throw error; } return data;
 }
 function render(data) {
+  ceoAllowed = data.device.portfolio_ceo === true;
+  el("tab-ceo").hidden = !ceoAllowed;
+  if (!ceoAllowed && activeTab === "ceo") switchTab("decisions");
   pairing.hidden = true; dashboard.hidden = false; connection.textContent = "Connected to your controller"; el("device").textContent = data.device.label;
   const questions = el("questions"), projects = el("projects"); questions.replaceChildren(); projects.replaceChildren();
   const pending = data.questions.filter(q => !q.answer);
@@ -43,6 +47,7 @@ async function refresh() {
     if (!navigator.onLine) { clearDashboard(); connection.textContent = "Offline"; return; }
     const typing = dashboard.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
     if (serialized !== previous && !typing) { render(data); previous = serialized; }
+    if (activeTab === "ceo" && ceoAllowed) void refreshCeo();
   }
   catch(err) { clearDashboard(); pairing.hidden=err.status!==401; connection.textContent=err.status===401?"Device is not paired":"Controller unavailable"; if(err.status!==401) notice.textContent="Unable to refresh. No cached task or question information is shown."; }
   finally { refreshing=false; }
@@ -51,5 +56,74 @@ el("pair-form").onsubmit=async e=>{e.preventDefault(); if(busy)return; busy=true
 el("refresh").onclick=()=>void refresh();
 el("logout").onclick=async()=>{if(busy||!confirm("Revoke access for this device?"))return;busy=true;try{await request("/api/logout",{});clearDashboard();}catch(err){notice.textContent=err.message;}finally{busy=false;await refresh();}};
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refresh();}); window.addEventListener("offline",()=>{clearDashboard();connection.textContent="Offline";}); window.addEventListener("online",()=>void refresh());
+function switchTab(tab) {
+  if (tab === "ceo" && !ceoAllowed) return;
+  activeTab = tab;
+  for (const name of ["decisions","ceo","projects"]) {
+    el(name+"-panel").hidden = name !== tab;
+    el("tab-"+name).setAttribute("aria-pressed", String(name === tab));
+  }
+  if (tab === "ceo") void refreshCeo();
+}
+for (const tab of ["decisions","ceo","projects"]) el("tab-"+tab).onclick = () => switchTab(tab);
+function updateComposer() {
+  el("ceo-message").disabled = ceoBusy || pendingTurn !== null;
+  el("ceo-send").disabled = ceoBusy || pendingTurn !== null;
+  el("ceo-check").hidden = pendingTurn === null;
+  el("ceo-check").disabled = ceoBusy;
+}
+async function refreshCeo() {
+  if (ceoRefresh || ceoBusy || !ceoAllowed || activeTab !== "ceo" || dashboard.hidden) return;
+  ceoRefresh = true;
+  const epoch = ceoEpoch;
+  try {
+    const data = await request("/api/ceo");
+    const turns = Array.isArray(data.turns) ? data.turns : [];
+    const history = document.createDocumentFragment();
+    if (pendingTurn && turns.some(turn => turn.id === pendingTurn.id)) {
+      pendingTurn = null; el("ceo-message").value = ""; updateComposer();
+      el("ceo-status").textContent = "Message recorded.";
+    }
+    if (!turns.length) node("p","Your CEO conversation is ready.",history);
+    if (data.truncated) node("p","Showing the 20 most recent turns.",history);
+    for (const turn of turns.slice().reverse()) {
+      const card = node("article",null,history);
+      node("h3","You",card); node("p",turn.text,card);
+      node("h3","Goblin CEO",card);
+      const response = await request("/api/ceo/turns/"+encodeURIComponent(turn.id)+"/messages");
+      if (epoch !== ceoEpoch || !ceoAllowed || dashboard.hidden) return;
+      node("p",response.text || "Awaiting response.",card);
+      node("p",turn.state.replaceAll("_"," ")+(response.truncated?" · excerpt":""),card);
+    }
+    if (epoch === ceoEpoch && !dashboard.hidden) el("ceo-history").replaceChildren(history);
+  } catch (err) {
+    if (epoch !== ceoEpoch) return;
+    el("ceo-history").replaceChildren();
+    el("ceo-status").textContent = err.message;
+    if (err.status === 401 || err.status === 403) { clearDashboard(); void refresh(); }
+  } finally { ceoRefresh = false; }
+}
+async function submitCeo() {
+  if (ceoBusy || !ceoAllowed || dashboard.hidden) return;
+  if (!pendingTurn) {
+    const text = el("ceo-message").value.trim();
+    if (!text || !confirm("Send this message to your existing CEO?")) return;
+    pendingTurn = {id:"mobile-"+crypto.randomUUID(),text};
+  }
+  const epoch = ceoEpoch;
+  ceoBusy = true; updateComposer();
+  try {
+    await request("/api/ceo/turns",pendingTurn);
+    if (epoch !== ceoEpoch) return;
+    pendingTurn = null; el("ceo-message").value = "";
+    el("ceo-status").textContent = "Message recorded.";
+  } catch (err) {
+    if (epoch !== ceoEpoch) return;
+    el("ceo-status").textContent = "Submission not confirmed. Reconcile the same message ID before sending another.";
+    if (err.status === 401 || err.status === 403) { clearDashboard(); void refresh(); }
+  } finally { ceoBusy = false; updateComposer(); void refreshCeo(); }
+}
+el("ceo-form").onsubmit = event => { event.preventDefault(); void submitCeo(); };
+el("ceo-check").onclick = () => { if(confirm("Retry only the same message identity?")) void submitCeo(); };
 setInterval(()=>{if(!document.hidden)void refresh();},8000); void refresh();
 if("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});
