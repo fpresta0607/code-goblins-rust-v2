@@ -781,6 +781,8 @@ try {
     .getByRole("button", { name: "Help & setup", exact: true }).click();
   await help.waitFor();
   await help.getByText("Controller connected.", { exact: true }).waitFor();
+  assert.equal(await help.locator(".workshop-quest").count(), 5);
+  await help.locator(".quest-ready").getByText("Connect to the engine", { exact: true }).waitFor();
   await help.getByText(/1 enabled login profile/).waitFor();
   await help.getByText(/2 active and 1 queued jobs/).waitFor();
   await page.keyboard.press("Escape");
@@ -790,6 +792,7 @@ try {
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.waitFor();
   await settings.getByText("Redis cache", { exact: true }).waitFor();
+  assert.equal(await settings.locator(".workshop-route").count(), 6);
   await settings.getByText("Configured", { exact: true }).waitFor();
   const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
   assert.equal(await restore.isChecked(), true);
