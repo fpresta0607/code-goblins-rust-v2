@@ -45,6 +45,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/mobile/devices", get(mobile_devices))
         .route("/v2/mobile/pairing", post(mobile_pairing))
         .route("/v2/mobile/devices/{id}/revoke", post(mobile_revoke))
+        .route("/v2/orchestration/current", get(orchestration_current))
+        .route("/v2/orchestration/history", get(orchestration_history))
         .route("/v2/questions", get(questions).post(ask_question))
         .route(
             "/v2/projects/{project}/questions/{id}/answer",
@@ -216,6 +218,44 @@ async fn mobile_pairing(
 async fn mobile_revoke(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"device":c.app.mobile.revoke(id).await?})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrchestrationQuery {
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrchestrationHistoryQuery {
+    project_id: Option<String>,
+    #[serde(default)]
+    after: i64,
+}
+
+async fn orchestration_current(
+    State(c): State<Control>,
+    Query(q): Query<OrchestrationQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app
+            .orchestration
+            .current(&c.app.projects, q.project_id.as_deref())
+            .await?,
+    )?))
+}
+
+async fn orchestration_history(
+    State(c): State<Control>,
+    Query(q): Query<OrchestrationHistoryQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app
+            .orchestration
+            .history(&c.app.projects, q.project_id.as_deref(), q.after)
+            .await?,
+    )?))
+}
+
 async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"questions": c.app.questions.cards().await?})))
 }
