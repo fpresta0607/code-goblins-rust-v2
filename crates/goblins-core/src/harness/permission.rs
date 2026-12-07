@@ -2,7 +2,10 @@
 //! The adapter never receives a path to these records. Only the controller
 //! writes owner choices; only the wrapper resolves its original SDK request.
 use super::{HarnessError, Result, wrapper};
-use crate::{controller::{private_dir, write_json}, state::now_ms};
+use crate::{
+    controller::{private_dir, write_json},
+    state::now_ms,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -60,7 +63,9 @@ fn path(directory: &Path, id: &str, suffix: &str) -> Result<PathBuf> {
     if uuid.to_string() != id {
         return Err(invalid("noncanonical permission request ID"));
     }
-    Ok(directory.join("permissions").join(format!("{id}.{suffix}.json")))
+    Ok(directory
+        .join("permissions")
+        .join(format!("{id}.{suffix}.json")))
 }
 
 fn request(directory: &Path, turn_id: &str, id: &str) -> Result<PermissionRequest> {
@@ -144,15 +149,23 @@ pub(super) fn answer(
         if existing == choice {
             return Ok(existing);
         }
-        return Err(HarnessError::Conflict("a different permission decision was recorded".into()));
+        return Err(HarnessError::Conflict(
+            "a different permission decision was recorded".into(),
+        ));
     }
-    if !active || request.expires_at_ms <= now_ms()
+    if !active
+        || request.expires_at_ms <= now_ms()
         || path(directory, id, "closed")?.exists()
         || directory.join("result.json").exists()
     {
-        return Err(HarnessError::Conflict("permission request is no longer active".into()));
+        return Err(HarnessError::Conflict(
+            "permission request is no longer active".into(),
+        ));
     }
-    if choice.option_index.is_some_and(|index| !request.options.iter().any(|option| option.index == index)) {
+    if choice
+        .option_index
+        .is_some_and(|index| !request.options.iter().any(|option| option.index == index))
+    {
         return Err(invalid("permission choice is not an offered single-use option"));
     }
     write_json(&path(directory, id, "decision")?, &choice)?;
@@ -186,21 +199,54 @@ mod tests {
     #[test]
     fn choices_are_durable_turn_bound_and_immutable() {
         let (root, request) = fixture();
-        let choice = PermissionDecision { option_index: Some(1) };
+        let choice = PermissionDecision {
+            option_index: Some(1),
+        };
         assert_eq!(pending(root.path(), "turn").unwrap().len(), 1);
         assert!(answer(root.path(), "wrong", &request.id, choice.clone(), true).is_err());
-        assert!(answer(root.path(), "turn", &request.id, PermissionDecision { option_index: Some(0) }, true).is_err());
-        assert_eq!(answer(root.path(), "turn", &request.id, choice.clone(), true).unwrap(), choice);
-        assert_eq!(decision(root.path(), &request.id).unwrap(), Some(choice.clone()));
+        assert!(
+            answer(
+                root.path(),
+                "turn",
+                &request.id,
+                PermissionDecision {
+                    option_index: Some(0),
+                },
+                true,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            answer(root.path(), "turn", &request.id, choice.clone(), true).unwrap(),
+            choice
+        );
+        assert_eq!(
+            decision(root.path(), &request.id).unwrap(),
+            Some(choice.clone())
+        );
         assert!(pending(root.path(), "turn").unwrap().is_empty());
-        assert_eq!(answer(root.path(), "turn", &request.id, choice.clone(), false).unwrap(), choice);
-        assert!(answer(root.path(), "turn", &request.id, PermissionDecision { option_index: None }, true).is_err());
+        assert_eq!(
+            answer(root.path(), "turn", &request.id, choice.clone(), false).unwrap(),
+            choice
+        );
+        assert!(
+            answer(
+                root.path(),
+                "turn",
+                &request.id,
+                PermissionDecision { option_index: None },
+                true,
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn closed_or_inactive_request_cannot_be_approved() {
         let (root, request) = fixture();
-        let choice = PermissionDecision { option_index: Some(1) };
+        let choice = PermissionDecision {
+            option_index: Some(1),
+        };
         assert!(answer(root.path(), "turn", &request.id, choice.clone(), false).is_err());
         close(root.path(), &request.id).unwrap();
         assert!(pending(root.path(), "turn").unwrap().is_empty());
