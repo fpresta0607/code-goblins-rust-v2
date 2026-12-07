@@ -1014,18 +1014,50 @@ def update(session_id, text):
         'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}})
 
 mode = sys.argv[1]
+configured = mode.startswith('config-')
+model = 'preset'
+effort = 'medium'
+
+def options():
+    return [{'id': 'fixture-model', 'name': 'Model', 'type': 'select', 'category': 'model',
+                 'currentValue': model, 'options': [{'value': name, 'name': name} for name in ['preset', 'chosen']]},
+            {'id': 'fixture-effort', 'name': 'Thought level', 'type': 'select', 'category': 'thought_level',
+                 'currentValue': effort, 'options': [{'group': 'levels', 'name': 'Levels', 'options': [
+                     {'value': name, 'name': name} for name in ['medium', 'high']]}]}]
+
 reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''
     sys.exit(0)
 
-if mode == 'resume':
+if mode in ('resume', 'config-resume'):
     load = read('session/load')
     assert load['params']['sessionId'] == 'saved-acp'
     update('saved-acp', 'old history')
-    reply(load)
+    reply(load, **({'configOptions': options()} if configured else {}))
 else:
-    reply(read('session/new'), sessionId='saved-acp')
+    initial = {'configOptions': options()} if configured and mode != 'config-missing' else {}
+    reply(read('session/new'), sessionId='saved-acp', **initial)
+
+if mode == 'config-missing':
+    assert sys.stdin.readline() == ''
+    sys.exit(0)
+
+if configured:
+    set_model = read('session/set_config_option')
+    assert set_model['params']['sessionId'] == 'saved-acp'
+    assert set_model['params']['configId'] == 'fixture-model' and set_model['params']['value'] == 'chosen'
+    model = 'chosen'
+    reply(set_model, configOptions=options())
+    set_effort = read('session/set_config_option')
+    assert set_effort['params']['configId'] == 'fixture-effort' and set_effort['params']['value'] == 'high'
+    effort = 'high'
+    if mode == 'config-mismatch':
+        model = 'preset'
+    reply(set_effort, configOptions=options())
+    if mode == 'config-mismatch':
+        assert sys.stdin.readline() == ''
+        sys.exit(0)
 
 prompt = read('session/prompt')
 assert prompt['params']['sessionId'] == 'saved-acp'
@@ -1039,6 +1071,11 @@ if mode == 'cancel':
 else:
     update('other-session', 'foreign output')
     update('saved-acp', 'current output')
+    for sid in ['other-session', 'saved-acp']:
+        send(method='session/update', params={'sessionId': sid, 'update': {
+            'sessionUpdate': 'plan', 'entries': [
+                {'content': 'fixture plan' if sid == 'saved-acp' else 'foreign plan',
+                 'priority': 'medium', 'status': 'in_progress'}]}})
     send(id=111, method='session/request_permission', params={'sessionId': 'saved-acp',
         'toolCall': {'toolCallId': 'tool', 'title': 'fixture'},
         'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
@@ -1054,6 +1091,10 @@ async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
         value["executable"] = json!("/usr/bin/python3");
         value["options"]["acp_arguments"] = json!(["-c", ACP_FIXTURE, mode]);
         value["options"]["timeout_seconds"] = json!(1);
+        if mode.starts_with("config-") {
+            value["model"] = json!("chosen");
+            value["options"]["effort"] = json!("high");
+        }
         if resume {
             value["resume_id"] = json!("saved-acp");
         }
@@ -1072,8 +1113,31 @@ async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
         let journal = events(&path);
         assert!(journal.contains("current output"));
         assert!(journal.contains("permission_denied"));
+        assert!(journal.contains("acp_capabilities"));
+        assert!(journal.contains("agent_plan"));
+        assert!(journal.contains("fixture plan"));
+        assert!(!journal.contains("foreign plan"));
         assert!(!journal.contains("old history"));
         assert!(!journal.contains("foreign output"));
+    }
+}
+
+#[tokio::test]
+async fn acp_confirms_model_and_effort_before_new_and_resumed_prompts() {
+    for (mode, resume) in [("config-new", false), ("config-resume", true)] {
+        let (root, path) = acp_fixture(mode, resume).await;
+        assert_eq!(result(&path)["state"], "completed");
+        assert_eq!(
+            fs::read_to_string(root.path().join("submitted")).unwrap(),
+            mode
+        );
+        assert!(events(&path).contains("\"kind\":\"configuration\""));
+    }
+    for mode in ["config-missing", "config-mismatch"] {
+        let (root, path) = acp_fixture(mode, false).await;
+        assert_eq!(result(&path)["state"], "failed");
+        assert_eq!(result(&path)["provider_session_id"], "saved-acp");
+        assert!(!root.path().join("submitted").exists());
     }
 }
 
