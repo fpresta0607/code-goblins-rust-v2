@@ -4,6 +4,7 @@
 //! never resolved credentials. Registering a profile does not execute it or
 //! establish that a login, MCP server, or controlled browser is operational.
 
+pub mod ssh;
 mod types;
 pub use types::*;
 mod validate;
