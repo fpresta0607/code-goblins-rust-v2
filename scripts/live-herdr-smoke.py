@@ -134,7 +134,8 @@ def smoke(binary, herdr, root, install_root=None):
         finally:
             if socket_path.is_socket():
                 env = dict(os.environ, HC_SOCKET=str(socket_path), XDG_STATE_HOME=str(state / "herdr"))
-                subprocess.run([herdr, "--session", session, "server", "stop"], env=env, timeout=15)
+                subprocess.run([herdr, "server", "stop"], env=env, check=True, timeout=15)
+                wait_for("isolated Herdr shutdown", lambda: not socket_path.is_socket(), timeout=15)
 
 
 if __name__ == "__main__":

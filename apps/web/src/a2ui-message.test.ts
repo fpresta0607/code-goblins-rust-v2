@@ -36,3 +36,14 @@ test("a streamed partial frame stays inert until a complete dedicated fence arri
   assert.deepEqual(visualParts("\x60\x60\x60a2ui\n" + raw, true), [{ kind: "pending" }]);
   assert.deepEqual(visualParts("\x60\x60\x60a2ui\n" + raw + "\n\x60\x60\x60", false), [{ kind: "a2ui", raw }]);
 });
+
+test("nested data collections are bounded before A2UI schema validation", () => {
+  const items = Array.from({ length: 96 }, (_, index) => `Item ${index + 1}`);
+  const parsed = loadA2ui(jsonl(start, text, data("/list", { items })), true);
+  parsed.dispose();
+
+  assert.throws(
+    () => loadA2ui(jsonl(start, text, data("/list", { items: [...items, "Item 97"] })), true),
+    /A2UI collection exceeds the limit/,
+  );
+});

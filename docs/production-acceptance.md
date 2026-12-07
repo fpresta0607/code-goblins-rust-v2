@@ -178,6 +178,12 @@ Acceptance: install on a clean supported platform; connect a real account and pr
 
 For every checked item, record an evidence link with the exact source commit, test method, platform, result, limitations, and, when required, actual adapter/host/provider versions. A documented, owner-accepted scope change must explicitly update this checklist; do not redefine missing work as done. Source qualification is necessary but never sufficient for the release tag. Do not ship a production tag while required gates are open.
 
+Record each passing result on one Markdown list line using `- Evidence GATE_ID | PASS | FULL_COMMIT_SHA | PLATFORM | CONFIGURATION | TEST_METHOD | LIMITATIONS | <HTTPS_EVIDENCE_URL>`.
+Include the applicable adapter, host, and provider versions in the configuration field.
+If a gate needs multiple results, add a separate line for each result using the same gate ID.
+The preflight checks that each checked gate has a passing evidence record with the required fields.
+Review the linked results against the full gate before checking its box.
+
 
 ### Release sequencing clarification (December 7, 2026)
 Prioritize Redis 8 semantic retrieval, full ACP and AG-UI/A2UI integration, guided CEO startup, settings/help, and platform installers/publication. Authenticated multi-machine execution is the final phase. Do not present that deferred capability as supported. Preserve all other applicable acceptance gates and publish only from a qualified revision.
