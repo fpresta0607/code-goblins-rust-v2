@@ -80,6 +80,10 @@ pub fn routes() -> Router<Control> {
             get(search_repository_index).post(refresh_repository_index),
         )
         .route(
+            "/v2/projects/{id}/repository-index/semantic",
+            post(refresh_semantic_index),
+        )
+        .route(
             "/v2/projects/{id}/repository-index/clear",
             post(clear_repository_index),
         )
@@ -426,7 +430,7 @@ async fn search_repository_index(
     Query(q): Query<RepositoryQuery>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
-        c.app.projects.search_repository_index(&id, &q.q).await?,
+        c.app.projects.hybrid_repository_search(&id, &q.q).await?,
     )?))
 }
 async fn refresh_repository_index(
@@ -435,6 +439,14 @@ async fn refresh_repository_index(
 ) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
         c.app.projects.refresh_repository_index(&id).await?,
+    )?))
+}
+async fn refresh_semantic_index(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.refresh_semantic_index(&id).await?,
     )?))
 }
 async fn clear_repository_index(
