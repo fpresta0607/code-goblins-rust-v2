@@ -2936,3 +2936,8 @@ details > label + label {
 .widget-invalid { border-left:2px solid var(--muted); padding:8px; margin:8px 0; }
 .goblin-widget pre,.widget-invalid pre { max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 .visual-toggle[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+
+.saved-drafts { display:flex; flex-direction:column; gap:8px; border:1px solid var(--line); background:var(--surface); padding:10px; margin-top:8px; border-radius:6px; }
+.saved-draft-controls { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.saved-draft-controls select { max-width:100%; min-width:0; }
+.saved-draft-preview { max-height:140px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:0; padding:8px; border:1px solid var(--line); }

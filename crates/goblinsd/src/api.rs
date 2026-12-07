@@ -18,6 +18,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
+    drafts::SaveDraft,
     gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
     harness::{TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
@@ -58,6 +59,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/projects", get(projects).post(register_project))
         .route("/v2/projects/{id}/files", get(files))
+        .route("/v2/projects/{id}/drafts", get(draft_summaries))
+        .route(
+            "/v2/projects/{id}/drafts/{draft}",
+            get(read_draft).post(save_draft),
+        )
         .route("/v2/projects/{id}/file", get(file))
         .route("/v2/projects/{id}/changes", get(changes))
         .route(
@@ -272,6 +278,25 @@ async fn file(
     Ok(Json(serde_json::to_value(
         c.app.projects.read_file(&id, &q.path).await?,
     )?))
+}
+async fn draft_summaries(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"drafts":c.app.projects.draft_summaries(&id).await?})))
+}
+async fn read_draft(
+    State(c): State<Control>,
+    Path((id, draft)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"draft":c.app.projects.draft(&id,&draft).await?})))
+}
+async fn save_draft(
+    State(c): State<Control>,
+    Path((id, draft)): Path<(String, String)>,
+    Json(request): Json<SaveDraft>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"draft":c.app.projects.save_draft(&id,&draft,request).await?})))
 }
 async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(

@@ -158,6 +158,18 @@ export interface ProjectFile {
   path: string;
   kind: "file";
 }
+export interface SavedDraft {
+  id: string;
+  text: string;
+  revision: number;
+  updated_at_ms: number;
+}
+export interface DraftSummary {
+  id: string;
+  revision: number;
+  updated_at_ms: number;
+  bytes: number;
+}
 export interface FileContent {
   path: string;
   content: string;
@@ -505,6 +517,12 @@ export function createWorkspaceClient(token: string) {
           signal,
         ),
       ) as unknown as FileContent,
+    draftSummaries: async (project: string, signal?: AbortSignal) =>
+      list<DraftSummary>(await request("/projects/"+segment(project)+"/drafts", undefined, signal), "drafts"),
+    readDraft: async (project: string, id: string, signal?: AbortSignal) =>
+      record<SavedDraft>(await request("/projects/"+segment(project)+"/drafts/"+segment(id), undefined, signal), "draft"),
+    saveDraft: async (project: string, id: string, text: string, expected_revision?: number) =>
+      record<SavedDraft>(await request("/projects/"+segment(project)+"/drafts/"+segment(id), {text, expected_revision}), "draft"),
     changes: async (id: string, signal?: AbortSignal) =>
       object(
         await request(`/projects/${segment(id)}/changes`, undefined, signal),

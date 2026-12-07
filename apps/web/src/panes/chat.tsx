@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
+import { SavedDrafts } from "./saved-drafts";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { Icon } from "../Icon";
@@ -177,6 +178,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [options, setOptions] = useState(false);
+  const [draftsOpen, setDraftsOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsMenu = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -493,6 +495,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               <option value="">Configure an agent</option>
             )}
           </select>
+          <button type="button" aria-expanded={draftsOpen} disabled={busy} onClick={()=>setDraftsOpen(v=>!v)}>Drafts</button>
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
           {(active && active.state !== "uncertain") ||
@@ -524,6 +527,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           )}
         </div>
         </div>
+        {draftsOpen && <SavedDrafts key={project.id+":"+view.view_id} projectId={project.id} slotId={view.view_id} text={state.text} disabled={busy} onRestore={text=>{patch({text});messageInput.current?.focus()}} />}
         {isNew ? (
           <div className="chat-quick-actions">
             <button onClick={() => open("files")}><Icon name="folder" />Browse files</button>

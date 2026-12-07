@@ -107,6 +107,7 @@ impl ProjectService {
             Ok(())
         }).await?;
         crate::repository_index::initialize(&store).await?;
+        crate::drafts::initialize(&store).await?;
         Ok(Arc::new(Self {
             store,
             state_dir,

@@ -3,6 +3,7 @@
 pub mod controller;
 pub mod decision_model;
 pub mod delivery_policy;
+pub mod drafts;
 pub mod gates;
 pub mod harness;
 pub mod herdr;

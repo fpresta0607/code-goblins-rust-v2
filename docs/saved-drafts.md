@@ -1,0 +1,5 @@
+# Owner-saved composer snapshots
+
+The Drafts control in Home chat saves an explicit, project-scoped text snapshot to the controller's private SQLite state. A second authorized client of the same controller can list the project's slots, load the latest observed revision, and restore the text into its composer without sending it. A conflicting update is refused; retries with identical bytes are idempotent. There are 32 reusable slots per project and a 256 KiB UTF-8 limit. Clearing a slot writes an empty revision rather than removing the identity, so stale writes cannot silently recreate it. No drafts enter FTS, agent context, or native provider sessions.
+
+This is not automatic synchronized editing, full cross-controller replication, conversation search, attachment persistence, or a queued-message journal. The mobile gateway and agent bridge do not expose these owner-only endpoints. Snapshots remain after sending until explicitly replaced or cleared. Controller backups include them; do not store credentials in composer drafts. Tests and source qualification are required before merge.
