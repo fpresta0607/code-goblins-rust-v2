@@ -524,7 +524,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_ask_owner",
-            "Ask the owner a project question. Keep id stable across retries. A null answer is pending.",
+            "Ask the owner only when a human decision is necessary and existing policy cannot resolve it. Never send routine progress, completed work or resolved errors as questions. Include a specific decision, evidence, tradeoffs and a recommendation. Prompt supports Markdown and bounded fenced goblin-ui visual blocks. Keep id stable across retries. A null answer is pending.",
             json!({"id":string(),"prompt":string(),"choices":{"type":"array","items":string()},"recommended":{"type":"integer","minimum":0}}),
             vec!["id", "prompt", "choices"],
         ),
