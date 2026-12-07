@@ -25,6 +25,10 @@ Status: **development; production release blocked**. This is the tracked accepta
 | A2UI bounded surfaces | [PR #15](https://github.com/fpresta0607/code-goblins-rust-v2/pull/15), pinned React renderer and Chromium fixtures | Full catalog, interactive actions and live interoperability |
 | Actual Herdr terminal and restart | [PR #17](https://github.com/fpresta0607/code-goblins-rust-v2/pull/17), installed candidate on GitHub Linux with pinned Herdr Core 0.1.23, one launch and retained output | Native desktop, cross-platform recovery and live providers |
 
+### Integrated candidate checkpoint
+
+The ACP and workshop work is being consolidated in [PR #23](https://github.com/fpresta0607/code-goblins-rust-v2/pull/23). The earlier individual heads of [PR #28](https://github.com/fpresta0607/code-goblins-rust-v2/pull/28), [PR #29](https://github.com/fpresta0607/code-goblins-rust-v2/pull/29) and [PR #30](https://github.com/fpresta0607/code-goblins-rust-v2/pull/30) passed locked source and browser fixture steps before the combined candidate was assembled. This does not establish combined-revision qualification, independent security approval, live authentication, complete cancellation/restart race coverage, or physical device support. The exact integrated revision requires a fresh run of both qualification workflows. No production checkbox is closed by this checkpoint. The source workflow captures real compiled UI screenshots with commit identity and fixture labels, rather than replacing README screenshots with mockups.
+
 The local Redis 8.12.0 qualification now also expires a derived snapshot,
 disconnects its specific cache socket, and verifies that the native client
 recovers while the controller continues to return the SQLite-owned snapshot.

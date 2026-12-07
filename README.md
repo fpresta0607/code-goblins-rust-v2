@@ -4,9 +4,13 @@
 
 Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [79-item production acceptance plan](docs/production-acceptance.md) and [release roadmap](docs/release-roadmap.md).
 
-A local-first agentic development workshop for Claude Code, Codex and Pi. A persistent Goblin CEO coordinates your projects; the Command Center asks for human decisions only when needed. Home combines conversations, tasks, terminals, files, visual review, browser tools, verification, context, and resources.
+A local-first, open-source agentic development workshop for coding agents. Run one Rust controller, connect your existing tools and accounts, and keep projects, conversations, resources, and decisions in one workspace. A persistent Goblin CEO coordinates your projects; the Command Center asks for human decisions only when needed. Home combines conversations, tasks, terminals, files, visual review, browser tools, verification, context, and resources.
 
 Goblins owns project coordination and policy. Herdr Core owns persistent terminals. Each coding harness keeps its own model, login, conversation, and coding tools. The legacy Go application is not a build or runtime dependency.
+
+[Quickstart](#build-and-launch) · [Agent setup](#agent-protocols-and-execution-targets) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md)
+
+> **Development preview:** this repository contains a working local-first foundation, not a certified V2.0 production release. Review the capabilities and qualification record before using it on valuable repositories. Linux is the automated qualification target; other platforms and real provider accounts require separate validation.
 
 ## Application screenshots
 
@@ -20,11 +24,11 @@ These Chromium screenshots show the compiled V2 Home interface at source commit 
 
 ![Code Goblins V2 Home welcome screen](docs/screenshots/goblins-home-start.png)
 
-Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs`.
+These are real Chromium captures of an earlier compiled interface with deterministic fixture data. For captures of the exact candidate, open the successful [source qualification run](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) and download its UI evidence artifact when available. Reproduce all current fixture screens locally after building Home: `GOBLINS_SCREENSHOT_DIR=/absolute/output npm --prefix apps/web run test:browser`.
 
 ## Latest development checkpoint
 
-The merged development build adds opt-in ACP conversations, AG-UI text runs, A2UI chat and review surfaces, and a paired phone view that shares the CEO message queue with Home. Linux validation also exercises a real Redis 8.12.0 instance and checks that Herdr Core 0.1.23 preserves a terminal across a controller restart. Live providers, semantic recall, native desktop installation, and physical iPhone tests remain open in the [production acceptance plan](docs/production-acceptance.md).
+This development source combines opt-in ACP conversations and configured task lanes, account/environment diagnostics, contained single-use owner permission decisions, structured agent plan and context observations, AG-UI text runs, bounded A2UI surfaces, a persistent CEO with scoped V1 guidance, workshop onboarding, and a paired phone view sharing the CEO queue. These are implemented paths, not blanket live-provider qualification. Linux validation also exercises a real Redis 8.12.0 instance and checks that Herdr Core 0.1.23 preserves a terminal across a controller restart. Live providers, semantic recall, native desktop installation, and physical iPhone tests remain open in the [production acceptance plan](docs/production-acceptance.md).
 
 ## What is implemented
 
@@ -33,12 +37,12 @@ The merged development build adds opt-in ACP conversations, AG-UI text runs, A2U
 | Home | React workspace with draggable tabs, split panes, resizing, per-project saved layouts, independent chat drafts, and a focused mobile view |
 | Visual chat & review | Bounded charts, diagrams, diffs, project-scoped images and native annotations, plus a basic A2UI v0.9/v0.9.1 catalog. [Visual schema](docs/visual-chat.md) |
 | Native conversations | Structured Claude Code, Codex, and Pi turns; ordered events; explicit provider-session resume; cancellation; durable request IDs |
-| Opt-in ACP conversations | Local ACP v1 adapter profiles with streamed text and tool updates, scoped MCP, session loading when advertised, and cancellation |
+| ACP | Trusted local ACP v1 adapters, streamed messages, structured tool and plan updates, context observations when reported, session loading and negotiated configuration, scoped MCP, cancellation, and owner-configured task lanes |
 | Message delivery | Durable queue with revision-checked edits, cancellation and Send next. Send now steers an active turn when the opted-in Pi RPC profile supports it |
 | Interactive work | Real Herdr framed terminal attachment with xterm, flow control, resize, observation mode, and explicit same-session chat takeover |
 | Autonomous tasks | Isolated worktree → plan → implement → deterministic checks → bounded repair → independent review → ready for delivery |
 | Portfolio CEO | Guided creation, durable binding and one-time startup, existing conversation restoration, graph proposals, owner-authorized cross-project graphs and decision-only inbox |
-| Settings & help | Central configuration hub, CEO startup preference, project/agent connections, recovery guidance and Redis cache diagnostics |
+| Settings & help | Guided workshop setup, central configuration, CEO restoration preference, ACP connection Doctor, project/account connections and Redis diagnostics |
 | Phone gateway | HTTPS-proxied PWA for scoped tasks and decisions, with a separate grant for the CEO conversation and its queue |
 | Task control | Cancellation, approval stops, explicit resume after human work, recorded repair-budget renewal, and nondestructive worktree cleanup |
 | Routing | Capability and account scope plus optional JEV/chat decisions, ordered subscription-account pools, model/effort lanes, stage roles, observed quota reserves and fallbacks |
@@ -83,7 +87,7 @@ The built Home app includes install metadata, original Goblin icons and an offli
 
 ## Agent protocols and execution targets
 
-Open **Connections → Agents → ACP agent directory** or run `goblinsd acp-registry` to browse adapters. `goblinsd acp-probe -- /path/to/adapter` reports what a local adapter advertises during ACP initialization. Register and explicitly select an ACP profile to use it in a conversation. Native Claude Code, Codex and Pi still run autonomous tasks. ACP permission callbacks currently cancel the request, and live account qualification remains open. See [harness protocols](docs/harness-protocols.md#acp-v1-conversations).
+Open **Connections → Agents → ACP agent directory** or run `goblinsd acp-registry` to browse adapters. `goblinsd acp-probe -- /path/to/adapter` reports what a local adapter advertises during ACP initialization. Register and explicitly select an ACP profile to use it in a conversation. Native Claude Code, Codex and Pi remain available for existing sessions. Trusted ACP profiles can participate in owner-configured autonomous task lanes with required containment. The Connections Doctor checks local configuration without logging in or spending allowance. A contained writable ACP turn can request an exact single-use owner decision in Command Center; unsupported, foreign, unrestricted and read-only requests are cancelled. Live authentication, unrestricted ACP permissions, ACP filesystem/terminal callbacks, and generic live steering remain open. See [harness protocols](docs/harness-protocols.md#acp-v1-conversations).
 
 New chats accept an `execution_target` of `auto`, `local`, `remote` or `cloud`. Workers and reviewers may specify their own preference. Existing requests default to Auto. Local Herdr is the available dispatcher. The planner rejects explicit remote or cloud placement when it has no eligible dispatcher. Remote and Cloud remain disabled in the composer until dispatch is available.
 
@@ -144,7 +148,7 @@ export GOBLINS_EMBED_PORT=11434
 # Set GOBLINS_EMBED_MODEL and GOBLINS_EMBED_DIGEST to installed model values.
 ```
 
-Restart the controller after changing host configuration, refresh the committed-source index in Context, then choose **Build Redis semantic index**. The controller validates scope, snapshot, model identity and dimension and falls back to FTS when semantic retrieval is unavailable. Keep Redis and the embedding service private; no remote embedding calls or automatic downloads occur. The current Redis adapter uses bounded `redis-cli` invocations, not a persistent connection pool. Settings reports cache counters. See [temporal coordination](docs/temporal-coordination.md).
+Restart the controller after changing host configuration, refresh the committed-source index in Context, then choose **Build Redis semantic index**. The controller validates scope, snapshot, model identity and dimension and falls back to FTS when semantic retrieval is unavailable. Keep Redis and the embedding service private; no remote embedding calls or automatic downloads occur. The Redis adapter uses persistent native asynchronous connections; Redis remains optional and SQLite remains authoritative. Settings reports cache counters. See [temporal coordination](docs/temporal-coordination.md).
 
 ## First project
 
@@ -245,20 +249,18 @@ Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser s
 
 [Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) checks the pinned Rust and web source, the Chromium fixture, and the optimized binary. [Release validation](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/release-validation.yml) exercises real Redis 8 HNSW and reconnect behavior, stages a signed Linux development archive with a disposable CI key, and uses the installed binary to check terminal recovery against real Herdr Core. Successful main-branch runs expose downloadable development archives. Production signing and platform qualification remain open.
 
-## Standalone repository handoff
+## Contributing and maintainership
 
-The full history is retained in the Git bundle. A source-only ZIP does not include that history. On a connected, authenticated development machine, clone the current bundle and set the standalone remote. Do not push these changes into the original Go repository.
+Clone this standalone public repository, not the original Go application:
 
 ```sh
-git clone -b development/v2-rust /absolute/path/to/code-goblins-rust-v2-candidate.bundle code-goblins-rust-v2
+git clone https://github.com/fpresta0607/code-goblins-rust-v2.git
 cd code-goblins-rust-v2
-git remote set-url origin https://github.com/fpresta0607/code-goblins-rust-v2.git
-cargo fmt --all
-# Review and commit any formatting changes before qualification.
-sh scripts/publish-development.sh --check-only
+npm --prefix apps/web ci --include=dev
+sh scripts/check.sh
 ```
 
-After reviewing the candidate and explicitly authorizing development publication, `sh scripts/publish-development.sh --publish` reruns all source and browser fixture checks and the release build, atomically pushes the exact checked commit to `main` and `development/v2-rust` without force, and compares both remote refs. It refuses a different origin, a dirty source tree, a failed check or an unexpected remote revision. Source qualification is not production certification; the [live release roadmap](docs/release-roadmap.md) still applies. No signed release or paid provisioning is performed by the script.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, verification, and review. Use [SECURITY.md](SECURITY.md) for responsible disclosure. The [production acceptance contract](docs/production-acceptance.md) governs the release; an open PR, successful source test, or CI-only signing key does not close a live release gate.
 
 ## License
 

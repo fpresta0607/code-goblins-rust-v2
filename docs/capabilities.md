@@ -4,7 +4,7 @@ This describes the implemented standalone workspace, not every possible feature 
 
 ## Included
 
-- Optional owner-configured pre-dispatch routing lanes, optional closed-set JEV/chat classification, ordered same-model account profiles, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). These new paths require compilation and live qualification.
+- Optional owner-configured pre-dispatch routing lanes, optional closed-set JEV/chat classification, ordered same-model account profiles, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). Provider/account behavior still requires live qualification; consult the exact-commit CI record for source tests.
 - CEO-authored graph proposals, portfolio dependency diagram and freshness labels for local resource measurements and imported account observations; none implies live distributed worker or direct provider quota monitoring.
 
 - A Rust core/daemon/CLI, independent React build, one Home workspace, and saved project layouts.
@@ -12,7 +12,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.
 - Project registration, safe relative text-file views, changes, managed worktree lifecycle, context notes, and SQLite FTS5 search.
 - Temporal task/session/turn/takeover observations with transactional SQLite history and authenticated cursor replay. Optional Redis 8 uses persistent native async connections for revision-checked snapshots and scoped HNSW repository search. See [temporal coordination](temporal-coordination.md).
-- Opt-in ACP v1 conversations through explicitly selected local adapter profiles. Account qualification, interactive permissions and filesystem callbacks remain open.
+- Opt-in ACP v1 conversations and explicitly configured task lanes, with adapter capability, plan, context and model/effort observations. Connections Doctor evaluates configuration without invoking a model. Contained writable turns can surface single-use permission requests in the authenticated Command Center; unrestricted, read-only and unsupported requests cancel. Live account and callback qualification, mobile ACP permissions and generic ACP live steering remain open.
 - Completed A2UI v0.9/v0.9.1 JSONL fences can render a bounded basic catalog in chat. Layout, text and local input state use the official renderer. Decision cards allow display components and whole-surface annotations. Agent functions, external media and actions remain outside this surface.
 - A versioned integration catalog with capability routing, declared login readiness, explicit credential references, environment handling, MCP allowlists, and browser profiles.
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.

@@ -95,7 +95,7 @@ goblins catalog import --file catalog.json
 
 The import replaces the catalog only if its revision still matches. Another edit requires a new export and reconciliation. Export never overwrites an existing file. A plain `CatalogDocument` can also be imported with an explicit `--expected-revision`; this replaces the entire document, so preserve the entries you need.
 
-Each harness profile selects its executable, protocol, allowed project roots, environment/auth profiles, declared capabilities, optional MCP server IDs, browser profile, and routing rank. Native structured profiles use `json_lines` with empty argument templates; custom executable arguments belong to terminal profiles. Effective capabilities come from the installed Goblins runtime, so a catalog cannot enable an unimplemented driver merely by declaring one.
+Each harness profile selects its executable, protocol, allowed project roots, environment/auth profiles, declared capabilities, optional MCP server IDs, browser profile, and routing rank. Native structured profiles use `json_lines` with empty argument templates. ACP profiles use `acp` with the exact trusted adapter executable and arguments; terminal profiles may also configure custom arguments. In Connections, discover registry entries, configure the installed adapter explicitly, then run ACP connection Doctor to identify local blockers. A configuration-eligible result is not an authenticated provider call. Effective capabilities come from the installed Goblins runtime, so a catalog cannot enable an unimplemented driver merely by declaring one.
 
 For example, save the following as `route.json`:
 

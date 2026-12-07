@@ -143,6 +143,19 @@ const catalog = {
         project_roots: [],
         mcp_server_ids: [],
       },
+      {
+        id: "acp-fixture",
+        label: "Fixture ACP",
+        vendor: "custom",
+        enabled: false,
+        executable: "/fixture/adapter",
+        arguments: [],
+        protocol: "acp",
+        capabilities: ["structured_chat", "streaming"],
+        rank: 0,
+        project_roots: [],
+        mcp_server_ids: [],
+      },
     ],
     auth_profiles: [
       {
@@ -376,6 +389,21 @@ await page.route(`${origin}/**`, async (route) => {
       value = { workflow: workflows[0] };
     } else if (url.pathname === "/v2/catalog" && method === "GET")
       value = catalog;
+    else if (url.pathname === "/v2/doctor") value = {
+      catalog_revision: catalog.revision,
+      harnesses: [{
+        project_id: "atlas",
+        acp_catalog_revision: catalog.revision,
+        acp_qualification: "configuration_only",
+        acp_profiles: [{
+          profile_id: "acp-fixture", label: "Fixture ACP", vendor: "custom", protocol: "acp",
+          eligible: false, rank: 0, declared_capabilities: ["structured_chat"],
+          effective_capabilities: [],
+          reasons: [{code: "disabled", severity: "blocker", message: "Profile is disabled."}],
+        }],
+        acp_error: null,
+      }],
+    };
     else if (url.pathname === "/v2/catalog" && method === "POST") {
       assert.equal(body.expected_revision, catalog.revision);
       catalog.document = body.document;
@@ -802,6 +830,7 @@ try {
   await help.locator(".quest-ready").getByText("Connect to the engine", { exact: true }).waitFor();
   await help.getByText(/1 enabled login profile/).waitFor();
   await help.getByText(/2 active and 1 queued jobs/).waitFor();
+  await shot("goblins-home-setup.png");
   await page.keyboard.press("Escape");
   await help.waitFor({ state: "hidden" });
   assert.equal(requests.length, mutationsBeforeHelp);
@@ -811,6 +840,7 @@ try {
   await settings.getByText("Redis cache", { exact: true }).waitFor();
   assert.equal(await settings.locator(".workshop-route").count(), 6);
   await settings.getByText("Configured", { exact: true }).waitFor();
+  await shot("goblins-home-settings.png");
   const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
   assert.equal(await restore.isChecked(), true);
   await restore.uncheck();
@@ -1173,6 +1203,12 @@ try {
     name: "Connections",
     exact: true,
   });
+  await connections.getByText("ACP connection Doctor", {exact:true}).click();
+  await connections.getByRole("button", {name:"Check ACP readiness", exact:true}).click();
+  await connections.getByText("Configuration blocked", {exact:true}).waitFor();
+  await connections.getByText("Profile is disabled.", {exact:true}).waitFor();
+  await connections.getByRole("button", {name:"Edit Fixture ACP",exact:true}).click();
+  await shot("goblins-home-acp-doctor.png");
   await connections.getByRole("button", { name: "MCP", exact: true }).click();
   await connections
     .getByRole("button", { name: "Browser tools", exact: false })

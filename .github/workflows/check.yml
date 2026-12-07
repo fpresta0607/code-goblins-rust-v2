@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Rust minimum supported toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -36,7 +38,17 @@ jobs:
         working-directory: apps/web
         run: |
           npx --no-install playwright install --with-deps chromium
+          export GOBLINS_SCREENSHOT_DIR="$RUNNER_TEMP/goblins-ui-evidence"
           npm run test:browser
+          git rev-parse HEAD > "$GOBLINS_SCREENSHOT_DIR/SOURCE_COMMIT"
+          printf '%s\n' 'Compiled browser fixture screenshots, not live accounts or physical devices.' > "$GOBLINS_SCREENSHOT_DIR/QUALIFICATION.txt"
+      - name: Upload exact-commit UI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-ui-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/goblins-ui-evidence/
+          if-no-files-found: error
+          retention-days: 30
       - name: Optimized binary
         run: |
           cargo build --locked --release

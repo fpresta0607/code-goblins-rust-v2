@@ -405,6 +405,17 @@ export interface RouteDecision {
   }[];
 }
 
+export interface AcpDoctorReport {
+  catalog_revision: number;
+  harnesses: {
+    project_id: string;
+    acp_profiles?: RouteDecision["candidates"] | null;
+    acp_error?: string | null;
+    acp_catalog_revision?: number;
+    acp_qualification?: string;
+  }[];
+}
+
 function list<T>(value: unknown, key: string): T[] {
   const rows = object(value)[key];
   if (!Array.isArray(rows))
@@ -473,6 +484,8 @@ export function createWorkspaceClient(token: string) {
       list<AcpPermission>(await request("/acp/permissions", undefined, signal), "permissions"),
     decideAcpPermission: async (permission: AcpPermission, option_index: number | null) =>
       request(`/chats/${segment(permission.chat_id)}/turns/${segment(permission.turn_id)}/permissions/${segment(permission.id)}`, { option_index }),
+    acpDoctor: async (signal?: AbortSignal) =>
+      object(await request("/doctor", undefined, signal)) as unknown as AcpDoctorReport,
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
