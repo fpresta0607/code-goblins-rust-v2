@@ -142,7 +142,7 @@ Acceptance: private pairing with pinned host identity, signed/authenticated mess
 ## G. CI, review and delivery
 
 - [ ] G01 V1 no-mistakes delivery policy.
-- [ ] G02 Local heavy-test admission queue.
+- [x] G02 Local heavy-test admission queue.
 - [ ] G03 Affected-project check selection and local CI runner.
 - [ ] G04 Independent review and bounded repair.
 - [x] G05 Evidence-based test and gate receipts.
@@ -153,6 +153,7 @@ Acceptance: private pairing with pinned host identity, signed/authenticated mess
 
 Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization. Prove a queued gate is progress, not a stalled task. Preserve independent test execution, environment digests, and evidence that checks apply to the delivered content. Reuse V1 Crawlee with pinned sources, permission and rate controls; use the native annotated Command Center for visual feedback. Refuse destructive cleanup of unlanded work.
 
+- Evidence G02 | PASS | 620102de8e682ee442b528a274fbbb8d159409f0 | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23, two isolated Git projects and one controller concurrency slot | Start a real verification command, wait for the scheduler to report zero slots for a second project and verify that the queued command starts only after capacity is released | Local equipment with slot-based admission and bounded test commands | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47941593353/job/147056374620>
 - Evidence G05 | PASS | f85c511412866b1068c11bf0b91ef8c0555f5a5a | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23 executable and an isolated Git repository | Execute real verification commands and confirm the passing receipt binds the command, Git HEAD, worktree fingerprint and supplied environment digest, then verify that an edit during a successful command prevents a passing receipt | Local controller and Git operations with synthetic inputs | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47940578515/job/147052724605>
 
 ## H. Mobile, installation and release
