@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
 import type {
+  AcpDoctorReport,
   AcpListing,
   Approval,
   CatalogDocument,
@@ -150,6 +151,49 @@ function AccountQuotas() {
       <p>{connected && !quotas.error ? account.state.replaceAll("_", " ") : "unavailable"}{connected && !quotas.error && account.minimum_fresh_percent != null ? ` · ${account.minimum_fresh_percent}% minimum observed` : ""}</p>
       <p className="muted small">Lanes: {account.lanes.join(", ")} · Reserve: {account.start_floor_percent}%{account.require_fresh_quota ? " · current evidence required" : ""}</p>
       {account.windows.map(window => <p className="muted small" key={window.window}>{window.window}: {window.remaining_percent}% at {new Date(window.observed_at_ms).toLocaleString()}{!connected || quotas.error || !window.fresh ? " (stale/unavailable)" : ""}</p>)}
+    </article>)}
+  </details>;
+}
+
+function AcpDoctor({ projectId, onSelect }: {
+  projectId: string;
+  onSelect: (id: string) => void;
+}) {
+  const { api, connected, catalog } = useWorkspace();
+  const [report, setReport] = useState<AcpDoctorReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const check = async () => {
+    if (!connected || !catalog || busy) return;
+    setBusy(true);
+    setReport(null);
+    setError("");
+    try { setReport(await api.acpDoctor()); }
+    catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
+  const project = report?.harnesses.find(row => row.project_id === projectId);
+  const current = connected && !!catalog && !!project &&
+    report?.catalog_revision === catalog.revision &&
+    project.acp_catalog_revision === catalog.revision &&
+    project.acp_qualification === "configuration_only";
+  const profiles = current ? project.acp_profiles : null;
+  return <details className="compact-form">
+    <summary>ACP connection Doctor</summary>
+    <p className="muted small">Check local executable, account declarations, project scope, environment and registered driver support. This does not launch an adapter, log in, send a prompt or spend provider allowance.</p>
+    <button type="button" disabled={!connected || !catalog || busy} onClick={() => void check()}>
+      {busy ? "Checking…" : "Check ACP readiness"}
+    </button>
+    <ErrorText>{error}</ErrorText>
+    {report && !current && <p role="status" className="callout">This report is unavailable for the current project or catalog revision. Run Doctor again.</p>}
+    {current && <ErrorText>{project.acp_error}</ErrorText>}
+    {profiles?.length === 0 && <p>No ACP profiles configured. Discover or add a trusted adapter first.</p>}
+    {profiles?.map(profile => <article className="attention-card" key={profile.profile_id}>
+      <strong>{profile.label}</strong>
+      <p>{profile.eligible ? "Configuration eligible · live login not verified" : "Configuration blocked"}</p>
+      <ul>{profile.reasons.filter(reason => reason.severity === "blocker" || reason.severity === "warning")
+        .map((reason, index) => <li key={reason.code + ":" + index}>{reason.message}</li>)}</ul>
+      <button type="button" onClick={() => onSelect(profile.profile_id)}>Edit {profile.label}</button>
     </article>)}
   </details>;
 }
@@ -365,7 +409,14 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           onClick={() => select(null)}
         />
       </Toolbar>
-      {state.category === "harnesses" && <><AcpDirectory onSelect={configureAcp} /><AccountQuotas /></>}
+      {state.category === "harnesses" && <>
+        <AcpDirectory onSelect={configureAcp} />
+        <AcpDoctor key={project.id} projectId={project.id} onSelect={id => {
+          const profile = rows.find(row => row.id === id);
+          if (profile) select(profile);
+        }} />
+        <AccountQuotas />
+      </>}
       <div className="connection-workspace">
         <nav className="connection-list" aria-label="Connection profiles">
           {rows.map((row) => (
