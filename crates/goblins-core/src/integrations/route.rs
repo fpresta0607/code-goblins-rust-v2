@@ -60,6 +60,12 @@ fn native_driver(profile: &HarnessProfile) -> bool {
     profile.protocol == HarnessProtocol::JsonLines && profile.vendor != HarnessVendor::Custom
 }
 
+// ACP runs in the same typed child wrapper as native structured drivers.
+// Environment admission must reflect that without applying native argv rules.
+fn child_environment_driver(profile: &HarnessProfile) -> bool {
+    native_driver(profile) || profile.protocol == HarnessProtocol::Acp
+}
+
 pub(super) fn environment_has_changes(environment: &EnvironmentProfile) -> bool {
     environment.mode != EnvironmentMode::InheritCore
         || !environment.inherit.is_empty()
@@ -511,7 +517,7 @@ fn candidate(
         env,
         cwd,
         &snapshot.runtime,
-        native_driver(profile),
+        child_environment_driver(profile),
         &mut reasons,
     );
     let auth_profile = find_auth(&snapshot.document, &profile.auth_profile_id);
@@ -519,7 +525,7 @@ fn candidate(
         auth_profile,
         cwd,
         &snapshot.runtime,
-        if native_driver(profile) {
+        if child_environment_driver(profile) {
             AuthTarget::Native
         } else {
             AuthTarget::Terminal
@@ -538,7 +544,7 @@ fn candidate(
                 "the environment and authentication profiles conflict over the same child variable",
             );
         }
-        if auth.kind == AuthKind::ExternalLogin && native_driver(profile) {
+        if auth.kind == AuthKind::ExternalLogin && child_environment_driver(profile) {
             for key in super::dispatch::competing_api_keys(profile.vendor) {
                 if environment.set.contains_key(*key)
                     || environment.inherit.iter().any(|value| value == key)
@@ -631,6 +637,34 @@ fn candidate(
         effective_capabilities,
         reasons,
     }
+}
+
+/// Inspect each ACP profile as an explicit selection, without executing an
+/// adapter or claiming that its configured account has authenticated.
+pub fn diagnose_acp_profiles(
+    snapshot: &CatalogSnapshot,
+    cwd: PathBuf,
+) -> Result<Vec<RouteCandidate>> {
+    let mut request = RouteRequest {
+        project_dir: cwd,
+        selection: RouteSelection::Auto,
+        execution_target: ExecutionTarget::Local,
+        required_capabilities: BTreeSet::from([Capability::StructuredChat]),
+        required_mcp_server_ids: Vec::new(),
+        browser_profile_id: None,
+    };
+    let cwd = project_dir(&request)?;
+    let mut profiles = Vec::new();
+    for profile in &snapshot.document.harnesses {
+        if profile.protocol != HarnessProtocol::Acp {
+            continue;
+        }
+        request.selection = RouteSelection::Explicit {
+            profile_id: profile.id.clone(),
+        };
+        profiles.push(candidate(snapshot, profile, &request, &cwd));
+    }
+    Ok(profiles)
 }
 
 pub(super) fn decide(snapshot: &CatalogSnapshot, request: &RouteRequest) -> Result<RouteDecision> {
