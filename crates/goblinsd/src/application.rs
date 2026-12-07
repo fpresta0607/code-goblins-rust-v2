@@ -28,6 +28,7 @@ use tokio::sync::Mutex;
 
 pub struct Application {
     pub projects: Arc<ProjectService>,
+    pub questions: goblins_core::questions::QuestionInbox,
     pub catalog: Arc<IntegrationService>,
     pub chats: Arc<ChatService>,
     pub gates: Arc<GateService>,
@@ -56,6 +57,8 @@ pub struct CreateChat {
     #[serde(default)]
     pub selection: RouteSelection,
     #[serde(default)]
+    pub execution_target: goblins_core::integrations::ExecutionTarget,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub resources: ResourceRequest,
@@ -76,6 +79,8 @@ pub struct CreateChat {
 pub struct TaskAgent {
     #[serde(default)]
     pub selection: RouteSelection,
+    #[serde(default)]
+    pub execution_target: goblins_core::integrations::ExecutionTarget,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -130,6 +135,7 @@ impl TaskAgent {
             project_id,
             title: None,
             selection: self.selection,
+            execution_target: self.execution_target,
             model: self.model,
             resources: self.resources,
             priority: self.priority,
@@ -188,6 +194,8 @@ impl Application {
             origin,
         )
         .await?;
+        let questions =
+            goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
         let tasks = TaskService::open(
             sessions,
             chats.clone(),
@@ -198,6 +206,7 @@ impl Application {
         .await?;
         Ok(Arc::new(Self {
             projects,
+            questions,
             catalog,
             chats,
             gates,
@@ -216,6 +225,7 @@ impl Application {
         let route = RouteRequest {
             project_dir: project.cwd,
             selection: request.selection,
+            execution_target: request.execution_target,
             required_capabilities: BTreeSet::from([Capability::StructuredChat]),
             required_mcp_server_ids: request.required_mcp_server_ids,
             browser_profile_id: request.browser_profile_id,

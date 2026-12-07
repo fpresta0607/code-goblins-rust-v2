@@ -162,6 +162,33 @@ pub enum EnvironmentBackend {
     LocalHerdr,
     Ssh,
     Container,
+    Sprites,
+    Daytona,
+    E2b,
+    ManagedAgentCloud,
+}
+
+/// A constraint on placement. Auto preserves a caller's existing routing rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionTarget {
+    #[default]
+    Auto,
+    Local,
+    Remote,
+    Cloud,
+}
+
+impl EnvironmentBackend {
+    pub fn target(self) -> ExecutionTarget {
+        match self {
+            Self::LocalHerdr | Self::Container => ExecutionTarget::Local,
+            Self::Ssh => ExecutionTarget::Remote,
+            Self::Sprites | Self::Daytona | Self::E2b | Self::ManagedAgentCloud => {
+                ExecutionTarget::Cloud
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +375,8 @@ pub struct RouteRequest {
     pub project_dir: PathBuf,
     #[serde(default)]
     pub selection: RouteSelection,
+    #[serde(default)]
+    pub execution_target: ExecutionTarget,
     #[serde(default)]
     pub required_capabilities: BTreeSet<Capability>,
     #[serde(default)]

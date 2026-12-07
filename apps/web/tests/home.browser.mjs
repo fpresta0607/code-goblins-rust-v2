@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 
 const root = path.resolve(import.meta.dirname, "../dist");
 const origin = "http://127.0.0.1:49000";
@@ -233,7 +233,8 @@ const chats = [],
   ],
   gates = [],
   approvals = [];
-const browser = await chromium.launch({ headless: true });
+const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
+const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 page.on("pageerror", (error) => errors.push(error.message));
 page.on("dialog", (dialog) => dialog.accept());
@@ -600,6 +601,10 @@ await page.route(`${origin}/**`, async (route) => {
         deliveryRecords[kind].push(record);
         value = { [kind]: record };
       }
+    } else if (url.pathname === "/v2/questions") value = { questions: [question] };
+    else if (url.pathname === "/v2/projects/atlas/questions/release-order/answer") {
+      question.answer = body;
+      value = { recorded: true };
     } else if (url.pathname === "/v2/approvals") value = { approvals };
     else if (url.pathname.endsWith("/decide")) {
       const approval = approvals.find((a) => a.operation_id === parts[3]);
@@ -1117,10 +1122,7 @@ try {
     .fill("Mobile draft stays with this chat");
   await page.getByRole("button", { name: "Take over", exact: true }).click();
   await page.getByLabel("Terminal session", { exact: true }).waitFor();
-  assert.equal(
-    await page.getByLabel("Terminal session", { exact: true }).inputValue(),
-    "interactive-takeover",
-  );
+  await expect(page.getByLabel("Terminal session", { exact: true })).toHaveValue("interactive-takeover");
   const takeoverRequest = requests
     .filter((request) => request.path.endsWith("/takeover"))
     .at(-1).body;
@@ -1190,6 +1192,13 @@ try {
       .length,
     deliveryCount,
   );
+  await addTile("Command Center");
+  const commandCenter = page.getByRole("region", {name: "Command Center", exact: true});
+  await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
+  await commandCenter.getByRole("button", {name: "Send decision"}).click();
+  await commandCenter.getByText("Decision history (1)").click();
+  await commandCenter.getByText("Run checks", {exact: true}).waitFor();
+  assert.deepEqual(question.answer, {kind: "choice", index: 0});
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();

@@ -1,4 +1,4 @@
-use super::{types::*, validate};
+use super::{ExecutionProvider, HarnessProvider, LocalHerdrProvider, types::*, validate};
 use crate::{controller::executable_path, session::SessionStartRequest};
 use std::{
     collections::BTreeSet,
@@ -231,11 +231,14 @@ fn environment(
         "The environment profile",
         reasons,
     );
-    if profile.backend != EnvironmentBackend::LocalHerdr {
+    if !LocalHerdrProvider.accepts_backend(profile.backend) {
         block(
             reasons,
             RouteReasonCode::EnvironmentUnavailable,
-            "this runtime executes locally through Herdr; SSH and container profiles have no registered dispatcher",
+            format!(
+                "no execution dispatcher is registered for {:?}",
+                profile.backend
+            ),
         );
     }
     if environment_has_changes(profile) && (!runtime.environment_profiles || !can_apply) {
@@ -446,7 +449,7 @@ fn candidate(
         .runtime
         .harness_drivers
         .iter()
-        .find(|driver| driver.vendor == profile.vendor && driver.protocol == profile.protocol);
+        .find(|driver| driver.accepts(profile));
     if driver.is_none() {
         block(
             &mut reasons,
@@ -471,6 +474,22 @@ fn candidate(
         })
         .unwrap_or_default();
     let env = find_environment(&snapshot.document, &profile.environment_id);
+    let backend = env.map_or(EnvironmentBackend::LocalHerdr, |environment| {
+        environment.backend
+    });
+    if request.execution_target != ExecutionTarget::Auto
+        && request.execution_target != backend.target()
+    {
+        block(
+            &mut reasons,
+            RouteReasonCode::EnvironmentUnavailable,
+            format!(
+                "requested {:?} execution, profile targets {:?}",
+                request.execution_target,
+                backend.target()
+            ),
+        );
+    }
     environment(
         env,
         cwd,

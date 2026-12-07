@@ -7,6 +7,7 @@ pub mod herdr;
 pub mod integrations;
 pub mod mcp;
 pub mod projects;
+pub mod questions;
 pub mod resources;
 pub mod session;
 pub mod state;

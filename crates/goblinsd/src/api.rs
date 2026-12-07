@@ -33,6 +33,12 @@ use uuid::Uuid;
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
+        .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/questions", get(questions).post(ask_question))
+        .route(
+            "/v2/projects/{project}/questions/{id}/answer",
+            post(answer_question),
+        )
         .route("/v2/tasks", get(tasks).post(create_task))
         .route("/v2/tasks/{id}", get(task))
         .route("/v2/tasks/{id}/cancel", post(cancel_task))
@@ -91,6 +97,31 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agent/tools/call", post(agent_tool))
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
+}
+
+async fn acp_registry() -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"agents": crate::acp_registry::discover().await?}),
+    ))
+}
+async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"questions": c.app.questions.cards().await?})))
+}
+async fn ask_question(
+    State(c): State<Control>,
+    Json(question): Json<goblins_core::questions::Question>,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&question.project_id).await?;
+    c.app.questions.ask(question).await?;
+    Ok(Json(json!({"recorded":true})))
+}
+async fn answer_question(
+    State(c): State<Control>,
+    Path((project, id)): Path<(String, String)>,
+    Json(answer): Json<goblins_core::questions::Answer>,
+) -> ApiResult<Json<Value>> {
+    c.app.questions.answer(project, id, answer).await?;
+    Ok(Json(json!({"recorded":true})))
 }
 
 async fn projects(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -589,6 +620,7 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
             .route(&RouteRequest {
                 project_dir: project.cwd,
                 selection: Default::default(),
+                execution_target: Default::default(),
                 required_capabilities: std::collections::BTreeSet::from([
                     goblins_core::integrations::Capability::StructuredChat,
                 ]),

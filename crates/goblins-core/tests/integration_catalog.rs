@@ -38,6 +38,7 @@ impl Fixture {
         RouteRequest {
             project_dir: self.root.path().to_owned(),
             selection: RouteSelection::Auto,
+            execution_target: ExecutionTarget::Auto,
             required_capabilities: BTreeSet::new(),
             required_mcp_server_ids: Vec::new(),
             browser_profile_id: None,
@@ -894,4 +895,26 @@ async fn browser_selection_cannot_bypass_harness_tool_allowlists_or_server_proje
         "native",
         RouteReasonCode::ProjectScope
     ));
+}
+
+#[tokio::test]
+async fn explicit_target_never_falls_back_to_local() {
+    let fixture = Fixture::new().await;
+    let mut catalog = CatalogDocument::default();
+    catalog.harnesses.push(terminal("shell"));
+    fixture.replace(catalog).await;
+    for target in [
+        ExecutionTarget::Local,
+        ExecutionTarget::Auto,
+        ExecutionTarget::Remote,
+        ExecutionTarget::Cloud,
+    ] {
+        let mut route = fixture.route();
+        route.execution_target = target;
+        let decision = fixture.service.route(&route).await.unwrap();
+        assert_eq!(
+            decision.selected_profile_id.is_some(),
+            matches!(target, ExecutionTarget::Auto | ExecutionTarget::Local)
+        );
+    }
 }

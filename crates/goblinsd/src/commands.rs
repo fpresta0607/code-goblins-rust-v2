@@ -84,6 +84,51 @@ pub enum WorktreeCommand {
 }
 
 #[derive(Subcommand)]
+pub enum QuestionCommand {
+    List,
+    Ask {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    Answer {
+        project: String,
+        id: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+pub async fn question(state: &Path, command: QuestionCommand) -> Result<()> {
+    use goblins_core::questions::{Answer, Question};
+    let value = match command {
+        QuestionCommand::List => call(state, "GET", "/v2/questions", None).await?,
+        QuestionCommand::Ask { file } => {
+            call(
+                state,
+                "POST",
+                "/v2/questions",
+                Some(typed_json::<Question>(&file)?),
+            )
+            .await?
+        }
+        QuestionCommand::Answer { project, id, file } => {
+            call(
+                state,
+                "POST",
+                &format!(
+                    "/v2/projects/{}/questions/{}/answer",
+                    safe_id(&project)?,
+                    safe_id(&id)?
+                ),
+                Some(typed_json::<Answer>(&file)?),
+            )
+            .await?
+        }
+    };
+    show(value)
+}
+
+#[derive(Subcommand)]
 pub enum CatalogCommand {
     /// Export the editable catalog and its revision. A file is never overwritten.
     Export {

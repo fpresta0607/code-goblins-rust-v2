@@ -120,3 +120,20 @@ A successful process exit, a fresh deterministic gate, an accepted independent r
 No real Claude Code, Codex, or Pi model request, live GitHub delivery, or installed Herdr daemon was used in this environment. Native macOS and Windows/WSL2 installations were not exercised here. Linux fixture success does not certify them. The supported local platform paths and unimplemented remote/ACP/native-wrapper features are listed in [capabilities](capabilities.md).
 
 There are no throughput, idle-memory, or comparative Rust-versus-Go benchmark claims. Resource reservations are admission estimates, and only an actual supported enforced job may claim hard limits.
+
+## V2 Rust development checkpoint
+
+The development branch based on `943581a` adds durable owner questions, target-aware admission, ACP discovery and initialization, and a mobile offline shell. The release remains open.
+
+| Check | Observed outcome |
+|---|---|
+| Rust 1.95 formatting, Clippy and locked workspace tests | Formatting and Clippy passed. 175 tests passed. |
+| Web build and unit tests | TypeScript and Vite passed. All nine web unit tests passed. |
+| Question decisions | Concurrent answers produced one recorded outcome. Repeating the same decision succeeded. Reusing a request ID with different content was rejected. A real controller process restart preserved the answer. |
+| Target routing | Explicit Remote and Cloud requests did not fall back to the local terminal. No remote or billed sandbox was provisioned. |
+| ACP discovery | The CLI fetched 46 public registry entries. Discovery returned metadata without installing a distribution. |
+| Real ACP initialization | Claude Agent ACP 0.115.0 and Codex ACP 2.13.0 negotiated protocol v1. Codex used a separate writable test profile. No authenticated model turn was submitted. |
+| Live Linux terminal | Verified the official Herdr Core 0.1.23 Linux x86_64 archive against its release manifest. Its core logged an OS permission error on this host. A submitted shell job stayed queued; live process survival and host resource enforcement remain unverified. |
+| Platform releases | macOS, Windows/WSL2, secure remote pairing, provider-hosted cloud jobs, code signing and updates require live qualification. |
+
+To reproduce the web checks, build the web application, then run `npm test` and `npm run test:browser` from `apps/web`. The latter also tests manifest icon sizes, offline navigation, failure of offline API reads and reconnect. When using a separately installed Chromium, point `GOBLINS_TEST_CHROMIUM` at the executable. Browser contract tests use fixture API and terminal responses.

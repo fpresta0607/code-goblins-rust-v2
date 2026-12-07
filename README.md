@@ -1,4 +1,6 @@
-# Goblins V2
+# Code Goblins V2 Rust
+
+Standalone repository name: `v2-rust`. This is a development build. The full 2.0 release is gated on the [release roadmap](docs/release-roadmap.md).
 
 A standalone Rust application for developing projects with Claude Code, Codex, and Pi. One Home workspace combines conversations, a task board, terminals, files, browser tools, verification, context, and resource information.
 
@@ -25,6 +27,33 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 Home uses the original Goblins mascot, uncrowned role portraits, a subdued workshop welcome screen, and Pixelify branding. The conversation layout and composer were refined using inspected Mobbin Claude and Bolt references; normal interface and code text stay readable. All artwork and fonts are local assets with their notices retained.
 
 The application does not treat a terminal exit, an agent's message, a passing test, a reviewed task, and a merged PR as the same result. Each has its own recorded state.
+
+## Command Center decisions
+
+Create a question against a registered project, then open Command Center on Home. A question keeps its project and request ID across restarts. The first decision wins. Repeating the same submission returns its prior outcome. Skip records the owner’s choice to pass and grants no tool permissions.
+
+For example, save the following as `question.json`, replacing `atlas` with your registered project ID.
+
+```json
+{"id":"release-order","project_id":"atlas","prompt":"Which task should run first?","choices":["Run the checks","Review the changes"],"recommended":0}
+```
+
+```sh
+goblinsd --state-dir "$HOME/.local/state/goblins-v2" question ask --file question.json
+goblinsd --state-dir "$HOME/.local/state/goblins-v2" question list
+```
+
+## Mobile web shell
+
+The built Home app includes install metadata, original Goblin icons and an offline reconnect screen. When the controller is unreachable, the app caches no chat, task or approval data and queues no decisions. Remote phone pairing and push notifications remain open release items. The controller uses loopback.
+
+## Agent protocols and execution targets
+
+Open **Connections → Agents → ACP agent directory** or run `goblinsd acp-registry` to browse available distributions. Discovery is read-only. For a local adapter, run `goblinsd acp-probe -- /path/to/adapter` to negotiate ACP v1 over stdio. The response reports capabilities advertised by the adapter. This diagnostic sends only the initialization request. Native Claude Code, Codex and Pi still drive the task engine. Authenticated ACP task execution and recovery are release work.
+
+New chats accept an `execution_target` of `auto`, `local`, `remote` or `cloud`. Workers and reviewers may specify their own preference. Existing requests default to Auto. Local Herdr is the available dispatcher. The planner rejects explicit remote or cloud placement when it has no eligible dispatcher. Remote and Cloud remain disabled in the composer until dispatch is available.
+
+The full [release roadmap](docs/release-roadmap.md) covers the global CEO, provider migration, cloud spending limits, distributed recovery, native desktop, mobile pairing and platform releases.
 
 ## Build and launch
 

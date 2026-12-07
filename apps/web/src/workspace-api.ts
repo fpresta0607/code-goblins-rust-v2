@@ -181,6 +181,8 @@ export interface ChatEvent {
   data: Record<string, unknown>;
   created_at_ms: number;
 }
+export type ExecutionTarget = "auto" | "local" | "remote" | "cloud";
+
 export type RouteSelection =
   { mode: "auto" } | { mode: "explicit"; profile_id: string };
 export interface CatalogItem {
@@ -226,6 +228,22 @@ export interface McpCall {
   state: "awaiting_approval" | "pending" | "complete" | "uncertain" | "denied";
   result: unknown;
   error: string | null;
+}
+export interface AcpListing {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  distributions: string[];
+}
+export type OwnerAnswer = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
+export interface OwnerQuestion {
+  id: string;
+  project_id: string;
+  prompt: string;
+  choices: string[];
+  recommended: number | null;
+  answer: OwnerAnswer | null;
 }
 export interface Approval {
   operation_id: string;
@@ -442,6 +460,7 @@ export function createWorkspaceClient(token: string) {
       title: string;
       project_id: string;
       selection: RouteSelection;
+      execution_target?: ExecutionTarget;
       model?: string;
     }) => record<Chat>(await request("/chats", input), "chat"),
     chat: async (id: string, signal?: AbortSignal) =>
@@ -517,6 +536,11 @@ export function createWorkspaceClient(token: string) {
           },
         ),
       ) as unknown as McpCall,
+    acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
+    questions: async (signal?: AbortSignal) =>
+      list<OwnerQuestion>(await request("/questions", undefined, signal), "questions"),
+    answerQuestion: (card: OwnerQuestion, answer: OwnerAnswer) =>
+      request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, answer),
     approvals: async (signal?: AbortSignal) =>
       list<Approval>(
         await request("/approvals", undefined, signal),

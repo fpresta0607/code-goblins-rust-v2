@@ -11,3 +11,11 @@ createRoot(root).render(
     <Home />
   </StrictMode>,
 );
+
+if (window.isSecureContext && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/offline-worker.js").catch(() => {
+      // The online client also runs in hosts that disallow service workers.
+    });
+  });
+}

@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "test": "node --experimental-strip-types --test src/*.test.ts",
-    "test:browser": "node tests/home.browser.mjs"
+    "test:browser": "node tests/home.browser.mjs && node tests/offline.browser.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

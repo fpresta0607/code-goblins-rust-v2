@@ -11,7 +11,7 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
-import type { ChatEvent, ChatTurn, RouteSelection } from "../workspace-api";
+import type { ChatEvent, ChatTurn, ExecutionTarget, RouteSelection } from "../workspace-api";
 import {
   ErrorText,
   IconButton,
@@ -152,7 +152,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     harness: "",
     model: "",
     auth: "",
-    environment: "",
+    target: "auto" as ExecutionTarget,
     mcp: [] as string[],
   });
   const chat = chats.find(
@@ -228,6 +228,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           title: text.slice(0, 70),
           project_id: project.id,
           selection,
+          execution_target: state.target || "auto",
           ...(state.model.trim() ? { model: state.model.trim() } : {}),
         }));
       bind(current.id, current.title || "Chat");
@@ -438,6 +439,13 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           disabled={busy}
         />
         <div className="composer-controls">
+          {!chat && <select aria-label="Execution target" value={state.target || "auto"}
+            onChange={(event) => patch({ target: event.target.value as ExecutionTarget })}>
+            <option value="auto">Auto</option>
+            <option value="local">Local</option>
+            <option value="remote" disabled>Remote · unavailable</option>
+            <option value="cloud" disabled>Cloud · unavailable</option>
+          </select>}
           <div className="composer-tools" ref={toolsMenu}>
             <button
               className="icon-button composer-plus"

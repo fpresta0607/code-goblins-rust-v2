@@ -67,8 +67,8 @@ test("layout preferences cannot restore foreign views or popout authentication s
 test("empty tiles keep their identity and placement when selecting a tool", () => {
   const empty = newView("picker", "one");
   const layout = defaultLayout("one");
-  const tabset = layout.layout.children[0];
-  if (tabset.type !== "tabset") throw new Error("expected tabset");
+  const tabset = layout.layout.children?.[0];
+  if (tabset?.type !== "tabset" || !tabset.children) throw new Error("expected tabset");
   tabset.children.push(empty);
   const restored = readLayout(serializeLayout(layout), "one");
   assert.ok(restored);

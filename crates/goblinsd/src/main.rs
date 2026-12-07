@@ -61,12 +61,25 @@ enum Command {
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
+    /// List agent distributions from the official ACP registry.
+    AcpRegistry,
+    /// Negotiate ACP v1 with an installed adapter on stdio and print its advertised capabilities.
+    AcpProbe {
+        /// Trusted local executable followed by its exact arguments.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<String>,
+    },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
     /// Register local projects, inspect files, and manage shared context.
     Project {
         #[command(subcommand)]
         command: commands::ProjectCommand,
+    },
+    /// Ask an owner question, view recorded decisions or answer an open question.
+    Question {
+        #[command(subcommand)]
+        command: commands::QuestionCommand,
     },
     /// Export, import, and explain the integration catalog.
     Catalog {
@@ -195,6 +208,34 @@ async fn main() -> Result<()> {
     // can reject a value supplied before the subcommand. Keep the option global
     // and enforce the controller requirement once after command parsing.
     match &args.command {
+        Command::AcpRegistry => {
+            return show(serde_json::to_value(
+                goblinsd::acp_registry::discover().await?,
+            )?);
+        }
+        Command::AcpProbe { argv } => {
+            use agent_client_protocol::{
+                AcpAgent, Client, schema::ProtocolVersion, v1::schema::InitializeRequest,
+            };
+            let adapter = AcpAgent::from_args(argv)?;
+            let exchange = Client
+                .v1()
+                .name("goblins")
+                .connect_with(adapter, async |connection| {
+                    connection
+                        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                        .block_task()
+                        .await
+                });
+            let reply = tokio::time::timeout(Duration::from_secs(15), exchange)
+                .await
+                .context("ACP initialization timed out")??;
+            ensure!(
+                reply.protocol_version == ProtocolVersion::V1,
+                "adapter did not negotiate ACP v1"
+            );
+            return show(serde_json::to_value(reply)?);
+        }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;
             std::process::exit(code);
@@ -226,6 +267,8 @@ async fn main() -> Result<()> {
     match args.command {
         Command::InternalHarnessRun { .. }
         | Command::InternalHarnessInteractive { .. }
+        | Command::AcpRegistry
+        | Command::AcpProbe { .. }
         | Command::Mcp { .. } => unreachable!(),
         Command::Serve {
             listen,
@@ -246,6 +289,7 @@ async fn main() -> Result<()> {
         }
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
+        Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,

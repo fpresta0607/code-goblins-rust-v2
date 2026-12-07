@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
 import type {
+  AcpListing,
   Approval,
   CatalogDocument,
   CatalogItem,
@@ -134,6 +135,29 @@ function ProfileSelect({
       </select>
     </label>
   );
+}
+
+function AcpDirectory() {
+  const { api } = useWorkspace();
+  const [rows, setRows] = useState<AcpListing[] | null>(null);
+  const [filter, setFilter] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const browse = async () => {
+    setLoading(true);
+    setError("");
+    try { setRows(await api.acpRegistry()); }
+    catch (err) { setError(message(err)); }
+    finally { setLoading(false); }
+  };
+  return <details className="compact-form"><summary>ACP agent directory</summary>
+    <button disabled={loading} onClick={() => void browse()}>{loading ? "Loading…" : rows ? "Refresh directory" : "Load directory"}</button>
+    <ErrorText>{error}</ErrorText>
+    {rows && <><input aria-label="Search ACP agents" placeholder="Search agents" value={filter} onChange={e => setFilter(e.target.value)} />
+      <ul>{rows.filter(row => (row.name + " " + row.id).toLowerCase().includes(filter.trim().toLowerCase())).map(row =>
+        <li key={row.id}><strong>{row.name}</strong> · {row.version} · {row.distributions.join(", ")}<p>{row.description}</p></li>)}</ul>
+    </>}
+  </details>;
 }
 
 export function ConnectionsPane({ view, project }: PaneProps) {
@@ -297,6 +321,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           onClick={() => select(null)}
         />
       </Toolbar>
+      {state.category === "harnesses" && <AcpDirectory />}
       <div className="connection-workspace">
         <nav className="connection-list" aria-label="Connection profiles">
           {rows.map((row) => (
@@ -659,6 +684,10 @@ export function ConnectionsPane({ view, project }: PaneProps) {
                       "local_herdr",
                       "ssh",
                       "container",
+                      "sprites",
+                      "daytona",
+                      "e2b",
+                      "managed_agent_cloud",
                     ])}
                     {choices("mode", "Environment mode", [
                       "inherit_core",

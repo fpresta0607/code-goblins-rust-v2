@@ -8,6 +8,8 @@ mod types;
 pub use types::*;
 mod validate;
 pub use validate::{safe_http_url, validate_catalog_document};
+mod providers;
+pub use providers::{ExecutionProvider, HarnessProvider, LocalHerdrProvider};
 mod dispatch;
 mod route;
 

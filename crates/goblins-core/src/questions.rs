@@ -1,0 +1,131 @@
+//! Owner questions are immutable once created. Answers do not grant tool permissions.
+use crate::state::{Result, StateError, StateStore};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    pub id: String,
+    pub project_id: String,
+    pub prompt: String,
+    pub choices: Vec<String>,
+    pub recommended: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Answer {
+    Choice { index: usize },
+    Custom { text: String },
+    Skip,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Card {
+    #[serde(flatten)]
+    pub question: Question,
+    pub answer: Option<Answer>,
+    pub created_at_ms: i64,
+    pub answered_at_ms: Option<i64>,
+}
+
+pub struct QuestionInbox(StateStore);
+
+fn invalid(message: &str) -> StateError {
+    StateError::InvalidInput(message.into())
+}
+
+fn valid_text(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= limit
+}
+
+impl QuestionInbox {
+    pub async fn open(store: StateStore) -> Result<Self> {
+        store
+            .call(|db, _| {
+                db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS owner_questions (
+                project_id TEXT NOT NULL, id TEXT NOT NULL, question TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL, answer TEXT, answered_at_ms INTEGER,
+                PRIMARY KEY(project_id,id), CHECK ((answer IS NULL) = (answered_at_ms IS NULL))
+            );",
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(Self(store))
+    }
+
+    pub async fn ask(&self, question: Question) -> Result<()> {
+        if !valid_text(&question.id, 96)
+            || !question
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || !valid_text(&question.project_id, 96)
+            || !valid_text(&question.prompt, 8192)
+            || question.choices.len() > 12
+            || question.choices.iter().any(|c| !valid_text(c, 1024))
+            || question
+                .recommended
+                .is_some_and(|index| index >= question.choices.len())
+        {
+            return Err(invalid(
+                "invalid question ID, prompt, choices or recommendation",
+            ));
+        }
+        self.0.call(move |db, clock| {
+            let tx = db.transaction()?;
+            let body = serde_json::to_string(&question)?;
+            tx.execute("INSERT INTO owner_questions(project_id,id,question,created_at_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(project_id,id) DO NOTHING",
+                params![question.project_id, question.id, body, clock.now_ms()])?;
+            let stored: String = tx.query_row("SELECT question FROM owner_questions WHERE project_id=?1 AND id=?2",
+                params![question.project_id, question.id], |r| r.get(0))?;
+            if body != stored { return Err(invalid("question ID already identifies a different request")); }
+            tx.commit()?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn answer(&self, project: String, id: String, answer: Answer) -> Result<()> {
+        self.0.call(move |db, clock| {
+            let tx = db.transaction()?;
+            let (question, prior): (String, Option<String>) = tx.query_row(
+                "SELECT question,answer FROM owner_questions WHERE project_id=?1 AND id=?2",
+                params![project,id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+                .ok_or_else(|| invalid("unknown project question"))?;
+            let question: Question = serde_json::from_str(&question)?;
+            match &answer {
+                Answer::Choice { index } if *index >= question.choices.len() => return Err(invalid("unknown choice")),
+                Answer::Custom { text } if !valid_text(text, 8192) => return Err(invalid("custom answer must contain 1 to 8192 bytes")),
+                _ => {}
+            }
+            let encoded = serde_json::to_string(&answer)?;
+            if let Some(prior) = prior {
+                if prior != encoded { return Err(invalid("another decision was already recorded")); }
+                return Ok(());
+            }
+            tx.execute("UPDATE owner_questions SET answer=?3,answered_at_ms=?4 WHERE project_id=?1 AND id=?2 AND answer IS NULL",
+                params![project,id,encoded,clock.now_ms()])?;
+            tx.commit()?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn cards(&self) -> Result<Vec<Card>> {
+        self.0.call(|db, _| {
+            let mut stmt = db.prepare("SELECT question,answer,created_at_ms,answered_at_ms FROM owner_questions ORDER BY (answer IS NOT NULL),created_at_ms DESC,project_id,id")?;
+            let mut rows = stmt.query([])?;
+            let mut cards = Vec::new();
+            while let Some(row) = rows.next()? {
+                let body: String = row.get(0)?;
+                let answer: Option<String> = row.get(1)?;
+                cards.push(Card { question: serde_json::from_str(&body)?,
+                    answer: answer.as_deref().map(serde_json::from_str).transpose()?,
+                    created_at_ms: row.get(2)?, answered_at_ms: row.get(3)? });
+            }
+            Ok(cards)
+        }).await
+    }
+}
