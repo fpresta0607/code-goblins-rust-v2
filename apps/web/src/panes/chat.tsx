@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
+import { nextTurnRead, readTurnBatch } from "../turn-observation";
 import { Icon } from "../Icon";
 import { GoblinPortrait, GoblinWelcome } from "../GoblinArt";
 import { PANE_META, type PaneKind } from "../workspace-layout";
@@ -34,35 +35,27 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
     setEvents([]);
     setError("");
     const read = async () => {
+      const stateAtRead = stage.current;
+      let caughtUp = false;
+      let succeeded = false;
       try {
-        const additions: ChatEvent[] = [];
-        for (let page = 0; page < 8; page += 1) {
-          const rows = await api.turnEvents(
-            chatId,
-            turn.id,
-            cursor,
-            controller.signal,
-          );
-          for (const event of rows)
-            if (event.seq > cursor) {
-              additions.push(event);
-              cursor = event.seq;
-            }
-          if (rows.length < 500) break;
-        }
+        const batch = await readTurnBatch(turn.id, cursor, (after) =>
+          api.turnEvents(chatId, turn.id, after, controller.signal),
+        );
         if (controller.signal.aborted) return;
-        if (additions.length) setEvents((old) => [...old, ...additions]);
+        // Do not advance the cursor past events discarded by a later
+        // failed page. Commit the successfully drained batch together.
+        if (batch.events.length) setEvents((old) => [...old, ...batch.events]);
+        cursor = batch.cursor;
+        caughtUp = batch.caughtUp;
+        succeeded = true;
         setError("");
       } catch (error) {
         if (!controller.signal.aborted) setError(message(error));
       }
-      if (!controller.signal.aborted)
-        timer = setTimeout(
-          () => void read(),
-          ["queued", "running", "cancelling"].includes(stage.current)
-            ? 800
-            : 5000,
-        );
+      if (controller.signal.aborted) return;
+      const delay = nextTurnRead(stateAtRead, stage.current, caughtUp, succeeded);
+      if (delay !== null) timer = setTimeout(() => void read(), delay);
     };
     void read();
     return () => {

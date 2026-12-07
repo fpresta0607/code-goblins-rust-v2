@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { GoblinPortrait } from "../GoblinArt";
-import { Icon } from "../Icon";
+import type { GoblinRole } from "../GoblinArt";
+import { WorkshopBanner, WorkshopRoute } from "../WorkshopUI";
 import type { IconName } from "../Icon";
 import type { PaneKind } from "../workspace-layout";
 import { useRemote, useWorkspace } from "../workspace-state";
@@ -25,13 +25,13 @@ export function SettingsPanel({ close, restoreCeo, onRestoreCeo, navigate, help 
   const cache = useRemote("settings:cache:" + connected, signal => connected ? api.orchestrationDiagnostics(signal) : Promise.resolve(null), 5000);
   const ceo = useRemote("settings:ceo:" + connected, signal => connected ? api.ceo(signal) : Promise.resolve(null), 5000);
   const diagnostics = cache.value;
-  const routes: { icon: IconName; title: string; description: string; kind: PaneKind }[] = [
-    { icon: "comment", title: "CEO & portfolio", description: "Set up the coordinator, review plans and manage paired devices.", kind: "ceo" },
-    { icon: "plug", title: "Agents, accounts & MCP", description: "Configure harness profiles, credentials, environments, browser connections and tool grants.", kind: "connections" },
-    { icon: "drive", title: "Resources & runtime", description: "Inspect CPU, memory, disk, queue reservations and terminal sessions.", kind: "resources" },
-    { icon: "database", title: "Project memory & search", description: "Manage local context, committed-source indexes and optional semantic retrieval.", kind: "context" },
-    { icon: "shield", title: "Verification & delivery", description: "Review gates and explicitly approve repository delivery.", kind: "verification" },
-    { icon: "command-center", title: "Decisions & approvals", description: "Resolve only the issues requiring your judgment.", kind: "command-center" },
+  const routes: { icon: IconName; title: string; description: string; kind: PaneKind; role: GoblinRole }[] = [
+    { icon: "comment", title: "CEO & portfolio", description: "Set up the coordinator, review plans and manage paired devices.", kind: "ceo", role: "ceo" },
+    { icon: "plug", title: "Agents, accounts & MCP", description: "Configure harness profiles, credentials, environments, browser connections and tool grants.", kind: "connections", role: "builder" },
+    { icon: "drive", title: "Resources & runtime", description: "Inspect CPU, memory, disk, queue reservations and terminal sessions.", kind: "resources", role: "tester" },
+    { icon: "database", title: "Project memory & search", description: "Manage local context, committed-source indexes and optional semantic retrieval.", kind: "context", role: "planner" },
+    { icon: "shield", title: "Verification & delivery", description: "Review gates and explicitly approve repository delivery.", kind: "verification", role: "reviewer" },
+    { icon: "command-center", title: "Decisions & approvals", description: "Resolve only the issues requiring your judgment.", kind: "command-center", role: "finisher" },
   ];
   useEffect(() => {
     const element = dialog.current;
@@ -41,9 +41,9 @@ export function SettingsPanel({ close, restoreCeo, onRestoreCeo, navigate, help 
   const dismiss = () => { dialog.current?.close(); close(); };
   return <dialog ref={dialog} className="project-dialog setup-dialog control-panel" aria-labelledby="settings-title"
     onCancel={event => { event.preventDefault(); dismiss(); }}>
-    <header><div className="setup-title"><GoblinPortrait role="ceo" /><div>
-      <h2 id="settings-title">Settings</h2><p className="muted small">Workshop control panel</p>
-    </div></div><IconButton icon="close" title="Close settings" onClick={dismiss} /></header>
+    <WorkshopBanner id="settings-title" chapter="Workshop · Control room" title="Settings"
+      description="Configure your crew, tools, engine and recovery paths."
+      role="planner" actions={<IconButton icon="close" title="Close settings" onClick={dismiss} />} />
     <section className="control-panel-section">
       <h3>General & startup</h3>
       <label className="settings-toggle"><input type="checkbox" checked={restoreCeo} onChange={e => onRestoreCeo(e.target.checked)} /><span><strong>Open CEO conversation on startup</strong><small>Restore the existing assigned conversation. Never starts another turn merely because Home opens.</small></span></label>
@@ -52,9 +52,9 @@ export function SettingsPanel({ close, restoreCeo, onRestoreCeo, navigate, help 
     <section className="control-panel-section">
       <h3>Configuration</h3>
       <div className="settings-route-grid">
-        {routes.map(route => <button type="button" key={route.kind} disabled={!projects.length} onClick={() => { dismiss(); navigate(route.kind); }}>
-          <Icon name={route.icon}/><span><strong>{route.title}</strong><small>{route.description}</small></span>
-        </button>)}
+        {routes.map(route => <WorkshopRoute key={route.kind}
+          icon={route.icon} role={route.role} title={route.title} description={route.description}
+          disabled={!projects.length} onClick={() => { dismiss(); navigate(route.kind); }} />)}
       </div>
       {!projects.length && <p className="muted small">Add a project in Help & setup to unlock project-scoped configuration.</p>}
     </section>
