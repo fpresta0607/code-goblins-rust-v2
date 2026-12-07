@@ -42,7 +42,7 @@ function Diagram({ widget }: { widget: Extract<Widget, { kind: "diagram" }> }) {
     <details className="widget-data"><summary>Nodes and relationships</summary><ul>{widget.nodes.map(n => <li key={n.id}>{n.label}</li>)}</ul><ul>{widget.edges.map((e,i) => <li key={i}>{widget.nodes.find(n=>n.id===e.from)?.label} → {widget.nodes.find(n=>n.id===e.to)?.label}</li>)}</ul></details>
   </>;
 }
-function VisualCard({ widget, raw, onChoice }: { widget: Widget; raw: string; onChoice?: (text: string) => void }) {
+function VisualCard({ widget, raw, onChoice, readOnly = false }: { widget: Widget; raw: string; onChoice?: (text: string) => void; readOnly?: boolean }) {
   const [showSource, setShowSource] = useState(false);
   const [checked, setChecked] = useState<Record<number,boolean>>({});
   const kind = widget.kind;
@@ -52,15 +52,15 @@ function VisualCard({ widget, raw, onChoice }: { widget: Widget; raw: string; on
     {(kind === "bar" || kind === "line") && <Chart widget={widget} />}
     {kind === "diagram" && <Diagram widget={widget} />}
     {kind === "drawing" && <svg viewBox="0 0 100 100" role="img" aria-label={widget.title} className="widget-drawing">{widget.strokes.map((s,i)=><polyline key={i} points={s.points.map(p=>p.x+","+p.y).join(" ")} className={"widget-stroke "+s.tone} fill="none" strokeWidth=".9" strokeLinecap="round" strokeLinejoin="round" />)}</svg>}
-    {kind === "checklist" && <div className="widget-checklist">{widget.items.map((item,i)=><label className="check" key={i}><input type="checkbox" checked={checked[i]??item.done} onChange={e=>setChecked(v=>({...v,[i]:e.target.checked}))}/><span>{item.label}</span></label>)}<small className="muted">Local review marks only. They do not update job status.</small></div>}
-    {kind === "choice" && <div className="widget-choices">{widget.options.map((option,i)=><button type="button" key={i} disabled={!onChoice} onClick={()=>onChoice?.(option)}>{option}</button>)}<small className="muted">Choose to prepare a reply. Nothing is sent until you submit.</small></div>}
+    {kind === "checklist" && <div className="widget-checklist">{widget.items.map((item,i)=><label className="check" key={i}><input type="checkbox" disabled={readOnly} checked={checked[i]??item.done} onChange={e=>setChecked(v=>({...v,[i]:e.target.checked}))}/><span>{item.label}</span></label>)}<small className="muted">Local review marks only. They do not update job status.</small></div>}
+    {kind === "choice" && <div className="widget-choices">{widget.options.map((option,i)=><button type="button" key={i} disabled={readOnly || !onChoice} onClick={()=>onChoice?.(option)}>{option}</button>)}<small className="muted">{readOnly ? "Use the decision controls on this card to answer." : "Choose to prepare a reply. Nothing is sent until you submit."}</small></div>}
     {showSource&&<pre className="code-view">{raw}</pre>}
   </section>;
 }
-export function VisualMessage({ text, streaming, onChoice }: { text: string; streaming: boolean; onChoice?: (text: string) => void }) {
+export function VisualMessage({ text, streaming, onChoice, readOnly = false }: { text: string; streaming: boolean; onChoice?: (text: string) => void; readOnly?: boolean }) {
   return <div className="markdown visual-message">{visualParts(text, streaming).map((part,i)=>{
-    if(part.kind==="markdown")return <Markdown key={i} skipHtml>{part.text}</Markdown>;
-    if(part.kind==="widget")return <VisualCard key={i+":"+part.raw} widget={part.widget} raw={part.raw} onChoice={onChoice}/>;
+    if(part.kind==="markdown")return <Markdown key={i} skipHtml disallowedElements={readOnly ? ["img", "a"] : undefined} unwrapDisallowed={readOnly}>{part.text}</Markdown>;
+    if(part.kind==="widget")return <VisualCard key={i+":"+part.raw} widget={part.widget} raw={part.raw} onChoice={onChoice} readOnly={readOnly}/>;
     if(part.kind==="pending")return <p role="status" key={i} className="muted thinking"><span/>Assembling visual artifact…</p>;
     return <details className="widget-invalid" key={i}><summary>Unsupported or incomplete visual artifact</summary><pre className="code-view">{part.raw}</pre></details>;
   })}</div>;
