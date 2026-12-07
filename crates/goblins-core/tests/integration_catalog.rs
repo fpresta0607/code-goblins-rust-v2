@@ -918,3 +918,84 @@ async fn explicit_target_never_falls_back_to_local() {
         );
     }
 }
+
+#[tokio::test]
+async fn owner_task_lanes_can_select_acp_without_enabling_unconfigured_auto_chat() {
+    use goblins_core::delivery_policy::DispatchPolicy;
+
+    let fixture = Fixture::new().await;
+    let mut adapter = native("approved-acp", HarnessVendor::Custom);
+    adapter.protocol = HarnessProtocol::Acp;
+    adapter.capabilities.remove(&Capability::BrowserControl);
+    adapter.auth_profile_id = Some("ready".into());
+    let mut unrelated = adapter.clone();
+    unrelated.id = "unrelated-acp".into();
+    unrelated.rank = 10;
+    let mut disabled = adapter.clone();
+    disabled.id = "disabled-acp".into();
+    disabled.enabled = false;
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: adapter.capabilities.clone(),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    fixture
+        .replace(CatalogDocument {
+            harnesses: vec![adapter, unrelated, disabled],
+            auth_profiles: vec![external_login("ready")],
+            ..Default::default()
+        })
+        .await;
+
+    let policy: DispatchPolicy = serde_json::from_value(json!({
+        "default_lane": "build",
+        "escalation_lane": "build",
+        "review_lane": "build",
+        "lanes": {
+            "build": {
+                "profile_id": "approved-acp",
+                "alternate_profiles": ["disabled-acp"],
+                "model": "chosen",
+                "effort": "high"
+            }
+        }
+    }))
+    .unwrap();
+    policy.validate().unwrap();
+    let order = vec!["build".to_owned()];
+    let approved = policy.approved_profiles(&order).unwrap();
+    let mut route = fixture.route();
+    route.required_capabilities = BTreeSet::from([Capability::Coding, Capability::StructuredChat]);
+    let ordinary = fixture.service.route(&route).await.unwrap();
+    assert!(ordinary.selected_profile_id.is_none());
+    let decision = fixture
+        .service
+        .route_for_policy(&route, &approved)
+        .await
+        .unwrap();
+    assert!(has_blocker(
+        &decision,
+        "unrelated-acp",
+        RouteReasonCode::DriverUnavailable
+    ));
+    assert!(has_blocker(
+        &decision,
+        "disabled-acp",
+        RouteReasonCode::Disabled
+    ));
+    let choice = policy.choose(&order, &decision.candidates, 0, &[]).unwrap();
+    assert_eq!(choice.profile_id, "approved-acp");
+    assert_eq!(choice.model, "chosen");
+    assert!(choice.effort.is_some());
+
+    // Resolve again through the ordinary catalog with explicit selection.
+    route.selection = RouteSelection::Explicit {
+        profile_id: choice.profile_id,
+    };
+    assert_eq!(
+        fixture.resolve(route).await.unwrap().harness.protocol,
+        HarnessProtocol::Acp
+    );
+}
