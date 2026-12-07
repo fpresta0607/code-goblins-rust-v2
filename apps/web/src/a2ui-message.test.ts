@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadA2ui } from "./a2ui-message.ts";
+import { loadA2ui, QUEST_CATALOG } from "./a2ui-message.ts";
 import { visualParts } from "./visual-schema.ts";
 
 const surfaceId = "verification";
@@ -35,6 +35,12 @@ test("a streamed partial frame stays inert until a complete dedicated fence arri
   const raw = jsonl(start, text, data("/result", "Verification passed"));
   assert.deepEqual(visualParts("\x60\x60\x60a2ui\n" + raw, true), [{ kind: "pending" }]);
   assert.deepEqual(visualParts("\x60\x60\x60a2ui\n" + raw + "\n\x60\x60\x60", false), [{ kind: "a2ui", raw }]);
+});
+
+test("custom catalog cannot be activated by an agent without local registration", () => {
+  const custom = { version, createSurface: {surfaceId, catalogId: QUEST_CATALOG} };
+  assert.throws(() => loadA2ui(jsonl(custom, text), false));
+  assert.throws(() => loadA2ui(jsonl(start, components({id:"root", component:"QuestPanel",title:"Quest",child:"body"})), false));
 });
 
 test("nested data collections are bounded before A2UI schema validation", () => {

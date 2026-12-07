@@ -324,3 +324,36 @@
   :root[data-appearance="arcade"] :is(.crew-heading,.crew-session-row,.crew-portrait-frame,.crew-role-ribbon,.goblin-a2ui) { background:Canvas; color:CanvasText; border:1px solid CanvasText; box-shadow:none; clip-path:none; }
   :root[data-appearance="arcade"] .crew-session-row:focus-visible { outline:2px solid Highlight; }
 }
+
+/* The SDK's standard component tokens are scoped to agent artifacts. */
+.goblin-a2ui {
+  --a2ui-color-primary:var(--arcade-gold);
+  --a2ui-color-on-primary:#182128;
+  --a2ui-color-background:#182732;
+  --a2ui-color-surface:#1e303b;
+  --a2ui-color-on-background:#edf4f0;
+  --a2ui-color-on-surface:#edf4f0;
+  --a2ui-font-family-title:"Pixelify Sans",Nunito,sans-serif;
+  --a2ui-border-radius:3px;
+}
+.goblin-quest-surface { min-width:0; margin:8px 0; }
+.goblin-quest-plaque { display:flex; align-items:center; gap:9px; min-width:0; }
+.goblin-quest-plaque .icon { flex:0 0 17px; width:17px; height:17px; }
+.goblin-quest-plaque h3 { font:600 16px/1.3 "Pixelify Sans",Nunito,sans-serif; margin:0; overflow-wrap:anywhere; }
+.goblin-quest-content { padding:9px 0; min-width:0; overflow-wrap:anywhere; }
+:root[data-appearance="arcade"] .goblin-quest-plaque {
+  padding:7px 23px 7px 9px; width:fit-content; max-width:100%; color:#182128;
+  background:var(--arcade-gold); clip-path:polygon(0 0,100% 0,calc(100% - 12px) 100%,0 100%);
+  box-shadow:inset 0 -3px 0 #ad8847;
+}
+:root[data-appearance="arcade"] .goblin-quest-content {
+  border-top:2px solid #af8a4e; border-left:1px solid #546879; padding-left:12px;
+}
+:root[data-appearance="minimal"] .goblin-a2ui {
+  --a2ui-color-primary:var(--accent); --a2ui-color-background:var(--surface);
+  --a2ui-color-surface:var(--surface); --a2ui-color-on-background:var(--text);
+  --a2ui-color-on-surface:var(--text); --a2ui-font-family-title:inherit;
+}
+@media(forced-colors:active) {
+  :root[data-appearance="arcade"] .goblin-quest-plaque { background:Canvas; color:CanvasText; border:1px solid CanvasText; clip-path:none; box-shadow:none; }
+}
