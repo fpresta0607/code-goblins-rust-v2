@@ -2,22 +2,14 @@
 //! No cached value is used for execution, ownership, admission or permission.
 use crate::{
     projects::{ProjectService, validate_id},
+    redis_cache::Redis,
     state::StateStore,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    path::PathBuf,
-    process::Stdio,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const LIMIT: usize = 256;
 const TTL_SECONDS: &str = "15";
@@ -102,153 +94,6 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Observation> {
 
 const FIELDS: &str = "e.seq,e.project_id,e.kind,e.parent_id,e.entity_id,e.state,e.session_id,e.reservation_held,e.source_updated_at_ms,e.observed_at_ms,e.baseline";
 const SCOPE: &str = "((?1 IS NULL AND e.project_id IS NULL) OR (e.project_id IS NOT NULL AND (?1 IS NULL OR e.project_id=?1) AND EXISTS(SELECT 1 FROM projects_v1 p WHERE p.id=e.project_id AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=p.id))))";
-
-/// Optional adapter using the installed Redis CLI, not a homemade wire protocol.
-/// The owner must opt in via daemon environment. Only loopback TCP is supported
-/// in this initial adapter; remote deployment requires a separately qualified TLS client.
-pub(crate) struct Redis {
-    executable: PathBuf,
-    port: u16,
-}
-
-impl Redis {
-    pub(crate) fn configured() -> Option<Self> {
-        let port = std::env::var("GOBLINS_REDIS_PORT")
-            .ok()?
-            .parse::<u16>()
-            .ok()?;
-        if port == 0 {
-            return None;
-        }
-        let executable = std::env::var_os("GOBLINS_REDIS_CLI")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("redis-cli"));
-        let executable =
-            crate::controller::executable_path(&executable, &std::env::current_dir().ok()?).ok()?;
-        Some(Self { executable, port })
-    }
-
-    pub(crate) async fn request(&self, args: &[&str], data: Option<&[u8]>) -> Result<Vec<u8>> {
-        self.request_mode(args, data, false).await
-    }
-
-    pub(crate) async fn json_request(
-        &self,
-        args: &[&str],
-        data: Option<&[u8]>,
-    ) -> Result<serde_json::Value> {
-        let bytes = self.request_mode(args, data, true).await?;
-        Ok(serde_json::from_slice(&bytes)?)
-    }
-
-    async fn request_mode(
-        &self,
-        args: &[&str],
-        data: Option<&[u8]>,
-        json: bool,
-    ) -> Result<Vec<u8>> {
-        let mut command = Command::new(&self.executable);
-        command
-            .arg("-h")
-            .arg("127.0.0.1")
-            .arg("-p")
-            .arg(self.port.to_string())
-            .arg(if json { "--json" } else { "--raw" })
-            .arg("-2")
-            .arg("-e")
-            .env_clear()
-            .stdin(if data.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        // Keep the password out of the daemon environment and process argv.
-        // The file is owner-controlled, outside project checkouts.
-        if let Some(path) = std::env::var_os("GOBLINS_REDIS_PASSWORD_FILE") {
-            let mut options = tokio::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-            let file = options.open(path).await?;
-            let metadata = file.metadata().await?;
-            ensure!(
-                metadata.is_file() && metadata.len() <= 4096,
-                "invalid Redis password file"
-            );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                ensure!(
-                    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
-                    "Redis password file must be owner-only"
-                );
-            }
-            let mut bytes = Vec::new();
-            file.take(4097).read_to_end(&mut bytes).await?;
-            ensure!(bytes.len() <= 4096, "Redis password exceeds limit");
-            let password = String::from_utf8(bytes)?;
-            let password = password.trim_end_matches(['\r', '\n']);
-            ensure!(
-                !password.is_empty() && !password.contains('\0'),
-                "invalid Redis password"
-            );
-            command.env("REDISCLI_AUTH", password);
-        }
-        if let Ok(user) = std::env::var("GOBLINS_REDIS_USER") {
-            command.arg("--user").arg(user);
-        }
-        if data.is_some() {
-            command.arg("-x");
-        }
-        command.args(args);
-        let result = async {
-            let mut child = command.spawn().context("start Redis client")?;
-            let mut stdout = child.stdout.take().context("Redis output")?;
-            let input = child.stdin.take();
-            let send = async {
-                if let (Some(mut input), Some(data)) = (input, data) {
-                    input.write_all(data).await?;
-                }
-                Ok::<_, anyhow::Error>(())
-            };
-            let read = async {
-                let mut bytes = Vec::new();
-                (&mut stdout)
-                    .take((MAX_BYTES + 2) as u64)
-                    .read_to_end(&mut bytes)
-                    .await?;
-                ensure!(bytes.len() <= MAX_BYTES + 1, "Redis reply exceeds limit");
-                Ok::<_, anyhow::Error>(bytes)
-            };
-            let wait = async { Ok::<_, anyhow::Error>(child.wait().await?) };
-            let (_, mut bytes, status) = tokio::try_join!(send, read, wait)?;
-            ensure!(status.success(), "Redis operation unsuccessful");
-            if bytes.last() == Some(&b'\n') {
-                bytes.pop();
-            }
-            Ok::<_, anyhow::Error>(bytes)
-        };
-        tokio::time::timeout(Duration::from_millis(350), result)
-            .await
-            .context("Redis operation timed out")?
-    }
-
-    async fn get(&self, key: &str) -> Result<Vec<u8>> {
-        self.request(&["GET", key], None).await
-    }
-
-    async fn put(&self, key: &str, data: &[u8]) -> Result<()> {
-        // SET requires value before EX; SETEX accepts the value last for -x.
-        let reply = self
-            .request(&["SETEX", key, TTL_SECONDS], Some(data))
-            .await?;
-        ensure!(reply == b"OK", "Redis did not confirm write");
-        Ok(())
-    }
-}
 
 pub struct Orchestration {
     store: StateStore,
@@ -355,9 +200,15 @@ impl Orchestration {
             .await?;
         let key = format!("goblins:orch:v1:{namespace}:{scope_key}");
         if let Some(expected) = expected {
-            match redis.get(&key).await {
+            let command = redis::cmd("GETRANGE")
+                .arg(&key)
+                .arg(0)
+                .arg(MAX_BYTES)
+                .to_owned();
+            match redis.request::<Vec<u8>>(&command).await {
                 Ok(bytes) => {
-                    if digest(&bytes) == expected
+                    if bytes.len() <= MAX_BYTES
+                        && digest(&bytes) == expected
                         && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&bytes)
                         && snapshot.revision == revision
                         && snapshot.project_id == scope
@@ -385,7 +236,12 @@ impl Orchestration {
         let snapshot = &result.snapshot;
         let bytes = serde_json::to_vec(snapshot)?;
         if bytes.len() <= MAX_BYTES {
-            if redis.put(&key, &bytes).await.is_ok() {
+            let command = redis::cmd("SETEX")
+                .arg(&key)
+                .arg(TTL_SECONDS)
+                .arg(&bytes)
+                .to_owned();
+            if redis.request::<()>(&command).await.is_ok() {
                 let rev = snapshot.revision;
                 let hash = digest(&bytes);
                 self.store.call(move |db, _| {
@@ -449,7 +305,7 @@ mod tests {
     use super::*;
     use crate::projects::RegisterProject;
     use serde_json::json;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     async fn fixture(root: &std::path::Path, store: StateStore) -> std::sync::Arc<ProjectService> {
         let projects = ProjectService::open(store.clone(), root.join("home"))
@@ -552,50 +408,54 @@ mod tests {
         assert!(resumed.next > cursor);
     }
 
-    /// A deliberately inert CLI fixture exercises process IO, validation and
-    /// fallback, not a live Redis server or its performance.
+    /// Optional integration test against the same isolated Redis 8 instance as
+    /// vector qualification. Bad cache contents must never become current state.
     #[tokio::test]
-    async fn cache_rejects_poison_and_stale_values_and_recovers_from_failure() {
+    async fn live_redis_cache_rejects_poison_and_stale_values_and_recovers_from_failure() {
+        if std::env::var("GOBLINS_TEST_REDIS8").as_deref() != Ok("1") {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("state.db")).unwrap();
         let projects = fixture(root.path(), store.clone()).await;
-        let mut observations = Orchestration::open(store.clone()).await.unwrap();
-        let cli = root.path().join("redis-fixture");
-        let cache_dir = root.path().join("cache");
-        fs::create_dir(&cache_dir).unwrap();
-        fs::write(
-            &cli,
-            format!(
-                "#!/bin/sh\nwhile [ \"$1\" != GET ] && [ \"$1\" != SETEX ]; do [ \"$#\" -gt 0 ] || exit 1; shift; done\ncase \"$1\" in\nGET) /bin/cat '{}/'\"$2\"; printf '\\n';;\nSETEX) /bin/cat > '{}/'\"$2\"; printf 'OK\\n';;\nesac\n",
-                cache_dir.display(),
-                cache_dir.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-        observations.redis = Some(Redis {
-            executable: cli.clone(),
-            port: 6379,
-        });
+        let observations = Orchestration::open(store.clone()).await.unwrap();
+        let redis = observations
+            .redis
+            .as_ref()
+            .expect("Redis 8 must be configured");
+        let namespace: String = store
+            .call(|db, _| {
+                Ok(
+                    db.query_row("SELECT namespace FROM orchestration_meta_v1", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        let key = format!("goblins:orch:v1:{namespace}:project:{}", digest(b"alpha"));
         task(&store, "a", "alpha", "planning").await;
         let first = observations
             .current(&projects, Some("alpha"))
             .await
             .unwrap();
-        assert_eq!(first.source, "sqlite");
         let warm = observations
             .current(&projects, Some("alpha"))
             .await
             .unwrap();
+        assert_eq!(first.source, "sqlite");
         assert_eq!(warm.source, "redis");
         assert_eq!(first.snapshot, warm.snapshot);
-        let key = fs::read_dir(&cache_dir)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        fs::write(&key, b"{\"project_id\":\"beta\"}").unwrap();
+
+        redis
+            .request::<()>(
+                redis::cmd("SETEX")
+                    .arg(&key)
+                    .arg(TTL_SECONDS)
+                    .arg(b"wrong scope".as_slice()),
+            )
+            .await
+            .unwrap();
         let safe = observations
             .current(&projects, Some("alpha"))
             .await
@@ -603,6 +463,7 @@ mod tests {
         assert_eq!(safe.source, "sqlite");
         assert_eq!(safe.snapshot, first.snapshot);
         assert_eq!(observations.diagnostics().rejected_values, 1);
+
         task(&store, "a", "alpha", "ready").await;
         let new = observations
             .current(&projects, Some("alpha"))
@@ -611,7 +472,15 @@ mod tests {
         assert_eq!(new.source, "sqlite");
         assert_eq!(new.snapshot.observations[0].state, "ready");
         assert!(new.snapshot.revision > first.snapshot.revision);
-        fs::remove_file(&cli).unwrap();
+
+        redis
+            .request::<()>(redis::cmd("DEL").arg(&key))
+            .await
+            .unwrap();
+        redis
+            .request::<()>(redis::cmd("HSET").arg(&key).arg("wrong").arg("type"))
+            .await
+            .unwrap();
         let fallback = observations
             .current(&projects, Some("alpha"))
             .await
@@ -619,5 +488,9 @@ mod tests {
         assert_eq!(fallback.source, "sqlite");
         assert_eq!(fallback.snapshot, new.snapshot);
         assert!(observations.diagnostics().redis_errors > 0);
+        redis
+            .request::<()>(redis::cmd("DEL").arg(&key))
+            .await
+            .unwrap();
     }
 }
