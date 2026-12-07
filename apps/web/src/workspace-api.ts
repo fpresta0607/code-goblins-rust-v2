@@ -558,6 +558,14 @@ export function createWorkspaceClient(token: string) {
         ),
         "entries",
       ),
+    orchestrationDiagnostics: async (signal?: AbortSignal) =>
+      object(await request("/orchestration/diagnostics", undefined, signal)) as unknown as {
+        enabled: boolean; hits: number; sqlite_reads: number; redis_errors: number; rejected_values: number; busy_fallbacks: number;
+      },
+    refreshSemanticIndex: async (id: string) =>
+      object(await request(`/projects/${segment(id)}/repository-index/semantic`, {})) as unknown as {
+        model: string; model_digest: string; dimension: number; chunks: number; head: string;
+      },
     refreshRepositoryIndex: async (id: string) =>
       object(await request(`/projects/${segment(id)}/repository-index`, {})) as unknown as RepositorySnapshot,
     searchRepositoryIndex: async (id: string, q: string, signal?: AbortSignal) =>
