@@ -150,8 +150,9 @@ pub struct HarnessOptions {
     pub pi_rpc: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<crate::delivery_policy::Effort>,
-    /// Restrict native review tools and configuration discovery. This does not
-    /// itself isolate network access; use an explicit filesystem sandbox too.
+    /// Restrict planning or independent review. Native drivers constrain
+    /// tool and configuration discovery; ACP requires read-only containment.
+    /// Network policy remains part of the sandbox configuration.
     #[serde(default)]
     pub restricted_review: bool,
     #[serde(default)]

@@ -90,12 +90,20 @@ text and tool updates into the Goblins conversation. A timeout sends
 records uncertainty and blocks another prompt until the invocation is
 reconciled.
 
-The first integrated driver cancels permission requests and advertises no direct
-filesystem or terminal callbacks. Plan mode, independent review, model
-overrides, native terminal takeover, and live steering are unavailable for ACP.
-Adapter processes can perform their own operations under the configured
-environment and OS containment. Use `goblinsd acp-qualify` for an explicit
-one-shot live adapter check. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification)
+The driver cancels permission requests and advertises no direct filesystem or
+terminal callbacks. The task coordinator runs ACP planning and independent
+review in required read-only Bubblewrap worktrees with a read-only MCP bridge.
+ACP implementation and repair use required worktree containment. Their default
+profile allows writes to the worktree. Configured read-only containment is
+preserved. Supply an explicit local ACP catalog profile with `coding` or
+`review` alongside `structured_chat` and `streaming` for the chosen task role.
+Restricted Pi planning and review use the native CLI's restricted tool and
+discovery controls. Pi RPC remains available for eligible writable stages.
+
+Provider Plan mode, model overrides, native terminal takeover, and live steering
+remain open for ACP. Adapter processes use the configured environment and OS
+containment. Use `goblinsd acp-qualify` for an explicit one-shot live adapter
+check. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification)
 for invocation and live qualification limits.
 
 ## Live steering with Pi RPC

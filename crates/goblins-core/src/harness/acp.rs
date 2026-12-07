@@ -1,6 +1,8 @@
 //! ACP v1 over the pinned SDK, inside the same Herdr-owned per-turn wrapper as
 //! native drivers. The client opts into no filesystem or terminal callbacks.
-use super::{Journal, LaunchDescriptor, MAX_JOURNAL, Result, TurnReceipt, TurnState};
+use super::{
+    Journal, LaunchDescriptor, MAX_EVENT_LINE, MAX_JOURNAL, Result, TurnReceipt, TurnState,
+};
 use agent_client_protocol::{
     Agent, ByteStreams, Client, Error,
     schema::ProtocolVersion,
@@ -30,6 +32,12 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
+const MAX_FINAL_TEXT: usize = MAX_EVENT_LINE / 8;
+
+struct AcpOutput {
+    journal: Journal,
+    final_text: Option<String>,
+}
 
 pub(super) async fn run(
     descriptor: &LaunchDescriptor,
@@ -53,7 +61,10 @@ pub(super) async fn run(
     journal.secrets = super::environment(&mut command, &descriptor.environment)?;
     journal.emit("started", None, json!({"kind": descriptor.kind}))?;
     journal.session_id = None;
-    let journal = Arc::new(Mutex::new(journal));
+    let output = Arc::new(Mutex::new(AcpOutput {
+        journal,
+        final_text: Some(String::new()),
+    }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
     let result = match command.spawn() {
         Ok(mut child) => {
@@ -73,7 +84,7 @@ pub(super) async fn run(
             let result = exchange(
                 descriptor,
                 transport,
-                journal.clone(),
+                output.clone(),
                 prompt_attempted.clone(),
             )
             .await;
@@ -116,9 +127,18 @@ pub(super) async fn run(
             ),
         ),
     };
-    let mut journal = journal
+    let mut output = output
         .lock()
         .map_err(|_| anyhow::anyhow!("ACP event journal unavailable"))?;
+    if state == TurnState::Completed
+        && let Some(text) = output
+            .final_text
+            .take()
+            .filter(|text| !text.trim().is_empty())
+    {
+        output.journal.emit("message", Some(text), json!({}))?;
+    }
+    let journal = &mut output.journal;
     let receipt = TurnReceipt {
         version: 1,
         turn_id: descriptor.turn_id.clone(),
@@ -138,11 +158,11 @@ pub(super) async fn run(
 async fn exchange(
     descriptor: &LaunchDescriptor,
     transport: impl agent_client_protocol::ConnectTo<Client>,
-    journal: Arc<Mutex<Journal>>,
+    output: Arc<Mutex<AcpOutput>>,
     prompt_attempted: Arc<AtomicBool>,
 ) -> std::result::Result<StopReason, Error> {
-    let messages = journal.clone();
-    let permissions = journal.clone();
+    let messages = output.clone();
+    let permissions = output.clone();
     let cwd = descriptor.cwd.clone();
     let resume = descriptor.resume_id.clone().map(SessionId::new);
     let prompt = descriptor.text.clone();
@@ -163,25 +183,26 @@ async fn exchange(
         .name("goblins")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                let mut journal = messages.lock().map_err(|_| Error::internal_error())?;
-                if !notification
+                let mut output = messages.lock().map_err(|_| Error::internal_error())?;
+                if !notification.session_id.0.as_ref().eq(output
+                    .journal
                     .session_id
-                    .0
-                    .as_ref()
-                    .eq(journal.session_id.as_deref().unwrap_or(""))
+                    .as_deref()
+                    .unwrap_or(""))
                 {
                     return Ok(());
                 }
                 let update = serde_json::to_value(notification.update)
                     .map_err(|_| Error::invalid_params())?;
-                project_update(&mut journal, &update).map_err(|_| Error::internal_error())
+                project_update(&mut output, &update).map_err(|_| Error::internal_error())
             },
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _cx| {
                 {
-                    let mut journal = permissions.lock().map_err(|_| Error::internal_error())?;
+                    let mut output = permissions.lock().map_err(|_| Error::internal_error())?;
+                    let journal = &mut output.journal;
                     if Some(request.session_id.0.as_ref()) == journal.session_id.as_deref() {
                         journal
                             .emit(
@@ -233,7 +254,8 @@ async fn exchange(
                 return Err(Error::invalid_params());
             }
             {
-                let mut journal = journal.lock().map_err(|_| Error::internal_error())?;
+                let mut output = output.lock().map_err(|_| Error::internal_error())?;
+                let journal = &mut output.journal;
                 let id = session.0.to_string();
                 // Replay emitted by session/load happened before the binding in
                 // this invocation and will not be attributed to the new turn.
@@ -268,13 +290,27 @@ async fn exchange(
         .await
 }
 
-fn project_update(journal: &mut Journal, update: &Value) -> Result<()> {
+fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
     match update["sessionUpdate"].as_str() {
         Some("agent_message_chunk") if update["content"]["type"] == "text" => {
-            journal.text("text_delta", update.pointer("/content/text"))?;
+            let text = update.pointer("/content/text");
+            let chunk = text.and_then(Value::as_str).unwrap_or_default();
+            if let Some(final_text) = &mut output.final_text {
+                if final_text.len() + chunk.len() <= MAX_FINAL_TEXT {
+                    final_text.push_str(chunk);
+                } else {
+                    output.final_text = None;
+                }
+            }
+            output.journal.text("text_delta", text)?;
         }
         Some("tool_call") | Some("tool_call_update") => {
             let start = update["sessionUpdate"] == "tool_call";
+            if start {
+                // Text before tool work is live commentary. Review consumes
+                // only the response after the final tool boundary.
+                output.final_text = Some(String::new());
+            }
             let status = update["status"].as_str();
             let kind = if start {
                 "tool_start"
@@ -283,7 +319,7 @@ fn project_update(journal: &mut Journal, update: &Value) -> Result<()> {
             } else {
                 "tool_update"
             };
-            journal.emit(kind, None, json!({"id": update.get("toolCallId"), "name": update.get("title"), "status": status}))?;
+            output.journal.emit(kind, None, json!({"id": update.get("toolCallId"), "name": update.get("title"), "status": status}))?;
         }
         _ => {}
     }

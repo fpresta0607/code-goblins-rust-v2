@@ -1078,6 +1078,21 @@ async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
 }
 
 #[tokio::test]
+async fn restricted_acp_rejects_a_writable_or_disabled_sandbox_before_launch() {
+    for mode in ["disabled", "project_write"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), "acp", json!({}));
+        modify(&path, |value| {
+            value["options"]["restricted_review"] = json!(true);
+            value["options"]["sandbox"]["mode"] = json!(mode);
+        });
+        let error = run_wrapper(&path).await.unwrap_err();
+        assert!(error.to_string().contains("read-only worktree sandbox"));
+        assert!(!root.path().join("observed.json").exists());
+    }
+}
+
+#[tokio::test]
 async fn acp_distinguishes_rejected_resume_confirmed_cancel_and_lost_reply() {
     let (root, unsupported) = acp_fixture("unsupported", true).await;
     assert_eq!(result(&unsupported)["state"], "failed");

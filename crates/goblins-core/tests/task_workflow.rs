@@ -4,7 +4,7 @@ use goblins_core::{
     bridge::{BridgeScope, BridgeService},
     controller::write_json,
     gates::{GateService, RunGate},
-    harness::{ChatCreateRequest, ChatService, HarnessKind},
+    harness::{ChatCreateRequest, ChatService, HarnessKind, run_wrapper},
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
     projects::{ProjectService, RegisterProject},
@@ -880,6 +880,7 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
         let fixture = Fixture::new().await;
         let mut request = fixture.request();
         request.worker.kind = kind;
+        request.worker.options.pi_rpc = kind == HarnessKind::Pi;
         fixture.tasks.create(request).await.unwrap();
         fixture.tasks.tick().await.unwrap();
         fixture.tasks.tick().await.unwrap();
@@ -922,6 +923,7 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
             }
             HarnessKind::Pi => {
                 assert_eq!(action["request"]["options"]["restricted_review"], true);
+                assert!(action["request"]["options"].get("pi_rpc").is_none());
                 assert_eq!(
                     action["request"]["options"]["sandbox"]["mode"],
                     "project_readonly"
@@ -930,6 +932,177 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn acp_task_uses_the_pinned_transport_and_stage_specific_worktree_permissions() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    const ADAPTER: &str = r#"import errno, json, sys
+from pathlib import Path
+
+def receive(method):
+    request = json.loads(sys.stdin.readline())
+    assert request['method'] == method
+    return request
+
+def send(**fields):
+    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
+
+send(id=receive('initialize')['id'], result={'protocolVersion': 1})
+session = receive('session/new')
+assert Path(session['params']['cwd']) == Path.cwd()
+send(id=session['id'], result={'sessionId': str(Path.cwd()) + sys.argv[1]})
+request = receive('session/prompt')
+text = request['params']['prompt'][0]['text']
+assert Path('README.md').read_text() == 'original\n'
+if 'Implement the requested work in this worktree.' in text:
+    Path('output.txt').write_text('fixture implementation\n')
+    message = 'Implemented.'
+else:
+    try:
+        Path('denied.txt').write_text('unexpected write')
+    except OSError as error:
+        assert error.errno in (errno.EROFS, errno.EACCES)
+    else:
+        raise AssertionError('stage must be read-only')
+    if 'Planning only:' in text:
+        message = 'Plan: add output.txt and verify its contents.'
+    else:
+        assert 'independent READ-ONLY review' in text
+        assert Path('output.txt').read_text() == 'fixture implementation\n'
+        message = json.dumps(dict(verdict='approved', summary='Verified fixture output.', findings=[]))
+def update(**values):
+    send(method='session/update', params={'sessionId': request['params']['sessionId'], 'update': values})
+
+update(sessionUpdate='agent_message_chunk', content={'type': 'text', 'text': 'Checking the worktree.'})
+update(sessionUpdate='tool_call', toolCallId='check', title='Inspect worktree', status='completed')
+update(sessionUpdate='agent_message_chunk', content={'type': 'text', 'text': message[:8]})
+update(sessionUpdate='agent_message_chunk', content={'type': 'text', 'text': message[8:]})
+send(id=request['id'], result={'stopReason': 'end_turn'})
+"#;
+    for profile in [&mut request.worker, &mut request.reviewer] {
+        profile.kind = HarnessKind::Acp;
+        profile.executable = "/usr/bin/python3".into();
+        profile.options.acp_arguments = vec!["-c".into(), ADAPTER.into(), profile.id.clone()];
+    }
+    request.gate.argv = vec![
+        "/usr/bin/python3".into(),
+        "-c".into(),
+        "from pathlib import Path; assert Path('output.txt').read_text() == 'fixture implementation\\n'"
+            .into(),
+    ];
+    fixture.tasks.create(request).await.unwrap();
+
+    let bwrap = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source);
+    if bwrap.is_err() {
+        fixture.tick().await;
+        fixture.tick().await;
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::NeedsAttention);
+        assert!(task.last_error.unwrap().contains("Bubblewrap"));
+        assert_eq!(fixture.calls("terminal.run"), 0);
+        return;
+    }
+    let namespaces_work = Command::new(bwrap.unwrap())
+        .args([
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--ro-bind",
+            "/lib64",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--",
+            "/usr/bin/true",
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success();
+
+    for (kind, sandbox) in [
+        (TaskStepKind::Plan, "project_readonly"),
+        (TaskStepKind::Implement, "project_write"),
+        (TaskStepKind::Review, "project_readonly"),
+    ] {
+        if kind == TaskStepKind::Review {
+            let task = fixture.wait_running(TaskStepKind::Verify).await;
+            let gate = fixture
+                .gates
+                .get(
+                    &task.worktree_project_id,
+                    task.steps.last().unwrap().gate_id.as_deref().unwrap(),
+                )
+                .await
+                .unwrap();
+            let code = Command::new(&gate.command[0])
+                .args(&gate.command[1..])
+                .current_dir(&task.worktree.unwrap().path)
+                .status()
+                .unwrap()
+                .code()
+                .unwrap();
+            assert_eq!(code, 0);
+            fixture.finish_gate(code).await;
+        }
+        let task = fixture.wait_running(kind).await;
+        let action = fixture.stored_task()["actions"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(action["request"]["kind"], "acp");
+        assert_eq!(action["request"]["options"]["sandbox"]["mode"], sandbox);
+        let chat = fixture
+            .chats
+            .status(task.steps.last().unwrap().chat_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        let session = fixture
+            .sessions
+            .status(&chat.turns[0].session_id)
+            .await
+            .unwrap();
+        let address = session.address.unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(fixture.root.path().join("terminals.json")).unwrap())
+                .unwrap();
+        let descriptor = Path::new(terminals[&address]["argv"][2].as_str().unwrap());
+        let code = run_wrapper(descriptor).await.unwrap();
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(descriptor.with_file_name("result.json")).unwrap())
+                .unwrap();
+        fixture.finish_session(&address, code);
+        fixture.tick().await;
+        let worktree = task.worktree.unwrap().path;
+        assert!(!worktree.join("denied.txt").exists());
+        assert!(!fixture.source.join("output.txt").exists());
+        if !namespaces_work {
+            assert_eq!(receipt["state"], "failed");
+            assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
+            assert!(!worktree.join("output.txt").exists());
+            return;
+        }
+        assert_eq!(code, 0, "{kind:?}: {receipt}");
+        assert_eq!(receipt["state"], "completed");
+    }
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready);
+    assert_eq!(task.review.unwrap().verdict, ReviewVerdict::Approved);
+    assert!(task.verified_fingerprint.is_some());
 }
 
 #[tokio::test]
