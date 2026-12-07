@@ -39,6 +39,8 @@ pub struct Application {
     pub mobile: goblins_core::mobile::MobileService,
     pub mobile_origin: std::sync::OnceLock<String>,
     pub catalog: Arc<IntegrationService>,
+    pub ssh: goblins_core::integrations::ssh::SshConnections,
+    pub workers: goblins_core::worker_ledger::WorkerLedger,
     pub chats: Arc<ChatService>,
     pub gates: Arc<GateService>,
     pub mcp: Arc<McpService>,
@@ -181,6 +183,8 @@ impl Application {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
+        let ssh = goblins_core::integrations::ssh::SshConnections::open(projects.clone(), sessions.clone()).await?;
+        let workers = goblins_core::worker_ledger::WorkerLedger::open(sessions.store.clone()).await?;
         let mut support = RuntimeSupport::default();
         for vendor in [
             HarnessVendor::ClaudeCode,
@@ -284,6 +288,8 @@ impl Application {
             mobile,
             mobile_origin: std::sync::OnceLock::new(),
             catalog,
+            ssh,
+            workers,
             chats,
             gates,
             mcp,
