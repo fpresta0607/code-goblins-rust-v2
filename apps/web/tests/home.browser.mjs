@@ -1,6 +1,7 @@
 // Browser contract test. HTTP/provider output and PTY bytes below are explicit
 // fixtures; this validates Home, not a live provider or a real Herdr daemon.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
@@ -478,11 +479,20 @@ await page.route(`${origin}/**`, async (route) => {
       value = {
         files: [
           { path: "README.md", kind: "file" },
+          { path: "diagram.png", kind: "file" },
           { path: "src/main.rs", kind: "file" },
           { path: "Cargo.toml", kind: "file" },
         ],
         truncated: false,
       };
+    else if (parts[2] === "projects" && parts[4] === "image") {
+      const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64");
+      await route.fulfill({ status:200, body:bytes, headers: {
+        "content-type":"image/png", "x-goblins-sha256":createHash("sha256").update(bytes).digest("hex"),
+        "x-goblins-image-width":"1","x-goblins-image-height":"1",
+      }});
+      return;
+    }
     else if (parts[2] === "projects" && parts[4] === "file")
       value = {
         path: url.searchParams.get("path"),
@@ -760,6 +770,18 @@ try {
   assert.equal(await page.getByLabel("Message", { exact: true }).inputValue(), "Keep this draft while browsing files");
   assert.equal(await page.getByLabel("Message", { exact: true }).isVisible(), true);
   assert.equal(requests.filter((request) => request.method === "POST").length, beforeMenuRequests);
+  await page.getByRole("button",{name:"diagram.png",exact:true}).click();
+  const review = page.getByRole("region",{name:"Image review",exact:true});
+  await review.getByRole("img",{name:"diagram.png",exact:true}).waitFor();
+  await expect(review.getByRole("img")).toHaveJSProperty("naturalWidth",1);
+  await review.getByRole("textbox",{name:"Review note",exact:true}).fill("Make the diagram labels clearer");
+  await review.getByRole("button",{name:"Add centered note",exact:true}).click();
+  await review.getByRole("button",{name:"Save review to project context",exact:true}).click();
+  await review.getByText(/Saved as image-review-/).waitFor();
+  const saved = requests.find(r=>r.path==="/v2/projects/atlas/context"&&r.body?.title==="Visual review: diagram.png");
+  assert.ok(saved);
+  assert.equal(JSON.parse(saved.body.body).marks[0].note,"Make the diagram labels clearer");
+  assert.match(JSON.parse(saved.body.body).sha256,/^[a-f0-9]{64}$/);
   await page.locator(".flexlayout__tab_button").filter({ hasText: "Board" }).first().click();
   await page
     .getByLabel("Message", { exact: true })

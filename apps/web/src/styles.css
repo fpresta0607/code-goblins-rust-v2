@@ -2936,3 +2936,11 @@ details > label + label {
 .widget-invalid { border-left:2px solid var(--muted); padding:8px; margin:8px 0; }
 .goblin-widget pre,.widget-invalid pre { max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 .visual-toggle[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+
+.image-review { display:flex; flex-direction:column; gap:10px; padding:12px; min-width:0; overflow:auto; }
+.image-review-stage { position:relative; width:fit-content; max-width:100%; align-self:center; }
+.image-review-stage img { display:block; max-width:100%; max-height:520px; width:auto; height:auto; cursor:crosshair; }
+.image-review-mark { position:absolute; transform:translate(-50%,-50%); pointer-events:none; background:var(--accent); color:#132821; border:2px solid #fff; font-weight:700; border-radius:50%; min-width:22px; height:22px; text-align:center; }
+.image-review textarea { width:100%; min-height:54px; }
+.image-review ol { padding-left:24px; overflow-wrap:anywhere; }
+.image-review li button { margin-left:8px; }

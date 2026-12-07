@@ -59,6 +59,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects", get(projects).post(register_project))
         .route("/v2/projects/{id}/files", get(files))
         .route("/v2/projects/{id}/file", get(file))
+        .route("/v2/projects/{id}/image", get(project_image))
         .route("/v2/projects/{id}/changes", get(changes))
         .route(
             "/v2/projects/{id}/repository-index",
@@ -272,6 +273,24 @@ async fn file(
     Ok(Json(serde_json::to_value(
         c.app.projects.read_file(&id, &q.path).await?,
     )?))
+}
+async fn project_image(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<FileQuery>,
+) -> ApiResult<Response> {
+    let image = c.app.projects.read_image(&id, &q.path).await?;
+    Ok((
+        [
+            ("content-type", image.media_type.to_owned()),
+            ("x-goblins-sha256", image.sha256),
+            ("x-goblins-image-width", image.width.to_string()),
+            ("x-goblins-image-height", image.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        image.content,
+    )
+        .into_response())
 }
 async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(

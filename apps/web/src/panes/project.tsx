@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ImageReview } from "./image-review";
 import {
   completeDelivery,
   deliveryOperation,
@@ -30,8 +31,9 @@ export function FilesPane({ view, project }: PaneProps) {
   const files = useRemote(`files:${project.id}`, (signal) =>
     api.files(project.id, "", signal),
   );
+  const raster = /\.(png|jpe?g)$/i.test(state.path);
   const file = useRemote(`file:${project.id}:${state.path}`, (signal) =>
-    state.path
+    state.path && !raster
       ? api.file(project.id, state.path, signal)
       : Promise.resolve(null),
   );
@@ -78,7 +80,7 @@ export function FilesPane({ view, project }: PaneProps) {
           )}
         </nav>
         <div className="file-reader">
-          {file.value ? (
+          {raster ? <ImageReview key={project.id+":"+state.path} projectId={project.id} path={state.path} /> : file.value && file.value.path === state.path ? (
             <>
               <div className="file-title">
                 <span title={file.value.path}>{file.value.path}</span>
