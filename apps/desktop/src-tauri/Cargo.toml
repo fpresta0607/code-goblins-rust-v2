@@ -1,0 +1,29 @@
+[package]
+name = "goblins-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+description = "Thin native client for the local Code Goblins controller"
+
+# Keep native webview dependencies out of the headless engine lockfile.
+[workspace]
+
+[build-dependencies]
+tauri-build = "=2.8.0"
+
+[dependencies]
+tauri = { version = "=2.13.0", features = ["tray-icon"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.156"
+libc = "=0.2.191"
+uuid = "=1.29.3"
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[profile.release]
+strip = true
+lto = "thin"

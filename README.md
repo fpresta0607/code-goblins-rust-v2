@@ -12,6 +12,10 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 
 > **Development preview:** this repository contains a working local-first foundation, not a certified V2.0 production release. Review the capabilities and qualification record before using it on valuable repositories. Linux is the automated qualification target; other platforms and real provider accounts require separate validation.
 
+## Arcade Workshop
+
+The [canonical Workshop design system](docs/design-system/README.md) and [UI contributor skill](.agents/skills/goblins-ui/SKILL.md) govern the application. This candidate restores licensed local Nunito and JetBrains Mono, the mint/sky/lavender gradient, a compact searchable tile launcher with exact-session suggestions, original Goblin portraits linked to controller roles, an optional Live crew tile, and Arcade/Minimal appearance. New saved-layout-free CEO projects start with the assigned conversation; existing layouts stay intact. Cross-project docking, expanded original artwork, full AG-UI subscription transport and complete motion/registry acceptance remain open. Multiple views of one turn share a read-only journal observer, and long conversation histories open in batches.
+
 ## Application screenshots
 
 These Chromium screenshots show the compiled V2 Home interface at source commit `e048de3` with fixture projects, chat responses, and terminal output.
@@ -92,6 +96,14 @@ Open **Connections → Agents → ACP agent directory** or run `goblinsd acp-reg
 New chats accept an `execution_target` of `auto`, `local`, `remote` or `cloud`. Workers and reviewers may specify their own preference. Existing requests default to Auto. Local Herdr is the available dispatcher. The planner rejects explicit remote or cloud placement when it has no eligible dispatcher. Remote and Cloud remain disabled in the composer until dispatch is available.
 
 The full [release roadmap](docs/release-roadmap.md) covers the global CEO, provider migration, cloud spending limits, distributed recovery, native desktop, mobile pairing and platform releases.
+
+## Qualification on your own accounts and phone
+
+Use [ACP qualification](docs/release-checkpoint.md) for an explicit one-shot authenticated adapter check on your own machine. Use the [mobile HTTPS/WebKit workflow](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/mobile-webkit.yml) for real gateway integration with iPhone emulation. Physical iPhone and complete authenticated-provider acceptance remain separate.
+
+## Native desktop development candidate
+
+The [Tauri shell](apps/desktop/README.md) is a thin client of the existing Rust controller, with local launch/reconnect and a disconnected setup screen. The [native desktop candidate workflow](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/native-desktop.yml) builds Linux and macOS development packages. This does not establish signed production installation, a Windows-native launcher or full lifecycle qualification.
 
 ## Build and launch
 

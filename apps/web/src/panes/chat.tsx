@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
-import { nextTurnRead, readTurnBatch } from "../turn-observation";
+import { useTurnObservation } from "../use-turn-observation";
 import { Icon } from "../Icon";
-import { GoblinPortrait, GoblinWelcome } from "../GoblinArt";
+import { GoblinWelcome } from "../GoblinArt";
+import { PixelGoblin } from "../ArcadeUI";
+import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
 import { PANE_META, type PaneKind } from "../workspace-layout";
 import {
   activeTurn,
@@ -13,7 +15,7 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
-import type { ChatEvent, ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
+import type { ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
 import {
   ErrorText,
   IconButton,
@@ -22,47 +24,9 @@ import {
   type PaneProps,
 } from "./shared";
 
-function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTurn; agent: string; onChoice?: (text: string) => void }) {
+function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
   const { api, open } = useWorkspace();
-  const [events, setEvents] = useState<ChatEvent[]>([]);
-  const [error, setError] = useState("");
-  const stage = useRef(turn.state);
-  stage.current = turn.state;
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let cursor = 0;
-    setEvents([]);
-    setError("");
-    const read = async () => {
-      const stateAtRead = stage.current;
-      let caughtUp = false;
-      let succeeded = false;
-      try {
-        const batch = await readTurnBatch(turn.id, cursor, (after) =>
-          api.turnEvents(chatId, turn.id, after, controller.signal),
-        );
-        if (controller.signal.aborted) return;
-        // Do not advance the cursor past events discarded by a later
-        // failed page. Commit the successfully drained batch together.
-        if (batch.events.length) setEvents((old) => [...old, ...batch.events]);
-        cursor = batch.cursor;
-        caughtUp = batch.caughtUp;
-        succeeded = true;
-        setError("");
-      } catch (error) {
-        if (!controller.signal.aborted) setError(message(error));
-      }
-      if (controller.signal.aborted) return;
-      const delay = nextTurnRead(stateAtRead, stage.current, caughtUp, succeeded);
-      if (delay !== null) timer = setTimeout(() => void read(), delay);
-    };
-    void read();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [api, chatId, turn.id]);
+  const {events,error} = useTurnObservation(api,chatId,turn);
   const text = assistantText(events);
   // Snapshots replace earlier reports, and are never interpreted as
   // authorization, verification, or subscription allowance.
@@ -95,8 +59,8 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
       </div>
       <div className="assistant-message">
         <div className="message-author">
-          <GoblinPortrait motion={turn.state === "running" ? "working" : turn.state === "queued" ? "waiting" : turn.state === "uncertain" ? "attention" : undefined} />
-          <strong>{agent}</strong>
+          <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
+          <strong>{ROLE_LABEL[role]}</strong><small className="muted agent-provider">{agent}</small>
           <Status value={turn.state} />
         </div>
         {entries.length > 0 && (
@@ -173,6 +137,9 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     api,
     catalog,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     connected,
     refresh,
     notify,
@@ -192,7 +159,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     steer_id: "",
   });
   const chat = chats.find(
-    (chat) => chat.id === (view.reference_id || state.chat_id),
+    (chat) => chat.cwd === project.cwd && chat.id === (view.reference_id || state.chat_id),
   );
   const projectChats = chats.filter((chat) => chat.cwd === project.cwd);
   const harnesses =
@@ -225,9 +192,10 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const profile = harnesses.find((item) => item.id === harness);
   const isNew = !chat?.turns.length;
-  const agentLabel = chat
-    ? ({ claude_code: "Claude Code", codex: "Codex", pi: "Pi", acp: "ACP" }[chat.kind] || chat.kind)
-    : String(profile?.name || profile?.label || "Agent");
+  const [historyWindow, setHistoryWindow] = useState(30);
+  useEffect(() => setHistoryWindow(30), [chat?.id]);
+  const role = chat ? roleForChat(chat.id, ceoBinding, taskRecords) : "neutral";
+  const agentLabel = chat ? providerLabel(chat.kind) : String(profile?.name || profile?.label || "Agent");
   useEffect(() => {
     if (!toolsOpen) return;
     const close = (event: PointerEvent) => {
@@ -375,6 +343,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       aria-label={chat?.title ? `Chat: ${chat.title}` : "New chat"}
     >
       <Toolbar>
+        <PixelGoblin role={role} />
         <select
           aria-label="Chat conversation"
           value={chat?.id || ""}
@@ -466,9 +435,12 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       )}
       <div className="chat-messages" ref={scroll}>
         {chat?.turns.length ? (
-          chat.turns.map((turn) => (
-            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
-          ))
+          <>
+            {chat.turns.length > historyWindow && <button className="history-earlier" onClick={() => setHistoryWindow(count => count + 30)}>Show earlier messages ({chat.turns.length - historyWindow})</button>}
+            {chat.turns.slice(-historyWindow).map((turn) => (
+            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
+          ))}
+          </>
         ) : (
           <div className="chat-welcome">
             <GoblinWelcome />

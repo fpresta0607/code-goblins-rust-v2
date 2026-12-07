@@ -1,6 +1,6 @@
 # Desktop and mobile lifecycle release contract
 
-Status: required for the native shell release. The browser build includes a Help & setup guide; it does not yet install, update, restart, or quit host processes on its own.
+Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, explicit local launch/reconnect, restart UI and quit without stopping the engine. Its native packages and exact dependency lock require qualification; the remaining lifecycle and platform gates below are still open.
 
 ## Ownership and install
 

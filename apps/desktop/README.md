@@ -1,0 +1,11 @@
+# Native desktop development shell
+
+The standalone Tauri 2.13.0 shell uses the existing controller and Home. It does not contain a second scheduler, database, browser engine, or provider driver. The crate is isolated from the headless engine dependency graph.
+
+The Workshop menu can reconnect to an existing private controller, start the bundled controller on explicit request, restart the UI, and quit without signalling Herdr or the controller. A missing or unverified connection record never grants access to another service. Only the verified loopback origin and the packaged disconnected screen can be navigated; no remote Tauri IPC capabilities or custom invoke handlers are installed.
+
+Use the Linux/macOS candidate workflow for dependencies, native icon generation, package construction and verification. The initial desktop dependency lock is generated and included as an artifact; review and commit it before the native build can be called reproducible. Production signing, real desktop clean-install and lifecycle certification, WSL2 Windows launcher, native folder picker, safe engine restart/stop, notifications and signed automatic updates remain acceptance work. Do not replace an application bundle while its engine or wrappers are active.
+
+By default the shell reads the private `$HOME/.local/state/goblins-v2` directory. Set an absolute canonical `GOBLINS_STATE_DIR` for a different local installation and `GOBLINS_HC` for an explicitly installed Herdr Core 0.1.23 executable. Missing login or tool dependencies remain visible in the existing Home Doctor.
+
+See [desktop lifecycle](../../docs/desktop-lifecycle.md) and [run guide](../../docs/RUN.md).

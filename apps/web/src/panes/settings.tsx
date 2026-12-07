@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { GoblinRole } from "../GoblinArt";
 import { WorkshopBanner, WorkshopRoute } from "../WorkshopUI";
+import type { Appearance } from "../ArcadeUI";
 import type { IconName } from "../Icon";
 import type { PaneKind } from "../workspace-layout";
 import { useRemote, useWorkspace } from "../workspace-state";
@@ -13,10 +14,12 @@ export function restoreCeoPreference(): boolean {
   catch { return true; }
 }
 
-export function SettingsPanel({ close, restoreCeo, onRestoreCeo, navigate, help }: {
+export function SettingsPanel({ close, restoreCeo, onRestoreCeo, appearance, onAppearance, navigate, help }: {
   close: () => void;
   restoreCeo: boolean;
   onRestoreCeo: (enabled: boolean) => void;
+  appearance: Appearance;
+  onAppearance: (value: Appearance) => void;
   navigate: (kind: PaneKind) => void;
   help: () => void;
 }) {
@@ -46,6 +49,7 @@ export function SettingsPanel({ close, restoreCeo, onRestoreCeo, navigate, help 
       role="planner" actions={<IconButton icon="close" title="Close settings" onClick={dismiss} />} />
     <section className="control-panel-section">
       <h3>General & startup</h3>
+      <label className="appearance-choice">Appearance<select aria-label="Appearance" value={appearance} onChange={event => onAppearance(event.target.value === "minimal" ? "minimal" : "arcade")}><option value="arcade">Arcade</option><option value="minimal">Minimal</option></select></label>
       <label className="settings-toggle"><input type="checkbox" checked={restoreCeo} onChange={e => onRestoreCeo(e.target.checked)} /><span><strong>Open CEO conversation on startup</strong><small>Restore the existing assigned conversation. Never starts another turn merely because Home opens.</small></span></label>
       <p className="muted small">{ceo.loading ? "Checking CEO assignment…" : ceo.error ? "CEO assignment unavailable." : ceo.value ? "CEO assigned: " + ceo.value.chat_id : "No CEO assigned. Create or assign one in CEO & portfolio."}</p>
     </section>

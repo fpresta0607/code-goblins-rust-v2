@@ -44,3 +44,7 @@ Open the configured HTTPS origin on the phone and paste the code into the form. 
 An authorized phone uses the same CEO queue as Home. For example, **Send next** moves a pending message ahead of other queued work. **Send now** is available on an active, opted-in Pi RPC turn and delivers the instruction at Pi's next supported boundary. Mobile terminal, files, browser and push notifications remain open.
 
 API, database and Chromium fixture tests cover pairing, queue changes and revocation. Live HTTPS proxy and physical iPhone qualification remain open.
+
+## Gateway qualification
+
+The Mobile HTTPS and WebKit workflow exercises the real compiled Rust gateway through an isolated self-signed HTTPS proxy using Playwright WebKit's iPhone 13 emulation. It checks actual secure HttpOnly pairing cookies, one-time code use, project scoping, durable owner decisions, restart and revocation. The workflow records its actual source commit and captures the rendered phone screen. This is not production TLS, physical iPhone installation, Safari push, or live-provider qualification.

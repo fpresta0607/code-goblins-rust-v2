@@ -15,6 +15,9 @@ import {
 } from "flexlayout-react";
 import { Icon } from "./Icon";
 import { GoblinMark, GoblinWelcome } from "./GoblinArt";
+import { APPEARANCE_KEY, PixelGoblin, readAppearance, type Appearance } from "./ArcadeUI";
+import { roleForChat, sessionActivity } from "./session-identity";
+import { CrewPane } from "./panes/crew";
 import { bytes } from "./client";
 import type { Project } from "./workspace-api";
 import {
@@ -131,6 +134,9 @@ function HomeShell({
     api,
     projects,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     resources,
     connected,
     error,
@@ -147,6 +153,9 @@ function HomeShell({
   const [help, setHelp] = useState(false);
   const [settings, setSettings] = useState(false);
   const [restoreCeo, setRestoreCeo] = useState(restoreCeoPreference);
+  const [appearance, setAppearance] = useState<Appearance>(readAppearance);
+  useEffect(() => { document.documentElement.dataset.appearance = appearance; }, [appearance]);
+  const chooseAppearance = (value: Appearance) => { setAppearance(value); setStored(APPEARANCE_KEY, value); };
   const startupChecked = useRef(false);
   const chooseStartup = (enabled: boolean) => {
     setRestoreCeo(enabled);
@@ -257,7 +266,8 @@ function HomeShell({
               navigation.current?.(binding.project_id, "chat", binding.chat_id);
             else open("ceo");
           }).catch(() => open("ceo"));
-        }}><Icon name="comment" /> CEO</button>
+        }}><PixelGoblin role="ceo" /> CEO</button>
+        <button className="sidebar-new-chat" disabled={!project} onClick={() => { open("crew"); setMobileSidebar(false); }}><Icon name="stacked" /> Live crew</button>
         <button
           className="sidebar-new-chat sidebar-command-center"
           disabled={!project}
@@ -318,9 +328,9 @@ function HomeShell({
                 setMobileSidebar(false);
               }}
             >
-              <Icon name="comment" />
+              <PixelGoblin role={roleForChat(chat.id, ceoBinding, taskRecords)} activity={sessionActivity(chat, connected && crewFresh)} />
               <span>{chat.title || "Untitled conversation"}</span>
-              {activeTurn(chat) && <span className="activity-dot" />}
+              {connected && crewFresh && activeTurn(chat) && <span className="activity-dot" title={sessionActivity(chat,true)} />}
             </button>
           ))}
           {!localChats.length && (
@@ -536,7 +546,7 @@ function HomeShell({
           </span>
         </footer>
       </main>
-      {settings && <SettingsPanel close={() => setSettings(false)} restoreCeo={restoreCeo} onRestoreCeo={chooseStartup} navigate={kind => open(kind)} help={() => setHelp(true)} />}
+      {settings && <SettingsPanel close={() => setSettings(false)} restoreCeo={restoreCeo} onRestoreCeo={chooseStartup} appearance={appearance} onAppearance={chooseAppearance} navigate={kind => open(kind)} help={() => setHelp(true)} />}
       {help && <SetupHelp close={() => setHelp(false)} addProject={() => setRegister(true)} connections={() => open("connections")} ceo={() => open("ceo")} />}
       {register && (
         <RegisterProject
@@ -655,9 +665,10 @@ function Pane({
       ),
   };
   if (view.kind === "picker") return (
-    <TilePicker select={(kind) => perform(Actions.updateNodeAttributes(node.getId(), selectTool(view, kind)))} />
+    <TilePicker projectId={project.id} select={(kind, reference, title) => perform(Actions.updateNodeAttributes(node.getId(), selectTool(view, kind, reference, title)))} />
   );
   if (view.kind === "ceo") return <CeoPane />;
+  if (view.kind === "crew") return <CrewPane />;
   if (view.kind === "command-center") return <CommandCenterPane />;
   if (view.kind === "tasks") return <section className="pane scroll-pane" aria-label="Tasks"><TaskBoard {...props} /></section>;
   if (view.kind === "chat") return <ChatPane {...props} />;
@@ -687,11 +698,12 @@ function DockWorkspace({
   phone: boolean;
   onViewCount: (count: number) => void;
 }) {
-  const { notify } = useWorkspace();
+  const { notify, chats, ceoBinding, taskRecords, crewFresh, connected } = useWorkspace();
+  const firstCeo = restoreCeoPreference() && crewFresh && ceoBinding?.project_id === project.id && chats.some(chat => chat.id === ceoBinding.chat_id && chat.cwd === project.cwd) ? ceoBinding.chat_id : undefined;
   const [model, setModel] = useState(() =>
     Model.fromJson(
       readLayout(getStored(layoutKey(project.id)), project.id) ||
-        defaultLayout(project.id),
+        defaultLayout(project.id, firstCeo),
     ),
   );
   const [, setRevision] = useState(0);
@@ -851,8 +863,9 @@ function DockWorkspace({
           supportsPopout={false}
           realtimeResize
           onRenderTab={(node, values) => {
-            const kind = (node.getConfig() as ViewConfig).kind;
-            values.leading = <Icon name={PANE_META[kind].icon} />;
+            const view = node.getConfig() as ViewConfig;
+            const chat = view.kind === "chat" ? chats.find(item => item.id === view.reference_id && item.cwd === project.cwd) : undefined;
+            values.leading = chat ? <PixelGoblin role={roleForChat(chat.id,ceoBinding,taskRecords)} activity={sessionActivity(chat,connected && crewFresh)} /> : <Icon name={PANE_META[view.kind].icon} />;
           }}
           onTabSetPlaceHolder={() => (
             <Empty icon="arrange" title="Drop a tab here" />
