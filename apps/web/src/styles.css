@@ -2944,3 +2944,33 @@ details > label + label {
 .image-review textarea { width:100%; min-height:54px; }
 .image-review ol { padding-left:24px; overflow-wrap:anywhere; }
 .image-review li button { margin-left:8px; }
+
+
+/* Quest log: original 2D character art, compact evidence and explicit decisions. */
+.decision-card { border-left-color: var(--accent); padding: 14px; overflow-wrap: anywhere; }
+.decision-card-heading { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.decision-card-heading h3 { font-family: "Pixelify Sans", monospace; font-size: 17px; color: var(--accent); }
+.decision-card-heading .goblin-ceo { width: 36px; height: 36px; flex: 0 0 36px; }
+.decision-card fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 10px; margin: 12px 0 0; }
+.decision-card legend { font-size: 12px; font-weight: 600; padding: 0 5px; }
+.decision-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 7px 0; }
+.decision-option label { display: flex; align-items: start; gap: 8px; min-width: 0; cursor: pointer; }
+.decision-option button { margin: 0; flex: 0 0 36px; }
+.decision-card textarea { display: block; width: 100%; min-height: 86px; resize: vertical; }
+.component-annotations { margin: 6px 0 14px; border-left: 2px solid var(--line); padding: 3px 8px; font-size: 12px; }
+.component-annotations summary { cursor: pointer; color: var(--muted); }
+.component-annotations summary span { color: var(--accent); }
+.component-annotations > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.component-annotations button { text-align: left; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.decision-annotation-editor, .decision-annotation-list { padding: 10px; margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.decision-annotation-editor strong { display: block; color: var(--accent); font-size: 12px; margin-bottom: 8px; }
+.decision-annotation-list h4 { margin: 0 0 8px; font-size: 13px; }
+.decision-annotation-list li { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.decision-annotation-list p { margin: 4px 0; white-space: pre-wrap; }
+.decision-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.decision-card .decision-actions .primary { flex: 1; }
+@media (max-width: 760px) {
+  .decision-card { padding: 10px; }
+  .decision-option button { flex-basis: 44px; }
+  .component-annotations button { min-height: 44px; }
+}
