@@ -16,6 +16,12 @@ The assigned writable CEO conversation may call `goblins_propose_graph` with `{ 
 
 A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold is advisory scheduling admission, not a machine-wide hard limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A missing task after a durable claim is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
 
+## CEO and worker messages
+
+A writable task stage and the assigned CEO can exchange instructions and concise progress or blockers through their existing MCP bridges. `goblins_task_message_send` accepts a stable `id` and `text`. The CEO supplies `task_id`. The controller derives a worker's task from its current stage and worktree. `goblins_task_messages` replays the conversation after a cursor, and `goblins_task_message_ack` records receipt of an incoming sequence. The SQLite ledger survives controller restart and carries the conversation into repair stages. Keep secrets and raw output in their existing scoped stores.
+
+Messages operate within the existing authorization for a task. Read-only planning and review stages remain independent. Agents read their messages through the bridge during a turn. Automatic wakeups and provider-supported delivery into a running turn require separate orchestration work.
+
 ## Optional phone gateway
 
 The main controller must remain loopback-only. A separate listener serves a small installable mobile web app for project and task summaries, owner questions, and optional CEO conversations. Enable it behind a trusted HTTPS reverse proxy on a dedicated origin. The operator provisions the proxy, hostname or tunnel.

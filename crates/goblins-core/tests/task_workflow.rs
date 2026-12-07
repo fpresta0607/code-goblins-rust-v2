@@ -1,12 +1,13 @@
 #![cfg(unix)]
 
 use goblins_core::{
-    bridge::{BridgeScope, BridgeService},
+    bridge::{AgentToolCall, BridgeScope, BridgeService},
     controller::write_json,
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessKind},
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
+    portfolio::{CeoBinding, Portfolio},
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
@@ -755,6 +756,181 @@ async fn stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_too
             .unwrap()
             .contains("capability_token")
     );
+}
+
+#[tokio::test]
+async fn ceo_and_worker_messages_are_scoped_ordered_and_acknowledged_once() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    let scope = |chat_id: &str| BridgeScope {
+        chat_id: chat_id.into(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    let mut ceo = request.worker.clone();
+    ceo.id = "ceo".into();
+    fixture.chats.create(ceo).await.unwrap();
+    Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap()
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "ceo".into(),
+        })
+        .await
+        .unwrap();
+    let ceo = scope("ceo");
+    let source_bridge = fixture
+        .bridge
+        .prepare(scope(&request.worker.id))
+        .await
+        .unwrap();
+    request.worker.options.mcp_bridge = Some(goblins_core::harness::McpBridgeConfig {
+        command: "/bin/true".into(),
+        args: vec![
+            "mcp".into(),
+            "--bridge".into(),
+            source_bridge.to_str().unwrap().into(),
+        ],
+    });
+    fixture.tasks.create(request).await.unwrap();
+    let tool = |name: &str, arguments: Value| AgentToolCall {
+        name: name.into(),
+        arguments: arguments.as_object().unwrap().clone(),
+    };
+    let send = "goblins_task_message_send";
+    let list = "goblins_task_messages";
+    let ack = "goblins_task_message_ack";
+    let instruction =
+        json!({"id":"focus","task_id":"task","text":"Check the fixture output first."});
+    let saved = fixture
+        .bridge
+        .call(&ceo, tool(send, instruction.clone()))
+        .await
+        .unwrap();
+    assert_eq!(saved["sender"], "ceo");
+    assert_eq!(
+        fixture
+            .bridge
+            .call(&ceo, tool(send, instruction))
+            .await
+            .unwrap(),
+        saved
+    );
+    assert!(
+        fixture
+            .bridge
+            .call(
+                &ceo,
+                tool(
+                    send,
+                    json!({"id":"focus","task_id":"task","text":"Different"})
+                )
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .bridge
+            .call(&ceo, tool(ack, json!({"seq":saved["seq"]})))
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .bridge
+            .call(&scope("arbitrary-chat"), tool(list, json!({})))
+            .await
+            .is_err()
+    );
+
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let worker_chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
+    let descriptor_path =
+        fixture.stored_task()["actions"][1]["request"]["options"]["mcp_bridge"]["args"][2]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let descriptor: Value = serde_json::from_slice(&fs::read(descriptor_path).unwrap()).unwrap();
+    let worker = fixture
+        .bridge
+        .authenticate(descriptor["capability_token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(worker.chat_id, worker_chat);
+    assert_eq!(worker.project_id, task.worktree_project_id);
+    assert!(
+        fixture
+            .bridge
+            .call(&worker, tool(list, json!({"task_id":"other-task"})))
+            .await
+            .is_err()
+    );
+    let page = fixture
+        .bridge
+        .call(&worker, tool(list, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(page["messages"], json!([saved]));
+    let checked = fixture
+        .bridge
+        .call(&worker, tool(ack, json!({"seq":saved["seq"]})))
+        .await
+        .unwrap();
+    assert!(checked["acknowledged_at_ms"].is_number());
+    assert_eq!(
+        fixture
+            .bridge
+            .call(&worker, tool(ack, json!({"seq":saved["seq"]})))
+            .await
+            .unwrap(),
+        checked
+    );
+    let progress = fixture
+        .bridge
+        .call(
+            &worker,
+            tool(
+                send,
+                json!({"id":"progress","text":"The fixture checks out."}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(progress["sender"], "worker");
+    assert_eq!(progress["task_id"], "task");
+
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    let reopened = BridgeService::open(
+        fixture.sessions.store.clone(),
+        fixture.projects.clone(),
+        fixture.mcp.clone(),
+        &fixture.root.path().join("state"),
+        "http://127.0.0.1:43220".into(),
+    )
+    .await
+    .unwrap();
+    assert!(reopened.call(&worker, tool(list, json!({}))).await.is_err());
+    let page = reopened
+        .call(&ceo, tool(list, json!({"after":saved["seq"]})))
+        .await
+        .unwrap();
+    assert_eq!(page["messages"], json!([progress]));
+    assert_eq!(page["next"], progress["seq"]);
+    assert_eq!(page["more"], false);
+    let acknowledged = reopened
+        .call(&ceo, tool(ack, json!({"seq":progress["seq"]})))
+        .await
+        .unwrap();
+    assert!(acknowledged["acknowledged_at_ms"].is_number());
 }
 
 #[tokio::test]

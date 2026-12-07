@@ -20,6 +20,7 @@ pub mod resources;
 pub mod semantic_index;
 pub mod session;
 pub mod state;
+mod task_messages;
 pub mod tasks;
 pub mod terminal;
 pub mod workflow;

@@ -6,6 +6,7 @@ use crate::{
     mcp::{McpCallRequest, McpService},
     projects::{ProjectService, WriteContext, validate_id},
     state::{StateError, StateStore},
+    task_messages::{AcknowledgeMessage, TaskMessages},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::{
@@ -66,6 +67,7 @@ pub struct BridgeService {
     projects: Arc<ProjectService>,
     mcp: Arc<McpService>,
     questions: crate::questions::QuestionInbox,
+    task_messages: TaskMessages,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
     root: PathBuf,
     origin: String,
@@ -91,8 +93,10 @@ impl BridgeService {
                 .collect::<std::result::Result<Vec<_>, StateError>>()
         }).await?;
         let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
+        let task_messages = TaskMessages::open(store.clone()).await?;
         let service = Arc::new(Self {
             questions,
+            task_messages,
             orchestration: std::sync::OnceLock::new(),
             store,
             projects,
@@ -353,6 +357,24 @@ impl BridgeService {
                     json!({"id":a.id,"answer":self.questions.decision(scope.project_id.clone(),id).await?}),
                 )
             }
+            "goblins_task_message_send" => Ok(serde_json::to_value(
+                self.task_messages
+                    .send(scope.clone(), serde_json::from_value(args)?)
+                    .await?,
+            )?),
+            "goblins_task_messages" => Ok(serde_json::to_value(
+                self.task_messages
+                    .list(scope.clone(), serde_json::from_value(args)?)
+                    .await?,
+            )?),
+            "goblins_task_message_ack" => {
+                let request: AcknowledgeMessage = serde_json::from_value(args)?;
+                Ok(serde_json::to_value(
+                    self.task_messages
+                        .acknowledge(scope.clone(), request.seq)
+                        .await?,
+                )?)
+            }
             "goblins_orchestration_current" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -605,6 +627,24 @@ fn tools() -> Vec<Tool> {
             "Read the owner's response to this chat's question. An annotated answer contains the underlying decision and component feedback. Skip (including annotated Skip) and feedback do not authorize a tool action.",
             json!({"id":string()}),
             vec!["id"],
+        ),
+        (
+            "goblins_task_message_send",
+            "Send a durable task coordination message. The assigned CEO supplies task_id. The current implementing or repairing worker replies on its own task and may omit task_id. Keep id stable across retries. Send actionable summaries only. A message grants no permission and starts no run.",
+            json!({"id":string(),"task_id":string(),"text":string()}),
+            vec!["id", "text"],
+        ),
+        (
+            "goblins_task_messages",
+            "Read task coordination messages including receipt status after a cursor. The assigned CEO may select a task or omit task_id for all. A worker can only read its own task. Follow next while more=true.",
+            json!({"task_id":string(),"after":{"type":"integer","minimum":0}}),
+            vec![],
+        ),
+        (
+            "goblins_task_message_ack",
+            "Acknowledge receipt of one incoming task message by sequence. An acknowledgment records receipt only. It does not approve a tool or confirm completion.",
+            json!({"seq":{"type":"integer","minimum":1}}),
+            vec!["seq"],
         ),
         (
             "goblins_orchestration_current",
