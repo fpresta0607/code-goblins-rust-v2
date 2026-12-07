@@ -289,7 +289,8 @@ async fn project_image(
             ("content-disposition", "inline".to_owned()),
         ],
         image.content,
-    ).into_response())
+    )
+        .into_response())
 }
 async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(

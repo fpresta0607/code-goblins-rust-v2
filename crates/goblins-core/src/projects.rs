@@ -86,7 +86,6 @@ pub struct ManagedWorktree {
     pub created_at_ms: i64,
 }
 
-
 /// A bounded raster image for authenticated owner preview; not a chat upload.
 pub struct ProjectImage {
     pub content: Vec<u8>,
@@ -100,7 +99,10 @@ pub struct ProjectImage {
 // This is not a full image decoder; the browser still validates image bytes.
 fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        ensure!(bytes.len() >= 33 && bytes[8..12] == [0, 0, 0, 13] && &bytes[12..16] == b"IHDR", "invalid PNG header");
+        ensure!(
+            bytes.len() >= 33 && bytes[8..12] == [0, 0, 0, 13] && &bytes[12..16] == b"IHDR",
+            "invalid PNG header"
+        );
         let w = u32::from_be_bytes(bytes[16..20].try_into()?);
         let h = u32::from_be_bytes(bytes[20..24].try_into()?);
         return Ok(("image/png", w, h));
@@ -109,14 +111,26 @@ fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
         let mut offset = 2;
         while offset < bytes.len() {
             ensure!(bytes[offset] == 0xff, "invalid JPEG marker");
-            while bytes.get(offset) == Some(&0xff) { offset += 1; }
+            while bytes.get(offset) == Some(&0xff) {
+                offset += 1;
+            }
             let marker = *bytes.get(offset).context("truncated JPEG marker")?;
             offset += 1;
-            if matches!(marker, 0xd9 | 0xda) { break; }
-            ensure!(!matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8), "invalid JPEG segment");
-            let length = bytes.get(offset..offset + 2).context("truncated JPEG segment")?;
+            if matches!(marker, 0xd9 | 0xda) {
+                break;
+            }
+            ensure!(
+                !matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8),
+                "invalid JPEG segment"
+            );
+            let length = bytes
+                .get(offset..offset + 2)
+                .context("truncated JPEG segment")?;
             let length = usize::from(u16::from_be_bytes(length.try_into()?));
-            ensure!(length >= 2 && offset + length <= bytes.len(), "invalid JPEG segment length");
+            ensure!(
+                length >= 2 && offset + length <= bytes.len(),
+                "invalid JPEG segment length"
+            );
             if matches!(marker, 0xc0 | 0xc1 | 0xc2) {
                 ensure!(length >= 8, "truncated JPEG frame");
                 let h = u16::from_be_bytes(bytes[offset + 3..offset + 5].try_into()?);
@@ -429,7 +443,10 @@ impl ProjectService {
             (&mut file)
                 .take(limit as u64 + 1)
                 .read_to_end(&mut content)?;
-            ensure!(content.len() <= limit, "file exceeds the preview size limit");
+            ensure!(
+                content.len() <= limit,
+                "file exceeds the preview size limit"
+            );
             Ok(content)
         })
         .await?
@@ -448,15 +465,26 @@ impl ProjectService {
     /// Owner-only raster preview. Never serve SVG, HTML or arbitrary media.
     /// The digest identifies the exact bytes, not merely the path.
     pub async fn read_image(&self, id: &str, relative: &str) -> Result<ProjectImage> {
-        let content = self.read_project_bytes(id, relative, 8 * 1024 * 1024).await?;
+        let content = self
+            .read_project_bytes(id, relative, 8 * 1024 * 1024)
+            .await?;
         let (media_type, width, height) = image_dimensions(&content)?;
         ensure!(
-            width > 0 && height > 0 && width <= 8192 && height <= 8192
+            width > 0
+                && height > 0
+                && width <= 8192
+                && height <= 8192
                 && u64::from(width) * u64::from(height) <= 32_000_000,
             "image dimensions exceed the preview limit"
         );
         let sha256 = hex::encode(Sha256::digest(&content));
-        Ok(ProjectImage { content, media_type, width, height, sha256 })
+        Ok(ProjectImage {
+            content,
+            media_type,
+            width,
+            height,
+            sha256,
+        })
     }
     pub async fn changes(&self, id: &str) -> Result<Changes> {
         let project = self.get(id).await?;
