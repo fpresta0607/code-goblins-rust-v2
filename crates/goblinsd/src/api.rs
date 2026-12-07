@@ -287,7 +287,9 @@ async fn orchestration_stream(
             .context("invalid orchestration replay cursor")?,
         None => q.after,
     };
-    ensure!(after >= 0, "negative observation cursor");
+    if after < 0 {
+        return Err(anyhow::anyhow!("negative observation cursor").into());
+    }
     if let Some(project) = &q.project_id {
         c.app.projects.get(project).await?;
     }
