@@ -394,6 +394,17 @@ export interface RouteDecision {
   }[];
 }
 
+export interface AcpDoctorReport {
+  catalog_revision: number;
+  harnesses: {
+    project_id: string;
+    acp_profiles?: RouteDecision["candidates"] | null;
+    acp_error?: string | null;
+    acp_catalog_revision?: number;
+    acp_qualification?: string;
+  }[];
+}
+
 function list<T>(value: unknown, key: string): T[] {
   const rows = object(value)[key];
   if (!Array.isArray(rows))
@@ -458,6 +469,8 @@ export function createWorkspaceClient(token: string) {
       object(await request(portfolioCeo ? "/mobile/pairing/ceo" : "/mobile/pairing", input)) as unknown as MobilePairTicket,
     revokeMobileDevice: async (id: string) =>
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
+    acpDoctor: async (signal?: AbortSignal) =>
+      object(await request("/doctor", undefined, signal)) as unknown as AcpDoctorReport,
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
