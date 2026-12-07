@@ -1067,6 +1067,34 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"ceo","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert!(
+        f.call("POST", "/v2/chats", Some(json!({"id":"ceo","project_id":"project","selection":{"mode":"explicit","profile_id":"ceo"}})))
+            .await
+            .0
+            .is_success()
+    );
+    assert!(
+        f.call(
+            "POST",
+            "/v2/portfolio/ceo",
+            Some(json!({"project_id":"project","chat_id":"ceo"})),
+        )
+        .await
+        .0
+        .is_success()
+    );
     let host = "mobile.example";
     let origin = "https://mobile.example";
     assert_eq!(
@@ -1162,6 +1190,109 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .await
         .0,
         StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "GET",
+            "/api/ceo",
+            host,
+            origin,
+            Some(cookie),
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, elevated) = f
+        .call(
+            "POST",
+            "/v2/mobile/pairing/ceo",
+            Some(json!({"label":"Owner phone","project_ids":["project"]})),
+        )
+        .await;
+    assert!(status.is_success(), "{elevated}");
+    assert_eq!(elevated["ticket"]["device"]["portfolio_ceo"], true);
+    let (status, headers, _) = call(
+        &gateway,
+        "POST",
+        "/api/pair",
+        host,
+        origin,
+        None,
+        Some(json!({"code":elevated["ticket"]["code"]})),
+    )
+    .await;
+    assert!(status.is_success());
+    let elevated_cookie = headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let (status, _, chat) = call(
+        &gateway,
+        "GET",
+        "/api/ceo",
+        host,
+        origin,
+        Some(elevated_cookie),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{chat}");
+    assert_eq!(chat["chat_id"], "ceo");
+    for _ in 0..2 {
+        let (status, _, body) = call(
+            &gateway,
+            "POST",
+            "/api/ceo/turns",
+            host,
+            origin,
+            Some(elevated_cookie),
+            Some(json!({"id":"mobile-fixture","text":"Review priorities"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    let (_, _, chat) = call(
+        &gateway,
+        "GET",
+        "/api/ceo",
+        host,
+        origin,
+        Some(elevated_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(chat["turns"].as_array().unwrap().len(), 1);
+    assert!(
+        f.call(
+            "POST",
+            &format!(
+                "/v2/mobile/devices/{}/revoke",
+                elevated["ticket"]["device"]["id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .await
+        .0
+        .is_success()
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "GET",
+            "/api/ceo",
+            host,
+            origin,
+            Some(elevated_cookie),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
     );
     let path = "/api/projects/project/questions/confirm/answer";
     assert!(

@@ -136,6 +136,7 @@ export interface MobileDevice {
   id: string;
   label: string;
   project_ids: string[];
+  portfolio_ceo?: boolean;
   created_at_ms: number;
   expires_at_ms: number;
   status: "pending" | "paired" | "expired" | "revoked";
@@ -447,8 +448,8 @@ export function createWorkspaceClient(token: string) {
       ),
     mobileDevices: async (signal?: AbortSignal) =>
       object(await request("/mobile/devices", undefined, signal)) as unknown as MobileDevices,
-    issueMobilePairing: async (input: { label: string; project_ids: string[] }) =>
-      object(await request("/mobile/pairing", input)) as unknown as MobilePairTicket,
+    issueMobilePairing: async (input: { label: string; project_ids: string[] }, portfolioCeo = false) =>
+      object(await request(portfolioCeo ? "/mobile/pairing/ceo" : "/mobile/pairing", input)) as unknown as MobilePairTicket,
     revokeMobileDevice: async (id: string) =>
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
     accountQuotas: async (signal?: AbortSignal) =>
