@@ -51,6 +51,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
         .route("/v2/mobile/devices", get(mobile_devices))
         .route("/v2/mobile/pairing", post(mobile_pairing))
+        .route("/v2/mobile/pairing/ceo", post(mobile_ceo_pairing))
         .route("/v2/mobile/devices/{id}/revoke", post(mobile_revoke))
         .route("/v2/orchestration/current", get(orchestration_current))
         .route("/v2/orchestration/history", get(orchestration_history))
@@ -228,6 +229,28 @@ async fn mobile_pairing(
         json!({"origin":origin,"ticket":c.app.mobile.issue(request).await?}),
     ))
 }
+async fn mobile_ceo_pairing(
+    State(c): State<Control>,
+    Json(request): Json<goblins_core::mobile::PairRequest>,
+) -> ApiResult<Json<Value>> {
+    let origin = c
+        .app
+        .mobile_origin
+        .get()
+        .context("mobile gateway is not configured")?;
+    let ceo = c.app.portfolio.ceo().await?.context("assign a CEO first")?;
+    if !request.project_ids.contains(&ceo.project_id) {
+        return Err(anyhow::anyhow!("include the CEO home project in the device grants").into());
+    }
+    for project in &request.project_ids {
+        c.app.projects.get(project).await?;
+    }
+    Ok(Json(json!({
+        "origin":origin,
+        "ticket":c.app.mobile.issue_portfolio_ceo(request).await?
+    })))
+}
+
 async fn mobile_revoke(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"device":c.app.mobile.revoke(id).await?})))
 }
