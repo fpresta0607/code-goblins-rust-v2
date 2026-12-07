@@ -200,6 +200,23 @@ impl Application {
                 ]),
             });
         }
+        for vendor in [
+            HarnessVendor::ClaudeCode,
+            HarnessVendor::Codex,
+            HarnessVendor::Pi,
+            HarnessVendor::Custom,
+        ] {
+            support.harness_drivers.push(DriverSupport {
+                vendor,
+                protocol: HarnessProtocol::Acp,
+                capabilities: BTreeSet::from([
+                    Capability::StructuredChat,
+                    Capability::Streaming,
+                    Capability::Resume,
+                    Capability::McpTools,
+                ]),
+            });
+        }
         support.environment_profiles = true;
         support.secret_files = cfg!(unix);
         support.inherited_secret_variables = true;
@@ -343,7 +360,8 @@ impl Application {
             }),
             sandbox,
             timeout_seconds: request.timeout_seconds,
-            claude_strict_mcp: resolved.harness.vendor == HarnessVendor::ClaudeCode,
+            claude_strict_mcp: resolved.harness.protocol == HarnessProtocol::JsonLines
+                && resolved.harness.vendor == HarnessVendor::ClaudeCode,
             ..HarnessOptions::default()
         };
         Ok(resolved.to_chat_request(request.id, request.title, request.model, options)?)

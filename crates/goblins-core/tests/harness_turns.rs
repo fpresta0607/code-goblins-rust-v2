@@ -994,3 +994,103 @@ async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
     assert!(run_wrapper(&path).await.is_err());
     assert!(!root.path().join("observed.json").exists());
 }
+
+const ACP_FIXTURE: &str = r#"import json, sys
+from pathlib import Path
+
+def read(method):
+    request = json.loads(sys.stdin.readline())
+    assert request['method'] == method, request
+    return request
+
+def send(**fields):
+    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
+
+def reply(request, **result):
+    send(id=request['id'], result=result)
+
+def update(session_id, text):
+    send(method='session/update', params={'sessionId': session_id, 'update': {
+        'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}})
+
+mode = sys.argv[1]
+reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
+if mode == 'unsupported':
+    assert sys.stdin.readline() == ''
+    sys.exit(0)
+
+if mode == 'resume':
+    load = read('session/load')
+    assert load['params']['sessionId'] == 'saved-acp'
+    update('saved-acp', 'old history')
+    reply(load)
+else:
+    reply(read('session/new'), sessionId='saved-acp')
+
+prompt = read('session/prompt')
+assert prompt['params']['sessionId'] == 'saved-acp'
+assert prompt['params']['prompt'][0]['text'] == 'private prompt\nwith a second line'
+Path('submitted').write_text(mode)
+if mode == 'disconnect':
+    sys.exit(0)
+if mode == 'cancel':
+    assert read('session/cancel')['params']['sessionId'] == 'saved-acp'
+    reply(prompt, stopReason='cancelled')
+else:
+    update('other-session', 'foreign output')
+    update('saved-acp', 'current output')
+    send(id=111, method='session/request_permission', params={'sessionId': 'saved-acp',
+        'toolCall': {'toolCallId': 'tool', 'title': 'fixture'},
+        'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
+    response = json.loads(sys.stdin.readline())
+    assert response['id'] == 111 and response['result']['outcome']['outcome'] == 'cancelled'
+    reply(prompt, stopReason='end_turn')
+"#;
+
+async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(root.path(), "acp", json!({}));
+    modify(&path, |value| {
+        value["executable"] = json!("/usr/bin/python3");
+        value["options"]["acp_arguments"] = json!(["-c", ACP_FIXTURE, mode]);
+        value["options"]["timeout_seconds"] = json!(1);
+        if resume {
+            value["resume_id"] = json!("saved-acp");
+        }
+    });
+    run_wrapper(&path).await.unwrap();
+    (root, path)
+}
+
+#[tokio::test]
+async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
+    for (mode, resume) in [("new", false), ("resume", true)] {
+        let (_root, path) = acp_fixture(mode, resume).await;
+        let receipt = result(&path);
+        assert_eq!(receipt["state"], "completed");
+        assert_eq!(receipt["provider_session_id"], "saved-acp");
+        let journal = events(&path);
+        assert!(journal.contains("current output"));
+        assert!(journal.contains("permission_denied"));
+        assert!(!journal.contains("old history"));
+        assert!(!journal.contains("foreign output"));
+    }
+}
+
+#[tokio::test]
+async fn acp_distinguishes_rejected_resume_confirmed_cancel_and_lost_reply() {
+    let (root, unsupported) = acp_fixture("unsupported", true).await;
+    assert_eq!(result(&unsupported)["state"], "failed");
+    assert!(!root.path().join("submitted").exists());
+
+    let (_root, cancelled) = acp_fixture("cancel", false).await;
+    assert_eq!(result(&cancelled)["state"], "cancelled");
+
+    let (root, disconnected) = acp_fixture("disconnect", false).await;
+    assert_eq!(result(&disconnected)["state"], "uncertain");
+    assert_eq!(
+        fs::read_to_string(root.path().join("submitted")).unwrap(),
+        "disconnect"
+    );
+    assert!(run_wrapper(&disconnected).await.is_err());
+}

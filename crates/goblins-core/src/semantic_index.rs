@@ -1,11 +1,12 @@
 //! Opt-in local semantic repository search. Redis contains expiring vectors and
 //! opaque chunk identities; SQLite owns the exact authorized source excerpts.
 use crate::{
-    orchestration::Redis,
     projects::{ProjectService, bounded_text},
+    redis_cache::Redis,
     repository_index::{RepositoryHit, RepositorySearch, head},
 };
 use anyhow::{Context, Result, ensure};
+use redis::Value as RedisValue;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -231,18 +232,18 @@ impl Index {
     }
 
     async fn ensure(&self, redis: &Redis, dimension: usize) -> Result<()> {
-        if redis.request(&["FT.INFO", &self.name], None).await.is_err() {
-            let dimension = dimension.to_string();
-            redis
-                .request(
-                    &[
-                        "FT.CREATE",
-                        &self.name,
-                        "ON",
-                        "HASH",
-                        "PREFIX",
-                        "1",
-                        &self.prefix,
+        let mut info = redis::cmd("FT.INFO");
+        info.arg(&self.name);
+        if redis.request::<()>(&info).await.is_ok() {
+            return Ok(());
+        }
+        let create = redis
+            .request::<()>(
+                redis::cmd("FT.CREATE")
+                    .arg(&self.name)
+                    .arg(&["ON", "HASH", "PREFIX", "1"])
+                    .arg(&self.prefix)
+                    .arg(&[
                         "SCHEMA",
                         "scope",
                         "TAG",
@@ -253,15 +254,16 @@ impl Index {
                         "TYPE",
                         "FLOAT32",
                         "DIM",
-                        &dimension,
-                        "DISTANCE_METRIC",
-                        "COSINE",
-                    ],
-                    None,
-                )
-                .await?;
+                    ])
+                    .arg(dimension)
+                    .arg(&["DISTANCE_METRIC", "COSINE"]),
+            )
+            .await;
+        if create.is_err() && redis.request::<()>(&info).await.is_ok() {
+            // Another client can create the same deterministic index first.
+            return Ok(());
         }
-        Ok(())
+        create
     }
 
     async fn put(&self, redis: &Redis, scope: &str, id: &str, vector: &[f32]) -> Result<()> {
@@ -270,55 +272,62 @@ impl Index {
         let bytes = vector_bytes(vector)?;
         // One atomic operation ensures a crash cannot leave a permanent hash.
         let script = "redis.call('HSET',KEYS[1],'scope',ARGV[1],'embedding',ARGV[3]); return redis.call('EXPIRE',KEYS[1],ARGV[2])";
-        let reply = redis
-            .request(&["EVAL", script, "1", &key, scope, TTL], Some(&bytes))
+        let reply: i64 = redis
+            .request(
+                redis::cmd("EVAL")
+                    .arg(script)
+                    .arg(1)
+                    .arg(key)
+                    .arg(scope)
+                    .arg(TTL)
+                    .arg(bytes),
+            )
             .await?;
-        ensure!(reply == b"1", "Redis did not set vector expiry");
+        ensure!(reply == 1, "Redis did not set vector expiry");
         Ok(())
     }
 
     async fn nearest(&self, redis: &Redis, scope: &str, vector: &[f32]) -> Result<Vec<String>> {
         ensure!(is_digest(scope), "invalid vector scope");
         let query = format!("(@scope:{{{scope}}})=>[KNN 20 @embedding $vec AS distance]");
-        let bytes = vector_bytes(vector)?;
-        // -x supplies the final binary argument without shell/argv encoding.
-        let reply = redis
-            .json_request(
-                &[
-                    "FT.SEARCH",
-                    &self.name,
-                    &query,
-                    "SORTBY",
-                    "distance",
-                    "ASC",
-                    "NOCONTENT",
-                    "LIMIT",
-                    "0",
-                    "20",
-                    "DIALECT",
-                    "2",
-                    "PARAMS",
-                    "2",
-                    "vec",
-                ],
-                Some(&bytes),
+        let reply: Vec<RedisValue> = redis
+            .request(
+                redis::cmd("FT.SEARCH")
+                    .arg(&self.name)
+                    .arg(query)
+                    .arg(&[
+                        "SORTBY",
+                        "distance",
+                        "ASC",
+                        "NOCONTENT",
+                        "LIMIT",
+                        "0",
+                        "20",
+                        "DIALECT",
+                        "2",
+                        "PARAMS",
+                        "2",
+                        "vec",
+                    ])
+                    .arg(vector_bytes(vector)?),
             )
             .await?;
         parse_candidates(&reply, &format!("{}{scope}:", self.prefix))
     }
 }
-fn parse_candidates(reply: &serde_json::Value, prefix: &str) -> Result<Vec<String>> {
-    let array = reply.as_array().context("invalid Redis search response")?;
+fn parse_candidates(reply: &[RedisValue], prefix: &str) -> Result<Vec<String>> {
     ensure!(
-        array.len() <= 21 && array.first().and_then(serde_json::Value::as_u64).is_some(),
+        matches!(reply.first(), Some(RedisValue::Int(count)) if *count >= 0) && reply.len() <= 21,
         "invalid vector search count"
     );
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
-    for item in &array[1..] {
-        let id = item
-            .as_str()
-            .and_then(|s| s.strip_prefix(prefix))
+    for item in &reply[1..] {
+        let RedisValue::BulkString(key) = item else {
+            anyhow::bail!("invalid Redis vector key");
+        };
+        let id = std::str::from_utf8(key)?
+            .strip_prefix(prefix)
             .context("Redis returned an out-of-scope key")?;
         ensure!(is_digest(id), "invalid Redis chunk identity");
         if seen.insert(id.to_owned()) {
@@ -344,7 +353,10 @@ impl ProjectService {
             .try_acquire()
             .context("another semantic index is building")?;
         let embedder = Embedder::configured()?.context("local embeddings are not configured")?;
-        let redis = Redis::configured().context("local Redis is not configured")?;
+        let redis = self
+            .redis
+            .as_ref()
+            .context("local Redis is not configured")?;
         let project = self.get(id).await?;
         let revision = head(&project.cwd).await?;
         let project_id = id.to_owned();
@@ -375,12 +387,12 @@ impl ProjectService {
                 if let Some(previous) = dimension {
                     ensure!(previous == size, "embedding dimension changed during build");
                 } else {
-                    index.ensure(&redis, size).await?;
+                    index.ensure(redis, size).await?;
                     dimension = Some(size);
                 }
                 for (chunk, vector) in batch.iter().zip(vectors) {
                     ensure!(vector.len() == size, "embedding dimension mismatch");
-                    index.put(&redis, &generation, &chunk.id, &vector).await?;
+                    index.put(redis, &generation, &chunk.id, &vector).await?;
                 }
             }
             embedder.check_model().await?;
@@ -429,7 +441,7 @@ impl ProjectService {
             .try_acquire()
             .context("semantic search capacity exhausted")?;
         let embedder = Embedder::configured()?.context("local embeddings are not configured")?;
-        let redis = Redis::configured().context("Redis unavailable")?;
+        let redis = self.redis.as_ref().context("Redis unavailable")?;
         let identity = embedder.identity();
         let project_id = id.to_owned();
         let expected = revision.to_owned();
@@ -453,7 +465,7 @@ impl ProjectService {
                 &embedder.identity(),
                 manifest.dimension,
             );
-            let candidates = index.nearest(&redis, &manifest.generation, &vector).await?;
+            let candidates = index.nearest(redis, &manifest.generation, &vector).await?;
             embedder.check_model().await?;
             Ok::<_, anyhow::Error>(candidates)
         })
@@ -521,7 +533,6 @@ impl ProjectService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn chunks_are_bounded_utf8_and_deterministic() {
@@ -549,15 +560,22 @@ mod tests {
         assert_eq!(&vector_bytes(&vector).unwrap()[..4], &1.0_f32.to_le_bytes());
         assert!(vector_bytes(&[f32::NAN; 8]).is_err());
         assert!(vector_bytes(&[0.0; 8]).is_err());
-        let key = format!("scope:{}", "a".repeat(64));
+        let key = RedisValue::BulkString(format!("scope:{}", "a".repeat(64)).into_bytes());
         assert_eq!(
-            parse_candidates(&json!([2, key, key]), "scope:")
+            parse_candidates(&[RedisValue::Int(2), key.clone(), key], "scope:")
                 .unwrap()
                 .len(),
             1
         );
         assert!(
-            parse_candidates(&json!([1, format!("other:{}", "b".repeat(64))]), "scope:").is_err()
+            parse_candidates(
+                &[
+                    RedisValue::Int(1),
+                    RedisValue::BulkString(format!("other:{}", "b".repeat(64)).into_bytes())
+                ],
+                "scope:"
+            )
+            .is_err()
         );
     }
 
@@ -584,7 +602,7 @@ mod tests {
         let found = index.nearest(&redis, &scope, &vector).await.unwrap();
         assert_eq!(found, vec![id]);
         redis
-            .request(&["FT.DROPINDEX", &index.name, "DD"], None)
+            .request::<()>(redis::cmd("FT.DROPINDEX").arg(&index.name).arg("DD"))
             .await
             .unwrap();
     }

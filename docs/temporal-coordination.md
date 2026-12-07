@@ -62,7 +62,6 @@ configure an independently operated Redis service on numeric loopback:
 
 ```sh
 export GOBLINS_REDIS_PORT=6379
-export GOBLINS_REDIS_CLI=/usr/bin/redis-cli
 # For a separately configured ACL account:
 export GOBLINS_REDIS_USER=goblins
 export GOBLINS_REDIS_PASSWORD_FILE=/absolute/private/redis-password
@@ -70,19 +69,19 @@ export GOBLINS_REDIS_PASSWORD_FILE=/absolute/private/redis-password
 
 The password file must be an owner-only regular file, outside project
 checkouts. Do not expose Redis directly to agents or the public network.
-Configure a restricted ACL for the installation's keys and the GET/SETEX
+Configure a restricted ACL for the installation's keys and the GETRANGE/SETEX
 operations; the daemon never needs database-wide administrative commands.
 Same-OS-user processes are not isolated by file permissions alone. Keep
 untrusted jobs in the supported isolation profiles.
 
-The first adapter reuses redis-cli, with bounded concurrency, response sizes
-and command execution timeouts, avoiding a new wire-protocol implementation.
-It is not the eventual native asynchronous Redis connection pool. Benchmark
-the native implementation before claiming a throughput improvement.
+The daemon reuses native asynchronous Redis connections for coordination
+snapshots and semantic search. Snapshot reads are bounded, and Redis errors
+fall back to SQLite or lexical search. Restart the daemon after changing the
+Redis username or password file to refresh its connection configuration.
 
-Redis Streams, vector search, model-scoped embeddings, remote TLS Redis,
-multi-host worker execution, signed platform packaging and live fault
-injection remain separately tracked production gates. RDS/PostgreSQL is
+Redis Streams, retrieval performance, remote TLS Redis, multi-host worker
+execution, signed platform packaging and live fault injection remain separately
+tracked production gates. RDS/PostgreSQL is
 not required for local use; database HA would require a separate migration
 and failover contract, not copying a live WAL between nodes.
 

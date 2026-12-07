@@ -1,8 +1,10 @@
 # Code Goblins V2 Rust
 
+[![Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml/badge.svg)](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml)
+
 Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [79-item production acceptance plan](docs/production-acceptance.md) and [release roadmap](docs/release-roadmap.md).
 
-A standalone Rust application for developing projects with Claude Code, Codex, and Pi. One Home workspace combines conversations, a task board, terminals, files, browser tools, verification, context, and resource information.
+A local-first agentic development workshop for Claude Code, Codex and Pi. A persistent Goblin CEO coordinates your projects; the Command Center asks for human decisions only when needed. Home combines conversations, tasks, terminals, files, visual review, browser tools, verification, context, and resources.
 
 Goblins owns project coordination and policy. Herdr Core owns persistent terminals. Each coding harness keeps its own model, login, conversation, and coding tools. The legacy Go application is not a build or runtime dependency.
 
@@ -22,18 +24,19 @@ Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SC
 
 ## Latest development checkpoint
 
-See [release-checkpoint](docs/release-checkpoint.md) for the exact evidence and uncompleted release gates. New in this source: an explicit ACP v1 prompt qualification command (permission cancellation by default), signed side-by-side development archive installation and selection/rollback, periodic private quota snapshot ingestion, a six-skill portable pack, and a fenced worker lease foundation. None enables unqualified production ACP or remote routing. The installer does not restart an engine or migrate state. The [qualified Linux baseline](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47750507189) and [visual chat candidate](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47750864489) passed source, browser fixture and optimized binary checks. Production live gates remain open.
+See [release-checkpoint](docs/release-checkpoint.md) for historical evidence and [production acceptance](docs/production-acceptance.md) for the remaining gates. The merged source includes the native annotated decision inbox ([PR #5](https://github.com/fpresta0607/code-goblins-rust-v2/pull/5)), temporal SQLite/Redis orchestration ([PR #6](https://github.com/fpresta0607/code-goblins-rust-v2/pull/6)), and opt-in Redis HNSW retrieval, unified settings and guided CEO setup ([PR #7](https://github.com/fpresta0607/code-goblins-rust-v2/pull/7)). These passed Linux source and browser-fixture qualification; live providers, live semantic recall, native desktop and installed mobile behavior require separate evidence. Pending work is tracked in [pull requests](https://github.com/fpresta0607/code-goblins-rust-v2/pulls).
 
 ## What is implemented
 
 | Area | Behavior |
 | --- | --- |
 | Home | React workspace with draggable tabs, split panes, resizing, per-project saved layouts, independent chat drafts, and a focused mobile view |
-| Visual chat | Bounded metrics, charts, diagrams, drawings, checklists and draft-only choices in assistant responses; [visual schema](docs/visual-chat.md). Not AG-UI/A2UI compliance. |
+| Visual chat & review | Bounded metrics, charts, diagrams, drawings, tables, diff excerpts, project-scoped raster images, draft-only choices and native component annotations; [visual schema](docs/visual-chat.md). Not full AG-UI/A2UI compliance. |
 | Native conversations | Structured Claude Code, Codex, and Pi turns; ordered events; explicit provider-session resume; cancellation; durable request IDs |
 | Interactive work | Real Herdr framed terminal attachment with xterm, flow control, resize, observation mode, and explicit same-session chat takeover |
 | Autonomous tasks | Isolated worktree → plan → implement → deterministic checks → bounded repair → independent review → ready for delivery |
-| Portfolio CEO | Persistent CEO binding, CEO graph proposals, owner-authorized cross-project graphs, priority, deadlines, bounded recurring runs and owner question inbox |
+| Portfolio CEO | Guided creation, durable binding and one-time startup, existing conversation restoration, graph proposals, owner-authorized cross-project graphs and decision-only inbox |
+| Settings & help | Central configuration hub, CEO startup preference, project/agent connections, recovery guidance and Redis cache diagnostics |
 | Phone gateway | Optional separately scoped HTTPS-proxied PWA for task summaries and owner decisions, with one-time pairing and revocation |
 | Task control | Cancellation, approval stops, explicit resume after human work, recorded repair-budget renewal, and nondestructive worktree cleanup |
 | Routing | Capability and account scope plus optional JEV/chat decisions, ordered subscription-account pools, model/effort lanes, stage roles, observed quota reserves and fallbacks |
@@ -41,7 +44,8 @@ See [release-checkpoint](docs/release-checkpoint.md) for the exact evidence and 
 | Connections | Versioned MCP, harness, auth, environment, and browser registry; credentials remain references to private files or environment variables |
 | MCP | Official Rust SDK client for stdio/streamable HTTP, per-project tool allowlists, approval requests, result history, and a scoped provider bridge |
 | Browser | Registered preview/link tiles and controlled browser actions through an explicitly configured MCP provider |
-| Context | Project notes, compare-and-swap edits, SQLite FTS5 search, and opt-in committed source retrieval through project-scoped MCP |
+| Context | Project notes, compare-and-swap edits, SQLite FTS5 and opt-in local embedding/Redis HNSW retrieval through project-scoped MCP |
+| Shared orchestration | Transactional SQLite observations, revision-checked optional Redis read cache, scoped current/history endpoints and durable replay cursors |
 | Verification and delivery | Content-bound check receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through `gh` |
 | Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, restart reconciliation and measurement freshness labels |
 | Linux isolation | Explicit Bubblewrap profiles for project access, private HOME, credential/runtime mounts, and network policy |
@@ -52,7 +56,7 @@ The application does not treat a terminal exit, an agent's message, a passing te
 
 ## Portfolio CEO
 
-Open **CEO** in the sidebar or tile picker and assign an existing coding conversation. Every project can reopen that same thread. The controller preserves its harness, project scope and conversation history, and rejects an attempt to assign a different thread once selected. The panel also shows each project’s task and attention counts, scheduled runs and a read-only dependency diagram linking to dispatched tasks. The assigned CEO can call `goblins_propose_graph` to persist a proposed task DAG. Home lists these proposals; the owner reviews the exact task templates and explicitly authorizes execution. The agent cannot authorize its own graph. Dependencies are scheduling dependencies on a locally Ready task, not automatic integration of code across worktrees. Autonomous decomposition and parallel integration without owner authorization remain outside this release.
+Open **CEO** in the sidebar or tile picker. Choose a project and configured agent profile to create and explicitly initialize the coordinator, or assign an existing coding conversation. Settings controls whether Home restores the assigned conversation at startup; reopening it does not send another prompt. Every project can reopen that same thread. The controller preserves its harness, project scope and conversation history, and rejects an attempt to assign a different thread once selected. The panel also shows each project’s task and attention counts, scheduled runs and a read-only dependency diagram linking to dispatched tasks. The assigned CEO can call `goblins_propose_graph` to persist a proposed task DAG. Home lists these proposals; the owner reviews the exact task templates and explicitly authorizes execution. The agent cannot authorize its own graph. Dependencies are scheduling dependencies on a locally Ready task, not automatic integration of code across worktrees. Autonomous decomposition and parallel integration without owner authorization remain outside this release.
 
 ## Command Center decisions
 
@@ -121,13 +125,31 @@ goblinsd project index app search "resource admission"
 goblinsd project index app clear
 ```
 
-The snapshot lives in the private controller database, not in Redis or a remote service. File types and size limits intentionally exclude many files. This is a bounded source index, not a security scanner or complete inventory; committed secrets in otherwise eligible source can still be indexed. Logical deletion is not guaranteed forensic erasure from database/WAL or backups.
+The authoritative snapshot and source excerpts live in the private controller database. Optional Redis 8 stores expiring vectors and opaque scoped identities, not authoritative source excerpts or permissions. File types and size limits intentionally exclude many files. This is a bounded source index, not a security scanner or complete inventory; committed secrets in otherwise eligible source can still be indexed. Logical deletion is not guaranteed forensic erasure from database/WAL or backups.
+
+## Optional Redis 8 semantic retrieval and shared state
+
+Goblins uses SQLite WAL as its durable authority. Redis is optional and separately installed. It accelerates current-state retrieval and semantic search; neither Redis nor a cache hit grants execution authority. Graphiti-inspired temporal observations retain committed ordering and history without requiring Neo4j or another database.
+
+Configure the controller host before launching it. Use an explicitly installed local Redis 8 service with Search enabled, and an explicitly installed local Ollama embedding model. Pin the actual installed model name and SHA-256 digest from the local `/api/tags` response. Do not copy a digest from an example.
+
+```sh
+export GOBLINS_REDIS_PORT=6379
+export GOBLINS_REDIS_CLI=/absolute/path/to/redis-cli
+# Optional restricted ACL identity and owner-only password file:
+# export GOBLINS_REDIS_USER=goblins
+# export GOBLINS_REDIS_PASSWORD_FILE=/private/path/redis-password
+export GOBLINS_EMBED_PORT=11434
+# Set GOBLINS_EMBED_MODEL and GOBLINS_EMBED_DIGEST to installed model values.
+```
+
+Restart the controller after changing host configuration, refresh the committed-source index in Context, then choose **Build Redis semantic index**. The controller validates scope, snapshot, model identity and dimension and falls back to FTS when semantic retrieval is unavailable. Keep Redis and the embedding service private; no remote embedding calls or automatic downloads occur. The current Redis adapter uses bounded `redis-cli` invocations, not a persistent connection pool. Settings reports cache counters. See [temporal coordination](docs/temporal-coordination.md).
 
 ## First project
 
 1. Add an existing project folder from the sidebar. Registration uses that folder; it does not upload it or copy it into a container.
 2. Open **Connections**. Install and sign into the provider in the execution environment, then mark its auth profile `declared_ready`. This is your readiness declaration, not an automatic login test.
-3. Open a chat and choose a provider. The task form and API also support automatic routing. Missing executables, unprepared logins, and unsupported capabilities remain visible as blockers.
+3. Open **CEO** to create or assign your persistent coordinator, or open a normal chat and choose a provider. The task form and API also support automatic routing. Missing executables, unprepared logins, and unsupported capabilities remain visible as blockers.
 4. Add the tool tiles you need. Closing a view only closes the view. Cancelling a job is a separate action.
 
 The CLI uses the same controller and state:
@@ -217,6 +239,10 @@ npm --prefix apps/web run test:browser
 ```
 
 Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser suite uses Playwright Chromium and explicit fixture data. Native sandbox tests exercise Bubblewrap when available. These are distinct from a live provider account, real Herdr daemon, real systemd scope, or live GitHub delivery test.
+
+## Release qualification and downloadable development artifacts
+
+[Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) checks the pinned Rust and web source, Chromium fixture and optimized binary. [Release validation](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/release-validation.yml) adds a real Redis 8 HNSW smoke test and builds a Linux development archive, stages it through the existing signed-archive installer using a temporary CI-only key, and executes the installed binary. Successful main-branch runs expose downloadable Actions artifacts; these are **development candidates**, not a production release or a trusted signing identity. CI signing keys are discarded and must not be used for production trust. Native macOS, Windows/WSL2, live provider and phone acceptance remain tracked separately.
 
 ## Standalone repository handoff
 

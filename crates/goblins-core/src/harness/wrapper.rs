@@ -17,6 +17,9 @@ use tokio::{
     sync::mpsc,
 };
 
+#[path = "acp.rs"]
+mod acp;
+
 /// Called only by the hidden goblinsd internal-harness-run command, which is
 /// itself launched and tracked by Herdr. Does not start a daemon or a PTY.
 /// A durable exclusive claim prevents a duplicate wrapper from repeating work.
@@ -35,6 +38,9 @@ pub async fn run_wrapper(descriptor_path: &Path) -> Result<i32> {
     let mut journal = Journal::new(directory, &descriptor.turn_id)?;
     journal.session_id = descriptor.resume_id.clone();
     journal.emit("user", Some(descriptor.text.clone()), json!({}))?;
+    if descriptor.kind == HarnessKind::Acp {
+        return acp::run(&descriptor, directory, journal).await;
+    }
     let outcome = execute(&descriptor, &mut journal, directory).await;
     let receipt = match outcome {
         Ok(receipt) => receipt,
@@ -198,6 +204,34 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
             "invalid model, session, provider, or timeout".into(),
         ));
     }
+    if value.kind == HarnessKind::Acp {
+        if value.interactive
+            || value.model.is_some()
+            || value.options.effort.is_some()
+            || value.options.restricted_review
+            || value.options.claude_permission_mode != ClaudePermissionMode::Default
+            || value.options.codex_sandbox != CodexSandbox::WorkspaceWrite
+        {
+            return Err(HarnessError::Invalid(
+                "ACP chat uses the explicit adapter profile and does not support native model, mode, review, or takeover controls".into(),
+            ));
+        }
+        if value.options.acp_arguments.len() > 256
+            || value
+                .options
+                .acp_arguments
+                .iter()
+                .any(|arg| arg.len() > 4096 || arg.contains('\0'))
+        {
+            return Err(HarnessError::Invalid(
+                "invalid ACP adapter arguments".into(),
+            ));
+        }
+    } else if !value.options.acp_arguments.is_empty() {
+        return Err(HarnessError::Invalid(
+            "ACP arguments require the ACP driver".into(),
+        ));
+    }
     if value.options.effort.is_some() && (value.kind == HarnessKind::Pi || value.model.is_none()) {
         return Err(HarnessError::Invalid(
             "explicit effort requires a model and a supported native Codex or Claude driver".into(),
@@ -314,6 +348,7 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
                 ]
             }
         }
+        HarnessKind::Acp => unreachable!("ACP uses its negotiated transport"),
         HarnessKind::Pi if d.interactive => vec!["--session".into()],
         HarnessKind::Pi => ["--print", "--mode", "json", "--session"]
             .map(str::to_owned)
@@ -332,7 +367,7 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
                 "-c".into(),
                 format!("model_reasoning_effort={}", effort.as_str()),
             ]),
-            HarnessKind::Pi => unreachable!("effort validated before launch"),
+            HarnessKind::Pi | HarnessKind::Acp => unreachable!("effort validated before launch"),
         }
     }
     if d.kind == HarnessKind::ClaudeCode {
@@ -355,6 +390,7 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     }
     if d.options.restricted_review {
         match d.kind {
+            HarnessKind::Acp => unreachable!("ACP uses its negotiated transport"),
             HarnessKind::ClaudeCode => args.extend([
                 "--restricted".into(),
                 "--tools".into(),
@@ -384,6 +420,7 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
             HarnessKind::ClaudeCode => args.extend(["--resume".into(), id.clone()]),
             HarnessKind::Codex if d.interactive => args.push(id.clone()),
             HarnessKind::Codex => args.extend(["resume".into(), id.clone()]),
+            HarnessKind::Acp => unreachable!("ACP uses its negotiated transport"),
             HarnessKind::Pi => {} // The explicit session file is stable across all turns.
         }
     }
@@ -633,6 +670,7 @@ impl Parser {
             j.session_id = self.session_id.clone();
         }
         match self.kind {
+            HarnessKind::Acp => unreachable!("ACP writes directly to the journal"),
             HarnessKind::ClaudeCode => match event {
                 "stream_event" if v.pointer("/event/delta/type").and_then(Value::as_str) == Some("text_delta") => { self.completed = false; j.text("text_delta", v.pointer("/event/delta/text"))?; },
                 "assistant" => { self.completed = false; self.assistant_seen = true; j.message(v.pointer("/message/content"))?; },

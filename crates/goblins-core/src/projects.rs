@@ -147,6 +147,7 @@ pub struct ProjectService {
     pub store: StateStore,
     state_dir: PathBuf,
     pub(crate) mutations: Mutex<()>,
+    pub(crate) redis: Option<crate::redis_cache::Redis>,
 }
 
 impl ProjectService {
@@ -168,6 +169,7 @@ impl ProjectService {
             store,
             state_dir,
             mutations: Mutex::new(()),
+            redis: crate::redis_cache::Redis::configured(),
         }))
     }
 

@@ -1,0 +1,101 @@
+name: V2 release validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'apps/web/**'
+      - 'scripts/**'
+      - 'Cargo.*'
+      - '.github/workflows/release-validation.yml'
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'apps/web/**'
+      - 'scripts/**'
+      - 'Cargo.*'
+      - '.github/workflows/release-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-release-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Redis 8 binary HNSW and scope smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/redis:8.12.0
+          docker pull "$image"
+          docker image inspect --format '{{json .RepoDigests}}' "$image"
+          docker run --rm -d --publish 127.0.0.1::6379 --name goblins-ci-redis "$image"
+          trap 'docker rm -f goblins-ci-redis >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if docker exec goblins-ci-redis redis-cli PING | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          docker exec goblins-ci-redis redis-cli PING | grep -qx PONG
+          docker exec goblins-ci-redis redis-cli INFO server | grep '^redis_version:8\.'
+          docker exec goblins-ci-redis redis-cli --raw COMMAND INFO FT.SEARCH | grep -qi 'ft.search'
+          port="$(docker port goblins-ci-redis 6379/tcp)"
+          [[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
+            cargo test --locked -p goblins-core --lib live_ -- --nocapture
+      - name: Build exact-source development archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/goblins-candidate"
+          sh scripts/package-dev.sh "$RUNNER_TEMP/goblins-candidate"
+      - name: Install verified candidate with disposable test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/goblins-candidate"
+          archive="$(find "$output" -maxdepth 1 -name '*.tar.gz' -type f -print)"
+          test -f "$archive"
+          commit="$(git rev-parse HEAD)"
+          keys="$(mktemp -d)"
+          trap 'rm -rf "$keys"' EXIT
+          chmod 700 "$keys"
+          umask 077
+          openssl genpkey -algorithm ED25519 -out "$keys/private.pem"
+          openssl pkey -in "$keys/private.pem" -pubout -out "$keys/public.pem"
+          platform="linux-$(uname -m)"
+          python3 scripts/release-manifest.py sign --archive "$archive" --commit "$commit" --platform "$platform" --key "$keys/private.pem" --manifest "$keys/manifest.json" --signature "$keys/manifest.sig"
+          root="$RUNNER_TEMP/goblins-install"
+          mkdir -m 700 "$root"
+          python3 scripts/install-development.py --root "$root" install --archive "$archive" --commit "$commit" --key "$keys/public.pem" --manifest "$keys/manifest.json" --signature "$keys/manifest.sig"
+          python3 scripts/install-development.py --root "$root" select --commit "$commit"
+          "$root/versions/$commit/bin/goblinsd" --version
+          "$root/versions/$commit/bin/goblinsd" --help >/dev/null
+          test -s "$root/versions/$commit/web/index.html"
+          printf 'Source commit: %s\nPlatform: %s\nRedis 8 HNSW smoke and staged installed binary checks passed. CI-only test signature; no production signing or live-provider qualification.\n' "$commit" "$platform" > "$output/VALIDATION.txt"
+          cat "$output/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish downloadable development candidate
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-v2-linux-development-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/goblins-candidate/*.tar.gz
+            ${{ runner.temp }}/goblins-candidate/VALIDATION.txt
+          if-no-files-found: error
+          retention-days: 30

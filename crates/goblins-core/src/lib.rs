@@ -14,6 +14,7 @@ pub mod portfolio;
 pub mod portfolio_queue;
 pub mod projects;
 pub mod questions;
+mod redis_cache;
 pub mod repository_index;
 pub mod resources;
 pub mod semantic_index;

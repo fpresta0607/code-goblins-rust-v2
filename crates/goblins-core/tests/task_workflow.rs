@@ -902,6 +902,7 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
         assert_eq!(chat.turns.len(), 1);
         let action = fixture.stored_task()["actions"][0].clone();
         match kind {
+            HarnessKind::Acp => unreachable!("this fixture exercises native planning profiles"),
             HarnessKind::ClaudeCode => {
                 assert_eq!(
                     action["request"]["options"]["claude_permission_mode"],
