@@ -12,7 +12,10 @@ export type Widget =
   | { version: 1; kind: "diagram"; title: string; nodes: { id: string; label: string; x: number; y: number }[]; edges: { from: string; to: string }[] }
   | { version: 1; kind: "drawing"; title: string; strokes: { points: Point[]; tone: "accent" | "muted" | "warning" }[] }
   | { version: 1; kind: "checklist"; title: string; items: { label: string; done: boolean }[] }
-  | { version: 1; kind: "choice"; title: string; options: string[] };
+  | { version: 1; kind: "choice"; title: string; options: string[] }
+  | { version: 1; kind: "table"; title: string; columns: string[]; rows: string[][] }
+  | { version: 1; kind: "diff"; title: string; path: string; lines: { tone: "context" | "add" | "remove"; text: string }[] }
+  | { version: 1; kind: "image"; title: string; path: string; sha256: string };
 type RecordValue = Record<string, unknown>;
 function record(v: unknown, allowed: string[]): RecordValue {
   if (v === null || typeof v !== "object" || Array.isArray(v)) throw Error("Expected object");
@@ -37,10 +40,15 @@ function id(v: unknown): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(s)) throw Error("Invalid node ID");
   return s;
 }
+function projectPath(value: unknown): string {
+  const path = text(value, 512);
+  if (path.includes("\\") || path.includes(":") || path.split("/").some(p => !p || p === "." || p === "..")) throw Error("Expected project-relative path");
+  return path;
+}
 export function parseWidget(raw: string): Widget {
   if (new TextEncoder().encode(raw).length > MAX_WIDGET_BYTES) throw Error("Widget exceeds size limit");
   const value: unknown = JSON.parse(raw);
-  const obj = record(value, ["version", "kind", "title", "items", "unit", "nodes", "edges", "strokes", "options"]);
+  const obj = record(value, ["version", "kind", "title", "items", "unit", "nodes", "edges", "strokes", "options", "columns", "rows", "path", "lines", "sha256"]);
   if (obj.version !== 1) throw Error("Unsupported widget version");
   const title = text(obj.title, 96);
   const common = { version: 1 as const, title };
@@ -106,6 +114,36 @@ export function parseWidget(raw: string): Widget {
       if (new Set(options).size !== options.length) throw Error("Duplicate choice");
       return { ...common, kind: "choice", options };
     }
+    case "table": {
+      exact("columns", "rows");
+      const columns = array(obj.columns, 8).map(v => text(v, 64));
+      if (new Set(columns).size !== columns.length) throw Error("Duplicate column");
+      const rows = array(obj.rows, 30).map(row => {
+        const cells = array(row, columns.length);
+        if (cells.length !== columns.length) throw Error("Invalid row width");
+        return cells.map(cell => cell === "" ? "" : text(cell, 180));
+      });
+      return { ...common, kind: "table", columns, rows };
+    }
+    case "diff": {
+      exact("path", "lines");
+      const path = projectPath(obj.path);
+      const lines = array(obj.lines, 96).map(v => {
+        const line = record(v, ["tone", "text"]);
+        if (line.tone !== "context" && line.tone !== "add" && line.tone !== "remove") throw Error("Invalid diff tone");
+        const value = line.text;
+        if (typeof value !== "string" || value.length > 512 || /[\u0000-\u0008\u000a-\u001f\u007f]/.test(value)) throw Error("Invalid diff text");
+        return { tone: line.tone, text: value } as { tone: "context" | "add" | "remove"; text: string };
+      });
+      return { ...common, kind: "diff", path, lines };
+    }
+    case "image": {
+      exact("path", "sha256");
+      const path = projectPath(obj.path);
+      if (!/\.(png|jpe?g)$/i.test(path)) throw Error("Unsupported raster path");
+      if (typeof obj.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(obj.sha256)) throw Error("Invalid image digest");
+      return { ...common, kind: "image", path, sha256: obj.sha256 };
+    }
     default: throw Error("Unsupported widget kind");
   }
 }
@@ -156,7 +194,7 @@ export function visualParts(source: string, streaming: boolean): ChatPart[] {
   return parts;
 }
 export function visualInstruction(prompt: string): string {
-  return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB.";
+  return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]; table columns[string] and rows[string[]]; diff path and lines[{tone:context|add|remove,text}]; image path (project-relative PNG/JPEG) and exact SHA-256 sha256. Image evidence is only loaded in a scoped decision card. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB.";
 }
 
 
@@ -185,6 +223,14 @@ export function annotationTargets(part: ChatPart, index: number): AnnotationTarg
       break;
     case "drawing":
       widget.strokes.forEach((_, i) => add("stroke:" + i, "Stroke " + (i + 1)));
+      break;
+    case "table":
+      widget.rows.forEach((row, r) => row.forEach((_, c) => add("cell:" + r + ":" + c, "Row " + (r + 1) + " / " + widget.columns[c])));
+      break;
+    case "diff":
+      widget.lines.forEach((_, i) => add("line:" + i, widget.path + " / Display line " + (i + 1)));
+      break;
+    case "image":
       break;
     case "choice":
       widget.options.forEach((option, i) => add("option:" + i, option));
