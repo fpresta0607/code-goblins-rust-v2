@@ -1,0 +1,48 @@
+name: V2 source qualification
+
+on:
+  push:
+    branches: [main, 'development/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust minimum supported toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install pinned web dependencies
+        run: npm --prefix apps/web ci --include=dev
+      - name: Locked source checks
+        run: sh scripts/check.sh
+      - name: Browser fixture qualification
+        working-directory: apps/web
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:browser
+      - name: Optimized binary
+        run: |
+          cargo build --locked --release
+          ./target/release/goblinsd --version
+          ./target/release/goblinsd --help
+      - name: Record qualified commit
+        run: |
+          printf 'Source commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nLocal/fixture checks only. No authenticated provider, live Herdr, distributed worker, signed desktop, or mobile pairing qualification.\n' >> "$GITHUB_STEP_SUMMARY"
