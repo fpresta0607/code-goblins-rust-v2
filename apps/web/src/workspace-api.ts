@@ -247,6 +247,19 @@ export interface ChatTurn {
   created_at_ms: number;
   updated_at_ms: number;
 }
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  state: "pending" | "dispatched" | "cancelled";
+  revision: number;
+  priority: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+  blocked_reason?: string | null;
+}
+export type QueueAction =
+  | {action: "edit"; expected_revision: number; text: string}
+  | {action: "cancel" | "send_next"; expected_revision: number};
 export interface Chat {
   id: string;
   title?: string | null;
@@ -257,6 +270,7 @@ export interface Chat {
   updated_at_ms: number;
   turns: ChatTurn[];
   takeovers?: ChatTakeover[];
+  message_queue?: QueuedMessage[];
 }
 export interface ChatTakeover {
   operation_id: string;
@@ -629,6 +643,10 @@ export function createWorkspaceClient(token: string) {
         await request(`/chats/${segment(id)}/turns`, turn),
         "turn",
       ),
+    enqueueMessage: async (chat: string, input: {id: string; text: string}) =>
+      record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
+    queueAction: async (chat: string, id: string, action: QueueAction) =>
+      record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue/${segment(id)}`, action), "message"),
     turnEvents: async (
       chat: string,
       turn: string,
