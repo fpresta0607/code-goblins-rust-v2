@@ -1168,6 +1168,36 @@ try {
   await newChat
     .getByLabel("Message", { exact: true })
     .fill("A separate conversation draft");
+  const chatTabs = page.getByRole("tab", { name: "Chat", exact: true });
+  const splitChatId = await chatTabs.last().getAttribute("id");
+  assert.ok(splitChatId);
+  const splitChatTab = page.locator(`[id="${splitChatId}"]`);
+  const splitTabset = page.locator(".flexlayout__tabset").filter({ has: splitChatTab });
+  const boardTab = page.getByRole("tab", { name: "Board", exact: true });
+  await expect(boardTab).toBeVisible();
+  await splitTabset.getByRole("button", { name: "Maximize tabset", exact: true }).click();
+  await expect(boardTab).toBeHidden();
+  await expect(newChat.getByLabel("Message", { exact: true })).toHaveValue("A separate conversation draft");
+  await splitTabset.getByRole("button", { name: "Restore tabset", exact: true }).click();
+  await expect(boardTab).toBeVisible();
+
+  const originalTabset = page.locator(".flexlayout__tabset").filter({ has: boardTab });
+  await expect(originalTabset.locator(splitChatTab)).toHaveCount(0);
+  await boardTab.click();
+  const sourceBox = await splitChatTab.boundingBox();
+  const destinationBox = await board.boundingBox();
+  assert.ok(sourceBox && destinationBox);
+  const destinationX = destinationBox.x + destinationBox.width / 2;
+  const destinationY = destinationBox.y + destinationBox.height / 2;
+  await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(destinationX, destinationY, { steps: 16 });
+  await page.mouse.move(destinationX + 2, destinationY);
+  await page.mouse.up();
+  await expect(originalTabset.locator(splitChatTab)).toHaveCount(1);
+  await splitChatTab.click();
+  await expect(newChat.getByLabel("Message", { exact: true })).toHaveValue("A separate conversation draft");
+
   await page.getByRole("button", { name: "Studio", exact: true }).click();
   await page.getByRole("button", { name: "Atlas", exact: true }).click();
   assert.equal(
@@ -1473,7 +1503,7 @@ try {
   await page.getByRole("button", { name: "Close project form", exact: true }).click();
   assert.deepEqual(errors, []);
   console.log(
-    "Home browser check passed: native chat and explicit takeover, authenticated live PTY + credits, resize and independent layouts, bounded task resume, context, fresh verification/commit/ship/merge, durable MCP approval history, mobile focus, and view-close isolation.",
+    "Home browser check passed: native chat and explicit takeover, authenticated live PTY + credits, tile drag, resize and maximize/restore, independent layouts, bounded task resume, context, fresh verification/commit/ship/merge, durable MCP approval history, mobile focus, and view-close isolation.",
   );
 } catch (error) {
   await shot("goblins-home-failure.png");
