@@ -281,6 +281,8 @@ pub struct ChatRecord {
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,
+    #[serde(default)]
+    pub message_queue: Vec<QueuedMessage>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
