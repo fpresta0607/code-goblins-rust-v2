@@ -217,13 +217,11 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
     }
     if value.kind == HarnessKind::Acp {
         if value.interactive
-            || value.model.is_some()
-            || value.options.effort.is_some()
             || value.options.claude_permission_mode != ClaudePermissionMode::Default
             || value.options.codex_sandbox != CodexSandbox::WorkspaceWrite
         {
             return Err(HarnessError::Invalid(
-                "ACP chat uses the explicit adapter profile and does not support native model, mode, or takeover controls".into(),
+                "ACP chat uses the explicit adapter profile and does not support native permission mode or takeover controls".into(),
             ));
         }
         if value.options.restricted_review
@@ -251,7 +249,7 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
     }
     if value.options.effort.is_some() && (value.kind == HarnessKind::Pi || value.model.is_none()) {
         return Err(HarnessError::Invalid(
-            "explicit effort requires a model and a supported native Codex or Claude driver".into(),
+            "explicit effort requires a model and a supported ACP, Codex, or Claude driver".into(),
         ));
     }
     if value
