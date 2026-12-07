@@ -7,7 +7,9 @@ use crate::{
 use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
+        DefaultBodyLimit,
         Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
@@ -40,6 +42,13 @@ use uuid::Uuid;
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
+        .route(
+            "/v2/projects/{id}/speech",
+            get(speech_history)
+                .post(recognize_speech)
+                .layer(DefaultBodyLimit::max(goblins_core::speech::MAX_WAV_BYTES)),
+        )
+        .route("/v2/projects/{id}/speech/{entry}/delete", post(delete_speech))
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
@@ -153,6 +162,37 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agent/tools/call", post(agent_tool))
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
+}
+
+async fn speech_history(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    Ok(Json(json!({
+        "status":c.app.speech.status(),
+        "entries":c.app.speech.history(id).await?
+    })))
+}
+
+async fn recognize_speech(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    wav: Bytes,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    ensure!(
+        headers.get("content-type").and_then(|value| value.to_str().ok()) == Some("audio/wav"),
+        "expected audio/wav"
+    );
+    Ok(Json(json!({"entry":c.app.speech.recognize(id,&wav).await?})))
+}
+
+async fn delete_speech(
+    State(c): State<Control>,
+    Path((id, entry)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    c.app.speech.delete(id,entry).await?;
+    Ok(Json(json!({"deleted":true})))
 }
 
 async fn acp_registry() -> ApiResult<Json<Value>> {
@@ -1082,7 +1122,7 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
         "runtime":{"name":"herdr-core","required_version":goblins_core::herdr::PINNED_VERSION,"protocol_generation":goblins_core::herdr::PROTOCOL_GENERATION},
-        "resources":c.sessions.resources().await?,"catalog_revision":snapshot.revision,"harnesses":harnesses,
+        "resources":c.sessions.resources().await?,"catalog_revision":snapshot.revision,"harnesses":harnesses,"dictation":c.app.speech.status(),
         "features":{"native_chat":["claude_code","codex","pi"],"terminal_attach":true,"mcp_transports":["stdio","http"],"browser_control":"mcp","autonomous_tasks":true,"remote_execution_nodes":false,"acp_driver":true}}),
     ))
 }

@@ -45,6 +45,7 @@ pub struct Application {
     pub bridge: Arc<BridgeService>,
     pub orchestration: Arc<goblins_core::orchestration::Orchestration>,
     pub tasks: Arc<TaskService>,
+    pub speech: goblins_core::speech::SpeechService,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
@@ -272,6 +273,7 @@ impl Application {
             goblins_core::orchestration::Orchestration::open(sessions.store.clone()).await?,
         );
         bridge.attach_orchestration(orchestration.clone())?;
+        let speech = goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir).await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -286,6 +288,7 @@ impl Application {
             bridge,
             orchestration,
             tasks,
+            speech,
             executable,
             dispatch_policy_path,
             decision_model,

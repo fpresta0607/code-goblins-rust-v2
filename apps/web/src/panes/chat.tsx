@@ -6,6 +6,7 @@ import { useTurnObservation } from "../use-turn-observation";
 import { Icon } from "../Icon";
 import { GoblinWelcome } from "../GoblinArt";
 import { PixelGoblin } from "../ArcadeUI";
+import { SpeechControls } from "../SpeechControls";
 import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
 import { PANE_META, type PaneKind } from "../workspace-layout";
 import {
@@ -574,6 +575,17 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           </select>
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
+          <SpeechControls key={view.reference_id || state.chat_id} api={api} project={project.id} disabled={busy || !connected} input={messageInput}
+            onInsert={words=>{
+              const field=messageInput.current;
+              if (!field || busy) return;
+              const value=field.value;
+              const at=field.selectionStart ?? value.length, end=field.selectionEnd ?? at;
+              const before=value.slice(0,at),after=value.slice(end);
+              const inserted=(before && !/\s$/.test(before)?" ":"")+words+(after && !/^\s/.test(after)?" ":"");
+              patch({text:before+inserted+after});
+              requestAnimationFrame(()=>{if(messageInput.current===field){field.focus();field.setSelectionRange(at+inserted.length,at+inserted.length);}});
+            }} />
           {(active && active.state !== "uncertain") ||
           (takeover && takeover.state !== "uncertain") ? (
             <button

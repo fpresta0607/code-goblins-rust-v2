@@ -428,10 +428,30 @@ function record<T>(value: unknown, key: string): T {
 const segment = encodeURIComponent;
 
 /** Every pane uses this authenticated controller client; layout storage never owns runtime work. */
+export interface SpeechEntry { id: string; text: string; created_at_ms: number }
+export interface SpeechHistory {
+  status: { configuration_ready: boolean; engine: string; message: string };
+  entries: SpeechEntry[];
+}
+
 export function createWorkspaceClient(token: string) {
   const request = createRequester(token);
   return {
     ...createClient(token),
+    speechHistory: async (project: string, signal?: AbortSignal) =>
+      object(await request(`/projects/${segment(project)}/speech`, undefined, signal)) as unknown as SpeechHistory,
+    recognizeSpeech: async (project: string, wav: Blob, signal?: AbortSignal) => {
+      if (!token) throw new Error("Open Home from the local controller.");
+      const response = await fetch(`/v2/projects/${segment(project)}/speech`, {
+        method: "POST", body: wav, signal, cache: "no-store", redirect: "error",
+        headers: {"X-Goblins-Token":token,"Content-Type":"audio/wav"},
+      });
+      const value = object(await response.json());
+      if (!response.ok) throw new Error(typeof value.error === "string" ? value.error : "Dictation failed.");
+      return record<SpeechEntry>(value,"entry");
+    },
+    deleteSpeech: (project: string, id: string) =>
+      request(`/projects/${segment(project)}/speech/${segment(id)}/delete`, {}),
     commit: async (
       project: string,
       input: {

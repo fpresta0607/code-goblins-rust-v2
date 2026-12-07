@@ -20,6 +20,7 @@ pub mod repository_index;
 pub mod resources;
 pub mod semantic_index;
 pub mod session;
+pub mod speech;
 pub mod state;
 pub mod tasks;
 pub mod terminal;

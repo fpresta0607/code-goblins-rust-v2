@@ -105,6 +105,10 @@ Use [ACP qualification](docs/release-checkpoint.md) for an explicit one-shot aut
 
 The [Tauri shell](apps/desktop/README.md) is a thin client of the existing Rust controller, with local launch/reconnect and a disconnected setup screen. The [native desktop candidate workflow](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/native-desktop.yml) builds Linux and macOS development packages. This does not establish signed production installation, a Windows-native launcher or full lifecycle qualification.
 
+## Local dictation
+
+The shared CEO/worker chat composer now includes microphone capture, push-to-talk and project-scoped Speech history through an explicitly installed local sherpa-onnx engine. See [dictation setup](docs/dictation.md). Actual recognition, native microphone and full V1 parity require further qualification; no speech model is bundled.
+
 ## Build and launch
 
 Prerequisites are Rust 1.95 or newer, Git, Herdr Core **0.1.23**, and the coding harnesses you intend to use. Node.js 24 and npm are used to build Home. A harness or MCP server can have its own runtime requirements.
