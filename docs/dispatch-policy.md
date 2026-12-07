@@ -9,6 +9,30 @@ This development checkpoint adds optional V1-inspired routing and universal task
 3. In the task form, leave worker and reviewer on Automatic routing and their model fields empty to apply the policy. Choose optional project skills under Base, models & skills. Explicit selections bypass the relevant automatic model policy.
 4. Inspect the task card for frozen lane decisions, reason notes, and skill fingerprints. Changes to policy do not modify already-created tasks.
 
+## Import an existing Goblins configuration
+
+The owner-side importer is a Python 3 standard-library tool for Linux, macOS and WSL. It writes only the private policy file and never signs in, invokes agents, or grants tools. Keep the V1 checkout separate from V2.
+
+```sh
+STATE="$HOME/.local/state/goblins-v2"
+# Use the state directory already initialized by the controller (0700).
+python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
+  import-v1-routing /absolute/path/to/code-goblins/data/routing.json \
+  --profile codex=codex --profile claude=claude
+```
+
+Map every V1 harness to an actual registered V2 profile. The importer copies explicit model/effort choices, default/escalation/mechanical/review lanes, declared fallback order, role preferences and quota reserve. V1 `fix` maps to repair; `review` and `verify` supply independent review candidates, never the deterministic command. It starts with no imported quota observations. The V1 `decide`, subagent settings, runtime switching rules and provider billing controls are not ported by this tool. It refuses an active paid last-resort lane rather than silently enabling spend. It does not verify that any named model is entitled or installed. Review the generated JSON and qualify accounts before starting tasks. Existing policies are refused unless `--replace` is supplied; replacement preserves existing skills but clears quota observations.
+
+Import a portable skill only after reading it and adapting any V1 command names or dependencies to the V2 interface:
+
+```sh
+python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
+  import-skill /absolute/path/to/SKILL.md --name regression-review \
+  --project atlas --stage review
+```
+
+The exact UTF-8 text is copied as an instruction snapshot, including any front matter. The importer does not resolve linked scripts, references or plugin dependencies. Each project and stage must be granted explicitly. Use `--project '*'` only for a deliberate global grant. A repeated name requires `--replace`; built-ins cannot be overwritten. Import writes are atomic, with private ownership and permissions enforced. Selecting the skill in Home freezes its text/hash for that new task. Existing active tasks are unchanged.
+
 ## Policy
 
 - `default_lane`, `mechanical_lane`, `escalation_lane` and `review_lane` name entries in `lanes`. Each entry identifies an integration `profile_id`, explicit `model`, and optional `effort` (`low`, `medium`, `high`, `xhigh`). Effort is implemented for native Codex and Claude Code; unsupported combinations must fail rather than silently dropping the requested effort.

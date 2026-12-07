@@ -256,7 +256,7 @@ impl Application {
         Ok(RouteRequest {
             project_dir: project.cwd,
             selection: request.selection.clone(),
-            execution_target: request.execution_target.clone(),
+            execution_target: request.execution_target,
             required_capabilities,
             required_mcp_server_ids: request.required_mcp_server_ids.clone(),
             browser_profile_id: request.browser_profile_id.clone(),

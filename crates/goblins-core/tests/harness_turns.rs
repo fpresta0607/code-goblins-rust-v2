@@ -959,3 +959,33 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
         assert_eq!(root.path().join("sandbox-write").exists(), writable);
     }
 }
+
+#[tokio::test]
+async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
+    for (kind, flag, value) in [
+        ("claude_code", "--effort", "high"),
+        ("codex", "-c", "model_reasoning_effort=high"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), kind, json!({}));
+        modify(&path, |v| {
+            v["model"] = json!("fixture-model");
+            v["options"]["effort"] = json!("high");
+        });
+        run_wrapper(&path).await.unwrap();
+        let observed: Value =
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap())
+                .unwrap();
+        let argv = observed["argv"].as_array().unwrap();
+        assert!(argv.windows(2).any(|pair| pair == [json!(flag), json!(value)]));
+        assert!(argv.windows(2).any(|pair| pair == [json!("--model"), json!("fixture-model")]));
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(root.path(), "pi", json!({}));
+    modify(&path, |v| {
+        v["model"] = json!("fixture-model");
+        v["options"]["effort"] = json!("high");
+    });
+    assert!(run_wrapper(&path).await.is_err());
+    assert!(!root.path().join("observed.json").exists());
+}

@@ -140,7 +140,7 @@ The optional private `dispatch-policy.json` adds task classification and per-sta
 
 The policy routes plan, implementation, repair and independent read-only review; deterministic verification still runs the selected repository command, not a model. Low fresh imported model-specific allowance can move a task to a declared fallback; stale or missing observations are recorded as unknown, not live quota. Deep tasks do not use unrelated lightweight lanes. The task UI records selected lanes, model, effort, reasons and skill hashes. Model and effort availability must be qualified against the actual installed harnesses; Pi reasoning-effort flags are not qualified here.
 
-Three built-in task skills apply across native harnesses. Add optional skills with explicit project scope, applicable stages and body text to the private policy, then select them in the task form. The controller freezes selected instructions at admission. Skills cannot grant tools or supersede controller restrictions. The complete V1 skill library, interactive-chat skill discovery, live account telemetry, runtime model rerouting, and full role parity are not yet ported. See [dispatch policy](docs/dispatch-policy.md) for the configuration and limits.
+Three built-in task skills apply across native harnesses. Import an existing V1 routing table or a reviewed portable `SKILL.md` using `scripts/dispatch-policy.py`; alternatively add optional skills with explicit project scope, applicable stages and body text to the private policy. Then select them in the task form. The controller freezes selected instructions at admission. Skills cannot grant tools or supersede controller restrictions. The complete V1 skill library, interactive-chat skill discovery, live account telemetry, runtime model rerouting, and full role parity are not yet ported. See [dispatch policy](docs/dispatch-policy.md) for the configuration and limits.
 
 ## Verification and shipping rules
 
@@ -196,6 +196,21 @@ npm --prefix apps/web run test:browser
 ```
 
 Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser suite uses Playwright Chromium and explicit fixture data. Native sandbox tests exercise Bubblewrap when available. These are distinct from a live provider account, real Herdr daemon, real systemd scope, or live GitHub delivery test.
+
+## Standalone repository handoff
+
+The full history is retained in the Git bundle. A source-only ZIP does not include that history. On a connected, authenticated development machine, clone the current bundle and set the standalone remote. Do not push these changes into the original Go repository.
+
+```sh
+git clone -b development/v2-rust /absolute/path/to/code-goblins-rust-v2-candidate.bundle code-goblins-rust-v2
+cd code-goblins-rust-v2
+git remote set-url origin https://github.com/fpresta0607/code-goblins-rust-v2.git
+cargo fmt --all
+# Review and commit any formatting changes before qualification.
+sh scripts/publish-development.sh --check-only
+```
+
+After reviewing the candidate and explicitly authorizing development publication, `sh scripts/publish-development.sh --publish` reruns all source and browser fixture checks and the release build, atomically pushes the exact checked commit to `main` and `development/v2-rust` without force, and compares both remote refs. It refuses a different origin, a dirty source tree, a failed check or an unexpected remote revision. Source qualification is not production certification; the [live release roadmap](docs/release-roadmap.md) still applies. No signed release or paid provisioning is performed by the script.
 
 ## License
 

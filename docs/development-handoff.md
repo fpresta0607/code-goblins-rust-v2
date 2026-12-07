@@ -1,5 +1,9 @@
 # Development handoff
 
+## V1 import and standalone publication checkpoint
+
+Adds an owner-only V1 lane/role policy importer and portable `SKILL.md` import, atomic private policy writes, dependency-free importer tests, and a qualification-gated exact-SHA development publication script. This preserves the previous routing, graph, and mobile changes. Import is deliberately limited: no active paid last-resort routing, arbitrary skill dependencies, live quota discovery, or account migration is implied. Six Python importer tests and eight dependency-free web tests passed in this environment. The 31 TypeScript/TSX modules transpiled without syntax errors, and the two new pure modules passed strict typechecking. Added native provider argv and full task-stage skill/model integration tests are authored but were not run. Full dependency-backed frontend tests, Rust compilation, clippy, real browser fixtures, live providers and platform qualification remain blocked. The public V2 repository was confirmed to have no branches; no source push or release is claimed.
+
 ## Routing, skills and graph checkpoint
 
 This checkpoint extends `9609694` with optional private dispatch policy, model and effort selection for native Codex/Claude, role-specific agent templates, model-scoped imported quota observations, independent automatic review selection, a project-scoped skill inventory and picker, frozen skills and fingerprints, a read-only portfolio dependency diagram, and explicit resource measurement freshness. See [dispatch policy](dispatch-policy.md). This is source implementation, not a live account or V1 parity claim. Authored Rust tests still require the Rust toolchain. Full release qualification and GitHub publication remain open. The original standalone Git history is retained in the exported bundle.
