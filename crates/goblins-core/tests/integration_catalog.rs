@@ -918,3 +918,84 @@ async fn explicit_target_never_falls_back_to_local() {
         );
     }
 }
+
+#[tokio::test]
+async fn acp_readiness_supports_explicit_scoped_credentials_without_launching_adapter() {
+    let fixture = Fixture::new().await;
+    let secret = "test-only-private-acp-credential";
+    let path = fixture.root.path().join("acp.secret");
+    write_private(&path, secret);
+    let mut profile = native("custom-acp", HarnessVendor::Custom);
+    profile.protocol = HarnessProtocol::Acp;
+    profile.auth_profile_id = Some("acp-auth".into());
+    profile.environment_id = Some("acp-env".into());
+    profile.arguments = vec![ArgumentTemplate::Literal {
+        value: "--acp".into(),
+    }];
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: profile.capabilities.clone(),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    let auth = AuthProfile {
+        id: "acp-auth".into(),
+        label: "Explicit credential".into(),
+        enabled: true,
+        kind: AuthKind::Environment,
+        readiness: AuthReadiness::DeclaredReady,
+        credential: Some(SecretReference::File { path: path.clone() }),
+        environment_variable: Some("TEST_ACP_TOKEN".into()),
+        login_url: None,
+        project_roots: Vec::new(),
+    };
+    let mut env = local_environment("acp-env");
+    env.mode = EnvironmentMode::Allowlist;
+    env.inherit = vec!["PATH".into()];
+    let mut document = CatalogDocument {
+        harnesses: vec![profile],
+        auth_profiles: vec![auth],
+        environments: vec![env],
+        ..Default::default()
+    };
+    let snapshot = fixture.replace(document.clone()).await;
+    let profiles = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert!(profiles[0].eligible);
+    assert!(!serde_json::to_string(&profiles).unwrap().contains(secret));
+    let mut route = fixture.route();
+    route
+        .required_capabilities
+        .insert(Capability::StructuredChat);
+    assert!(
+        fixture
+            .service
+            .route(&route)
+            .await
+            .unwrap()
+            .selected_profile_id
+            .is_none()
+    );
+    route.selection = RouteSelection::Explicit {
+        profile_id: "custom-acp".into(),
+    };
+    let resolved = fixture.resolve(route).await.unwrap();
+    let chat = resolved
+        .to_chat_request("chat".into(), None, None, HarnessOptions::default())
+        .unwrap();
+    assert_eq!(chat.options.acp_arguments, vec!["--acp"]);
+    assert_eq!(
+        chat.environment.secret_files.get("TEST_ACP_TOKEN"),
+        Some(&path)
+    );
+    assert!(!serde_json::to_string(&chat).unwrap().contains(secret));
+
+    document.auth_profiles[0].readiness = AuthReadiness::NeedsLogin;
+    let snapshot = fixture.replace(document).await;
+    let profiles = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    assert!(!profiles[0].eligible);
+    assert!(profiles[0].reasons.iter().any(|reason| {
+        reason.code == RouteReasonCode::AuthNeedsLogin && reason.severity == ReasonSeverity::Blocker
+    }));
+}

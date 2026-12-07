@@ -12,6 +12,7 @@ mod providers;
 pub use providers::{ExecutionProvider, HarnessProvider, LocalHerdrProvider};
 mod dispatch;
 mod route;
+pub use route::diagnose_acp_profiles;
 
 use crate::state::{StateError, StateStore};
 use rusqlite::params;
