@@ -77,27 +77,29 @@ impl ResolvedIntegration {
         options: HarnessOptions,
     ) -> Result<ChatCreateRequest> {
         super::validate::id(&id)?;
-        let mut options = options;
-        options.pi_rpc = self.harness.protocol == HarnessProtocol::JsonRpc
-            && self.harness.vendor == HarnessVendor::Pi;
-        if (!options.pi_rpc && self.harness.protocol != HarnessProtocol::JsonLines)
-            || !self.harness.arguments.is_empty()
-            || self.session.argv.len() != 1
-        {
-            return Err(IntegrationError::Invalid(
-                "structured chat requires a native profile with no arbitrary argument templates"
-                    .into(),
-            ));
+        if self.session.argv.is_empty() {
+            return Err(IntegrationError::Invalid("adapter command is empty".into()));
         }
-        let kind = match self.harness.vendor {
-            HarnessVendor::ClaudeCode => HarnessKind::ClaudeCode,
-            HarnessVendor::Codex => HarnessKind::Codex,
-            HarnessVendor::Pi => HarnessKind::Pi,
-            HarnessVendor::Custom => {
-                return Err(IntegrationError::Invalid(
-                    "a custom executable has no native structured parser".into(),
-                ));
+        let mut options = options;
+        let kind = match self.harness.protocol {
+            HarnessProtocol::Acp => {
+                options.acp_arguments = self.session.argv[1..].to_vec();
+                HarnessKind::Acp
             }
+            HarnessProtocol::JsonRpc if self.harness.vendor == HarnessVendor::Pi
+                && self.harness.arguments.is_empty() && self.session.argv.len() == 1 => {
+                options.pi_rpc = true;
+                HarnessKind::Pi
+            }
+            HarnessProtocol::JsonLines if self.harness.arguments.is_empty() && self.session.argv.len() == 1 => {
+                match self.harness.vendor {
+                    HarnessVendor::ClaudeCode => HarnessKind::ClaudeCode,
+                    HarnessVendor::Codex => HarnessKind::Codex,
+                    HarnessVendor::Pi => HarnessKind::Pi,
+                    HarnessVendor::Custom => return Err(IntegrationError::Invalid("a custom executable has no native structured parser".into())),
+                }
+            }
+            _ => return Err(IntegrationError::Invalid("structured chat requires an ACP adapter profile or a registered native transport using typed options".into())),
         };
         if !self.mcp_servers.is_empty() && options.mcp_bridge.is_none() {
             return Err(IntegrationError::Invalid(

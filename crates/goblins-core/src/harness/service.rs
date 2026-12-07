@@ -403,6 +403,11 @@ impl ChatService {
                 "resolve pending messages before interactive takeover".into(),
             ));
         }
+        if chat.spec.kind == HarnessKind::Acp {
+            return Err(HarnessError::Invalid(
+                "ACP conversations have no native terminal takeover".into(),
+            ));
+        }
         if chat.spec.options.restricted_review {
             return Err(HarnessError::Invalid("restricted review conversations cannot enter interactive mode without weakening native configuration restrictions".into()));
         }
@@ -734,7 +739,10 @@ impl ChatService {
                         && receipt.provider_session_id != turn.record.provider_session_id)
                     || !matches!(
                         receipt.state,
-                        TurnState::Completed | TurnState::Failed | TurnState::Uncertain
+                        TurnState::Completed
+                            | TurnState::Failed
+                            | TurnState::Uncertain
+                            | TurnState::Cancelled
                     )
                 {
                     return Err(HarnessError::Conflict(
