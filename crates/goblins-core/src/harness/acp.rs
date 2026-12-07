@@ -18,8 +18,10 @@ use agent_client_protocol::{
         },
     },
 };
-use crate::harness::permission::{self, PermissionKind, PermissionOption, PermissionRequest};
-use crate::harness::SandboxMode;
+use crate::harness::{
+    SandboxMode,
+    permission::{self, PermissionKind, PermissionOption, PermissionRequest},
+};
 use anyhow::Context;
 use serde_json::{Value, json};
 use std::{
@@ -240,7 +242,11 @@ async fn exchange(
                         serde_json::to_value(&init).map_err(|_| Error::invalid_params())?;
                     output
                         .journal
-                        .emit("acp_capabilities", None, capability_snapshot(&advertised, allow_owner))
+                        .emit(
+                            "acp_capabilities",
+                            None,
+                            capability_snapshot(&advertised, allow_owner),
+                        )
                         .map_err(|_| Error::internal_error())?;
                 }
                 if let Some(id) = resume {
@@ -330,13 +336,18 @@ async fn exchange(
 
 // The exact offered IDs remain in memory; the durable inbox contains only
 // bounded, redacted display metadata and indices for this one SDK request.
+struct PreparedPermission {
+    record: PermissionRequest,
+    ids: Vec<(usize, String)>,
+}
+
 fn open_permission(
     request: &RequestPermissionRequest,
     output: &Mutex<AcpOutput>,
     directory: &Path,
     active: &AtomicBool,
     allow_owner: bool,
-) -> Option<(PermissionRequest, Vec<(usize, String)>)> {
+) -> Option<PreparedPermission> {
     let mut output = output.lock().ok()?;
     let journal = &mut output.journal;
     if Some(request.session_id.0.as_ref()) != journal.session_id.as_deref() {
@@ -409,7 +420,7 @@ fn open_permission(
         let _ = permission::close(directory, &record.id);
         return None;
     }
-    Some((record, ids))
+    Some(PreparedPermission { record, ids })
 }
 
 async fn resolve_permission(
@@ -420,7 +431,9 @@ async fn resolve_permission(
     allow_owner: bool,
 ) -> RequestPermissionResponse {
     let cancelled = || RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-    let Some((record, ids)) = open_permission(request, output, directory, active, allow_owner) else {
+    let Some(PreparedPermission { record, ids }) =
+        open_permission(request, output, directory, active, allow_owner)
+    else {
         return cancelled();
     };
     let until = tokio::time::Instant::now() + Duration::from_millis(permission::WAIT_MS as u64);
@@ -454,15 +467,24 @@ async fn resolve_permission(
             // construct or send a second independent JSON-RPC message.
             serde_json::from_value::<RequestPermissionResponse>(json!({
                 "outcome": {"outcome": "selected", "optionId": id}
-            })).ok()
+            }))
+            .ok()
         });
     let Ok(mut output) = output.lock() else {
         return cancelled();
     };
-    if output.journal.emit("permission_response", None, json!({
-        "id": record.id, "option_index": if response.is_some() { selected } else { None },
-        "disposition": if response.is_some() { "selected" } else { "cancelled" }
-    })).is_err() {
+    if output
+        .journal
+        .emit(
+            "permission_response",
+            None,
+            json!({
+                "id": record.id, "option_index": if response.is_some() { selected } else { None },
+                "disposition": if response.is_some() { "selection_prepared" } else { "cancelled" }
+            }),
+        )
+        .is_err()
+    {
         return cancelled();
     }
     if active.load(Ordering::Acquire) {
@@ -649,8 +671,15 @@ mod tests {
                 {"optionId":"once","name":"Run tests","kind":"allow_once"},
                 {"optionId":"deny","name":"Reject","kind":"reject_once"}
             ]
-        })).unwrap();
-        (Mutex::new(AcpOutput { journal, final_text: None }), request)
+        }))
+        .unwrap();
+        (
+            Mutex::new(AcpOutput {
+                journal,
+                final_text: None,
+            }),
+            request,
+        )
     }
 
     #[tokio::test]
@@ -668,18 +697,37 @@ mod tests {
             };
             assert_eq!(cards[0].options.len(), 2);
             assert!(!serde_json::to_string(&cards).unwrap().contains("private-test-token"));
-            assert!(permission::answer(
-                root.path(), "turn", &cards[0].id,
-                permission::PermissionDecision { option_index: Some(0) }, true
-            ).is_err());
+            assert!(
+                permission::answer(
+                    root.path(),
+                    "turn",
+                    &cards[0].id,
+                    permission::PermissionDecision {
+                        option_index: Some(0),
+                    },
+                    true,
+                )
+                .is_err()
+            );
             permission::answer(
-                root.path(), "turn", &cards[0].id,
-                permission::PermissionDecision { option_index: Some(1) }, true
-            ).unwrap();
+                root.path(),
+                "turn",
+                &cards[0].id,
+                permission::PermissionDecision {
+                    option_index: Some(1),
+                },
+                true,
+            )
+            .unwrap();
         };
         let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(resolve_permission(&request, &output, root.path(), &active, true), owner)
-        }).await.unwrap();
+            tokio::join!(
+                resolve_permission(&request, &output, root.path(), &active, true),
+                owner
+            )
+        })
+        .await
+        .unwrap();
         assert_eq!(
             serde_json::to_value(response).unwrap()["outcome"],
             json!({"outcome":"selected","optionId":"once"})
@@ -693,23 +741,32 @@ mod tests {
         let (output, request) = permission_fixture(root.path());
         let active = AtomicBool::new(true);
         let response = resolve_permission(&request, &output, root.path(), &active, false).await;
-        assert_eq!(serde_json::to_value(response).unwrap()["outcome"], json!({"outcome":"cancelled"}));
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["outcome"],
+            json!({"outcome":"cancelled"})
+        );
         active.store(false, Ordering::Release);
         let response = resolve_permission(&request, &output, root.path(), &active, true).await;
-        assert_eq!(serde_json::to_value(response).unwrap()["outcome"], json!({"outcome":"cancelled"}));
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["outcome"],
+            json!({"outcome":"cancelled"})
+        );
         assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
     }
 
     #[test]
     fn capabilities_do_not_publish_auth_secrets_or_unknown_fields() {
-        let snapshot = capability_snapshot(&json!({
-            "agentCapabilities": {
-                "loadSession": true,
-                "promptCapabilities": {"image": true},
-                "extra": "private"
-            },
-            "authMethods": [{"id":"private","url":"private"}]
-        }), false);
+        let snapshot = capability_snapshot(
+            &json!({
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "promptCapabilities": {"image": true},
+                    "extra": "private"
+                },
+                "authMethods": [{"id":"private","url":"private"}]
+            }),
+            false,
+        );
         assert_eq!(snapshot["load_session"], true);
         assert_eq!(snapshot["prompt_image"], true);
         assert_eq!(snapshot["prompt_audio"], false);
