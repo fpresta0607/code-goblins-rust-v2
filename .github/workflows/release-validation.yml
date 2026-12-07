@@ -18,10 +18,14 @@ on:
       - '.github/workflows/release-validation.yml'
   workflow_dispatch:
     inputs:
-      qualify_local_embeddings:
-        description: Run real Ollama embedding and hybrid retrieval qualification
-        type: boolean
-        default: false
+      qualification:
+        description: Qualification to run
+        type: choice
+        default: release
+        options:
+          - release
+          - local-embeddings
+          - gate-receipts
 
 permissions:
   contents: read
@@ -34,6 +38,8 @@ jobs:
   linux-candidate:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      QUALIFICATION: ${{ inputs.qualification || 'release' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,9 +52,8 @@ jobs:
         with:
           node-version: '24'
       - name: Redis 8 HNSW, eviction and fallback qualification
+        if: env.QUALIFICATION != 'gate-receipts'
         shell: bash
-        env:
-          QUALIFY_LOCAL_EMBEDDINGS: ${{ inputs.qualify_local_embeddings }}
         run: |
           set -euo pipefail
           image=docker.io/library/redis:8.12.0
@@ -68,7 +73,7 @@ jobs:
           printf 'Redis qualification source commit: %s\n' "$(git rev-parse HEAD)"
           GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
             cargo test --locked -p goblins-core --lib live_ -- --nocapture --test-threads=1
-          if [[ "$QUALIFY_LOCAL_EMBEDDINGS" == true ]]; then
+          if [[ "$QUALIFICATION" == local-embeddings ]]; then
             provider="$(mktemp -d)"
             curl --fail --silent --show-error --location --retry 2 --max-time 540 \
               https://github.com/ollama/ollama/releases/download/v0.32.1/ollama-linux-amd64.tar.zst \
@@ -93,12 +98,12 @@ jobs:
               cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --nocapture
           fi
       - name: Build exact-source development archive
-        if: ${{ !inputs.qualify_local_embeddings }}
+        if: env.QUALIFICATION == 'release'
         run: |
           mkdir -p "$RUNNER_TEMP/goblins-candidate"
           sh scripts/package-dev.sh "$RUNNER_TEMP/goblins-candidate"
       - name: Install verified candidate with disposable test key
-        if: ${{ !inputs.qualify_local_embeddings }}
+        if: env.QUALIFICATION == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -124,7 +129,7 @@ jobs:
           printf 'Source commit: %s\nPlatform: %s\nRedis 8 HNSW smoke and staged installed binary checks passed. CI-only test signature; no production signing or live-provider qualification.\n' "$commit" "$platform" > "$output/VALIDATION.txt"
           cat "$output/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Real Herdr Core terminal and controller restart smoke
-        if: ${{ !inputs.qualify_local_embeddings }}
+        if: env.QUALIFICATION != 'local-embeddings'
         shell: bash
         run: |
           set -euo pipefail
@@ -137,6 +142,12 @@ jobs:
           tar -xzf "$runtime/herdr.tar.gz" -C "$runtime" herdr-core
           "$runtime/herdr-core" --version
           commit="$(git rev-parse HEAD)"
+          if [[ "$QUALIFICATION" == gate-receipts ]]; then
+            printf 'Live verification receipt source commit: %s\n' "$commit"
+            cargo build --locked -p goblinsd
+            python3 scripts/live-herdr-smoke.py --goblinsd "$GITHUB_WORKSPACE/target/debug/goblinsd" --herdr "$runtime/herdr-core"
+            exit 0
+          fi
           python3 scripts/live-herdr-smoke.py \
             --goblinsd "$RUNNER_TEMP/goblins-install/versions/$commit/bin/goblinsd" \
             --herdr "$runtime/herdr-core" \
@@ -147,7 +158,7 @@ jobs:
         # Same-repository PR candidates are downloadable for owner testing;
         # neither those archives nor main development archives are releases.
         if: >-
-          !inputs.qualify_local_embeddings &&
+          env.QUALIFICATION == 'release' &&
           ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
         uses: actions/upload-artifact@v4
