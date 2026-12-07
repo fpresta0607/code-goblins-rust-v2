@@ -332,7 +332,13 @@ export interface AcpListing {
   distributions: string[];
 }
 export interface CeoBinding { project_id: string; chat_id: string }
-export type OwnerAnswer = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
+export type OwnerDecision = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
+export interface DecisionAnnotation {
+  target: string;
+  label: string;
+  note: string;
+}
+export type OwnerAnswer = OwnerDecision | { kind: "annotated"; decision: OwnerDecision; annotations: DecisionAnnotation[] };
 export interface OwnerQuestion {
   id: string;
   project_id: string;
