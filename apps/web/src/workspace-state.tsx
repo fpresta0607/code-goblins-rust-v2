@@ -13,6 +13,8 @@ import {
   createWorkspaceClient,
   type Catalog,
   type Chat,
+  type CeoBinding,
+  type TaskRecord,
   type Project,
   type WorkspaceClient,
 } from "./workspace-api";
@@ -32,6 +34,9 @@ interface WorkspaceState {
   sessions: Session[];
   workflows: Workflow[];
   chats: Chat[];
+  ceoBinding: CeoBinding | null;
+  taskRecords: TaskRecord[];
+  crewFresh: boolean;
   catalog: Catalog | null;
   resources: Overview | null;
   connected: boolean;
@@ -70,6 +75,9 @@ export function WorkspaceProvider({
   const [sessions, setSessions] = useState<Session[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
+  const [ceoBinding, setCeoBinding] = useState<CeoBinding | null>(null);
+  const [taskRecords, setTaskRecords] = useState<TaskRecord[]>([]);
+  const [crewFresh, setCrewFresh] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const initialPreviewOrigins = useRef<string | null>(null);
   const previewOrigins = (value: Catalog | null) =>
@@ -140,6 +148,8 @@ export function WorkspaceProvider({
         api.chats(controller.signal),
         api.catalog(controller.signal),
         api.resources(controller.signal),
+        api.ceo(controller.signal),
+        api.tasks(controller.signal),
       ]);
       if (controller.signal.aborted) return;
       if (
@@ -154,12 +164,15 @@ export function WorkspaceProvider({
         setChats,
         setCatalog,
         setResources,
+        setCeoBinding,
+        setTaskRecords,
       ];
       results.forEach((result, index) => {
         if (result.status === "fulfilled")
           (setters[index] as (value: unknown) => void)(result.value);
       });
-      const failed = results.find((result) => result.status === "rejected");
+      setCrewFresh([3, 6, 7].every(index => results[index].status === "fulfilled"));
+      const failed = results.slice(0, 6).find((result) => result.status === "rejected");
       const unavailable = failed?.status === "rejected" ? failed.reason : null;
       setConnected(
         results[0].status === "fulfilled" && results[1].status === "fulfilled",
@@ -185,6 +198,9 @@ export function WorkspaceProvider({
     sessions,
     workflows,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     catalog,
     resources,
     connected,

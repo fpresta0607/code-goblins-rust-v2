@@ -81,7 +81,6 @@ fn start_or_connect(state: &Path, resources: &Path, start: bool) -> connection::
     }
     let hc = herdr()?;
     let log = OpenOptions::new()
-        .write(true)
         .append(true)
         .create(true)
         .mode(0o600)

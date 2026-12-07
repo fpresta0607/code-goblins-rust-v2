@@ -3,6 +3,7 @@ import type { IconName } from "./Icon";
 
 export const PANE_KINDS = [
   "chat",
+  "crew",
   "terminal",
   "browser",
   "board",
@@ -28,6 +29,7 @@ export interface ViewConfig {
 export const PANE_META: Record<PaneKind, { title: string; icon: IconName }> = {
   picker: { title: "New tile", icon: "plus" },
   chat: { title: "Chat", icon: "comment" },
+  crew: { title: "Crew", icon: "stacked" },
   terminal: { title: "Terminal", icon: "terminal" },
   browser: { title: "Browser", icon: "screen" },
   board: { title: "Board", icon: "kanban" },
@@ -69,17 +71,19 @@ export function newView(
 }
 
 /** Keep the pane identity and dock placement; selecting a tool is not a launch. */
-export function selectTool(view: ViewConfig, kind: ToolKind) {
+export function selectTool(view: ViewConfig, kind: ToolKind, reference?: string, title?: string) {
   if (view.kind !== "picker" || !PANE_KINDS.includes(kind))
     throw new Error("Only an empty tile can select a tool.");
   return {
-    name: PANE_META[kind].title,
+    name: kind === "chat" && reference ? (title || "Chat").slice(0, 36) : PANE_META[kind].title,
     component: kind,
-    config: { view_id: view.view_id, project_id: view.project_id, kind } satisfies ViewConfig,
+    config: { view_id: view.view_id, project_id: view.project_id, kind, ...(kind === "chat" && reference ? { reference_id: reference } : {}) } satisfies ViewConfig,
   };
 }
 
-export function defaultLayout(project: string): IJsonModel {
+export function defaultLayout(project: string, ceoChatId?: string): IJsonModel {
+  const first = newView("chat", project, ceoChatId);
+  if (ceoChatId) first.name = "CEO";
   return {
     global: {
       tabEnablePopout: false,
@@ -99,17 +103,17 @@ export function defaultLayout(project: string): IJsonModel {
         {
           type: "tabset",
           id: "conversations",
-          weight: 44,
+          weight: ceoChatId ? 100 : 44,
           active: true,
-          children: [newView("chat", project)],
+          children: [first],
         },
-        {
-          type: "row",
+        ...(ceoChatId ? [] : [{
+          type: "row" as const,
           id: "tools",
           weight: 56,
           children: [
             {
-              type: "tabset",
+              type: "tabset" as const,
               id: "workbench",
               weight: 68,
               children: [
@@ -119,13 +123,13 @@ export function defaultLayout(project: string): IJsonModel {
               ],
             },
             {
-              type: "tabset",
+              type: "tabset" as const,
               id: "console",
               weight: 32,
               children: [newView("terminal", project)],
             },
           ],
-        },
+        }]),
       ],
     },
   };

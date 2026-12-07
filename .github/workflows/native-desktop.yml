@@ -56,16 +56,26 @@ jobs:
           cp apps/web/src/assets/goblin-mark.svg apps/desktop/offline/
           cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
           cp apps/web/NOTICE.md apps/desktop/src-tauri/runtime/NOTICE.md
-          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/desktop/src-tauri/runtime/
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt apps/desktop/src-tauri/runtime/
       - name: Install pinned Tauri CLI and prepare native icons
         working-directory: apps/desktop
         run: |
           cargo install tauri-cli --version 2.13.0 --locked
           cargo tauri icon ../web/src/assets/goblin-app.png
-      - name: Resolve candidate desktop lock and run native shell tests
+      - name: Resolve candidate desktop lock
         working-directory: apps/desktop/src-tauri
         run: |
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+      - name: Retain candidate lock for reproducibility review
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-native-lock-${{ matrix.os }}-${{ github.sha }}
+          path: apps/desktop/src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 30
+      - name: Run locked native shell tests
+        working-directory: apps/desktop/src-tauri
+        run: |
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
       - name: Bundle development desktop

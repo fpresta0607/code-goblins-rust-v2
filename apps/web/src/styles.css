@@ -1,3 +1,5 @@
+@font-face { font-family: Nunito; src: url("./assets/nunito.woff2") format("woff2"); font-weight: 200 1000; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("./assets/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; font-style: normal; font-display: swap; }
 @font-face {
   font-family: "Pixelify Sans";
   src: url("./assets/pixelify-sans.woff2") format("woff2");
@@ -9,6 +11,7 @@
 :root {
   color-scheme: dark;
   font-family:
+    Nunito,
     Inter,
     ui-sans-serif,
     system-ui,
@@ -24,7 +27,7 @@
   --line: #2a3834;
   --muted: #95a79f;
   --accent: #6ee7b7;
-  --flexlayout-font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  --flexlayout-font-family: Nunito, Inter, ui-sans-serif, system-ui, sans-serif;
   --flexlayout-font-size: 12px;
   --flexlayout-color-background: #0f171b;
   --flexlayout-color-text: #cddbd3;
@@ -229,7 +232,7 @@ p {
 }
 code,
 pre {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 pre {
   font-size: 11px;
@@ -911,7 +914,7 @@ details > label + label {
   overflow: auto;
 }
 .json-editor {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
 .operation-result {
@@ -1287,7 +1290,7 @@ details > label + label {
   border-top: 1px solid #244045;
 }
 .terminal-input > textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10px;
   min-height: 46px;
   resize: vertical;
@@ -3149,3 +3152,65 @@ details > label + label {
 @media (max-width: 600px) {
   .decision-card .decision-actions button, .workshop-quest-actions button { min-height: 44px; }
 }
+
+/* Canonical Arcade Workshop primitives. Local fonts, original art, one UI. */
+:root {
+  --arcade-jade: #6ee7b7; --arcade-sky: #8ed8ff; --arcade-lavender: #c6b6ff; --arcade-gold: #f5d487;
+  --arcade-gradient: linear-gradient(105deg,var(--arcade-jade),var(--arcade-sky) 52%,var(--arcade-lavender));
+  --arcade-space: 8px; --arcade-radius: 12px;
+}
+.brand strong { background: var(--arcade-gradient); color: transparent; background-clip: text; -webkit-background-clip: text; }
+.pixel-goblin { display:inline-grid; flex:none; place-items:center; width:32px; height:32px; border-radius:8px; background:#162522; }
+.pixel-goblin .goblin-mark,.pixel-goblin .goblin-portrait { width:28px; height:28px; }
+.pixel-goblin .goblin-motion-working { animation-iteration-count:3; }
+.role-ceo { background:#332b1b; } .role-planner,.role-reviewer { background:#29243c; } .role-tester { background:#182e3b; }
+.sidebar-new-chat .pixel-goblin,.recent-chats .pixel-goblin { width:26px; height:26px; }
+.sidebar-new-chat .pixel-goblin > *, .recent-chats .pixel-goblin > * { width:24px; height:24px; }
+.flexlayout__tab_button .pixel-goblin { width:22px; height:22px; }
+.flexlayout__tab_button .pixel-goblin > * { width:20px; height:20px; }
+.message-author .pixel-goblin { width:36px; height:36px; }
+.message-author .pixel-goblin > * { width:32px; height:32px; }
+.agent-provider { font-size:11px; }
+.arcade-launcher { background-image:linear-gradient(135deg,#10191bdb,#10191bf7 76%),url("./assets/goblin-workshop.webp"); }
+.arcade-launcher .tile-picker-content { width:min(100%,600px); padding:clamp(12px,3vw,32px); }
+.arcade-launcher .tile-picker-heading { justify-content:center; flex-direction:column; gap:8px; text-align:center; margin-bottom:18px; }
+.arcade-launcher .tile-picker-heading .goblin-welcome { width:74px; height:74px; }
+.arcade-launcher .tile-picker-heading h2,.crew-heading h2 { font-family:"Pixelify Sans",sans-serif; font-size:clamp(22px,2.7vw,31px); font-weight:500; line-height:1.2; margin:0; color:var(--arcade-jade); }
+.arcade-launcher .tile-picker-search,.crew-controls .tile-picker-search { border-radius:12px; background:#101b22ed; margin-bottom:14px; }
+.arcade-launcher .tile-picker-search input { min-height:44px; font-size:14px; }
+.arcade-launcher .tile-picker-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,96px),1fr)); gap:8px; }
+.arcade-launcher .tile-choice { border:1px solid #2b3a3d; border-radius:12px; min-height:80px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:7px; text-align:center; padding:10px 5px; background:#132027de; }
+.arcade-launcher .tile-choice strong { font-size:12px; line-height:1.25; overflow-wrap:anywhere; }
+.launcher-glyph { display:grid; place-items:center; width:35px; height:35px; border-radius:10px; background:#223c35; color:var(--arcade-jade); }
+.launcher-glyph .icon { width:19px; height:19px; }
+.tile-choice[data-tone="sky"] .launcher-glyph { color:var(--arcade-sky); background:#233849; }
+.tile-choice[data-tone="lavender"] .launcher-glyph { color:var(--arcade-lavender); background:#342b48; }
+.tile-choice[data-tone="gold"] .launcher-glyph { color:var(--arcade-gold); background:#3d3523; }
+.arcade-launcher .tile-choice:hover:not(:disabled) { border-color:var(--arcade-jade); background:#203329; transform:translateY(-1px); }
+.launcher-suggestions { margin-top:20px; }
+.launcher-suggestions h3 { font-size:13px; color:var(--muted); margin:0 0 6px; }
+.crew-pane { padding:16px; }
+.crew-heading { display:flex; gap:12px; align-items:center; margin-bottom:16px; }
+.crew-heading .goblin-welcome { width:64px; height:64px; }
+.crew-heading p { margin:4px 0 0; color:var(--muted); }
+.crew-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:8px; }
+.crew-controls .tile-picker-search { flex:1 1 160px; margin:0; }
+.crew-filter { display:flex; align-items:center; gap:6px; min-height:44px; font-size:12px; }
+.crew-session-row { display:flex; width:100%; min-height:54px; padding:8px 4px; gap:9px; align-items:center; text-align:left; background:transparent; border:0; border-bottom:1px solid var(--line); border-radius:0; }
+.crew-session-row:hover:not(:disabled) { background:#1c302b; }
+.crew-session-row .crew-session-copy { min-width:0; flex:1; display:flex; flex-direction:column; align-items:flex-start; gap:3px; }
+.crew-session-copy strong,.crew-session-copy small { display:block; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.crew-session-copy strong { font-size:13px; } .crew-session-copy small { font-size:11px; color:var(--muted); }
+.crew-activity { flex:0 1 auto; font-size:11px; color:var(--muted); text-align:right; }
+.crew-activity[data-activity="Working"],.crew-activity[data-activity="Terminal active"] { color:var(--arcade-jade); }
+.crew-activity[data-activity="Queued"],.crew-activity[data-activity="Messages queued"] { color:var(--arcade-sky); }
+.crew-activity[data-activity="Needs inspection"],.crew-activity[data-activity="Failed"] { color:var(--arcade-gold); }
+.appearance-choice { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.appearance-choice select { min-height:38px; }
+:root[data-appearance="minimal"] .goblin-portrait { animation:none !important; }
+:root[data-appearance="minimal"] .arcade-launcher { background-image:none; }
+:root[data-appearance="minimal"] .brand strong { color:var(--accent); background:none; }
+@media (prefers-reduced-motion: reduce) { .arcade-launcher .tile-choice { transform:none !important; } }
+@media (max-width:760px) { .crew-pane { padding:12px; } .crew-session-row { min-height:56px; } .appearance-choice select { min-height:44px; } }
+
+.history-earlier { align-self:center; color:var(--muted); margin:8px auto; min-height:44px; }

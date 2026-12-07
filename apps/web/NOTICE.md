@@ -27,3 +27,7 @@ Exact versions and registry integrity hashes are recorded in `package-lock.json`
 ## Original 2D art motion
 
 CSS transform and pixel effects animate the existing original 2D portraits in response to reported task states. The source artwork is unchanged. No Blender-generated motion sheets or additional art downloads are used; reduced-motion preferences show the static portraits. The animations do not certify a task result or substitute for explicit status labels.
+
+## Workshop V1 typography restoration
+
+Restored Nunito and JetBrains Mono Latin WOFF2 fonts, unmodified, with their respective original SIL OFL 1.1 license files. Donor: `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`. Copyright 2014 The Nunito Project Authors and Copyright 2020 The JetBrains Mono Project Authors. Keep the donor's MIT attribution.

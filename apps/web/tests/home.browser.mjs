@@ -841,6 +841,9 @@ try {
   assert.equal(await settings.locator(".workshop-route").count(), 6);
   await settings.getByText("Configured", { exact: true }).waitFor();
   await shot("goblins-home-settings.png");
+  await settings.getByLabel("Appearance",{exact:true}).selectOption("minimal");
+  assert.equal(await page.locator("html").getAttribute("data-appearance"),"minimal");
+  await settings.getByLabel("Appearance",{exact:true}).selectOption("arcade");
   const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
   assert.equal(await restore.isChecked(), true);
   await restore.uncheck();
@@ -1380,6 +1383,22 @@ try {
   await commandCenter.getByText("Run checks", {exact: true}).waitFor();
   assert.deepEqual(question.answer, {kind: "annotated", decision: {kind:"choice",index:0}, annotations:[{target:"part:1:item:0",label:"Decision evidence / Checks",note:"Show the cold-cache benchmark too."}]});
   await commandCenter.getByRole("region",{name:"Recorded annotations"}).getByText("Show the cold-cache benchmark too.").waitFor();
+  const beforeCrew = requests.length;
+  await addTile("Crew");
+  const crew = page.getByRole("region",{name:"Live crew",exact:true});
+  await crew.getByRole("heading",{name:"Your crew",exact:true}).waitFor();
+  await crew.getByLabel("Search crew",{exact:true}).fill("unlikely-no-match-123");
+  await crew.getByText("No matching conversations.",{exact:true}).waitFor();
+  await crew.getByLabel("Search crew",{exact:true}).fill("");
+  await shot("goblins-home-crew.png");
+  assert.equal(requests.length,beforeCrew);
+  await page.getByRole("button",{name:"Add tile",exact:true}).click();
+  const launcher = page.getByRole("region",{name:"Choose a workspace tile",exact:true});
+  await launcher.getByLabel("Search workspace tools").fill("terminal");
+  await launcher.getByRole("button",{name:"Terminal",exact:true}).waitFor();
+  assert.equal(await launcher.getByRole("button",{name:"Files",exact:true}).count(),0);
+  await launcher.getByLabel("Search workspace tools").fill("");
+  await shot("goblins-home-launcher.png");
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();
