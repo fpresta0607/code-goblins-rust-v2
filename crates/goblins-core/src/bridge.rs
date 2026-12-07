@@ -386,7 +386,9 @@ impl BridgeService {
                     .get()
                     .context("orchestration unavailable")?;
                 Ok(serde_json::to_value(
-                    orchestration.history(&self.projects, project, a.after).await?,
+                    orchestration
+                        .history(&self.projects, project, a.after)
+                        .await?,
                 )?)
             }
             "goblins_context_search" => {
