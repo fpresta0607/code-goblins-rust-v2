@@ -1599,6 +1599,57 @@ async fn ceo_setup_and_start_are_idempotent() {
     assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
     assert_eq!(chats["chats"][0]["turns"], json!([]));
 
+    // The playbook is read-only guidance, available only to the assigned CEO.
+    // It must neither start a new turn nor expose the CEO's procedures to
+    // ordinary workers or a read-only bridge.
+    for (chat_id, read_only, allowed) in [
+        (binding["chat_id"].as_str().unwrap(), false, true),
+        ("ordinary-worker", false, false),
+        ("read-only-reviewer", true, false),
+    ] {
+        let descriptor = f
+            .application
+            .bridge
+            .prepare(goblins_core::bridge::BridgeScope {
+                chat_id: chat_id.into(),
+                project_id: "project".into(),
+                server_ids: Default::default(),
+                browser_ids: Default::default(),
+                read_only,
+            })
+            .await
+            .unwrap();
+        let descriptor: Value = serde_json::from_slice(&fs::read(descriptor).unwrap()).unwrap();
+        let token = descriptor["capability_token"].as_str().unwrap();
+        for (args, valid) in [
+            (json!({}), true),
+            (json!({"topic":"ceo-dispatch"}), true),
+            (json!({"topic":"missing"}), false),
+            (json!({"topic":"ceo-dispatch","project_id":"other"}), false),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v2/agent/tools/call")
+                .header("Host", "127.0.0.1:32123")
+                .header("Origin", "http://127.0.0.1:32123")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({"name":"goblins_ceo_playbook","arguments":args}).to_string(),
+                ))
+                .unwrap();
+            let response = f.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status().is_success(), allowed && valid);
+            if allowed && valid {
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                let result: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(result["authority"], "guidance_only");
+            }
+        }
+    }
+    let (_, chats) = f.call("GET", "/v2/chats", None).await;
+    assert_eq!(chats["chats"][0]["turns"], json!([]));
+
     let (status, started) = f
         .call("POST", "/v2/portfolio/ceo/start", Some(binding.clone()))
         .await;
