@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import Markdown from "react-markdown";
-import { visualParts, type Widget } from "../visual-schema";
+import { annotationTargets, visualParts, type AnnotationTarget, type Widget } from "../visual-schema";
 
 function Chart({ widget }: { widget: Extract<Widget, { kind: "bar" | "line" }> }) {
   const values = widget.items.map(i => i.value);
@@ -57,10 +57,12 @@ function VisualCard({ widget, raw, onChoice, readOnly = false }: { widget: Widge
     {showSource&&<pre className="code-view">{raw}</pre>}
   </section>;
 }
-export function VisualMessage({ text, streaming, onChoice, readOnly = false }: { text: string; streaming: boolean; onChoice?: (text: string) => void; readOnly?: boolean }) {
+export function VisualMessage({ text, streaming, onChoice, readOnly = false, onAnnotate }: { text: string; streaming: boolean; onChoice?: (text: string) => void; readOnly?: boolean; onAnnotate?: (target: AnnotationTarget) => void }) {
   return <div className="markdown visual-message">{visualParts(text, streaming).map((part,i)=>{
-    if(part.kind==="markdown")return <Markdown key={i} skipHtml disallowedElements={readOnly ? ["img", "a"] : undefined} unwrapDisallowed={readOnly}>{part.text}</Markdown>;
-    if(part.kind==="widget")return <VisualCard key={i+":"+part.raw} widget={part.widget} raw={part.raw} onChoice={onChoice} readOnly={readOnly}/>;
+    const annotate = onAnnotate && !streaming ? annotationTargets(part, i) : [];
+    const controls = annotate.length > 0 && <details className="component-annotations"><summary><span>＋</span> Annotate component</summary><div>{annotate.map(target => <button type="button" key={target.target} onClick={() => onAnnotate?.(target)}>Annotate {target.label}</button>)}</div></details>;
+    if(part.kind==="markdown")return <div key={i}><Markdown skipHtml disallowedElements={readOnly ? ["img", "a"] : undefined} unwrapDisallowed={readOnly}>{part.text}</Markdown>{controls}</div>;
+    if(part.kind==="widget")return <div key={i+":"+part.raw}><VisualCard widget={part.widget} raw={part.raw} onChoice={onChoice} readOnly={readOnly}/>{controls}</div>;
     if(part.kind==="pending")return <p role="status" key={i} className="muted thinking"><span/>Assembling visual artifact…</p>;
     return <details className="widget-invalid" key={i}><summary>Unsupported or incomplete visual artifact</summary><pre className="code-view">{part.raw}</pre></details>;
   })}</div>;
