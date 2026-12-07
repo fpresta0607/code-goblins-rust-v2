@@ -72,7 +72,9 @@ fn request(directory: &Path, turn_id: &str, id: &str) -> Result<PermissionReques
     let request: PermissionRequest =
         wrapper::read_private(&path(directory, id, "request")?, MAX_RECORD_BYTES)?;
     if request.id != id || request.turn_id != turn_id || request.options.len() > 16 {
-        return Err(invalid("permission request identity or option budget mismatch"));
+        return Err(invalid(
+            "permission request identity or option budget mismatch",
+        ));
     }
     Ok(request)
 }
@@ -82,7 +84,12 @@ pub(super) fn create(directory: &Path, request: &PermissionRequest) -> Result<()
     private_dir(&root)?;
     let count = std::fs::read_dir(&root)?
         .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".request.json"))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".request.json")
+        })
         .take(MAX_REQUESTS)
         .count();
     if count >= MAX_REQUESTS {
@@ -166,7 +173,9 @@ pub(super) fn answer(
         .option_index
         .is_some_and(|index| !request.options.iter().any(|option| option.index == index))
     {
-        return Err(invalid("permission choice is not an offered single-use option"));
+        return Err(invalid(
+            "permission choice is not an offered single-use option",
+        ));
     }
     write_json(&path(directory, id, "decision")?, &choice)?;
     Ok(choice)
