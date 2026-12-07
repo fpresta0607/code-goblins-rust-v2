@@ -26,19 +26,20 @@ function QuestionCard({ card, project, disabled, refresh }: {
     annotations: [] as DecisionAnnotation[],
     target: null as AnnotationTarget | null,
     note: "",
+    pending: null as OwnerAnswer | null,
   });
-  const { choice, custom, annotations, target, note } = draft;
+  const { choice, custom, annotations, target, note, pending } = draft;
   const setChoice = (value: number | null) => patch({choice: value});
   const setCustom = (value: string) => patch({custom: value});
   const locked = useRef(false);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const annotate = (next: AnnotationTarget) => {
-    if (disabled || busy || annotations.length >= 16) return;
+    if (disabled || busy || pending || target || annotations.length >= 16) return;
     patch({target: next});
     requestAnimationFrame(() => noteRef.current?.focus());
   };
   const addNote = () => {
-    if (!target || !note.trim() || annotations.length >= 16) return;
+    if (disabled || busy || pending || !target || !note.trim() || annotations.length >= 16) return;
     if (new TextEncoder().encode(note.trim()).length > 2048) {
       setError("Annotation exceeds 2048 UTF-8 bytes."); return;
     }
@@ -53,9 +54,10 @@ function QuestionCard({ card, project, disabled, refresh }: {
     setBusy(true);
     setError("");
     try {
-      const payload: OwnerAnswer = annotations.length ? {kind: "annotated", decision: value, annotations} : value;
+      const payload: OwnerAnswer = pending ?? (annotations.length ? {kind: "annotated", decision: value, annotations} : value);
+      patch({pending: payload});
       await api.answerQuestion(card, payload);
-      patch({annotations: [], target: null, note: "", custom: ""});
+      patch({annotations: [], target: null, note: "", custom: "", pending: null});
     } catch (err) {
       setError(message(err));
     } finally {
@@ -66,25 +68,26 @@ function QuestionCard({ card, project, disabled, refresh }: {
   };
   return <article className="attention-card decision-card">
     <header className="decision-card-heading"><GoblinPortrait role="ceo" /><div><small>{project}</small><h3>Human decision</h3></div><Status value="awaiting_approval" /></header>
-    <VisualMessage text={card.prompt} streaming={false} readOnly onAnnotate={disabled || busy ? undefined : annotate} />
+    <VisualMessage text={card.prompt} streaming={false} readOnly projectId={card.project_id} onAnnotate={disabled || busy || pending || target || annotations.length >= 16 ? undefined : annotate} />
     {target && <div className="decision-annotation-editor">
       <strong>Annotating: {target.label}</strong>
       <textarea ref={noteRef} aria-label="Component annotation" value={note} maxLength={2048} disabled={disabled || busy} onChange={e => patch({note: e.target.value})} placeholder="Describe what should change or what needs clarification…" />
       <div className="decision-actions"><button type="button" disabled={disabled || busy || !note.trim()} onClick={addNote}>Add annotation</button><button type="button" disabled={busy} onClick={() => patch({target: null, note: ""})}>Cancel annotation</button></div>
     </div>}
-    {annotations.length > 0 && <section className="decision-annotation-list" aria-label="Draft annotations"><h4>Feedback ({annotations.length}/16)</h4><ol>{annotations.map((item, i) => <li key={item.target + ":" + i}><strong>{item.label}</strong><p>{item.note}</p><button type="button" disabled={disabled || busy} aria-label={"Remove annotation " + (i + 1)} onClick={() => patch({annotations: annotations.filter((_, j) => i !== j)})}>Remove</button></li>)}</ol></section>}
-    <fieldset disabled={disabled || busy || !!card.answer}>
+    {annotations.length > 0 && <section className="decision-annotation-list" aria-label="Draft annotations"><h4>Feedback ({annotations.length}/16)</h4><ol>{annotations.map((item, i) => <li key={item.target + ":" + i}><strong>{item.label}</strong><p>{item.note}</p><button type="button" disabled={disabled || busy || !!pending} aria-label={"Remove annotation " + (i + 1)} onClick={() => patch({annotations: annotations.filter((_, j) => i !== j)})}>Remove</button></li>)}</ol></section>}
+    <fieldset disabled={disabled || busy || !!card.answer || !!pending}>
       <legend>Your decision</legend>
       {card.choices.map((label, index) => <div className="decision-option" key={index}><label>
         <input type="radio" name={radioGroup} checked={choice === index} onChange={() => setChoice(index)} />
         {label}{index === card.recommended && " (recommended)"}
-      </label><button type="button" disabled={annotations.length >= 16} aria-label={"Annotate choice " + label} onClick={() => annotate({target: "choice:" + index, label})}>＋</button></div>)}
+      </label><button type="button" disabled={!!target || annotations.length >= 16} aria-label={"Annotate choice " + label} onClick={() => annotate({target: "choice:" + index, label})}>＋</button></div>)}
       <label><input type="radio" name={radioGroup} checked={choice === null} onChange={() => setChoice(null)} />Custom answer</label>
-      {choice === null && <textarea aria-label="Custom answer" value={custom} onChange={e => setCustom(e.target.value)} />}
+      {choice === null && <textarea aria-label="Custom answer" value={custom} maxLength={8192} onChange={e => setCustom(e.target.value)} />}
       <p className="muted small">Annotations are sent with your decision. They never authorize a tool or change a file.</p>
       <div className="decision-actions"><button className="primary" disabled={!!target || !!note.trim() || (choice === null && !custom.trim())} onClick={() => void answer(choice === null ? {kind: "custom", text: custom.trim()} : {kind: "choice", index: choice})}>Send decision</button>
       <button disabled={!!target || !!note.trim()} onClick={() => void answer({kind: "skip"})}>Skip</button></div>
     </fieldset>
+    {pending && <div className="callout"><p>Decision submission may have reached the controller. Retry sends the same answer and annotations.</p><button type="button" disabled={disabled || busy} onClick={() => void answer(pending.kind === "annotated" ? pending.decision : pending)}>Retry decision</button></div>}
     <ErrorText>{error}</ErrorText>
   </article>;
 }
@@ -111,7 +114,7 @@ export function CommandCenterPane() {
         <ErrorText>{questions.error}</ErrorText>
         {pendingQuestions.map(card => <QuestionCard key={JSON.stringify([card.project_id, card.id])} card={card} project={name(card.project_id)} disabled={!connected || !!questions.error || !registered(card.project_id)} refresh={questions.refresh} />)}
         {answered.length > 0 && <details><summary>Decision history ({answered.length})</summary>
-          {answered.map(card => <article key={JSON.stringify([card.project_id, card.id])}><small>{name(card.project_id)}</small><VisualMessage text={card.prompt} streaming={false} readOnly />
+          {answered.map(card => <article key={JSON.stringify([card.project_id, card.id])}><small>{name(card.project_id)}</small><VisualMessage text={card.prompt} streaming={false} readOnly projectId={card.project_id} />
             <RecordedDecision card={card} />
           </article>)}
         </details>}
