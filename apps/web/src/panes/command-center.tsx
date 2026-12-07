@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
-import type { DecisionAnnotation, OwnerAnswer, OwnerDecision, OwnerQuestion } from "../workspace-api";
+import type { AcpPermission, DecisionAnnotation, OwnerAnswer, OwnerDecision, OwnerQuestion } from "../workspace-api";
 import { message, useViewState } from "../workspace-state";
 import type { AnnotationTarget } from "../visual-schema";
 import { GoblinPortrait } from "../GoblinArt";
@@ -92,26 +92,76 @@ function QuestionCard({ card, project, disabled, refresh }: {
   </article>;
 }
 
+function AcpPermissionCard({ card, disabled, refresh }: {
+  card: AcpPermission; disabled: boolean; refresh: () => void;
+}) {
+  const { api } = useWorkspace();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [choice, setChoice] = useState<{ index: number | null } | null>(null);
+  const locked = useRef(false);
+  const decide = async (index: number | null) => {
+    if (disabled || locked.current || Date.now() >= card.expires_at_ms) return;
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    const exact = choice ?? { index };
+    setChoice(exact);
+    try {
+      await api.decideAcpPermission(card, exact.index);
+      refresh();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  };
+  const unavailable = disabled || busy || Date.now() >= card.expires_at_ms;
+  return <article className="attention-card decision-card">
+    <header className="decision-card-heading"><GoblinPortrait role="planner" /><div>
+      <small>ACP · {card.chat_id}</small><h3>Agent permission request</h3>
+    </div><Status value="awaiting_approval" /></header>
+    <p><strong>{card.title}</strong> ({card.tool_kind})</p>
+    <p className="muted small">Agent-reported description, not independently verified command arguments. A choice applies only to this contained turn. No persistent permission is granted. If uncertain, cancel and ask the agent for details.</p>
+    <p className="muted small">Expires at {new Date(card.expires_at_ms).toLocaleTimeString()}.</p>
+    {!choice && <div className="decision-actions">
+      {card.options.map(option => <button type="button" key={option.index}
+        disabled={unavailable} onClick={() => void decide(option.index)}>
+        {option.kind === "allow_once" ? "Allow once" : "Reject once"} · {option.label}
+      </button>)}
+      <button type="button" disabled={unavailable} onClick={() => void decide(null)}>Cancel request</button>
+    </div>}
+    {choice && <div className="callout"><p>Choice submitted or awaiting confirmation. Recording a choice does not prove execution.</p>
+      <button type="button" disabled={unavailable} onClick={() => void decide(choice.index)}>Retry same choice</button>
+    </div>}
+    <ErrorText>{error}</ErrorText>
+  </article>;
+}
+
 export function CommandCenterPane() {
   const { api, projects, connected, openProject } = useWorkspace();
   const tasks = useRemote("attention:tasks", (signal) => api.tasks(signal), 2500);
   const approvals = useRemote("attention:approvals", (signal) => api.approvals(signal), 2500);
   const questions = useRemote("attention:questions", signal => api.questions(signal), 2500);
+  const permissions = useRemote("attention:acp-permissions", signal => api.acpPermissions(signal), 2500);
+  const pendingPermissions = permissions.value || [];
   const pendingQuestions = (questions.value || []).filter(card => !card.answer);
   const answered = (questions.value || []).filter(card => card.answer);
   const attention = (tasks.value || []).filter((task) => ["uncertain", "needs_attention"].includes(task.state)).sort((a, b) => Number(b.state === "uncertain") - Number(a.state === "uncertain") || a.updated_at_ms - b.updated_at_ms || a.id.localeCompare(b.id));
   const pending = (approvals.value || []).filter((approval) => approval.state === "awaiting_approval").sort((a, b) => a.created_at_ms - b.created_at_ms || a.operation_id.localeCompare(b.operation_id));
   const name = (id: string) => projects.find((project) => project.id === id)?.name || id;
   const registered = (id: string) => projects.some((project) => project.id === id);
-  const stale = !connected || !!tasks.error || !!approvals.error || !!questions.error;
+  const stale = !connected || !!tasks.error || !!approvals.error || !!questions.error || !!permissions.error;
   return (
     <section className="pane attention-pane" aria-label="Command Center">
-      <Toolbar><strong>Command Center</strong><span className="toolbar-spacer" /><IconButton icon="refresh" title="Refresh attention" onClick={() => { tasks.refresh(); approvals.refresh(); questions.refresh(); }} /></Toolbar>
+      <Toolbar><strong>Command Center</strong><span className="toolbar-spacer" /><IconButton icon="refresh" title="Refresh attention" onClick={() => { tasks.refresh(); approvals.refresh(); questions.refresh(); permissions.refresh(); }} /></Toolbar>
       <div className="scroll-pane attention-content">
-        <header className="attention-heading"><GoblinPortrait role="ceo" motion={!stale && (pendingQuestions.length || pending.length || attention.length) ? "attention" : undefined} /><div><h2>Decisions for you</h2><p>Only questions, authorization requests and blocked work requiring your intervention. Routine progress stays in the project board.</p></div></header>
+        <header className="attention-heading"><GoblinPortrait role="ceo" motion={!stale && (pendingQuestions.length || pendingPermissions.length || pending.length || attention.length) ? "attention" : undefined} /><div><h2>Decisions for you</h2><p>Only questions, authorization requests and blocked work requiring your intervention. Routine progress stays in the project board.</p></div></header>
         {stale && <p role="status" className="callout">Attention feed unavailable or stale. Reconnect before taking action.</p>}
         <ErrorText>{tasks.error || approvals.error}</ErrorText>
-        <ErrorText>{questions.error}</ErrorText>
+        <ErrorText>{questions.error || permissions.error}</ErrorText>
+        {pendingPermissions.map(card => <AcpPermissionCard key={JSON.stringify([card.chat_id,card.turn_id,card.id])} card={card} disabled={stale || permissions.loading} refresh={permissions.refresh} />)}
         {pendingQuestions.map(card => <QuestionCard key={JSON.stringify([card.project_id, card.id])} card={card} project={name(card.project_id)} disabled={!connected || !!questions.error || !registered(card.project_id)} refresh={questions.refresh} />)}
         {answered.length > 0 && <details><summary>Decision history ({answered.length})</summary>
           {answered.map(card => <article key={JSON.stringify([card.project_id, card.id])}><small>{name(card.project_id)}</small><VisualMessage text={card.prompt} streaming={false} readOnly projectId={card.project_id} />
@@ -133,7 +183,7 @@ export function CommandCenterPane() {
             <button disabled={stale || !registered(task.project_id)} onClick={() => openProject(task.project_id, "tasks", task.id)}><Icon name="task" /> Inspect task</button>
           </article>
         ))}
-        {tasks.loading || approvals.loading || questions.loading ? <p role="status" className="muted">Loading attention…</p> : !stale && !questions.error && !pendingQuestions.length && !pending.length && !attention.length ? <p role="status" className="muted">No decisions currently required.</p> : null}
+        {tasks.loading || approvals.loading || questions.loading || permissions.loading ? <p role="status" className="muted">Loading attention…</p> : !stale && !questions.error && !pendingQuestions.length && !pendingPermissions.length && !pending.length && !attention.length ? <p role="status" className="muted">No decisions currently required.</p> : null}
       </div>
     </section>
   );
