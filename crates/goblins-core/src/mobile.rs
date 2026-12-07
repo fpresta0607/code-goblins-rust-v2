@@ -62,8 +62,10 @@ fn valid_secret(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
+type DeviceRow = (String, String, String, i64, i64, String, bool);
+
 fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<Device>> {
-    let row: Option<(String, String, String, i64, i64, String, bool)> = db.query_row(
+    let row: Option<DeviceRow> = db.query_row(
         "SELECT d.id,d.label,d.scope,d.created_at_ms,d.expires_at_ms,d.status,EXISTS(SELECT 1 FROM mobile_ceo_grants_v1 g WHERE g.device_id=d.id) FROM mobile_devices_v1 d WHERE d.id=?1",
         [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
     ).optional()?;
@@ -115,11 +117,7 @@ impl MobileService {
         self.issue_inner(request, true).await
     }
 
-    async fn issue_inner(
-        &self,
-        mut request: PairRequest,
-        portfolio_ceo: bool,
-    ) -> Result<PairTicket> {
+    async fn issue_inner(&self, mut request: PairRequest, portfolio_ceo: bool) -> Result<PairTicket> {
         request.label = request.label.trim().to_owned();
         if request.label.is_empty()
             || request.label.len() > 128
