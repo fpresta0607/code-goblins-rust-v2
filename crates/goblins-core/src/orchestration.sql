@@ -25,6 +25,28 @@ CREATE TRIGGER IF NOT EXISTS orchestration_no_delete_v1
 BEFORE DELETE ON orchestration_events_v1
 BEGIN SELECT RAISE(ABORT,'orchestration observations are append-only'); END;
 
+-- The current index is derived in the same transaction as every observation.
+CREATE TABLE IF NOT EXISTS orchestration_current_v1 (
+    kind TEXT NOT NULL,
+    parent_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    seq INTEGER NOT NULL REFERENCES orchestration_events_v1(seq),
+    PRIMARY KEY(kind,parent_id,entity_id)
+);
+INSERT INTO orchestration_current_v1(kind,parent_id,entity_id,seq)
+SELECT kind,parent_id,entity_id,MAX(seq) FROM orchestration_events_v1
+GROUP BY kind,parent_id,entity_id
+ON CONFLICT(kind,parent_id,entity_id) DO UPDATE SET seq=excluded.seq
+WHERE excluded.seq > orchestration_current_v1.seq;
+CREATE TRIGGER IF NOT EXISTS orchestration_current_update_v1
+AFTER INSERT ON orchestration_events_v1
+BEGIN
+    INSERT INTO orchestration_current_v1(kind,parent_id,entity_id,seq)
+    VALUES(NEW.kind,NEW.parent_id,NEW.entity_id,NEW.seq)
+    ON CONFLICT(kind,parent_id,entity_id) DO UPDATE SET seq=excluded.seq
+    WHERE excluded.seq > orchestration_current_v1.seq;
+END;
+
 INSERT INTO orchestration_events_v1(project_id,kind,parent_id,entity_id,state,session_id,reservation_held,source_updated_at_ms,observed_at_ms,baseline)
 SELECT json_extract(s.stored,'$.record.project_id'),
        'task',
