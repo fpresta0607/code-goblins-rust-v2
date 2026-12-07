@@ -1,0 +1,105 @@
+name: Format and qualify V2 candidate
+on:
+  push:
+    branches: ['import/v2-history']
+    paths: ['.github/workflows/qualify-candidate.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: v2-candidate-qualification
+  cancel-in-progress: false
+jobs:
+  format:
+    if: github.repository == 'fpresta0607/code-goblins-rust-v2' && github.ref == 'refs/heads/import/v2-history'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.format.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development/v2-rust
+          fetch-depth: 0
+          persist-credentials: true
+      - run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+          rustup override set 1.95.0
+      - id: format
+        name: Format exact imported source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 901158b4446109f0089fe378a62ea38cd705585e
+          git config core.hooksPath /dev/null
+          cargo fmt --all
+          cargo fmt --all --check
+          git diff --check
+          if ! git diff --quiet; then
+            test -z "$(git diff --name-only | grep -v '\.rs$' || true)"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -am 'Format Rust sources with pinned Rust 1.95 toolchain'
+          fi
+          REV=$(git rev-parse HEAD)
+          git push origin "$REV:refs/heads/development/qualification"
+          printf 'revision=%s\n' "$REV" >> "$GITHUB_OUTPUT"
+  rust:
+    needs: format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.format.outputs.revision }}
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Compile and run Rust tests
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Strict lint
+        if: success() || failure()
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Optimized binary
+        if: success()
+        run: |
+          cargo build --locked --release
+          ./target/release/goblinsd --version
+          ./target/release/goblinsd --help
+  web:
+    needs: format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.format.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm --prefix apps/web ci --include=dev
+      - name: Python policy and install tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Web unit tests
+        if: success() || failure()
+        run: npm --prefix apps/web test
+      - name: Full web build
+        if: success() || failure()
+        run: npm --prefix apps/web run build
+      - name: Browser tests
+        if: success() || failure()
+        working-directory: apps/web
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:browser
