@@ -56,7 +56,7 @@ Open **CEO** in the sidebar or tile picker and assign an existing coding convers
 
 ## Command Center decisions
 
-An agent with a writable project bridge can call `goblins_ask_owner` with a stable request ID, question and choices. The owner answers in Command Center. The agent retrieves the answer with `goblins_owner_decision` using its original request ID. Two chats can use the same request ID without reading each other’s answers.
+An agent with a writable project bridge can call `goblins_ask_owner` with a stable request ID, question and choices. The owner answers in Command Center. The agent retrieves the answer with `goblins_owner_decision` using its original request ID. Two chats can use the same request ID without reading each other’s answers. The Command Center also supports component-level feedback. An annotated answer contains `kind: "annotated"`, the underlying `decision` (`choice`, `custom`, or `skip`), and bounded `annotations` with `target`, `label`, and `note`. It is recorded atomically against the same immutable question. Annotation is feedback, not authorization; an annotated Skip is still Skip.
 
 Create a question against a registered project, then open Command Center on Home. A question keeps its project and request ID across restarts. The first decision wins. Repeating the same submission returns its prior outcome. Skip records the owner’s choice to pass and grants no tool permissions.
 

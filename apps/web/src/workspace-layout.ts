@@ -13,6 +13,7 @@ export const PANE_KINDS = [
   "connections",
   "context",
   "files",
+  "review",
   "changes",
   "verification",
 ] as const;
@@ -37,6 +38,7 @@ export const PANE_META: Record<PaneKind, { title: string; icon: IconName }> = {
   connections: { title: "Connections", icon: "plug" },
   context: { title: "Context", icon: "database" },
   files: { title: "Files", icon: "folder" },
+  review: { title: "Review", icon: "images" },
   changes: { title: "Changes", icon: "pull-request" },
   verification: { title: "Verification", icon: "shield" },
 };

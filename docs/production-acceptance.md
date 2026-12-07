@@ -13,9 +13,9 @@ Status: **development; production release blocked**. This is the tracked accepta
 
 ## Architecture decisions
 
-Use Rust for durable authority, policy, resource admission, routing, job identity and orchestration. Reuse Herdr for persistent terminal sessions; use official ACP v1 SDK for universal agent communication, native drivers for existing sessions until migration is verified, AG-UI for the UI event projection, and a bounded A2UI catalog for declarative surfaces. Do not build another terminal mux, protocol, browser engine, or model engine. Use official MCP SDK and existing compatible connectors, FlexLayout, xterm.js, Playwright, Tauri, a suitable editor/LSP, the original Scrawl/Lavish and Crawlee integrations, and the local dictation engine where supported. Consult Context7 for pinned library APIs and Mobbin for specific design screens; use the existing V1 design-method procedure rather than copying another product.
+Use Rust for durable authority, policy, resource admission, routing, job identity and orchestration. Reuse Herdr for persistent terminal sessions; use official ACP v1 SDK for universal agent communication, native drivers for existing sessions until migration is verified, AG-UI for the UI event projection, and a bounded A2UI catalog for declarative surfaces. Do not build another terminal mux, protocol, browser engine, or model engine. Use official MCP SDK and existing compatible connectors, FlexLayout, xterm.js, Playwright, Tauri, a suitable editor/LSP, native Command Center annotations and the Crawlee integration, and the local dictation engine where supported. Consult Context7 for pinned library APIs and Mobbin for specific design screens; use the existing V1 design-method procedure rather than copying another product.
 
-SQLite WAL remains the authoritative durable state store. Git owns source identities and worktrees. Redis 8 is an optional, independently deployed cache and vector search service, not the authority for task leases or permissions. It offers an AGPLv3 licensing option; do not vendor Redis into the MIT application without license review. Store only derived project-scoped retrieval data. Bind every cache hit to source identity, revision and embedding model, enforce expiry and resource limits, and fall back to local FTS when unavailable. Never send project data to a remote embedding provider without explicit project policy. No independent cloud spend, credentials or subscription entitlements are inferred from this plan.
+Owner decision (December 6, 2026, US Central): approved the hybrid data layer; no separate Scrawl integration is required. SQLite WAL remains the authoritative durable state store. Git owns source identities and worktrees. Redis 8 is an optional, independently deployed cache and vector search service, not the authority for task leases or permissions. It offers an AGPLv3 licensing option; do not vendor Redis into the MIT application without license review. Store only derived project-scoped retrieval data. Bind every cache hit to source identity, revision and embedding model, enforce expiry and resource limits, and fall back to local FTS when unavailable. Never send project data to a remote embedding provider without explicit project policy. No independent cloud spend, credentials or subscription entitlements are inferred from this plan.
 
 A checked item requires implemented behavior **and** a recorded acceptance result on a known revision, platform and configuration. Fixture evidence must be labeled as such. Do not close a gate based only on a prototype, a passing unrelated test, a declared capability, or a rendered placeholder. Checkpoint merges may occur before production release if their own tests pass and capability documentation remains honest.
 
@@ -60,7 +60,7 @@ Acceptance: negotiate capabilities for each pinned adapter, account and version.
 - [ ] C09 Persistent drafts and conversation search.
 - [ ] C10 Local speech-to-text and speech history.
 
-Acceptance: run real native and ACP turns, verify ordered events with stable identities and reconnect deduplication, validate A2UI schemas and inert partial/invalid output, bind user choices to explicit drafts or exact permission decisions. Upload with project isolation, quotas, content identity, traversal/link protections and supported harness-specific image transport. Preserve composer state on refresh, mode switching and two clients; conflicts must not lose text or auto-send. Dictation is local by default, cancel and clear cannot restore late words, phone tap and desktop push-to-talk work. Execute shell only from explicit controls under scoped resources and permissions.
+Acceptance: run real native and ACP turns, verify ordered events with stable identities and reconnect deduplication, validate A2UI schemas and inert partial/invalid output; verify native annotation targets, atomically recorded decisions and delivery to the originating scoped agent; bind user choices to explicit drafts or exact permission decisions. Upload with project isolation, quotas, content identity, traversal/link protections and supported harness-specific image transport. Preserve composer state on refresh, mode switching and two clients; conflicts must not lose text or auto-send. Dictation is local by default, cancel and clear cannot restore late words, phone tap and desktop push-to-talk work. Execute shell only from explicit controls under scoped resources and permissions.
 
 ## D. Memory and shared context
 
@@ -85,7 +85,7 @@ Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes,
 - [ ] E05 Editable Git diffs and inline review.
 - [ ] E06 Shared agent/human browser profiles.
 - [ ] E07 Browser tabs, screenshots, downloads and test evidence.
-- [ ] E08 Scrawl visual review and agent feedback.
+- [ ] E08 Native Command Center component annotations and agent feedback (replaces separate Scrawl integration by owner decision).
 - [ ] E09 Image display, editing and generated artifacts.
 - [ ] E10 Original Goblin art, themes and reduced-motion support.
 - [ ] E11 Onboarding, alerts, settings and What's New modals.
@@ -119,7 +119,7 @@ Acceptance: private pairing with pinned host identity, signed/authenticated mess
 - [ ] G08 Crawler and website reconstruction workflow.
 - [ ] G09 Safe cleanup, disk management and retained unlanded work.
 
-Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization. Prove a queued gate is progress, not a stalled task. Preserve independent test execution, environment digests, and evidence that checks apply to the delivered content. Reuse V1 Crawlee/Scrawl with pinned sources, permission and rate controls. Refuse destructive cleanup of unlanded work.
+Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization. Prove a queued gate is progress, not a stalled task. Preserve independent test execution, environment digests, and evidence that checks apply to the delivered content. Reuse V1 Crawlee with pinned sources, permission and rate controls; use the native annotated Command Center for visual feedback. Refuse destructive cleanup of unlanded work.
 
 ## H. Mobile, installation and release
 

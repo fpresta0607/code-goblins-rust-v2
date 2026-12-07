@@ -44,6 +44,7 @@ import {
   ChangesPane,
   ContextPane,
   FilesPane,
+  ReviewPane,
   VerificationPane,
 } from "./panes/project";
 import { ApprovalList, BrowserPane, ConnectionsPane } from "./panes/connections";
@@ -640,6 +641,7 @@ function Pane({
   ) : <ConnectionsPane {...props} />;
   if (view.kind === "context") return <ContextPane {...props} />;
   if (view.kind === "files") return <FilesPane {...props} />;
+  if (view.kind === "review") return <ReviewPane {...props} />;
   if (view.kind === "changes") return <ChangesPane {...props} />;
   if (view.kind === "verification") return <VerificationPane {...props} />;
   return null;

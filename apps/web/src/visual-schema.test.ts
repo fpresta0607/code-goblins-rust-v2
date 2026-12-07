@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {parseWidget, visualParts, visualInstruction, MAX_WIDGET_BYTES} from "./visual-schema.ts";
+import {annotationTargets, parseWidget, visualParts, visualInstruction, MAX_WIDGET_BYTES} from "./visual-schema.ts";
 const metric = {version:1,kind:"metrics",title:"Build",items:[{label:"Tests",value:"203"}]};
 const fence = (v:unknown) => "\x60\x60\x60goblin-ui\n"+JSON.stringify(v)+"\n\x60\x60\x60";
 test("valid schemas preserve data, enforce closed fields and supported versions",()=>{
@@ -32,4 +32,28 @@ test("widget count is bounded and choice/drawing inputs are constrained",()=>{
   assert.throws(()=>parseWidget(JSON.stringify({version:1,kind:"choice",title:"Pick",options:["a","a"]})));
   assert.throws(()=>parseWidget(JSON.stringify({version:1,kind:"drawing",title:"Draw",strokes:[{tone:"javascript",points:[{x:1,y:2}]}]})));
   assert.match(visualInstruction("Draw my system"),/^Draw my system\n\n/);
+});
+
+test("annotations address immutable parts, graph nodes and chart items",()=>{
+  const graph={version:1,kind:"diagram",title:"Architecture",nodes:[{id:"redis",label:"Redis",x:20,y:30},{id:"sqlite",label:"SQLite",x:70,y:30}],edges:[{from:"redis",to:"sqlite"}]};
+  const parts=visualParts("Decision evidence\n"+fence(graph)+"\n"+fence(metric),false);
+  assert.deepEqual(annotationTargets(parts[0],0),[{target:"part:0",label:"Text / code block 1"}]);
+  assert.deepEqual(annotationTargets(parts[1],1).map(x=>x.target),["part:1","part:1:node:redis","part:1:node:sqlite","part:1:edge:0"]);
+  assert.deepEqual(annotationTargets(parts[2],2).map(x=>x.target),["part:2","part:2:item:0"]);
+  assert.deepEqual(annotationTargets({kind:"invalid",raw:"bad"},0),[]);
+});
+
+test("tables, diffs and image evidence reject unbounded or unsafe fields",()=>{
+  const table={version:1,kind:"table",title:"Cost",columns:["Option","Price"],rows:[["Local","0"]]};
+  const diff={version:1,kind:"diff",title:"Review",path:"src/app.ts",lines:[{tone:"add",text:"return 1;"}]};
+  const img={version:1,kind:"image",title:"Screenshot",path:"assets/demo.png",sha256:"a".repeat(64)};
+  assert.deepEqual(parseWidget(JSON.stringify(table)),table);
+  assert.deepEqual(parseWidget(JSON.stringify(diff)),diff);
+  assert.deepEqual(parseWidget(JSON.stringify(img)),img);
+  assert.throws(()=>parseWidget(JSON.stringify({...table,rows:[["Local"]]})));
+  assert.throws(()=>parseWidget(JSON.stringify({...img,path:"../demo.png"})));
+  assert.throws(()=>parseWidget(JSON.stringify({...img,path:"https://example.com/a.png"})));
+  assert.throws(()=>parseWidget(JSON.stringify({...img,sha256:"bad"})));
+  assert.deepEqual(annotationTargets(visualParts(fence(table),false)[0],0).map(x=>x.target),["part:0","part:0:cell:0:0","part:0:cell:0:1"]);
+  assert.deepEqual(annotationTargets(visualParts(fence(diff),false)[0],0).map(x=>x.target),["part:0","part:0:line:0"]);
 });

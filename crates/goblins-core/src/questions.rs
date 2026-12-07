@@ -13,12 +13,29 @@ pub struct Question {
     pub recommended: Option<usize>,
 }
 
+/// Feedback targets a component in the immutable question, not live DOM or source files.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Annotation {
+    pub target: String,
+    pub label: String,
+    pub note: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Answer {
-    Choice { index: usize },
-    Custom { text: String },
+    Choice {
+        index: usize,
+    },
+    Custom {
+        text: String,
+    },
     Skip,
+    Annotated {
+        decision: Box<Answer>,
+        annotations: Vec<Annotation>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -96,7 +113,25 @@ impl QuestionInbox {
                 params![project,id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
                 .ok_or_else(|| invalid("unknown project question"))?;
             let question: Question = serde_json::from_str(&question)?;
-            match &answer {
+            let decision = match &answer {
+                Answer::Annotated { decision, annotations } => {
+                    if matches!(decision.as_ref(), Answer::Annotated { .. })
+                        || annotations.is_empty()
+                        || annotations.len() > 16
+                        || annotations.iter().any(|annotation| {
+                            !valid_text(&annotation.target, 96)
+                                || !annotation.target.bytes().all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+                                || !valid_text(&annotation.label, 1024)
+                                || !valid_text(&annotation.note, 2048)
+                        })
+                    {
+                        return Err(invalid("invalid decision annotations"));
+                    }
+                    decision.as_ref()
+                }
+                plain => plain,
+            };
+            match decision {
                 Answer::Choice { index } if *index >= question.choices.len() => return Err(invalid("unknown choice")),
                 Answer::Custom { text } if !valid_text(text, 8192) => return Err(invalid("custom answer must contain 1 to 8192 bytes")),
                 _ => {}

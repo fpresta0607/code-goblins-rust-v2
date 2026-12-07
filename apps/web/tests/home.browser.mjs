@@ -234,7 +234,7 @@ const chats = [],
   ],
   gates = [],
   approvals = [];
-const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
+const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?\n\n```goblin-ui\n"+JSON.stringify({version:1,kind:"bar",title:"Decision evidence",unit:"minutes",items:[{label:"Checks",value:2},{label:"Review",value:5}]})+"\n```", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 page.on("pageerror", (error) => errors.push(error.message));
@@ -782,6 +782,11 @@ try {
   assert.ok(saved);
   assert.equal(JSON.parse(saved.body.body).marks[0].note,"Make the diagram labels clearer");
   assert.match(JSON.parse(saved.body.body).sha256,/^[a-f0-9]{64}$/);
+  await page.getByRole("button", { name: "Open in Review", exact: true }).click();
+  const dockedReview = page.getByRole("region", { name: "Review", exact: true });
+  await dockedReview.getByRole("img", { name: "diagram.png", exact: true }).waitFor();
+  await expect(dockedReview.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
+  assert.equal(requests.filter(r => r.path === "/v2/projects/atlas/context" && r.body?.title === "Visual review: diagram.png").length, 1);
   await page.locator(".flexlayout__tab_button").filter({ hasText: "Board" }).first().click();
   await page
     .getByLabel("Message", { exact: true })
@@ -1247,10 +1252,18 @@ try {
   await addTile("Command Center");
   const commandCenter = page.getByRole("region", {name: "Command Center", exact: true});
   await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
+  await commandCenter.getByRole("img", { name: "Decision evidence" }).waitFor();
+  assert.equal(await commandCenter.getByText("Ready for inspection. Shipping remains explicit.", {exact:true}).count(), 0);
+  await commandCenter.getByText("Annotate component", {exact:false}).last().click();
+  await commandCenter.getByRole("button", {name:"Annotate Decision evidence / Checks", exact:true}).click();
+  await commandCenter.getByRole("textbox",{name:"Component annotation"}).fill("Show the cold-cache benchmark too.");
+  await commandCenter.getByRole("button",{name:"Add annotation",exact:true}).click();
+  await commandCenter.getByRole("region",{name:"Draft annotations"}).getByText("Show the cold-cache benchmark too.").waitFor();
   await commandCenter.getByRole("button", {name: "Send decision"}).click();
   await commandCenter.getByText("Decision history (1)").click();
   await commandCenter.getByText("Run checks", {exact: true}).waitFor();
-  assert.deepEqual(question.answer, {kind: "choice", index: 0});
+  assert.deepEqual(question.answer, {kind: "annotated", decision: {kind:"choice",index:0}, annotations:[{target:"part:1:item:0",label:"Decision evidence / Checks",note:"Show the cold-cache benchmark too."}]});
+  await commandCenter.getByRole("region",{name:"Recorded annotations"}).getByText("Show the cold-cache benchmark too.").waitFor();
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();

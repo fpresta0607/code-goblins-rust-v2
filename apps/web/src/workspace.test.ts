@@ -81,3 +81,19 @@ test("empty tiles keep their identity and placement when selecting a tool", () =
   assert.ok(readLayout(serializeLayout(model.toJson()), "one"));
   assert.throws(() => selectTool(config.config, "chat"));
 });
+
+test("Review tile preserves project and raster reference across layout restoration", () => {
+  const review = newView("review", "one", "assets/diagram.png");
+  const layout = defaultLayout("one");
+  const tabset = layout.layout.children?.[0];
+  if (tabset?.type !== "tabset" || !tabset.children) throw new Error("expected tabset");
+  tabset.children.push(review);
+  const restored = readLayout(serializeLayout(layout), "one");
+  assert.ok(restored);
+  const model = Model.fromJson(restored);
+  assert.ok(model.getNodeById(review.id!));
+  assert.ok(JSON.stringify(model.toJson()).includes("assets/diagram.png"));
+  assert.equal(readLayout(serializeLayout(layout), "two"), null);
+  const blank = newView("picker", "one");
+  assert.equal(selectTool(blank.config, "review").config.kind, "review");
+});
