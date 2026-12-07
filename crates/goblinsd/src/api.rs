@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
     gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
-    harness::{TakeoverRequest, TurnRequest},
+    harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
     projects::{RegisterProject, WriteContext},
@@ -42,6 +42,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/doctor", get(doctor))
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
+        .route("/v2/portfolio/ceo/setup", post(setup_ceo))
+        .route("/v2/portfolio/ceo/start", post(start_ceo))
         .route("/v2/portfolio/proposals", get(portfolio_proposals))
         .route("/v2/portfolio/proposals/{id}", get(portfolio_proposal))
         .route(
@@ -81,6 +83,10 @@ pub fn routes() -> Router<Control> {
             get(search_repository_index).post(refresh_repository_index),
         )
         .route(
+            "/v2/projects/{id}/repository-index/semantic",
+            post(refresh_semantic_index),
+        )
+        .route(
             "/v2/projects/{id}/repository-index/clear",
             post(clear_repository_index),
         )
@@ -103,6 +109,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
         .route("/v2/chats/{id}/turns", post(turn))
+        .route("/v2/chats/{id}/queue", post(queue_message))
+        .route("/v2/chats/{id}/queue/{message}", post(queue_action))
         .route("/v2/chats/{id}/takeover", post(takeover))
         .route("/v2/chats/{id}/takeovers", get(takeovers))
         .route(
@@ -110,7 +118,10 @@ pub fn routes() -> Router<Control> {
             post(cancel_takeover),
         )
         .route("/v2/chats/{id}/turns/{turn}/events", get(turn_events))
-        .route("/v2/chats/{id}/turns/{turn}/agui", get(crate::agui::observe))
+        .route(
+            "/v2/chats/{id}/turns/{turn}/agui",
+            get(crate::agui::observe),
+        )
         .route("/v2/chats/{id}/turns/{turn}/cancel", post(cancel_turn))
         .route("/v2/projects/{id}/gates", get(gates).post(run_gate))
         .route("/v2/projects/{id}/gates/{gate}", get(gate))
@@ -156,6 +167,61 @@ async fn bind_ceo(
     }
     Ok(Json(json!({"ceo":c.app.portfolio.bind(binding).await?})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupCeo {
+    project_id: String,
+    profile_id: String,
+}
+
+async fn setup_ceo(State(c): State<Control>, Json(r): Json<SetupCeo>) -> ApiResult<Json<Value>> {
+    let project = c.app.projects.get(&r.project_id).await?;
+    if let Some(existing) = c.app.portfolio.ceo().await? {
+        if existing.project_id != project.id {
+            return Err(anyhow::anyhow!("a CEO is already assigned to another project").into());
+        }
+        return Ok(Json(json!({"ceo":existing})));
+    }
+    let id = format!("ceo-{}", Uuid::new_v4());
+    let request: CreateChat = serde_json::from_value(json!({
+        "id":id,
+        "title":"Goblin CEO",
+        "project_id":project.id,
+        "selection":{"mode":"explicit","profile_id":r.profile_id},
+        "execution_target":"local"
+    }))?;
+    let launch = c.app.resolve_chat(request).await?;
+    let chat = c.app.chats.create_ceo(launch, project.id.clone()).await?;
+    Ok(Json(
+        json!({"ceo":{"project_id":project.id,"chat_id":chat.id}}),
+    ))
+}
+
+const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
+
+async fn start_ceo(
+    State(c): State<Control>,
+    Json(binding): Json<goblins_core::portfolio::CeoBinding>,
+) -> ApiResult<Json<Value>> {
+    let existing = c.app.portfolio.ceo().await?.context("assign a CEO first")?;
+    if existing != binding {
+        return Err(anyhow::anyhow!("CEO assignment changed; refresh Home").into());
+    }
+    c.app.projects.get(&existing.project_id).await?;
+    let turn = c
+        .app
+        .chats
+        .first_turn(
+            &existing.chat_id,
+            TurnRequest {
+                id: "ceo-startup-v1".into(),
+                text: CEO_STARTUP_PROMPT.into(),
+            },
+        )
+        .await?;
+    Ok(Json(json!({"turn":turn})))
+}
+
 async fn dispatch_quotas(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"accounts": c.app.account_quota_status()?})))
 }
@@ -450,7 +516,7 @@ async fn search_repository_index(
     Query(q): Query<RepositoryQuery>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
-        c.app.projects.search_repository_index(&id, &q.q).await?,
+        c.app.projects.hybrid_repository_search(&id, &q.q).await?,
     )?))
 }
 async fn refresh_repository_index(
@@ -459,6 +525,14 @@ async fn refresh_repository_index(
 ) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
         c.app.projects.refresh_repository_index(&id).await?,
+    )?))
+}
+async fn refresh_semantic_index(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.refresh_semantic_index(&id).await?,
     )?))
 }
 async fn clear_repository_index(
@@ -570,6 +644,27 @@ async fn turn(
         Json(json!({"turn":c.app.chats.turn(&id,r).await?})),
     ))
 }
+async fn queue_message(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<TurnRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"message":c.app.chats.enqueue(&id,request).await?})),
+    ))
+}
+
+async fn queue_action(
+    State(c): State<Control>,
+    Path((id, message)): Path<(String, String)>,
+    Json(action): Json<QueueAction>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"message":c.app.chats.queue_action(&id,&message,action).await?}),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EventsQuery {

@@ -117,7 +117,11 @@ impl MobileService {
         self.issue_inner(request, true).await
     }
 
-    async fn issue_inner(&self, mut request: PairRequest, portfolio_ceo: bool) -> Result<PairTicket> {
+    async fn issue_inner(
+        &self,
+        mut request: PairRequest,
+        portfolio_ceo: bool,
+    ) -> Result<PairTicket> {
         request.label = request.label.trim().to_owned();
         if request.label.is_empty()
             || request.label.len() > 128

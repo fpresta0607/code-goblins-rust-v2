@@ -6,10 +6,11 @@ import { IconButton } from "./shared";
 
 /** Also available with no registered project. This web client cannot manage
  * its own host process; native lifecycle controls must come from the shell. */
-export function SetupHelp({ close, addProject, connections }: {
+export function SetupHelp({ close, addProject, connections, ceo }: {
   close: () => void;
   addProject: () => void;
   connections: () => void;
+  ceo: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { connected, projects, catalog, resources, refresh } = useWorkspace();
@@ -29,8 +30,10 @@ export function SetupHelp({ close, addProject, connections }: {
         <li><Icon name={connected ? "check" : "warning"} /><div><strong>Connect to the engine</strong><p>{connected ? "Controller connected." : "Open Home from your local Goblins controller. If it is stopped, launch it using your installation guide."}</p></div><button onClick={refresh}>Retry</button></li>
         <li><Icon name={projects.length ? "check" : "folder"} /><div><strong>Add a project</strong><p>{projects.length ? `${projects.length} registered on this host.` : "Select an existing project on the machine running Goblins."}</p></div><button disabled={!connected} onClick={() => next(addProject)}>Add</button></li>
         <li><Icon name={connected && accounts ? "check" : "key"} /><div><strong>Prepare an AI account</strong><p>{connected && accounts !== undefined ? `${accounts} enabled login profile(s) marked ready. Provider authentication is checked when used.` : "Install and sign in through your chosen coding harness, then configure its login profile."}</p></div><button disabled={!connected || !projects.length} onClick={() => next(connections)}>Connections</button></li>
+        <li><Icon name="comment" /><div><strong>Meet your CEO</strong><p>Create or assign a single coordinator conversation. It opens again on startup, tracks the portfolio and asks only for human decisions.</p></div><button disabled={!connected || !projects.length} onClick={() => next(ceo)}>Set up CEO</button></li>
         <li><Icon name="arrange" /><div><strong>Make a workspace</strong><p>Open a chat and use + to add a blank tile. Select a terminal, browser, board, or other tool inside it.</p></div></li>
       </ol>
+      <section className="setup-lifecycle" aria-label="Working with agents"><h3>How the workshop works</h3><details><summary>Decisions and permissions</summary><p>Use the Command Center for blocking questions, restricted approvals and uncertain work. A Ready task is not published. Annotate evidence and send an explicit decision; comments alone never authorize a tool.</p></details><details><summary>Context, Redis and recovery</summary><p>SQLite owns durable state. Redis is optional and accelerates current-state reads and semantic retrieval when configured. A cache failure falls back to SQLite. Interrupted execution must be reconciled before retrying.</p></details><details><summary>Projects and verification</summary><p>Agents work in separate Git worktrees. Review changes and verification evidence before merging. Closing tiles never cancels a task.</p></details></section>
       <section className="setup-lifecycle" aria-label="App lifecycle">
         <h3>Running Goblins</h3>
         <p>{connected && resources ? `${resources.active_jobs} active and ${resources.queued_jobs} queued jobs on this controller.` : "Live job counts are unavailable."}</p>

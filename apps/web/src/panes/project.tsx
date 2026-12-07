@@ -206,16 +206,21 @@ function RepositoryIndex({ projectId }: { projectId: string }) {
   const [query, setQuery] = useState("");
   const [snapshot, setSnapshot] = useState<RepositorySnapshot | null>(null);
   const [result, setResult] = useState<RepositorySearch | null>(null);
+  const [semantic, setSemantic] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const run = async (action: "refresh" | "search" | "clear") => {
+  const run = async (action: "refresh" | "search" | "clear" | "semantic") => {
     if (busy || !connected) return;
     setBusy(true);
     setError("");
     setResult(null);
     setSnapshot(null);
     try {
-      if (action === "refresh") {
+      if (action !== "search") setSemantic("");
+      if (action === "semantic") {
+        const index = await api.refreshSemanticIndex(projectId);
+        setSemantic(index.chunks + " semantic chunks · " + index.dimension + " dimensions · " + index.model + " · " + index.head.slice(0,12));
+      } else if (action === "refresh") {
         setSnapshot(await api.refreshRepositoryIndex(projectId));
       } else if (action === "clear") {
         await api.clearRepositoryIndex(projectId);
@@ -235,8 +240,11 @@ function RepositoryIndex({ projectId }: { projectId: string }) {
     <p className="muted">Opt in to index committed source text in the local controller. Review your tracked files for secrets first. Uncommitted changes are not indexed.</p>
     <div className="repository-index-actions">
       <button type="button" disabled={!connected || busy} onClick={() => void run("refresh")}>Refresh index</button>
+      <button type="button" disabled={!connected || busy} onClick={() => void run("semantic")}>Build Redis semantic index</button>
       <button type="button" disabled={!connected || busy} onClick={() => void run("clear")}>Clear index</button>
     </div>
+    <p className="muted small">Semantic indexing requires an explicitly configured local embedding model and Redis 8; keyword search remains available without them.</p>
+    {connected && semantic && <p role="status">{semantic}</p>}
     <form className="repository-index-actions" onSubmit={event => { event.preventDefault(); if (query.trim()) void run("search"); }}>
       <input aria-label="Search committed source" placeholder="Find code or documentation…" value={query} onChange={event => { setQuery(event.target.value); setResult(null); }} maxLength={512}/>
       <button disabled={!connected || busy || !query.trim()}>Search</button>
@@ -248,7 +256,7 @@ function RepositoryIndex({ projectId }: { projectId: string }) {
       {result && !result.snapshot && <p>No index. Refresh to enable local retrieval.</p>}
       {result?.stale && <p className="callout">HEAD changed. Refresh the index before using results.</p>}
       {result?.snapshot && !result.stale && result.hits.length === 0 && <p>No matching indexed source.</p>}
-      {result?.hits.map(hit => <article key={hit.path} className="repository-hit"><strong>{hit.path}</strong><pre>{hit.excerpt}</pre></article>)}
+      {result?.hits.map((hit,index) => <article key={hit.path + ":" + index} className="repository-hit"><strong>{hit.path}</strong><pre>{hit.excerpt}</pre></article>)}
     </>}
   </details>;
 }

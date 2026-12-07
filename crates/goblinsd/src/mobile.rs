@@ -314,8 +314,7 @@ async fn ceo_status(State(state): State<Gateway>, headers: HeaderMap) -> Respons
             })
         })
         .collect();
-    Json(json!({"chat_id":chat.id,"turns":turns,"truncated":chat.turns.len()>20}))
-        .into_response()
+    Json(json!({"chat_id":chat.id,"turns":turns,"truncated":chat.turns.len()>20})).into_response()
 }
 
 async fn ceo_messages(
@@ -328,7 +327,10 @@ async fn ceo_messages(
         Err(response) => return response,
     };
     if !chat.turns.iter().rev().take(20).any(|turn| turn.id == id) {
-        return error(StatusCode::NOT_FOUND, "turn is not in the recent CEO conversation");
+        return error(
+            StatusCode::NOT_FOUND,
+            "turn is not in the recent CEO conversation",
+        );
     }
     let mut text = String::new();
     let mut cursor = 0;
@@ -381,7 +383,10 @@ async fn ceo_turn(
         Err(response) => return response,
     };
     if request.text.len() > 32 * 1024 || !request.id.starts_with("mobile-") {
-        return error(StatusCode::BAD_REQUEST, "invalid mobile turn identity or message size");
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid mobile turn identity or message size",
+        );
     }
     // ChatService owns durable idempotency, admission and conflict detection.
     // The remote device does not acquire arbitrary tool or delivery authority.

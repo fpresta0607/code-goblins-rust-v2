@@ -192,6 +192,42 @@ pub struct TurnRequest {
     pub text: String,
 }
 
+/// A message waiting for a safe turn boundary, separate from a scheduled process.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageQueueState {
+    Pending,
+    Dispatched,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedMessage {
+    pub id: String,
+    pub text: String,
+    pub state: MessageQueueState,
+    pub revision: i64,
+    pub priority: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueAction {
+    Edit {
+        expected_revision: i64,
+        text: String,
+    },
+    Cancel {
+        expected_revision: i64,
+    },
+    SendNext {
+        expected_revision: i64,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TakeoverRequest {
@@ -252,6 +288,8 @@ pub struct ChatRecord {
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,
+    #[serde(default)]
+    pub message_queue: Vec<QueuedMessage>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

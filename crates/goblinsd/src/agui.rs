@@ -9,12 +9,7 @@ use axum::{
 };
 use goblins_core::harness::{ChatEvent, TurnRecord, TurnState};
 use serde_json::{Value, json};
-use std::{
-    collections::VecDeque,
-    convert::Infallible,
-    sync::atomic::Ordering,
-    time::Duration,
-};
+use std::{collections::VecDeque, convert::Infallible, sync::atomic::Ordering, time::Duration};
 
 const PAGE: usize = 500;
 const MAX_TEXT: usize = 1024 * 1024;
@@ -74,7 +69,10 @@ impl Projection {
                         changed = true;
                     }
                     "message" => {
-                        anyhow::ensure!(text.len() <= MAX_TEXT, "message exceeds observation budget");
+                        anyhow::ensure!(
+                            text.len() <= MAX_TEXT,
+                            "message exceeds observation budget"
+                        );
                         self.text.clone_from(text);
                         changed = true;
                     }

@@ -248,6 +248,19 @@ export interface ChatTurn {
   created_at_ms: number;
   updated_at_ms: number;
 }
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  state: "pending" | "dispatched" | "cancelled";
+  revision: number;
+  priority: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+  blocked_reason?: string | null;
+}
+export type QueueAction =
+  | {action: "edit"; expected_revision: number; text: string}
+  | {action: "cancel" | "send_next"; expected_revision: number};
 export interface Chat {
   id: string;
   title?: string | null;
@@ -258,6 +271,7 @@ export interface Chat {
   updated_at_ms: number;
   turns: ChatTurn[];
   takeovers?: ChatTakeover[];
+  message_queue?: QueuedMessage[];
 }
 export interface ChatTakeover {
   operation_id: string;
@@ -559,6 +573,14 @@ export function createWorkspaceClient(token: string) {
         ),
         "entries",
       ),
+    orchestrationDiagnostics: async (signal?: AbortSignal) =>
+      object(await request("/orchestration/diagnostics", undefined, signal)) as unknown as {
+        enabled: boolean; hits: number; sqlite_reads: number; redis_errors: number; rejected_values: number; busy_fallbacks: number;
+      },
+    refreshSemanticIndex: async (id: string) =>
+      object(await request(`/projects/${segment(id)}/repository-index/semantic`, {})) as unknown as {
+        model: string; model_digest: string; dimension: number; chunks: number; head: string;
+      },
     refreshRepositoryIndex: async (id: string) =>
       object(await request(`/projects/${segment(id)}/repository-index`, {})) as unknown as RepositorySnapshot,
     searchRepositoryIndex: async (id: string, q: string, signal?: AbortSignal) =>
@@ -622,6 +644,10 @@ export function createWorkspaceClient(token: string) {
         await request(`/chats/${segment(id)}/turns`, turn),
         "turn",
       ),
+    enqueueMessage: async (chat: string, input: {id: string; text: string}) =>
+      record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
+    queueAction: async (chat: string, id: string, action: QueueAction) =>
+      record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue/${segment(id)}`, action), "message"),
     turnEvents: async (
       chat: string,
       turn: string,
@@ -689,6 +715,10 @@ export function createWorkspaceClient(token: string) {
       const result = object(await request("/portfolio/ceo", undefined, signal));
       return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
     },
+    setupCeo: async (project_id: string, profile_id: string) =>
+      record<CeoBinding>(await request("/portfolio/ceo/setup", {project_id, profile_id}), "ceo"),
+    startCeo: async (binding: CeoBinding) =>
+      record<ChatTurn>(await request("/portfolio/ceo/start", binding), "turn"),
     bindCeo: async (binding: CeoBinding) => record<CeoBinding>(await request("/portfolio/ceo", binding), "ceo"),
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>

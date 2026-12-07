@@ -1192,9 +1192,17 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&gateway, "GET", "/api/ceo", host, origin, Some(cookie), None)
-            .await
-            .0,
+        call(
+            &gateway,
+            "GET",
+            "/api/ceo",
+            host,
+            origin,
+            Some(cookie),
+            None
+        )
+        .await
+        .0,
         StatusCode::FORBIDDEN
     );
     let (status, elevated) = f
@@ -1262,7 +1270,10 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
     assert!(
         f.call(
             "POST",
-            &format!("/v2/mobile/devices/{}/revoke", elevated["ticket"]["device"]["id"].as_str().unwrap()),
+            &format!(
+                "/v2/mobile/devices/{}/revoke",
+                elevated["ticket"]["device"]["id"].as_str().unwrap()
+            ),
             None,
         )
         .await
@@ -1270,9 +1281,17 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .is_success()
     );
     assert_eq!(
-        call(&gateway, "GET", "/api/ceo", host, origin, Some(elevated_cookie), None)
-            .await
-            .0,
+        call(
+            &gateway,
+            "GET",
+            "/api/ceo",
+            host,
+            origin,
+            Some(elevated_cookie),
+            None
+        )
+        .await
+        .0,
         StatusCode::UNAUTHORIZED
     );
     let path = "/api/projects/project/questions/confirm/answer";
@@ -1437,4 +1456,164 @@ async fn orchestration_observations_are_scoped_and_replayable() {
             assert_eq!(value["observations"][0]["entity_id"], "first");
         }
     }
+}
+
+#[tokio::test]
+async fn ceo_setup_and_start_are_idempotent() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"ceo-fixture","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let request = json!({"project_id":"project","profile_id":"ceo-fixture"});
+    let (status, first) = f
+        .call("POST", "/v2/portfolio/ceo/setup", Some(request.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let binding = first["ceo"].clone();
+    let (status, repeated) = f
+        .call("POST", "/v2/portfolio/ceo/setup", Some(request))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated["ceo"], binding);
+    let (_, chats) = f.call("GET", "/v2/chats", None).await;
+    assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(chats["chats"][0]["turns"], json!([]));
+
+    let (status, started) = f
+        .call("POST", "/v2/portfolio/ceo/start", Some(binding.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let (status, again) = f
+        .call("POST", "/v2/portfolio/ceo/start", Some(binding.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(started["turn"], again["turn"]);
+    assert_eq!(started["turn"]["id"], "ceo-startup-v1");
+    let (_, chats) = f.call("GET", "/v2/chats", None).await;
+    assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(chats["chats"][0]["turns"].as_array().unwrap().len(), 1);
+    let (_, observed) = f.call("GET", "/v2/portfolio/ceo", None).await;
+    assert_eq!(observed["ceo"], binding);
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo/start",
+            Some(json!({"project_id":"project","chat_id":"wrong"})),
+        )
+        .await;
+    assert!(!status.is_success());
+    assert_eq!(f.runtime()["terminals"], json!([]));
+}
+
+#[tokio::test]
+async fn message_queue_persists_edits_and_dispatches_once() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"queue-agent","label":"Queue agent","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, chat) = f
+        .call(
+            "POST",
+            "/v2/chats",
+            Some(json!({"id":"queue-chat","project_id":"project","selection":{"mode":"explicit","profile_id":"queue-agent"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{chat}");
+    let path = "/v2/chats/queue-chat/queue";
+    let first = json!({"id":"one","text":"First"});
+    let second = json!({"id":"two","text":"Second"});
+    for request in [&first, &first, &second] {
+        let (status, _) = f.call("POST", path, Some(request.clone())).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    let (_, snapshot) = f.call("GET", "/v2/chats/queue-chat", None).await;
+    assert_eq!(
+        snapshot["chat"]["message_queue"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(snapshot["chat"]["turns"], json!([]));
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/chats/queue-chat/turns",
+            Some(json!({"id":"bypass","text":"Do not bypass"})),
+        )
+        .await;
+    assert!(!status.is_success());
+    let (status, edited) = f
+        .call(
+            "POST",
+            "/v2/chats/queue-chat/queue/two",
+            Some(json!({"action":"edit","expected_revision":1,"text":"Updated second"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["message"]["revision"], 2);
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/chats/queue-chat/queue/two",
+            Some(json!({"action":"edit","expected_revision":1,"text":"Stale edit"})),
+        )
+        .await;
+    assert!(!status.is_success());
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/chats/queue-chat/queue/two",
+            Some(json!({"action":"send_next","expected_revision":2})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let reopened = goblins_core::harness::ChatService::open(
+        f.service.clone(),
+        std::env::current_exe().unwrap(),
+    )
+    .await
+    .unwrap();
+    let snapshot = reopened.status("queue-chat").await.unwrap();
+    assert_eq!(snapshot.message_queue[0].id, "two");
+    assert_eq!(snapshot.message_queue[0].text, "Updated second");
+    assert!(snapshot.turns.is_empty());
+    reopened.tick().await.unwrap();
+    let snapshot = reopened.status("queue-chat").await.unwrap();
+    assert_eq!(snapshot.turns.len(), 1);
+    assert_eq!(snapshot.turns[0].id, "two");
+    assert_eq!(snapshot.turns[0].text, "Updated second");
+    assert_eq!(snapshot.message_queue.len(), 1);
+    // An exact submission retry after dispatch returns the durable receipt.
+    let (status, receipt) = f.call("POST", path, Some(second)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(receipt["message"]["state"], "dispatched");
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/chats/queue-chat/queue/one",
+            Some(json!({"action":"cancel","expected_revision":1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let snapshot = reopened.status("queue-chat").await.unwrap();
+    assert!(snapshot.message_queue.is_empty());
+    assert_eq!(snapshot.turns.len(), 1);
 }
