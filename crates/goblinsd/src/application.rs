@@ -210,6 +210,11 @@ impl Application {
                 vendor,
                 protocol: HarnessProtocol::Acp,
                 capabilities: BTreeSet::from([
+                    // TaskService enforces read-only plan/review and scoped
+                    // worktree writes for ACP stages. Routing still requires
+                    // explicit selection of an enabled local adapter profile.
+                    Capability::Coding,
+                    Capability::Review,
                     Capability::StructuredChat,
                     Capability::Streaming,
                     Capability::Resume,
