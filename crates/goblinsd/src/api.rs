@@ -167,10 +167,7 @@ struct SetupCeo {
     profile_id: String,
 }
 
-async fn setup_ceo(
-    State(c): State<Control>,
-    Json(r): Json<SetupCeo>,
-) -> ApiResult<Json<Value>> {
+async fn setup_ceo(State(c): State<Control>, Json(r): Json<SetupCeo>) -> ApiResult<Json<Value>> {
     let project = c.app.projects.get(&r.project_id).await?;
     if let Some(existing) = c.app.portfolio.ceo().await? {
         if existing.project_id != project.id {
@@ -188,7 +185,9 @@ async fn setup_ceo(
     }))?;
     let launch = c.app.resolve_chat(request).await?;
     let chat = c.app.chats.create_ceo(launch, project.id.clone()).await?;
-    Ok(Json(json!({"ceo":{"project_id":project.id,"chat_id":chat.id}})))
+    Ok(Json(
+        json!({"ceo":{"project_id":project.id,"chat_id":chat.id}}),
+    ))
 }
 
 const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
@@ -202,10 +201,17 @@ async fn start_ceo(
         return Err(anyhow::anyhow!("CEO assignment changed; refresh Home").into());
     }
     c.app.projects.get(&existing.project_id).await?;
-    let turn = c.app.chats.first_turn(&existing.chat_id, TurnRequest {
-        id: "ceo-startup-v1".into(),
-        text: CEO_STARTUP_PROMPT.into(),
-    }).await?;
+    let turn = c
+        .app
+        .chats
+        .first_turn(
+            &existing.chat_id,
+            TurnRequest {
+                id: "ceo-startup-v1".into(),
+                text: CEO_STARTUP_PROMPT.into(),
+            },
+        )
+        .await?;
     Ok(Json(json!({"turn":turn})))
 }
 
