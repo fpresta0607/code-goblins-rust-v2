@@ -161,7 +161,9 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
     ))
 }
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"permissions":c.app.chats.permissions().await?})))
+    Ok(Json(
+        json!({"permissions":c.app.chats.permissions().await?}),
+    ))
 }
 
 async fn decide_acp_permission(
