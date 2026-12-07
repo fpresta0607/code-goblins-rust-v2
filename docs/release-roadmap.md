@@ -2,6 +2,8 @@
 
 Starting point: standalone commit `943581a`. One persistent CEO coordinates the owner's projects. Rust owns authority, scheduling and verification. A single machine supports the complete local workflow. Additional workers and mobile clients connect to that controller. The original Goblins repository remains separate.
 
+The [Rust ACP orchestration implementation plan](acp-orchestration-plan.md) defines the current execution order, native-driver migration, continuous CEO/Goblin coordination, and remaining release qualification. The [production acceptance plan](production-acceptance.md) remains the release contract.
+
 ## First delivery
 
 Give the CEO three registered projects, a deadline and capacity for one builder. Inspect its proposed order, project-specific policies and dependency graph. Block the first task on an owner question. The CEO should release idle capacity, start eligible work on another project and show the original question card with a recommended answer. Close the interface, restart the controller, reopen the card and answer it from two clients. The controller must record one decision against the correct revision, resume the right task once and show delivery confirmation. Repeat with Skip and confirm the underlying permission remains pending. This exercise covers the first milestone. Live provider qualification is a separate gate.
