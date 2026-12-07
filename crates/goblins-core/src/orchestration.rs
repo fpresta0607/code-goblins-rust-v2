@@ -1,12 +1,18 @@
 //! Shared orchestration observations. Redis is an optional, expiring read cache.
 //! No cached value is used for execution, ownership, admission or permission.
-use crate::{projects::{ProjectService, validate_id}, state::StateStore};
+use crate::{
+    projects::{ProjectService, validate_id},
+    state::StateStore,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Stdio, time::Duration};
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 const LIMIT: usize = 256;
 const TTL_SECONDS: &str = "15";
@@ -95,16 +101,37 @@ impl Redis {
     async fn request(&self, args: &[&str], data: Option<&[u8]>) -> Result<Vec<u8>> {
         let mut command = Command::new(&self.executable);
         command
-            .arg("-h").arg("127.0.0.1")
-            .arg("-p").arg(self.port.to_string())
+            .arg("-h")
+            .arg("127.0.0.1")
+            .arg("-p")
+            .arg(self.port.to_string())
             .arg("--raw")
             .arg("-e")
-            .env_remove("REDISCLI_AUTH")
+            .env_clear()
             .stdin(if data.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        if let Some(password) = std::env::var_os("GOBLINS_REDIS_PASSWORD") {
+        // Keep the password out of the daemon environment and process argv.
+        // The file is owner-controlled, outside project checkouts.
+        if let Some(path) = std::env::var_os("GOBLINS_REDIS_PASSWORD_FILE") {
+            let file = tokio::fs::File::open(path).await?;
+            let metadata = file.metadata().await?;
+            ensure!(metadata.is_file() && metadata.len() <= 4096, "invalid Redis password file");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                ensure!(
+                    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0,
+                    "Redis password file must be owner-only"
+                );
+            }
+            let mut bytes = Vec::new();
+            file.take(4097).read_to_end(&mut bytes).await?;
+            ensure!(bytes.len() <= 4096, "Redis password exceeds limit");
+            let password = String::from_utf8(bytes)?;
+            let password = password.trim_end_matches(['\r', '\n']);
+            ensure!(!password.is_empty() && !password.contains('\0'), "invalid Redis password");
             command.env("REDISCLI_AUTH", password);
         }
         if let Ok(user) = std::env::var("GOBLINS_REDIS_USER") {
@@ -130,7 +157,8 @@ impl Redis {
                 ensure!(bytes.len() <= MAX_BYTES + 1, "Redis reply exceeds limit");
                 Ok::<_, anyhow::Error>(bytes)
             };
-            let (_, mut bytes, status) = tokio::try_join!(send, read, child.wait())?;
+            let wait = async { Ok::<_, anyhow::Error>(child.wait().await?) };
+            let (_, mut bytes, status) = tokio::try_join!(send, read, wait)?;
             ensure!(status.success(), "Redis operation unsuccessful");
             if bytes.last() == Some(&b'\n') {
                 bytes.pop();
@@ -239,7 +267,12 @@ impl Orchestration {
     }
 
     /// Replay observations in committed order; no cache or wall clock is authoritative.
-    pub async fn history(&self, projects: &ProjectService, project: Option<&str>, after: i64) -> Result<History> {
+    pub async fn history(
+        &self,
+        projects: &ProjectService,
+        project: Option<&str>,
+        after: i64,
+    ) -> Result<History> {
         Self::authorize(projects, project).await?;
         ensure!(after >= 0, "negative observation cursor");
         let scope = project.map(str::to_owned);
