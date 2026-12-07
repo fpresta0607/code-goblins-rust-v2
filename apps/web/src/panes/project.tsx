@@ -25,13 +25,15 @@ import {
   type PaneProps,
 } from "./shared";
 
+const isReviewImage = (path: string) => /\.(png|jpe?g)$/i.test(path);
+
 export function FilesPane({ view, project }: PaneProps) {
-  const { api } = useWorkspace();
+  const { api, open } = useWorkspace();
   const [state, patch] = useViewState(view.view_id, { path: "", filter: "" });
   const files = useRemote(`files:${project.id}`, (signal) =>
     api.files(project.id, "", signal),
   );
-  const raster = /\.(png|jpe?g)$/i.test(state.path);
+  const raster = isReviewImage(state.path);
   const file = useRemote(`file:${project.id}:${state.path}`, (signal) =>
     state.path && !raster
       ? api.file(project.id, state.path, signal)
@@ -80,7 +82,10 @@ export function FilesPane({ view, project }: PaneProps) {
           )}
         </nav>
         <div className="file-reader">
-          {raster ? <ImageReview key={project.id+":"+state.path} projectId={project.id} path={state.path} /> : file.value && file.value.path === state.path ? (
+          {raster ? <>
+            <div className="file-title"><span title={state.path}>{state.path}</span><button type="button" onClick={() => open("review", state.path)}>Open in Review</button></div>
+            <ImageReview key={project.id+":"+state.path} projectId={project.id} path={state.path} />
+          </> : file.value && file.value.path === state.path ? (
             <>
               <div className="file-title">
                 <span title={file.value.path}>{file.value.path}</span>
@@ -102,6 +107,32 @@ export function FilesPane({ view, project }: PaneProps) {
       </div>
     </section>
   );
+}
+
+export function ReviewPane({ view, project, bind }: PaneProps) {
+  const { api, connected } = useWorkspace();
+  const [state, patch] = useViewState(view.view_id, { filter: "" });
+  const files = useRemote(`review-files:${project.id}`, (signal) => api.files(project.id, "", signal));
+  const path = view.reference_id || "";
+  const images = (files.value?.files || []).filter(file => isReviewImage(file.path));
+  const filtered = images.filter(file => file.path.toLowerCase().includes(state.filter.toLowerCase()));
+  return <section className="pane files-pane" aria-label="Review">
+    <Toolbar>
+      <input aria-label="Filter review images" placeholder="Filter images…" value={state.filter} onChange={event => patch({ filter: event.target.value })} />
+      <IconButton icon="refresh" title="Refresh review images" onClick={files.refresh} />
+    </Toolbar>
+    <ErrorText>{files.error}</ErrorText>
+    <div className="file-workspace">
+      <nav className="file-list" aria-label="Review images">
+        {filtered.map(file => <button type="button" key={file.path} className={path === file.path ? "selected" : ""} title={file.path} onClick={() => bind(file.path)}><Icon name="images" /><span>{file.path}</span></button>)}
+        {connected && !files.loading && !files.error && !filtered.length && <p className="muted small">No matching project images.</p>}
+        {files.value?.truncated && <p className="muted small">The file list was limited by the server.</p>}
+      </nav>
+      <div className="file-reader">
+        {isReviewImage(path) ? <ImageReview key={`${project.id}:${path}`} projectId={project.id} path={path} /> : <Empty icon="images" title="Select a project image"><p>Choose a PNG or JPEG to annotate and save to project context.</p></Empty>}
+      </div>
+    </div>
+  </section>;
 }
 
 export function ChangesPane({ project }: PaneProps) {
