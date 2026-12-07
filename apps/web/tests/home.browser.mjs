@@ -602,6 +602,8 @@ await page.route(`${origin}/**`, async (route) => {
         value = { [kind]: record };
       }
     } else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
+    else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
+    else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
     else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
     else if (url.pathname === "/v2/questions") value = { questions: [question] };
     else if (url.pathname === "/v2/projects/atlas/questions/release-order/answer") {

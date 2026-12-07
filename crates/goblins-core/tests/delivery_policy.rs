@@ -28,6 +28,7 @@ fn classifies_ask_without_generated_boilerplate() {
     assert_eq!(classify("Implement authentication"), TaskClass::Deep);
     assert_eq!(classify("Fix broken display"), TaskClass::Debug);
     assert_eq!(classify("Add a dashboard using `docs/architecture.md`"), TaskClass::Build);
+    assert_eq!(goblins_core::delivery_policy::task_ask("Add a dashboard\n```rust\nprivate_code();\n```\n## Authentication\nprivate login"), "Add a dashboard");
 }
 #[test]
 fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
@@ -72,4 +73,38 @@ fn skill_inventory_is_project_scoped_and_does_not_return_bodies() {
     let json = serde_json::to_string(&atlas).unwrap();
     assert!(!json.contains("regression checks"));
     assert!(!json.contains("body"));
+}
+
+#[test]
+fn same_model_rotates_across_explicit_account_pool_before_other_models() {
+    let mut p = policy();
+    p.lanes.get_mut("build").unwrap().alternate_profiles = vec!["codex-secondary".into(), "wrong-vendor".into()];
+    p.validate().unwrap();
+    let c = [candidate("codex", HarnessVendor::Codex, true), candidate("codex-secondary", HarnessVendor::Codex, true), candidate("wrong-vendor", HarnessVendor::ClaudeCode, true), candidate("claude", HarnessVendor::ClaudeCode, true)];
+    let choice = p.choose(&p.lead_order(TaskClass::Build), &c, 2000, &[]).unwrap();
+    assert_eq!(choice.selected, "build");
+    assert_eq!(choice.profile_id, "codex-secondary");
+    assert_eq!(choice.model, "lead");
+    assert!(choice.notes.iter().any(|n| n.contains("build/codex") && n.contains("reserve")));
+    p.require_fresh_quota = true;
+    assert!(p.choose(&p.lead_order(TaskClass::Build), &c, 2000, &[]).is_err());
+    let mut allowance = p.quota[1].clone(); allowance.profile_id = "codex-secondary".into(); allowance.remaining_percent = 80;
+    p.quota.push(allowance);
+    assert_eq!(p.choose(&p.lead_order(TaskClass::Build), &c, 2000, &[]).unwrap().profile_id, "codex-secondary");
+}
+
+#[test]
+fn allowance_status_reports_reserve_unknown_and_stale_without_inventing_capacity() {
+    let p = policy();
+    let fresh = p.quota_status(2000);
+    let lead = fresh.iter().find(|q| q.profile_id == "codex" && q.model == "lead").unwrap();
+    assert_eq!(lead.minimum_fresh_percent, Some(5));
+    assert_eq!(lead.state, "at_reserve");
+    let verify = fresh.iter().find(|q| q.model == "review").unwrap();
+    assert_eq!(verify.state, "unknown");
+    assert!(verify.minimum_fresh_percent.is_none());
+    let stale = p.quota_status(400_000);
+    let lead = stale.iter().find(|q| q.model == "lead").unwrap();
+    assert_eq!(lead.state, "stale_or_reset");
+    assert!(lead.minimum_fresh_percent.is_none());
 }

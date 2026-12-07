@@ -291,6 +291,21 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
         f.call("GET", "/v2/portfolio/ceo", None).await.1["ceo"],
         binding
     );
+    let descriptor: Value = serde_json::from_slice(&fs::read(f.service.state_dir.join("bridges/chat-codex/bridge.json")).unwrap()).unwrap();
+    let plan = json!({"id":"ceo-proposed","title":"Proposed work","max_active":1,"nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]});
+    let body = json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan}});
+    let request = Request::builder().method("POST").uri("/v2/agent/tools/call")
+        .header("Host", "127.0.0.1:32123").header("Origin", "http://127.0.0.1:32123")
+        .header("Authorization", format!("Bearer {}", descriptor["capability_token"].as_str().unwrap()))
+        .header("Content-Type", "application/json").body(Body::from(body.to_string())).unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let proposals = f.call("GET", "/v2/portfolio/proposals", None).await.1;
+    assert_eq!(proposals["proposals"][0]["plan_id"], "ceo-proposed");
+    let id = proposals["proposals"][0]["id"].as_str().unwrap();
+    let saved = f.call("GET", &format!("/v2/portfolio/proposals/{id}"), None).await.1;
+    assert_eq!(saved["proposal"]["spec"]["id"], "ceo-proposed");
+    assert_eq!(f.call("GET", "/v2/portfolio/plans", None).await.1["plans"], json!([]));
     let (status, value) = f
         .call(
             "POST",
@@ -367,6 +382,10 @@ async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_ot
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let proposal = json!({"name":"goblins_propose_graph","arguments":{"id":"unassigned","plan":{"id":"proposal","title":"Unassigned","max_active":1,"nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]}}});
+    let response = f.app.clone().oneshot(call(token, proposal)).await.unwrap();
+    assert!(!response.status().is_success());
+    assert_eq!(f.call("GET", "/v2/portfolio/proposals", None).await.1["proposals"], json!([]));
     let question = json!({"name":"goblins_ask_owner","arguments":{"id":"build","prompt":"Which build?","choices":["Release"],"recommended":0}});
     let response = f.app.clone().oneshot(call(token, question)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);

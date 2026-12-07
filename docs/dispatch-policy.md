@@ -18,10 +18,11 @@ STATE="$HOME/.local/state/goblins-v2"
 # Use the state directory already initialized by the controller (0700).
 python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
   import-v1-routing /absolute/path/to/code-goblins/data/routing.json \
-  --profile codex=codex --profile claude=claude
+  --profile codex=codex-personal --profile codex=codex-secondary \
+  --profile claude=claude
 ```
 
-Map every V1 harness to an actual registered V2 profile. The importer copies explicit model/effort choices, default/escalation/mechanical/review lanes, declared fallback order, role preferences and quota reserve. V1 `fix` maps to repair; `review` and `verify` supply independent review candidates, never the deterministic command. It starts with no imported quota observations. The V1 `decide`, subagent settings, runtime switching rules and provider billing controls are not ported by this tool. It refuses an active paid last-resort lane rather than silently enabling spend. It does not verify that any named model is entitled or installed. Review the generated JSON and qualify accounts before starting tasks. Existing policies are refused unless `--replace` is supplied; replacement preserves existing skills but clears quota observations.
+Map every V1 harness to an actual registered V2 profile. The importer copies explicit model/effort choices, default/escalation/mechanical/review lanes, declared fallback order, role preferences and quota reserve. V1 `fix` maps to repair; `review` and `verify` supply independent review candidates, never the deterministic command. It starts with no imported quota observations. The importer does not automatically enable the V1 `decide` block, subagent settings, runtime switching rules or provider billing controls. Configure the explicit V2 decision-model grant below after reviewing disclosure and cost. It refuses an active paid last-resort lane rather than silently enabling spend. It does not verify that any named model is entitled or installed. Review the generated JSON and qualify accounts before starting tasks. Existing policies are refused unless `--replace` is supplied; replacement preserves existing skills but clears quota observations and disables any prior decision-model grant until explicitly reconfigured.
 
 Import a portable skill only after reading it and adapting any V1 command names or dependencies to the V2 interface:
 
@@ -33,9 +34,37 @@ python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
 
 The exact UTF-8 text is copied as an instruction snapshot, including any front matter. The importer does not resolve linked scripts, references or plugin dependencies. Each project and stage must be granted explicitly. Use `--project '*'` only for a deliberate global grant. A repeated name requires `--replace`; built-ins cannot be overwritten. Import writes are atomic, with private ownership and permissions enforced. Selecting the skill in Home freezes its text/hash for that new task. Existing active tasks are unchanged.
 
+## Multi-account allowance and decision models
+
+A lane may include `"alternate_profiles": ["codex-secondary", "codex-third"]`. These refer to real, independently configured integration profiles with separate authentication/environment settings. Each candidate must be catalog-eligible for the project and have the same vendor as the primary profile. An account change preserves the lane model and effort. Only pre-admission selection is supported. Existing sessions never silently change their login or retry accepted turns. Profiles sharing the same provider login do not create extra allowance.
+
+For an owner-managed quota exporter, periodically call the atomic importer with its observed values, not guessed percentages or import-time timestamps:
+
+```sh
+python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" record-quota /path/to/observations.json
+```
+
+Example input shape (timestamps below are illustrative, not real provider measurements):
+
+```json
+{"observations":[{"profile_id":"codex-personal","model":"your-configured-model","window":"weekly","remaining_percent":8,"observed_at_ms":1000,"resets_at_ms":2000}]}
+```
+
+The importer rejects future, stale-overwriting, conflicting, unknown-profile/model and malformed observations. It preserves unrelated accounts. Every admission and the Connections allowance panel reread the private policy. Use `"require_fresh_quota": true` if automatic selection must hold when no current observation exists. This is an integration boundary for supported provider exporters, not a universal subscription quota API. No log scraping or paid requests are used for quota collection.
+
+A separate optional `decide` block is disabled unless the owner explicitly enables billed calls, names registered projects, sets a call allowance and supplies their own environment key. Example (deliberately disabled):
+
+```json
+{"decide":{"model":"typesafe/jev-1.14","api":"system_one","key_env":"OPENROUTER_API_KEY","projects":["atlas"],"confidence_floor":0.8,"max_daily_calls":0,"allow_billed_calls":false}}
+```
+
+`api` can also be `chat` for a strict JSON-schema chat model. V2 uses the original System One request/response shape but four shipping-task classes: mechanical, build, debug and deep. It sends the reduced task ask, not source files or tool output, only to OpenRouter's fixed HTTPS endpoint. Review the brief for sensitive text; stripping paths and boilerplate is not a secret scanner. The owner must separately enforce monetary limits with the provider; request-count bounds do not guarantee a dollar cost. To enable, deliberately allow billed calls and set a positive ceiling up to 100 in a rolling 24-hour window. Subscription logins for native harnesses do not automatically authorize OpenRouter API calls.
+
+Before an authorized call, SQLite records the task ID, project, brief hash, configured model and timestamp. It does not store the raw prompt or key in the decision ledger. The ledger counts ambiguous requests against the rolling allowance. An existing task decision is reused rather than repeated; uncertain calls abstain. Invalid, unavailable, oversized, timed-out or low-confidence replies use local rules. The classifier cannot downgrade locally detected deep/security work or debug work to a mechanical lane. Routing notes record the decision evidence. Real authenticated provider qualification remains required; this checkpoint makes no paid decision calls.
+
 ## Policy
 
-- `default_lane`, `mechanical_lane`, `escalation_lane` and `review_lane` name entries in `lanes`. Each entry identifies an integration `profile_id`, explicit `model`, and optional `effort` (`low`, `medium`, `high`, `xhigh`). Effort is implemented for native Codex and Claude Code; unsupported combinations must fail rather than silently dropping the requested effort.
+- `default_lane`, `mechanical_lane`, `escalation_lane` and `review_lane` name entries in `lanes`. Each entry identifies an integration `profile_id`, optional ordered `alternate_profiles`, explicit `model`, and optional `effort` (`low`, `medium`, `high`, `xhigh`). Effort is implemented for native Codex and Claude Code; unsupported combinations must fail rather than silently dropping the requested effort.
 - `fallbacks` lists eligible substitutes in order. High-risk work tries only its escalation lane and its declared alternatives. Catalog capability, project and authentication rules remain authoritative.
 - `roles` optionally selects lanes for implementation, repair and review; planning uses the lead. Review is read-only. With automatic role choices, review excludes the vendor/model combinations selected for the lead and writing stages. Explicit model choices are not silently overridden. Separate deterministic verification always runs the exact configured command.
 - `quota` holds imported observations scoped to a profile and model, with window name, remaining percentage, observation time and optional reset time (Unix milliseconds). Only observations within `quota_max_age_seconds` and not past reset can enforce the `start_floor_percent`. Unknown quota does not establish capacity or proof of allowance. This is not a provider API or a cost meter.
@@ -45,4 +74,4 @@ The exact UTF-8 text is copied as an instruction snapshot, including any front m
 
 Implemented in source: conservative task classification, pre-dispatch model/effort selection, configured lane fallback, role-specific agent templates, owner-supplied model allowance observations, scoped skill discovery and frozen hashes, read-only dependency diagram, resource measurement age. Existing delivery stages, project isolation and worktree receipts remain the authority. A portfolio node reaching Ready does not mean its PR was merged.
 
-Not implemented or not qualified: full V1 brief classification and scout workflow, model-based classification, continuous provider quota/account discovery, provider usage and performance history, post-admission re-routing/escalation, complete original skill collection and skill loaders for arbitrary interactive sessions, arbitrary ACP execution, distributed jobs, and authenticated model/effort qualification. Native launch and review restrictions remain in force. The owner must run the release roadmap's live tests before claiming parity.
+Not implemented or not qualified: full V1 task-kind taxonomy and scout workflow, direct provider quota/account discovery, provider usage/cost and performance history, post-admission re-routing/escalation, complete original skill collection and skill loaders for arbitrary interactive sessions, arbitrary ACP execution, distributed jobs, and authenticated decision-model/account/effort qualification. The optional decision classifier, same-model account pools and allowance UI are source implementations with authored Rust tests, not verified live integrations. Native launch and review restrictions remain in force. The owner must run the release roadmap's live tests before claiming parity.

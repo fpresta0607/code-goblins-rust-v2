@@ -35,6 +35,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/doctor", get(doctor))
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
+        .route("/v2/portfolio/proposals", get(portfolio_proposals))
+        .route("/v2/portfolio/proposals/{id}", get(portfolio_proposal))
         .route("/v2/portfolio/plans", get(portfolio_plans).post(submit_portfolio_plan))
         .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
         .route("/v2/mobile/devices", get(mobile_devices))
@@ -78,6 +80,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/context/search", get(search_context))
         .route("/v2/catalog", get(catalog).post(replace_catalog))
         .route("/v2/route", post(route))
+        .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
         .route("/v2/chats/{id}/turns", post(turn))
@@ -132,6 +135,15 @@ async fn bind_ceo(
         return Err(anyhow::anyhow!("CEO chat must belong to the selected project").into());
     }
     Ok(Json(json!({"ceo":c.app.portfolio.bind(binding).await?})))
+}
+async fn dispatch_quotas(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"accounts": c.app.account_quota_status()?})))
+}
+async fn portfolio_proposals(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"proposals": c.app.portfolio_queue.proposals().await?})))
+}
+async fn portfolio_proposal(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"proposal": c.app.portfolio_queue.proposal(id).await?})))
 }
 async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))

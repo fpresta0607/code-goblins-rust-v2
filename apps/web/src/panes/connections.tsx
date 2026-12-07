@@ -137,6 +137,23 @@ function ProfileSelect({
   );
 }
 
+function AccountQuotas() {
+  const { api, connected } = useWorkspace();
+  const quotas = useRemote("dispatch:quotas", signal => api.accountQuotas(signal), 5000);
+  return <details className="compact-form"><summary>Account allowance observations</summary>
+    <p className="muted small">These are owner-imported provider measurements, not live provider API guarantees. Unknown, reset, or stale values cannot prove available allowance.</p>
+    <ErrorText>{quotas.error}</ErrorText>
+    {!connected && <p>Controller offline. Measurements are not current.</p>}
+    {quotas.value?.length === 0 && <p>No dispatch policy accounts configured.</p>}
+    {quotas.value?.map(account => <article className="attention-card" key={`${account.profile_id}:${account.model}`}>
+      <strong>{account.profile_id} · {account.model}</strong>
+      <p>{connected && !quotas.error ? account.state.replaceAll("_", " ") : "unavailable"}{connected && !quotas.error && account.minimum_fresh_percent != null ? ` · ${account.minimum_fresh_percent}% minimum observed` : ""}</p>
+      <p className="muted small">Lanes: {account.lanes.join(", ")} · Reserve: {account.start_floor_percent}%{account.require_fresh_quota ? " · current evidence required" : ""}</p>
+      {account.windows.map(window => <p className="muted small" key={window.window}>{window.window}: {window.remaining_percent}% at {new Date(window.observed_at_ms).toLocaleString()}{!connected || quotas.error || !window.fresh ? " (stale/unavailable)" : ""}</p>)}
+    </article>)}
+  </details>;
+}
+
 function AcpDirectory() {
   const { api } = useWorkspace();
   const [rows, setRows] = useState<AcpListing[] | null>(null);
@@ -321,7 +338,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           onClick={() => select(null)}
         />
       </Toolbar>
-      {state.category === "harnesses" && <AcpDirectory />}
+      {state.category === "harnesses" && <><AcpDirectory /><AccountQuotas /></>}
       <div className="connection-workspace">
         <nav className="connection-list" aria-label="Connection profiles">
           {rows.map((row) => (

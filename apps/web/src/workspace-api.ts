@@ -56,6 +56,16 @@ export interface TaskRecord {
   created_at_ms: number;
   updated_at_ms: number;
 }
+export interface AccountQuotaStatus {
+  profile_id: string;
+  model: string;
+  lanes: string[];
+  windows: { window: string; remaining_percent: number; observed_at_ms: number; resets_at_ms: number | null; fresh: boolean }[];
+  minimum_fresh_percent: number | null;
+  state: "at_reserve" | "observed_above_reserve" | "unknown" | "stale_or_reset";
+  start_floor_percent: number;
+  require_fresh_quota: boolean;
+}
 export interface SkillSummary {
   name: string;
   stages: string[];
@@ -106,6 +116,21 @@ export interface PortfolioSpec {
   deadline_ms?: number;
   repeat?: { runs: number; interval_seconds: number };
   nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+}
+export interface PortfolioProposalSummary {
+  id: string;
+  chat_id: string;
+  created_at_ms: number;
+  plan_id: string;
+  title: string;
+  node_count: number;
+  project_ids: string[];
+}
+export interface PortfolioProposal {
+  id: string;
+  chat_id: string;
+  created_at_ms: number;
+  spec: PortfolioSpec;
 }
 export interface MobileDevice {
   id: string;
@@ -406,6 +431,12 @@ export function createWorkspaceClient(token: string) {
       object(await request("/mobile/pairing", input)) as unknown as MobilePairTicket,
     revokeMobileDevice: async (id: string) =>
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
+    accountQuotas: async (signal?: AbortSignal) =>
+      list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
+    portfolioProposals: async (signal?: AbortSignal) =>
+      list<PortfolioProposalSummary>(await request("/portfolio/proposals", undefined, signal), "proposals"),
+    portfolioProposal: async (id: string) =>
+      record<PortfolioProposal>(await request(`/portfolio/proposals/${segment(id)}`), "proposal"),
     portfolioPlans: async (signal?: AbortSignal) =>
       list<PortfolioPlan>(await request("/portfolio/plans", undefined, signal), "plans"),
     submitPortfolioPlan: async (input: PortfolioSpec) =>

@@ -255,6 +255,25 @@ impl BridgeService {
         // Unknown fields, especially `approved`, never become policy authority.
         let args = Value::Object(call.arguments);
         match call.name.as_str() {
+            "goblins_propose_graph" => {
+                ensure!(!scope.read_only, "read-only bridge cannot propose graphs");
+                // Only the owner-bound CEO may propose cross-project work.
+                // This grants no access to other projects' contents or tools.
+                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+                let ceo = portfolio.ceo().await?.context("no CEO is assigned")?;
+                ensure!(ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id, "only the assigned CEO can propose a portfolio graph");
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    plan: crate::portfolio_queue::PlanSpec,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+                let proposal = queue.propose(id, scope.chat_id.clone(), a.plan).await?;
+                Ok(json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}))
+            }
             "goblins_ask_owner" => {
                 ensure!(!scope.read_only, "read-only bridge cannot create questions");
                 #[derive(Deserialize)]
@@ -489,6 +508,12 @@ fn scoped_question_id(chat: &str, request: &str) -> Result<String> {
 fn tools() -> Vec<Tool> {
     let string = || json!({"type":"string"});
     let definitions = [
+        (
+            "goblins_propose_graph",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner reviews and explicitly authorizes the plan in Home.",
+            json!({"id":string(),"plan":{"type":"object"}}),
+            vec!["id", "plan"],
+        ),
         (
             "goblins_ask_owner",
             "Ask the owner a project question. Keep id stable across retries. A null answer is pending.",

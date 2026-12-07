@@ -10,6 +10,7 @@ export function CeoPane() {
   const binding = useRemote("portfolio:ceo", signal => api.ceo(signal), 2500);
   const tasks = useRemote("portfolio:tasks", signal => api.tasks(signal), 2500);
   const plans = useRemote("portfolio:plans", signal => api.portfolioPlans(signal), 2500);
+  const proposals = useRemote("portfolio:proposals", signal => api.portfolioProposals(signal), 5000);
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,6 +43,13 @@ export function CeoPane() {
         gate: { argv: [] }, repair_budget: { total: 3, per_signature: 3 } },
     })),
   }, null, 2));
+  const loadProposal = async (id: string) => {
+    if (draft && !window.confirm("Replace your current plan draft with this CEO proposal?")) return;
+    setBusy(true); setError("");
+    try { setDraft(JSON.stringify((await api.portfolioProposal(id)).spec, null, 2)); }
+    catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
   const submitPlan = async () => {
     setBusy(true); setError("");
     try {
@@ -61,7 +69,7 @@ export function CeoPane() {
   return <section className="pane scroll-pane" aria-label="Portfolio CEO">
     <Toolbar><strong>Portfolio CEO</strong></Toolbar>
     <div className="attention-content">
-      <ErrorText>{error || binding.error || tasks.error || plans.error}</ErrorText>
+      <ErrorText>{error || binding.error || tasks.error || plans.error || proposals.error}</ErrorText>
       {ceo ? <button className="primary" onClick={() => openProject(ceo.project_id, "chat", ceo.chat_id)}>Open CEO conversation</button>
         : !binding.loading && !binding.error && <div className="compact-form">
           <label>CEO conversation<select value={selected} onChange={e => setSelected(e.target.value)}>
@@ -74,7 +82,18 @@ export function CeoPane() {
       <article className="attention-card">
         <h3>Portfolio execution</h3>
         <p>Priority graphs across projects. A recorded Ready task unlocks dependent work; scheduled runs never replay a missing claim.</p>
+        <p className="muted small">A dependency waits for local verification; it does not automatically merge a predecessor's changes. Split independent work into separate tasks and explicitly integrate changes before dependent tasks require them.</p>
         <button disabled={!connected || busy || projects.length === 0} onClick={startDraft}>New portfolio plan</button>
+        {proposals.value?.length ? <details open>
+          <summary>CEO proposals ({proposals.value.length})</summary>
+          <p className="muted small">Proposals are untrusted suggestions, not authorization. Review every project, command, dependency, and account before starting.</p>
+          {proposals.value.map(proposal => <div className="compact-form" key={proposal.id}>
+            <strong>{proposal.title}</strong>
+            <p>{proposal.node_count} tasks · {proposal.project_ids.join(", ")}</p>
+            {plans.value?.some(plan => plan.id === proposal.plan_id) ? <p>Plan ID already in use</p>
+              : <button type="button" disabled={!connected || busy} onClick={() => void loadProposal(proposal.id)}>Review proposal</button>}
+          </div>)}
+        </details> : null}
         {draft && <form className="compact-form" onSubmit={e => { e.preventDefault(); void submitPlan(); }}>
           <label>Plan JSON<textarea rows={12} value={draft} onChange={e => setDraft(e.target.value)} spellCheck={false} /></label>
           <p className="muted small">Fill in each title, instruction and verification command. Optional repeat uses runs and interval_seconds; deadline_ms and not_before_ms are UTC Unix milliseconds.</p>

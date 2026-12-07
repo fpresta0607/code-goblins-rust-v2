@@ -104,3 +104,22 @@ async fn rejects_cycles_and_stops_future_tasks_at_deadline() {
     assert_eq!(plans[0].runs[0].nodes[1].phase, Phase::Stopped);
     assert_eq!(plans[0].runs[0].nodes[2].phase, Phase::Stopped);
 }
+
+#[tokio::test]
+async fn ceo_proposal_is_immutable_and_does_not_authorize_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open(dir.path().join("db")).unwrap();
+    let queue = PortfolioQueue::open(store.clone()).await.unwrap();
+    let proposal = queue.propose("proposal".into(), "ceo".into(), spec()).await.unwrap();
+    assert_eq!(queue.propose("proposal".into(), "ceo".into(), spec()).await.unwrap(), proposal);
+    let mut changed = spec(); changed.max_active = 2;
+    assert!(queue.propose("proposal".into(), "ceo".into(), changed).await.is_err());
+    assert!(queue.advance(BTreeMap::new()).await.unwrap().is_none());
+    assert!(queue.list().await.unwrap().is_empty());
+    let restarted = PortfolioQueue::open(store).await.unwrap();
+    assert_eq!(restarted.proposals().await.unwrap()[0].node_count, 3);
+    let saved = restarted.proposal("proposal".into()).await.unwrap();
+    assert_eq!(saved, proposal);
+    restarted.submit(saved.spec).await.unwrap();
+    assert!(restarted.advance(BTreeMap::new()).await.unwrap().is_some());
+}

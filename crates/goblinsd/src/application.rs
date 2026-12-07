@@ -4,6 +4,7 @@
 use anyhow::Result;
 use goblins_core::{
     bridge::{BridgeScope, BridgeService},
+    decision_model::DecisionService,
     delivery_policy::{DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify, freeze_skills},
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
@@ -43,6 +44,7 @@ pub struct Application {
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
+    decision_model: DecisionService,
 }
 
 pub(crate) struct TerminalTicket {
@@ -216,6 +218,7 @@ impl Application {
         let mobile = goblins_core::mobile::MobileService::open(sessions.store.clone()).await?;
         let portfolio_queue = goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
+        let decision_model = DecisionService::open(sessions.store.clone()).await?;
         let tasks = TaskService::open(
             sessions,
             chats.clone(),
@@ -239,6 +242,7 @@ impl Application {
             tasks,
             executable,
             dispatch_policy_path,
+            decision_model,
             tickets: Mutex::new(BTreeMap::new()),
         }))
     }
@@ -350,6 +354,10 @@ impl Application {
         }
     }
 
+    pub fn account_quota_status(&self) -> Result<Vec<goblins_core::delivery_policy::AccountQuotaStatus>> {
+        Ok(DispatchPolicy::load(&self.dispatch_policy_path)?.map(|policy| policy.quota_status(goblins_core::state::now_ms())).unwrap_or_default())
+    }
+
     pub async fn task_skills(&self, project_id: &str) -> Result<Vec<SkillSummary>> {
         self.projects.get(project_id).await?;
         let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
@@ -362,15 +370,22 @@ impl Application {
     ) -> Result<goblins_core::tasks::TaskRecord> {
         let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
         let skills = freeze_skills(policy.as_ref(), &request.project_id, &request.skills)?;
-        let class = classify(&request.instruction);
-        let lead_order = policy.as_ref().map(|p| p.lead_order(class)).unwrap_or_default();
         let auto_worker = request.worker.automatic();
+        // Resolve the registered project before allowing any optional model call.
+        self.projects.get(&request.project_id).await?;
+        anyhow::ensure!(!request.title.trim().is_empty() && request.title.len() <= 128 && !request.instruction.trim().is_empty() && request.instruction.len() <= 64 * 1024 && !request.gate.argv.is_empty(), "task requires a bounded title, instruction, and verification command");
+        let (class, decision_note) = if let Some(config) = policy.as_ref().filter(|_| auto_worker).and_then(|p| p.decide.as_ref()) {
+            let (class, note) = self.decision_model.classify_task(config, &request.id, &request.project_id, &request.instruction).await?;
+            (class, Some(note))
+        } else { (classify(&request.instruction), None) };
+        let lead_order = policy.as_ref().map(|p| p.lead_order(class)).unwrap_or_default();
         let auto_reviewer = request.reviewer.automatic();
         let worker_policy = policy.as_ref().filter(|_| auto_worker).map(|p| (p, lead_order.as_slice(), &[][..]));
-        let (worker, lead) = self.resolve_task_agent(
+        let (worker, mut lead) = self.resolve_task_agent(
             request.worker.clone().chat(format!("{}-worker-template", request.id), request.project_id.clone()),
             Capability::Coding, worker_policy,
         ).await?;
+        if let (Some(choice), Some(note)) = (&mut lead, decision_note) { choice.notes.insert(0, note); }
         let mut routing = BTreeMap::new();
         let mut implementer = None;
         let mut repairer = None;

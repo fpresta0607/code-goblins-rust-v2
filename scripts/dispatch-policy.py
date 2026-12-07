@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 
 MAX_POLICY = 512 * 1024
 MAX_SKILL = 16 * 1024
@@ -62,7 +63,13 @@ def convert_v1(source, profiles):
         effort = lane.get("effort")
         require(effort in (None, "", "low", "medium", "high", "xhigh"), f"unsupported effort in lane {name}")
         require(not effort or harness in ("codex", "claude"), f"effort for {harness} is not qualified; remove it explicitly before import")
-        lanes[name] = {"profile_id": profiles[harness], "model": model}
+        accounts = profiles[harness]
+        if isinstance(accounts, str):
+            accounts = [accounts]
+        require(isinstance(accounts, list) and 1 <= len(accounts) <= 17 and all(safe_id(account) for account in accounts) and len(set(accounts)) == len(accounts), "invalid account pool")
+        lanes[name] = {"profile_id": accounts[0], "model": model}
+        if len(accounts) > 1:
+            lanes[name]["alternate_profiles"] = accounts[1:]
         if effort:
             lanes[name]["effort"] = effort
     default = source.get("default_lane")
@@ -112,6 +119,46 @@ def add_skill(policy, name, body, projects, stages, replace=False):
     return policy
 
 
+def record_quota(policy, incoming, now_ms):
+    """Upsert exact account/model/window observations from a trusted exporter.
+
+    This does not query providers or infer missing percentages. The exporter
+    must supply its actual observed/reset timestamps, not the import time.
+    """
+    require(isinstance(incoming, list) and 0 < len(incoming) <= 512, "expected 1-512 quota observations")
+    eligible = set()
+    for lane in policy.get("lanes", {}).values():
+        for profile in [lane["profile_id"], *lane.get("alternate_profiles", [])]:
+            eligible.add((profile, lane["model"].lower()))
+    def identity(row):
+        return (row["profile_id"], row["model"].lower(), row["window"])
+    def validate(row):
+        required = {"profile_id", "model", "window", "remaining_percent", "observed_at_ms"}
+        require(isinstance(row, dict) and required <= row.keys() <= required | {"resets_at_ms"}, "invalid quota observation fields")
+        require(safe_id(row["profile_id"]) and isinstance(row["model"], str) and 0 < len(row["model"].encode()) <= 256 and safe_id(row["window"]), "invalid quota identity")
+        require(type(row["remaining_percent"]) is int and 0 <= row["remaining_percent"] <= 100 and type(row["observed_at_ms"]) is int and 0 <= row["observed_at_ms"] <= now_ms, "invalid or future quota measurement")
+        reset = row.get("resets_at_ms")
+        require(reset is None or type(reset) is int and reset > row["observed_at_ms"], "invalid reset time")
+        require(identity(row)[:2] in eligible, "quota observation is not for a configured account/model")
+    existing = {}
+    for row in policy.get("quota", []):
+        validate(row)
+        require(identity(row) not in existing, "duplicate stored quota observation")
+        existing[identity(row)] = row
+    seen = set()
+    for row in incoming:
+        validate(row)
+        key = identity(row)
+        require(key not in seen, "duplicate incoming quota observation")
+        seen.add(key)
+        previous = existing.get(key)
+        require(previous is None or row["observed_at_ms"] > previous["observed_at_ms"] or row == previous, "refusing stale or conflicting quota observation")
+        existing[key] = row
+    require(len(existing) <= 512, "quota observation limit exceeded")
+    policy["quota"] = [existing[key] for key in sorted(existing)]
+    return policy
+
+
 def update_private(path, update):
     require(path.name == "dispatch-policy.json", "expected the controller's dispatch-policy.json")
     parent = path.parent.resolve(strict=True)
@@ -148,7 +195,7 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     routing = sub.add_parser("import-v1-routing")
     routing.add_argument("source", type=Path)
-    routing.add_argument("--profile", action="append", required=True, help="V1 harness=registered V2 profile ID")
+    routing.add_argument("--profile", action="append", required=True, help="V1 harness=registered V2 profile ID; repeat to add ordered alternate accounts")
     routing.add_argument("--replace", action="store_true")
     skill = sub.add_parser("import-skill")
     skill.add_argument("source", type=Path, help="UTF-8 SKILL.md; no linked files or scripts are loaded")
@@ -156,14 +203,18 @@ def main():
     skill.add_argument("--project", action="append", required=True)
     skill.add_argument("--stage", action="append", required=True, choices=sorted(STAGES))
     skill.add_argument("--replace", action="store_true")
+    quota = sub.add_parser("record-quota")
+    quota.add_argument("source", type=Path, help="JSON object with observations array from a trusted quota exporter")
     args = parser.parse_args()
     try:
         if args.action == "import-v1-routing":
             profiles = {}
             for mapping in args.profile:
                 harness, sep, profile = mapping.partition("=")
-                require(sep and safe_id(harness) and safe_id(profile) and harness not in profiles, "invalid or duplicate harness mapping")
-                profiles[harness] = profile
+                require(sep and safe_id(harness) and safe_id(profile), "invalid harness mapping")
+                accounts = profiles.setdefault(harness, [])
+                require(profile not in accounts and len(accounts) < 17, "duplicate or oversized harness account pool")
+                accounts.append(profile)
             converted = convert_v1(read_json(args.source), profiles)
             def update(existing):
                 require(existing is None or args.replace, "policy already exists; use --replace deliberately")
@@ -172,6 +223,14 @@ def main():
                 return converted
             update_private(args.policy, update)
             print("Imported routing lanes. Review unsupported V1 semantics in docs/dispatch-policy.md before using Auto.")
+        elif args.action == "record-quota":
+            source = read_json(args.source)
+            require(set(source) == {"observations"}, "expected observations object")
+            def update(existing):
+                require(existing is not None, "configure routing first")
+                return record_quota(existing, source["observations"], int(time.time() * 1000))
+            update_private(args.policy, update)
+            print("Recorded actual supplied quota observations. No provider was queried.")
         else:
             body = read_regular(args.source, MAX_SKILL).decode("utf-8")
             def update(existing):

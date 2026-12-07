@@ -1,7 +1,7 @@
 //! Owner-managed smart routing and harness-neutral task skills.
 //! The catalog remains the authority for capabilities, project and auth scope.
 //! Policy never probes a provider, grants a tool, or retries an accepted turn.
-use crate::{integrations::{RouteCandidate, HarnessVendor}, tasks::TaskStepKind};
+use crate::{decision_model::DecisionConfig, integrations::{RouteCandidate, HarnessVendor}, tasks::TaskStepKind};
 use anyhow::{Result, Context, ensure, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,10 +17,18 @@ pub enum TaskClass { Mechanical, Build, Debug, Deep }
 /// Classification is deliberately conservative and operates on the task ask,
 /// not generated gate/auth/delivery sections. All tasks in this engine ship;
 /// a read-only scout is a separate chat, never a low-power code-writing task.
-pub fn classify(brief: &str) -> TaskClass {
+pub fn task_ask(brief: &str) -> String {
     let mut ask = String::new();
     let mut drop = false;
+    let mut fence: Option<&str> = None;
     for line in brief.lines() {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) { fence = None; }
+            continue;
+        }
+        if trimmed.starts_with("```") { fence = Some("```"); continue; }
+        if trimmed.starts_with("~~~") { fence = Some("~~~"); continue; }
         if let Some(heading) = line.trim_start().strip_prefix("## ") {
             let heading = heading.trim().to_ascii_lowercase();
             drop = ["constraints", "verification", "authentication", "commits", "delivery", "non-goals", "out of scope"].iter().any(|h| heading.starts_with(*h));
@@ -31,7 +39,11 @@ pub fn classify(brief: &str) -> TaskClass {
             }
         }
     }
-    let lower = ask.to_ascii_lowercase();
+    ask.split_whitespace().filter(|word| !word.contains('/') && !word.contains('\\')).collect::<Vec<_>>().join(" ")
+}
+
+pub fn classify(brief: &str) -> TaskClass {
+    let lower = task_ask(brief).to_ascii_lowercase();
     let words: Vec<&str> = lower.split_whitespace().filter(|w| !w.contains('/') && !w.contains('\\')).flat_map(|w| w.split(|c: char| !c.is_ascii_alphanumeric())).filter(|w| !w.is_empty()).collect();
     let has = |needles: &[&str]| needles.iter().any(|w| words.contains(w));
     if has(&["security", "vulnerability", "vulnerabilities", "authentication", "authorization", "oauth", "architecture", "architectural", "migration", "migrations", "migrate", "billing", "payment", "payments", "stripe", "encryption", "rescue", "complex", "deployment", "deploy"]) { TaskClass::Deep }
@@ -53,6 +65,9 @@ impl Effort {
 #[serde(deny_unknown_fields)]
 pub struct Lane {
     pub profile_id: String,
+    /// Ordered, explicitly approved alternate accounts for the same vendor/model.
+    #[serde(default)]
+    pub alternate_profiles: Vec<String>,
     pub model: String,
     #[serde(default)]
     pub effort: Option<Effort>,
@@ -78,6 +93,35 @@ pub struct QuotaObservation {
     pub observed_at_ms: i64,
     #[serde(default)]
     pub resets_at_ms: Option<i64>,
+}
+
+impl QuotaObservation {
+    fn fresh(&self, now: i64, max_age_seconds: u32) -> bool {
+        self.observed_at_ms <= now
+            && now.saturating_sub(self.observed_at_ms) <= i64::from(max_age_seconds) * 1000
+            && self.resets_at_ms.is_none_or(|reset| now < reset)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuotaWindowStatus {
+    pub window: String,
+    pub remaining_percent: u8,
+    pub observed_at_ms: i64,
+    pub resets_at_ms: Option<i64>,
+    pub fresh: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountQuotaStatus {
+    pub profile_id: String,
+    pub model: String,
+    pub lanes: Vec<String>,
+    pub windows: Vec<QuotaWindowStatus>,
+    pub minimum_fresh_percent: Option<u8>,
+    pub state: &'static str,
+    pub start_floor_percent: u8,
+    pub require_fresh_quota: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +173,12 @@ pub struct DispatchPolicy {
     pub quota_max_age_seconds: u32,
     #[serde(default)]
     pub quota: Vec<QuotaObservation>,
+    /// Require current evidence before selecting any automatic account.
+    #[serde(default)]
+    pub require_fresh_quota: bool,
+    /// Off by default. Paid decision calls require an explicit owner grant.
+    #[serde(default)]
+    pub decide: Option<DecisionConfig>,
     #[serde(default)]
     pub skills: BTreeMap<String, SkillDefinition>,
 }
@@ -182,7 +232,12 @@ impl DispatchPolicy {
         }
         for (name, lane) in &self.lanes {
             ensure!(safe_id(name) && safe_id(&lane.profile_id) && valid_text(&lane.model, 256) && lane.model != "default", "invalid lane or missing explicit model");
+            let unique_profiles: BTreeSet<_> = lane.alternate_profiles.iter().collect();
+            ensure!(lane.alternate_profiles.len() <= 16 && unique_profiles.len() == lane.alternate_profiles.len()
+                && lane.alternate_profiles.iter().all(|id| safe_id(id) && id != &lane.profile_id),
+                "invalid or duplicate alternate account profile");
         }
+        if let Some(decide) = &self.decide { decide.validate()?; }
         for (name, list) in &self.fallbacks {
             ensure!(known(name) && list.len() <= 64 && list.iter().all(|n| known(n)), "unknown fallback lane");
         }
@@ -196,7 +251,7 @@ impl DispatchPolicy {
         let mut seen = BTreeSet::new();
         for q in &self.quota {
             ensure!(safe_id(&q.profile_id) && valid_text(&q.model, 256) && safe_id(&q.window) && q.remaining_percent <= 100 && q.observed_at_ms >= 0 && q.resets_at_ms.is_none_or(|r| r > q.observed_at_ms), "invalid quota observation");
-            ensure!(seen.insert((&q.profile_id, &q.model, &q.window)), "duplicate quota observation");
+            ensure!(seen.insert((&q.profile_id, q.model.to_ascii_lowercase(), &q.window)), "duplicate quota observation");
         }
         for (name, skill) in &self.skills {
             ensure!(safe_id(name) && !builtin_skills().iter().any(|s| s.name == *name), "invalid or reserved skill name");
@@ -204,6 +259,33 @@ impl DispatchPolicy {
             ensure!(!skill.projects.is_empty() && skill.projects.len() <= 64 && skill.projects.iter().all(|p| p == "*" || safe_id(p)), "skill needs explicit project scope");
         }
         Ok(())
+    }
+
+    /// Read-only status for the owner. It reports imported measurements, not
+    /// provider authentication or an available-credit guarantee.
+    pub fn quota_status(&self, now: i64) -> Vec<AccountQuotaStatus> {
+        let mut accounts: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for (name, lane) in &self.lanes {
+            for profile in std::iter::once(&lane.profile_id).chain(&lane.alternate_profiles) {
+                accounts.entry((profile.clone(), lane.model.clone())).or_default().push(name.clone());
+            }
+        }
+        accounts.into_iter().map(|((profile_id, model), lanes)| {
+            let windows: Vec<_> = self.quota.iter().filter(|q| q.profile_id == profile_id && q.model.eq_ignore_ascii_case(&model)).map(|q| QuotaWindowStatus {
+                window: q.window.clone(), remaining_percent: q.remaining_percent,
+                observed_at_ms: q.observed_at_ms, resets_at_ms: q.resets_at_ms,
+                fresh: q.fresh(now, self.quota_max_age_seconds),
+            }).collect();
+            let minimum_fresh_percent = windows.iter().filter(|q| q.fresh).map(|q| q.remaining_percent).min();
+            let state = match minimum_fresh_percent {
+                Some(percent) if self.start_floor_percent > 0 && percent <= self.start_floor_percent => "at_reserve",
+                Some(_) => "observed_above_reserve",
+                None if windows.is_empty() => "unknown",
+                None => "stale_or_reset",
+            };
+            AccountQuotaStatus { profile_id, model, lanes, windows, minimum_fresh_percent, state,
+                start_floor_percent: self.start_floor_percent, require_fresh_quota: self.require_fresh_quota }
+        }).collect()
     }
 
     pub fn wanted(&self, class: TaskClass) -> &str {
@@ -253,30 +335,40 @@ impl DispatchPolicy {
         let mut notes = Vec::new();
         for name in order {
             let lane = self.lanes.get(name).context("unknown routing lane")?;
-            let candidate = candidates.iter().find(|c| c.profile_id == lane.profile_id);
-            let Some(candidate) = candidate.filter(|c| c.eligible) else {
-                notes.push(format!("{name}: catalog profile unavailable or ineligible"));
+            let Some(primary) = candidates.iter().find(|c| c.profile_id == lane.profile_id) else {
+                notes.push(format!("{name}: primary catalog profile missing; vendor cannot be verified"));
                 continue;
             };
-            // Pi effort requires installed CLI capability probing, not yet
-            // provided by this native driver. Never ignore a requested effort.
-            if lane.effort.is_some() && !matches!(candidate.vendor, HarnessVendor::ClaudeCode | HarnessVendor::Codex) {
-                notes.push(format!("{name}: effort not qualified for this driver"));
-                continue;
+            for profile in std::iter::once(&lane.profile_id).chain(&lane.alternate_profiles) {
+                let label = format!("{name}/{profile}");
+                let Some(candidate) = candidates.iter().find(|c| &c.profile_id == profile && c.eligible && c.vendor == primary.vendor) else {
+                    notes.push(format!("{label}: catalog profile unavailable, ineligible, or wrong vendor"));
+                    continue;
+                };
+                // Pi effort requires installed CLI capability probing, not yet
+                // provided by this native driver. Never ignore a requested effort.
+                if lane.effort.is_some() && !matches!(candidate.vendor, HarnessVendor::ClaudeCode | HarnessVendor::Codex) {
+                    notes.push(format!("{label}: effort not qualified for this driver"));
+                    continue;
+                }
+                if exclude.iter().any(|c| c.vendor == candidate.vendor && c.model.eq_ignore_ascii_case(&lane.model)) {
+                    notes.push(format!("{label}: independent reviewer must use a different vendor/model"));
+                    continue;
+                }
+                let fresh: Vec<_> = self.quota.iter().filter(|q| &q.profile_id == profile && q.model.eq_ignore_ascii_case(&lane.model) && q.fresh(now, self.quota_max_age_seconds)).collect();
+                if self.start_floor_percent > 0 && let Some(q) = fresh.iter().find(|q| q.remaining_percent <= self.start_floor_percent) {
+                    notes.push(format!("{label}: {} allowance at {}%, below or at {}% reserve", q.window, q.remaining_percent, self.start_floor_percent));
+                    continue;
+                }
+                if fresh.is_empty() {
+                    notes.push(format!("{label}: quota unknown or stale"));
+                    if self.require_fresh_quota { continue; }
+                } else {
+                    notes.push(format!("{label}: imported allowance above reserve"));
+                }
+                notes.push(format!("{label}: eligible by catalog and configured policy"));
+                return Ok(DispatchChoice { wanted, selected: name.clone(), profile_id: profile.clone(), vendor: candidate.vendor, model: lane.model.clone(), effort: lane.effort, notes });
             }
-            if exclude.iter().any(|c| c.vendor == candidate.vendor && c.model.eq_ignore_ascii_case(&lane.model)) {
-                notes.push(format!("{name}: independent reviewer must use a different vendor/model"));
-                continue;
-            }
-            let fresh: Vec<_> = self.quota.iter().filter(|q| q.profile_id == lane.profile_id && q.model == lane.model && q.observed_at_ms <= now && now.saturating_sub(q.observed_at_ms) <= i64::from(self.quota_max_age_seconds) * 1000 && q.resets_at_ms.is_none_or(|r| now < r)).collect();
-            if self.start_floor_percent > 0 && let Some(q) = fresh.iter().find(|q| q.remaining_percent <= self.start_floor_percent) {
-                notes.push(format!("{name}: {} allowance at {}%, below or at {}% reserve", q.window, q.remaining_percent, self.start_floor_percent));
-                continue;
-            }
-            if fresh.is_empty() { notes.push(format!("{name}: quota unknown or stale")); }
-            else { notes.push(format!("{name}: imported allowance above reserve")); }
-            notes.push(format!("{name}: eligible by catalog and configured policy"));
-            return Ok(DispatchChoice { wanted, selected: name.clone(), profile_id: lane.profile_id.clone(), vendor: candidate.vendor, model: lane.model.clone(), effort: lane.effort, notes });
         }
         bail!("no eligible configured lane: {}", notes.join("; "))
     }

@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 const MAX_PLANS: usize = 64;
+const MAX_PROPOSALS: usize = 64;
+const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const MAX_NODES: usize = 32;
 const MAX_RUNS: u32 = 16;
 
@@ -104,6 +106,27 @@ pub struct Dispatch {
     pub plan_id: String,
     pub task_id: String,
     pub task: Value,
+}
+
+/// A CEO-authored graph is a proposal only. Its immutable task templates do
+/// not create reservations, grant credentials, or authorize execution.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PlanProposal {
+    pub id: String,
+    pub chat_id: String,
+    pub created_at_ms: i64,
+    pub spec: PlanSpec,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProposalSummary {
+    pub id: String,
+    pub chat_id: String,
+    pub created_at_ms: i64,
+    pub plan_id: String,
+    pub title: String,
+    pub node_count: usize,
+    pub project_ids: BTreeSet<String>,
 }
 
 pub struct PortfolioQueue(StateStore);
@@ -200,10 +223,65 @@ fn save(db: &Connection, plan: &StoredPlan) -> Result<()> {
 impl PortfolioQueue {
     pub async fn open(store: StateStore) -> Result<Self> {
         store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));")?;
+            db.execute_batch("CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
+                CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));")?;
             Ok(())
         }).await?;
         Ok(Self(store))
+    }
+
+    /// The MCP caller must verify that the source is the currently bound
+    /// CEO chat. This service only persists a proposal. `submit` is a
+    /// separate owner operation even if an agent asks to run the graph.
+    pub async fn propose(&self, id: String, chat_id: String, spec: PlanSpec) -> Result<PlanProposal> {
+        validate_id(&id).map_err(|_| invalid("invalid proposal ID"))?;
+        validate_id(&chat_id).map_err(|_| invalid("invalid proposal chat ID"))?;
+        validate(&spec)?;
+        if serde_json::to_vec(&spec)?.len() > MAX_PROPOSAL_BYTES {
+            return Err(invalid("portfolio proposal exceeds 64 KiB"));
+        }
+        self.0.call(move |db, clock| {
+            let tx = db.transaction()?;
+            let previous: Option<String> = tx.query_row("SELECT body FROM portfolio_proposals_v1 WHERE id=?1", [&id], |r| r.get(0)).optional()?;
+            if let Some(previous) = previous {
+                let proposal: PlanProposal = serde_json::from_str(&previous)?;
+                if proposal.chat_id != chat_id || proposal.spec != spec {
+                    return Err(invalid("proposal ID already identifies another graph"));
+                }
+                return Ok(proposal);
+            }
+            let count: i64 = tx.query_row("SELECT count(*) FROM portfolio_proposals_v1", [], |r| r.get(0))?;
+            if count >= MAX_PROPOSALS as i64 { return Err(invalid("portfolio proposal history limit reached")); }
+            let proposal = PlanProposal { id, chat_id, created_at_ms: clock.now_ms(), spec };
+            tx.execute("INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)", params![proposal.id, serde_json::to_string(&proposal)?])?;
+            tx.commit()?;
+            Ok(proposal)
+        }).await
+    }
+
+    pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
+        self.0.call(|db, _| {
+            let mut stmt = db.prepare("SELECT body FROM portfolio_proposals_v1 ORDER BY id")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut proposals = Vec::new();
+            for row in rows {
+                let proposal: PlanProposal = serde_json::from_str(&row?)?;
+                proposals.push(ProposalSummary {
+                    id: proposal.id, chat_id: proposal.chat_id, created_at_ms: proposal.created_at_ms,
+                    plan_id: proposal.spec.id, title: proposal.spec.title, node_count: proposal.spec.nodes.len(),
+                    project_ids: proposal.spec.nodes.iter().filter_map(|node| node.task["project_id"].as_str().map(str::to_owned)).collect(),
+                });
+            }
+            proposals.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then(a.id.cmp(&b.id)));
+            Ok(proposals)
+        }).await
+    }
+
+    pub async fn proposal(&self, id: String) -> Result<PlanProposal> {
+        self.0.call(move |db, _| {
+            let body: Option<String> = db.query_row("SELECT body FROM portfolio_proposals_v1 WHERE id=?1", [&id], |r| r.get(0)).optional()?;
+            Ok(serde_json::from_str(&body.ok_or_else(|| invalid("unknown portfolio proposal"))?)?)
+        }).await
     }
 
     pub async fn submit(&self, spec: PlanSpec) -> Result<PlanRecord> {

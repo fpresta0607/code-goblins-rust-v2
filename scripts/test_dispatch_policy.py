@@ -73,6 +73,28 @@ class ImportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 POLICY.update_private(path, lambda current: {})
 
+    def test_multi_account_import_retains_order_and_model(self):
+        result = POLICY.convert_v1(source(), {"codex": ["personal", "work"], "claude": ["claude-a", "claude-b"]})
+        self.assertEqual(result["lanes"]["build"]["profile_id"], "personal")
+        self.assertEqual(result["lanes"]["build"]["alternate_profiles"], ["work"])
+        self.assertEqual(result["lanes"]["deep"]["alternate_profiles"], ["claude-b"])
+        with self.assertRaises(ValueError):
+            POLICY.convert_v1(source(), {"codex": ["duplicate", "duplicate"], "claude": "a"})
+
+    def test_quota_upsert_preserves_unrelated_account_and_observation_time(self):
+        result = POLICY.convert_v1(source(), {"codex": ["personal", "work"], "claude": "claude"})
+        first = {"profile_id": "personal", "model": "writer", "window": "weekly", "remaining_percent": 5, "observed_at_ms": 1000, "resets_at_ms": 10000}
+        second = {**first, "profile_id": "work", "remaining_percent": 80}
+        POLICY.record_quota(result, [first, second], 2000)
+        newer = {**first, "remaining_percent": 2, "observed_at_ms": 1500}
+        POLICY.record_quota(result, [newer], 2000)
+        self.assertEqual(result["quota"], [newer, second])
+        POLICY.record_quota(result, [newer], 2000)  # same measurement is idempotent
+        for invalid in [first, {**newer, "remaining_percent": 9}, {**newer, "observed_at_ms": 2001}, {**newer, "profile_id": "unknown"}, {**newer, "remaining_percent": True}]:
+            with self.assertRaises(ValueError):
+                POLICY.record_quota(result, [invalid], 2000)
+        self.assertEqual(result["quota"], [newer, second])
+
     def test_public_state_directory_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
             os.chmod(root, 0o755)
