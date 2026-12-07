@@ -58,6 +58,12 @@ enum Command {
         /// Built apps/web directory containing index.html.
         #[arg(long)]
         ui_dist: Option<PathBuf>,
+        /// Optional separate phone gateway; must be loopback behind an HTTPS proxy.
+        #[arg(long, requires = "mobile_origin")]
+        mobile_listen: Option<SocketAddr>,
+        /// Exact public HTTPS origin of the separate mobile gateway.
+        #[arg(long, requires = "mobile_listen")]
+        mobile_origin: Option<String>,
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
@@ -90,6 +96,16 @@ enum Command {
     Chat {
         #[command(subcommand)]
         command: commands::ChatCommand,
+    },
+    /// Schedule owner-authorized cross-project task graphs.
+    Portfolio {
+        #[command(subcommand)]
+        command: commands::PortfolioCommand,
+    },
+    /// Issue or revoke project-scoped phone access.
+    Mobile {
+        #[command(subcommand)]
+        command: commands::MobileCommand,
     },
     /// Run the development policy from planning through independent review.
     Task {
@@ -276,6 +292,8 @@ async fn main() -> Result<()> {
             hc_session,
             policy,
             ui_dist,
+            mobile_listen,
+            mobile_origin,
         } => {
             let policy = match policy {
                 Some(path) => serde_json::from_slice::<ResourcePolicy>(
@@ -285,7 +303,7 @@ async fn main() -> Result<()> {
                 None => ResourcePolicy::default(),
             };
             let sessions = SessionService::open(&state_dir, &hc, &hc_session, policy).await?;
-            control::serve(sessions, listen, ui_dist).await?;
+            control::serve(sessions, listen, ui_dist, mobile_listen.zip(mobile_origin)).await?;
         }
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
@@ -293,6 +311,8 @@ async fn main() -> Result<()> {
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,
+        Command::Portfolio { command } => commands::portfolio(&state_dir, command).await?,
+        Command::Mobile { command } => commands::mobile(&state_dir, command).await?,
         Command::Task { command } => commands::task(&state_dir, command).await?,
         Command::Gate { command } => commands::gate(&state_dir, command).await?,
         Command::Ship { command } => commands::ship(&state_dir, command).await?,

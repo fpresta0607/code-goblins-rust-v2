@@ -473,6 +473,7 @@ pub async fn serve(
     sessions: Arc<SessionService>,
     address: SocketAddr,
     ui_dist: Option<PathBuf>,
+    mobile: Option<(SocketAddr, String)>,
 ) -> Result<()> {
     ensure!(
         address.ip().is_loopback(),
@@ -502,7 +503,21 @@ pub async fn serve(
         format!("http://{}", connection.address),
     )
     .await?;
+    // The mobile gateway has its own listener and never receives the local UI
+    // bootstrap or controller API. The operator supplies HTTPS termination.
+    let mobile_listener = if let Some((address, origin)) = mobile {
+        let origin = crate::mobile::validate_config(address, &origin)?;
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        let router = crate::mobile::router(app.clone(), origin.clone())?;
+        app.mobile_origin.set(origin).map_err(|_| anyhow::anyhow!("mobile origin already configured"))?;
+        Some((listener, router))
+    } else { None };
     write_json(&sessions.state_dir.join("connection.json"), &connection)?;
+    let mobile_server = mobile_listener.map(|(listener, router)| tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, router).await {
+            eprintln!("mobile gateway: {error}");
+        }
+    }));
     println!(
         "{}",
         json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
@@ -553,6 +568,7 @@ pub async fn serve(
         .await;
     scheduler.abort();
     let _ = scheduler.await;
+    if let Some(server) = mobile_server { server.abort(); let _ = server.await; }
     // Viewer/controller shutdown leaves Herdr-owned terminals intact.
     let _ = std::fs::remove_file(sessions.state_dir.join("connection.json"));
     result.context("serve Goblins")

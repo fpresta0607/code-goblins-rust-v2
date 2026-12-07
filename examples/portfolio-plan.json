@@ -1,0 +1,120 @@
+{
+  "id": "three-project-docs",
+  "title": "Three project documentation tasks",
+  "max_active": 1,
+  "nodes": [
+    {
+      "id": "docs-alpha",
+      "priority": 100,
+      "depends_on": [],
+      "task": {
+        "project_id": "alpha",
+        "title": "Document alpha local development",
+        "instruction": "Inspect the project's existing build and test configuration. Add or improve a concise README section explaining the actual local setup, build, and test commands. Keep application behavior and dependencies unchanged, and do not invent commands. Explain which existing configuration supports the documentation.",
+        "base": "HEAD",
+        "worker": {
+          "selection": {
+            "mode": "explicit",
+            "profile_id": "codex"
+          },
+          "timeout_seconds": 1800
+        },
+        "reviewer": {
+          "selection": {
+            "mode": "explicit",
+            "profile_id": "codex"
+          },
+          "timeout_seconds": 1800
+        },
+        "gate": {
+          "argv": [
+            "cargo",
+            "test",
+            "--locked"
+          ],
+          "environment_digest": "demo-rust-toolchain-v1"
+        },
+        "repair_budget": {
+          "per_signature": 3,
+          "total": 3
+        }
+      }
+    },
+    {
+      "id": "docs-beta",
+      "priority": 99,
+      "depends_on": [],
+      "task": {
+        "project_id": "beta",
+        "title": "Document beta local development",
+        "instruction": "Inspect the project's existing build and test configuration. Add or improve a concise README section explaining the actual local setup, build, and test commands. Keep application behavior and dependencies unchanged, and do not invent commands. Explain which existing configuration supports the documentation.",
+        "base": "HEAD",
+        "worker": {
+          "selection": {
+            "mode": "explicit",
+            "profile_id": "codex"
+          },
+          "timeout_seconds": 1800
+        },
+        "reviewer": {
+          "selection": {
+            "mode": "explicit",
+            "profile_id": "codex"
+          },
+          "timeout_seconds": 1800
+        },
+        "gate": {
+          "argv": [
+            "cargo",
+            "test",
+            "--locked"
+          ],
+          "environment_digest": "demo-rust-toolchain-v1"
+        },
+        "repair_budget": {
+          "per_signature": 3,
+          "total": 3
+        }
+      }
+    },
+    {
+      "id": "docs-gamma",
+      "priority": 98,
+      "depends_on": [
+        "docs-alpha"
+      ],
+      "task": {
+        "project_id": "gamma",
+        "title": "Document gamma local development",
+        "instruction": "Inspect the project's existing build and test configuration. Add or improve a concise README section explaining the actual local setup, build, and test commands. Keep application behavior and dependencies unchanged, and do not invent commands. Explain which existing configuration supports the documentation.",
+        "base": "HEAD",
+        "worker": {
+          "selection": {
+            "mode": "explicit",
+            "profile_id": "codex"
+          },
+          "timeout_seconds": 1800
+        },
+        "reviewer": {
+          "selection": {
+            "mode": "explicit",
+            "profile_id": "codex"
+          },
+          "timeout_seconds": 1800
+        },
+        "gate": {
+          "argv": [
+            "cargo",
+            "test",
+            "--locked"
+          ],
+          "environment_digest": "demo-rust-toolchain-v1"
+        },
+        "repair_budget": {
+          "per_signature": 3,
+          "total": 3
+        }
+      }
+    }
+  ]
+}

@@ -1,5 +1,11 @@
 # Development handoff
 
+## Portfolio and mobile checkpoint
+
+This checkpoint extends `cd186a1` with a durable cross-project scheduler and a separately scoped mobile gateway. It adds owner CLI/API/UI controls, an example task graph, bounded recurrence, restart reconciliation, project-scoped pairing, revocation, static-only mobile caching, and authored tests. See [portfolio and mobile setup](portfolio-and-mobile.md). The browser fixture was attempted but Chromium blocked loopback navigation by administrator policy. Rust compilation, formatting, clippy, full frontend dependency-backed checks, live provider and HTTPS/phone qualification remain unverified. No provider dispatch, paid provisioning, remote publication or production release is claimed.
+
+## Earlier repository retrieval checkpoint
+
 This checkpoint extends `23bdedd` on `development/v2-rust`. It preserves the standalone repository, the original main branch and the legacy-independent architecture. It is not a V2.0 release.
 
 ## Changes in this checkpoint
@@ -27,4 +33,4 @@ Review any formatting changes before committing. With a clean committed checkout
 
 ## Open release gates
 
-The [completion roadmap](release-roadmap.md) still governs. Persistent CEO binding and owner questions exist, but autonomous cross-project delegation, recurring work, cross-project policy, exact task resumption, and full attention cards are incomplete. ACP discovery and initialization exist, not a qualified generic ACP task driver. Authenticated provider qualification, account quota/failover, isolated native browser, editable IDE/LSP, Tauri lifecycle, remote worker fencing/dispatch, cloud budget enforcement, Redis distributed retrieval, secure phone pairing and push, signed multi-platform installers/updates, V1 migration and sustained benchmarks remain open. A source package must not be represented as a complete V2 release.
+The [completion roadmap](release-roadmap.md) still governs. Persistent CEO binding and owner questions exist, but owner-authorized graph scheduling and bounded recurring work now have source implementations; autonomous CEO delegation, cross-project policy, exact question-to-task resumption and full attention cards remain incomplete. ACP discovery and initialization exist, not a qualified generic ACP task driver. Authenticated provider qualification, account quota/failover, isolated native browser, editable IDE/LSP, Tauri lifecycle, remote worker fencing/dispatch, cloud budget enforcement, Redis distributed retrieval, full mobile features, live phone pairing qualification and push, signed multi-platform installers/updates, V1 migration and sustained benchmarks remain open. A source package must not be represented as a complete V2 release.

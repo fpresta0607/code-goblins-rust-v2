@@ -66,6 +66,51 @@ export interface TaskRequest {
   gate: { argv: string[]; environment_digest?: string };
   repair_budget: { per_signature: number; total: number };
 }
+export interface PortfolioNode {
+  id: string;
+  task_id: string;
+  project_id: string;
+  title: string;
+  priority: number;
+  depends_on: string[];
+  phase: "pending" | "dispatching" | "linked" | "uncertain" | "stopped";
+  task_state: string | null;
+  reason: string | null;
+}
+export interface PortfolioPlan {
+  id: string;
+  title: string;
+  max_active: number;
+  deadline_ms: number | null;
+  total_runs: number;
+  stopped: boolean;
+  runs: { number: number; due_at_ms: number; completed_at_ms: number | null; nodes: PortfolioNode[] }[];
+}
+export interface PortfolioSpec {
+  id: string;
+  title: string;
+  max_active: number;
+  not_before_ms?: number;
+  deadline_ms?: number;
+  repeat?: { runs: number; interval_seconds: number };
+  nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+}
+export interface MobileDevice {
+  id: string;
+  label: string;
+  project_ids: string[];
+  created_at_ms: number;
+  expires_at_ms: number;
+  status: "pending" | "paired" | "expired" | "revoked";
+}
+export interface MobileDevices {
+  origin: string | null;
+  devices: MobileDevice[];
+}
+export interface MobilePairTicket {
+  origin: string;
+  ticket: { code: string; device: MobileDevice };
+}
 export interface SandboxPolicy {
   mode: "disabled" | "project_readonly" | "project_write";
   network: "shared" | "disabled";
@@ -343,6 +388,18 @@ export function createWorkspaceClient(token: string) {
         ),
         "merge",
       ),
+    mobileDevices: async (signal?: AbortSignal) =>
+      object(await request("/mobile/devices", undefined, signal)) as unknown as MobileDevices,
+    issueMobilePairing: async (input: { label: string; project_ids: string[] }) =>
+      object(await request("/mobile/pairing", input)) as unknown as MobilePairTicket,
+    revokeMobileDevice: async (id: string) =>
+      record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
+    portfolioPlans: async (signal?: AbortSignal) =>
+      list<PortfolioPlan>(await request("/portfolio/plans", undefined, signal), "plans"),
+    submitPortfolioPlan: async (input: PortfolioSpec) =>
+      record<PortfolioPlan>(await request("/portfolio/plans", input), "plan"),
+    stopPortfolioPlan: async (id: string) =>
+      record<PortfolioPlan>(await request(`/portfolio/plans/${segment(id)}/stop`, {}), "plan"),
     tasks: async (signal?: AbortSignal) =>
       list<TaskRecord>(await request("/tasks", undefined, signal), "tasks"),
     createTask: async (input: TaskRequest) =>

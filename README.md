@@ -14,6 +14,8 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 | Native conversations | Structured Claude Code, Codex, and Pi turns; ordered events; explicit provider-session resume; cancellation; durable request IDs |
 | Interactive work | Real Herdr framed terminal attachment with xterm, flow control, resize, observation mode, and explicit same-session chat takeover |
 | Autonomous tasks | Isolated worktree → plan → implement → deterministic checks → bounded repair → independent review → ready for delivery |
+| Portfolio CEO | Persistent CEO binding, owner-authorized cross-project graphs, priority, deadlines, bounded recurring runs and owner question inbox |
+| Phone gateway | Optional separately scoped HTTPS-proxied PWA for task summaries and owner decisions, with one-time pairing and revocation |
 | Task control | Cancellation, approval stops, explicit resume after human work, recorded repair-budget renewal, and nondestructive worktree cleanup |
 | Routing | Capability, executable, project scope, auth readiness, environment, tool requirements, and rank determine eligible harnesses |
 | Connections | Versioned MCP, harness, auth, environment, and browser registry; credentials remain references to private files or environment variables |
@@ -51,7 +53,7 @@ goblinsd --state-dir "$HOME/.local/state/goblins-v2" question list
 
 ## Mobile web shell
 
-The built Home app includes install metadata, original Goblin icons and an offline reconnect screen. When the controller is unreachable, the app caches no chat, task or approval data and queues no decisions. Remote phone pairing and push notifications remain open release items. The controller uses loopback.
+The built Home app includes install metadata, original Goblin icons and an offline reconnect screen. When the controller is unreachable, the app caches no chat, task or approval data and queues no decisions. An optional separate phone gateway implements project-scoped pairing, revocation, task summaries and owner decisions. It requires an operator-managed HTTPS proxy; real phone qualification, push and broader mobile tools remain open. The owner controller uses loopback. See [portfolio and mobile setup](docs/portfolio-and-mobile.md).
 
 ## Agent protocols and execution targets
 

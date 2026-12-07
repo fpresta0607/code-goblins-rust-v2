@@ -35,6 +35,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/doctor", get(doctor))
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
+        .route("/v2/portfolio/plans", get(portfolio_plans).post(submit_portfolio_plan))
+        .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
+        .route("/v2/mobile/devices", get(mobile_devices))
+        .route("/v2/mobile/pairing", post(mobile_pairing))
+        .route("/v2/mobile/devices/{id}/revoke", post(mobile_revoke))
         .route("/v2/questions", get(questions).post(ask_question))
         .route(
             "/v2/projects/{project}/questions/{id}/answer",
@@ -126,6 +131,41 @@ async fn bind_ceo(
         return Err(anyhow::anyhow!("CEO chat must belong to the selected project").into());
     }
     Ok(Json(json!({"ceo":c.app.portfolio.bind(binding).await?})))
+}
+async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
+}
+async fn submit_portfolio_plan(
+    State(c): State<Control>,
+    Json(spec): Json<goblins_core::portfolio_queue::PlanSpec>,
+) -> ApiResult<Json<Value>> {
+    for node in &spec.nodes {
+        if !node.task.is_object() || node.task.get("id").is_some() {
+            return Err(anyhow::anyhow!("portfolio tasks must omit id").into());
+        }
+        let mut template = node.task.clone();
+        template["id"] = json!("portfolio-validation");
+        let task: TaskRequest = serde_json::from_value(template).context("invalid portfolio task template")?;
+        c.app.projects.get(&task.project_id).await?;
+        if task.title.trim().is_empty() || task.instruction.trim().is_empty() || task.gate.argv.is_empty() {
+            return Err(anyhow::anyhow!("task requires a title, instruction, and verification command").into());
+        }
+    }
+    Ok(Json(json!({"plan": c.app.portfolio_queue.submit(spec).await?})))
+}
+async fn stop_portfolio_plan(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"plan": c.app.portfolio_queue.stop(id).await?})))
+}
+async fn mobile_devices(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"origin": c.app.mobile_origin.get(), "devices": c.app.mobile.list().await?})))
+}
+async fn mobile_pairing(State(c): State<Control>, Json(request): Json<goblins_core::mobile::PairRequest>) -> ApiResult<Json<Value>> {
+    let origin = c.app.mobile_origin.get().context("mobile gateway is not configured")?;
+    for project in &request.project_ids { c.app.projects.get(project).await?; }
+    Ok(Json(json!({"origin":origin,"ticket":c.app.mobile.issue(request).await?})))
+}
+async fn mobile_revoke(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"device":c.app.mobile.revoke(id).await?})))
 }
 async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"questions": c.app.questions.cards().await?})))
@@ -628,6 +668,9 @@ async fn create_task(
     State(c): State<Control>,
     Json(r): Json<TaskRequest>,
 ) -> ApiResult<Json<Value>> {
+    if r.id.starts_with("portfolio-") {
+        return Err(anyhow::anyhow!("portfolio task identifiers are reserved for the scheduler").into());
+    }
     Ok(Json(json!({"task":c.app.create_task(r).await?})))
 }
 async fn cancel_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

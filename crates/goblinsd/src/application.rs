@@ -29,7 +29,10 @@ use tokio::sync::Mutex;
 pub struct Application {
     pub projects: Arc<ProjectService>,
     pub portfolio: goblins_core::portfolio::Portfolio,
+    pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
     pub questions: goblins_core::questions::QuestionInbox,
+    pub mobile: goblins_core::mobile::MobileService,
+    pub mobile_origin: std::sync::OnceLock<String>,
     pub catalog: Arc<IntegrationService>,
     pub chats: Arc<ChatService>,
     pub gates: Arc<GateService>,
@@ -198,6 +201,8 @@ impl Application {
         let portfolio = goblins_core::portfolio::Portfolio::open(sessions.store.clone()).await?;
         let questions =
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
+        let mobile = goblins_core::mobile::MobileService::open(sessions.store.clone()).await?;
+        let portfolio_queue = goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let tasks = TaskService::open(
             sessions,
             chats.clone(),
@@ -209,7 +214,10 @@ impl Application {
         Ok(Arc::new(Self {
             projects,
             portfolio,
+            portfolio_queue,
             questions,
+            mobile,
+            mobile_origin: std::sync::OnceLock::new(),
             catalog,
             chats,
             gates,
@@ -279,6 +287,16 @@ impl Application {
         self.chats.tick().await?;
         self.gates.tick().await?;
         self.tasks.tick().await?;
+        let observed = self.tasks.list().await?.into_iter().map(|task| (task.id, task.state)).collect();
+        if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
+            let result = match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                Ok(request) => self.create_task(request).await,
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = result {
+                self.portfolio_queue.dispatch_error(dispatch.plan_id, dispatch.task_id, error.to_string()).await?;
+            }
+        }
         Ok(())
     }
 

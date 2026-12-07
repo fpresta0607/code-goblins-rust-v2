@@ -14,6 +14,8 @@ This describes the implemented standalone workspace, not every possible feature 
 - Resource measurements, admission reservations, priority and queue reasons, plus required Linux systemd scopes where supported.
 - Required Bubblewrap profiles on suitable Linux hosts, explicit credential/runtime mounts, and private HOME.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
+- Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
+- An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 
 ## Execution ownership
@@ -48,7 +50,7 @@ Git commits, pushes, PRs, ready transitions, and merge requests are explicit use
 | Native macOS | Unix controller, local Herdr, measurements/admission, browser UI | No live macOS installation run in this environment; no Linux sandbox/cgroup claim |
 | Windows + WSL2 | Linux controller and projects; browser in Windows | Requires suitable Linux user manager/controllers for hard limits; no live WSL2 certification here |
 | Native Windows | No native controller backend | Use WSL2 |
-| Mobile browser | Responsive focused view | UI tested at mobile width; no native mobile app or phone-side Linux runtime |
+| Mobile browser | Responsive focused view and optional paired PWA | Historical UI width tests; paired gateway still requires live HTTPS and real phone tests |
 
 Keep WSL projects, worktrees, and state on the Linux filesystem. A VM's resource report is for that guest, not the full outer machine.
 
