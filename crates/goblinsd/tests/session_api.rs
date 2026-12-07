@@ -1337,7 +1337,9 @@ async fn ceo_setup_and_start_are_idempotent() {
         .call(
             "POST",
             "/v2/catalog",
-            Some(json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}})),
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
@@ -1347,7 +1349,9 @@ async fn ceo_setup_and_start_are_idempotent() {
         .await;
     assert_eq!(status, StatusCode::OK, "{first}");
     let binding = first["ceo"].clone();
-    let (status, repeated) = f.call("POST", "/v2/portfolio/ceo/setup", Some(request)).await;
+    let (status, repeated) = f
+        .call("POST", "/v2/portfolio/ceo/setup", Some(request))
+        .await;
     assert_eq!(status, StatusCode::OK, "{repeated}");
     assert_eq!(repeated["ceo"], binding);
     let (_, chats) = f.call("GET", "/v2/chats", None).await;
