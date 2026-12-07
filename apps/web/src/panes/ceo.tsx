@@ -3,6 +3,7 @@ import { message, uniqueId, useRemote, useWorkspace } from "../workspace-state";
 import type { PortfolioSpec } from "../workspace-api";
 import { ErrorText, Toolbar } from "./shared";
 import { MobileDevicesPane } from "./mobile-devices";
+import { PortfolioGraph } from "./portfolio-graph";
 
 export function CeoPane() {
   const { api, projects, chats, connected, openProject } = useWorkspace();
@@ -87,6 +88,7 @@ export function CeoPane() {
         {plan.deadline_ms != null && <p>Deadline: {new Date(plan.deadline_ms).toLocaleString()}</p>}
         {plan.runs.map(run => <details key={run.number} open={run.number === plan.runs.length}>
           <summary>Run {run.number}{run.completed_at_ms != null ? " · Ready" : ""}</summary>
+          <PortfolioGraph nodes={run.nodes} connected={connected && !plans.error} open={node => openProject(node.project_id, "tasks", node.task_id)} />
           {run.nodes.map(node => <div className="compact-form" key={node.id}>
             <strong>{node.title}</strong>
             <p>{node.task_state || node.phase}{node.reason ? ` · ${node.reason}` : ""}</p>

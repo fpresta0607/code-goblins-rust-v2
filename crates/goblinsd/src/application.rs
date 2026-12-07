@@ -4,6 +4,7 @@
 use anyhow::Result;
 use goblins_core::{
     bridge::{BridgeScope, BridgeService},
+    delivery_policy::{DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify, freeze_skills},
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
     integrations::{
@@ -15,7 +16,7 @@ use goblins_core::{
     projects::ProjectService,
     resources::ResourceRequest,
     session::SessionService,
-    tasks::{CreateTask, RepairBudget, TaskService},
+    tasks::{CreateTask, RepairBudget, TaskService, TaskStepKind},
 };
 use serde::Deserialize;
 use std::{
@@ -41,6 +42,7 @@ pub struct Application {
     pub tasks: Arc<TaskService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     executable: PathBuf,
+    dispatch_policy_path: PathBuf,
 }
 
 pub(crate) struct TerminalTicket {
@@ -65,6 +67,8 @@ pub struct CreateChat {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub effort: Option<Effort>,
+    #[serde(default)]
     pub resources: ResourceRequest,
     #[serde(default)]
     pub priority: i32,
@@ -87,6 +91,8 @@ pub struct TaskAgent {
     pub execution_target: goblins_core::integrations::ExecutionTarget,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
     #[serde(default)]
     pub resources: ResourceRequest,
     #[serde(default)]
@@ -131,8 +137,13 @@ pub struct TaskRequest {
     pub gate: TaskGate,
     #[serde(default)]
     pub repair_budget: RepairBudget,
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 impl TaskAgent {
+    fn automatic(&self) -> bool {
+        matches!(&self.selection, RouteSelection::Auto) && self.model.is_none() && self.effort.is_none()
+    }
     fn chat(self, id: String, project_id: String) -> CreateChat {
         CreateChat {
             id,
@@ -141,6 +152,7 @@ impl TaskAgent {
             selection: self.selection,
             execution_target: self.execution_target,
             model: self.model,
+            effort: self.effort,
             resources: self.resources,
             priority: self.priority,
             required_mcp_server_ids: self.required_mcp_server_ids,
@@ -203,6 +215,7 @@ impl Application {
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
         let mobile = goblins_core::mobile::MobileService::open(sessions.store.clone()).await?;
         let portfolio_queue = goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
+        let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
         let tasks = TaskService::open(
             sessions,
             chats.clone(),
@@ -225,6 +238,7 @@ impl Application {
             bridge,
             tasks,
             executable,
+            dispatch_policy_path,
             tickets: Mutex::new(BTreeMap::new()),
         }))
     }
@@ -232,16 +246,28 @@ impl Application {
     /// Freeze an eligible route into a typed native request. The browser never
     /// supplies executable argv, credentials, or a controller bearer token.
     pub async fn resolve_chat(&self, request: CreateChat) -> Result<ChatCreateRequest> {
+        self.resolve_chat_for(request, None, None).await
+    }
+
+    async fn route_request(&self, request: &CreateChat, capability: Option<Capability>) -> Result<RouteRequest> {
         let project = self.projects.get(&request.project_id).await?;
-        let route = RouteRequest {
+        let mut required_capabilities = BTreeSet::from([Capability::StructuredChat]);
+        required_capabilities.extend(capability);
+        Ok(RouteRequest {
             project_dir: project.cwd,
-            selection: request.selection,
-            execution_target: request.execution_target,
-            required_capabilities: BTreeSet::from([Capability::StructuredChat]),
-            required_mcp_server_ids: request.required_mcp_server_ids,
-            browser_profile_id: request.browser_profile_id,
-        };
+            selection: request.selection.clone(),
+            execution_target: request.execution_target.clone(),
+            required_capabilities,
+            required_mcp_server_ids: request.required_mcp_server_ids.clone(),
+            browser_profile_id: request.browser_profile_id.clone(),
+        })
+    }
+
+    async fn resolve_chat_for(&self, request: CreateChat, capability: Option<Capability>, expected_revision: Option<u64>) -> Result<ChatCreateRequest> {
+        let route = self.route_request(&request, capability).await?;
         let decision = self.catalog.route(&route).await?;
+        anyhow::ensure!(expected_revision.is_none_or(|revision| revision == decision.catalog_revision), "integration catalog changed during task routing; retry admission");
+        anyhow::ensure!(request.effort.is_none() || request.model.is_some(), "explicit effort requires an explicit model");
         let resolved = self
             .catalog
             .resolve(&ResolveRequest {
@@ -252,6 +278,7 @@ impl Application {
                 priority: request.priority,
             })
             .await?;
+        anyhow::ensure!(request.effort.is_none() || matches!(resolved.harness.vendor, HarnessVendor::Codex | HarnessVendor::ClaudeCode), "effort is not supported by this native driver");
         let descriptor = self
             .bridge
             .prepare(BridgeScope {
@@ -267,6 +294,7 @@ impl Application {
             .runtime_readonly_paths
             .push(descriptor.parent().unwrap().to_owned());
         let options = HarnessOptions {
+            effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
                 command: self.executable.clone(),
                 args: vec![
@@ -300,22 +328,82 @@ impl Application {
         Ok(())
     }
 
+    /// Auto routing is optional and owner-managed. Resolve all stages before
+    /// worktree creation, retaining the chosen policy evidence with the task.
+    async fn resolve_task_agent(
+        &self,
+        mut chat: CreateChat,
+        capability: Capability,
+        policy: Option<(&DispatchPolicy, &[String], &[DispatchChoice])>,
+    ) -> Result<(ChatCreateRequest, Option<DispatchChoice>)> {
+        if let Some((policy, order, exclude)) = policy {
+            let route = self.route_request(&chat, Some(capability)).await?;
+            let decision = self.catalog.route(&route).await?;
+            let choice = policy.choose(order, &decision.candidates, goblins_core::state::now_ms(), exclude)?;
+            chat.selection = RouteSelection::Explicit { profile_id: choice.profile_id.clone() };
+            chat.model = Some(choice.model.clone());
+            chat.effort = choice.effort;
+            let request = self.resolve_chat_for(chat, Some(capability), Some(decision.catalog_revision)).await?;
+            Ok((request, Some(choice)))
+        } else {
+            Ok((self.resolve_chat_for(chat, Some(capability), None).await?, None))
+        }
+    }
+
+    pub async fn task_skills(&self, project_id: &str) -> Result<Vec<SkillSummary>> {
+        self.projects.get(project_id).await?;
+        let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
+        Ok(available_skills(policy.as_ref(), project_id))
+    }
+
     pub async fn create_task(
         &self,
         request: TaskRequest,
     ) -> Result<goblins_core::tasks::TaskRecord> {
-        let worker = self
-            .resolve_chat(request.worker.chat(
-                format!("{}-worker-template", request.id),
-                request.project_id.clone(),
-            ))
-            .await?;
-        let reviewer = self
-            .resolve_chat(request.reviewer.chat(
-                format!("{}-reviewer-template", request.id),
-                request.project_id.clone(),
-            ))
-            .await?;
+        let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
+        let skills = freeze_skills(policy.as_ref(), &request.project_id, &request.skills)?;
+        let class = classify(&request.instruction);
+        let lead_order = policy.as_ref().map(|p| p.lead_order(class)).unwrap_or_default();
+        let auto_worker = request.worker.automatic();
+        let auto_reviewer = request.reviewer.automatic();
+        let worker_policy = policy.as_ref().filter(|_| auto_worker).map(|p| (p, lead_order.as_slice(), &[][..]));
+        let (worker, lead) = self.resolve_task_agent(
+            request.worker.clone().chat(format!("{}-worker-template", request.id), request.project_id.clone()),
+            Capability::Coding, worker_policy,
+        ).await?;
+        let mut routing = BTreeMap::new();
+        let mut implementer = None;
+        let mut repairer = None;
+        if let (Some(policy), Some(lead)) = (policy.as_ref(), lead.as_ref()) {
+            routing.insert("plan".into(), lead.clone());
+            for (stage, name, target) in [(TaskStepKind::Implement, "implement", &mut implementer), (TaskStepKind::Repair, "repair", &mut repairer)] {
+                let order = policy.role_order(lead, stage);
+                let (agent, choice) = self.resolve_task_agent(
+                    request.worker.clone().chat(format!("{}-{name}-template", request.id), request.project_id.clone()),
+                    Capability::Coding, Some((policy, &order, &[])),
+                ).await?;
+                *target = Some(agent);
+                if let Some(choice) = choice { routing.insert(name.into(), choice); }
+            }
+        }
+        // Independent review excludes the lead and every writer chosen by the
+        // policy. Explicit user choices retain the prior separate read-only
+        // review semantics and are not silently overridden.
+        let review_order = policy.as_ref().map(|p| {
+            if let Some(lead) = lead.as_ref() { p.role_order(lead, TaskStepKind::Review) }
+            else {
+                let mut order = vec![p.review_lane.clone()];
+                order.extend(p.fallbacks.get(&p.review_lane).into_iter().flatten().cloned());
+                order
+            }
+        }).unwrap_or_default();
+        let exclude = routing.values().cloned().collect::<Vec<_>>();
+        let reviewer_policy = policy.as_ref().filter(|_| auto_reviewer).map(|p| (p, review_order.as_slice(), exclude.as_slice()));
+        let (reviewer, review_choice) = self.resolve_task_agent(
+            request.reviewer.chat(format!("{}-reviewer-template", request.id), request.project_id.clone()),
+            Capability::Review, reviewer_policy,
+        ).await?;
+        if let Some(choice) = review_choice { routing.insert("review".into(), choice); }
         let gate = RunGate {
             id: "verify".into(),
             argv: request.gate.argv,
@@ -332,6 +420,10 @@ impl Application {
                 base: request.base,
                 worker,
                 reviewer,
+                implementer,
+                repairer,
+                skills,
+                routing,
                 gate,
                 repair_budget: request.repair_budget,
             })

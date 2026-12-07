@@ -211,6 +211,10 @@ impl Fixture {
             base: "HEAD".into(),
             worker: profile,
             reviewer,
+            implementer: None,
+            repairer: None,
+            skills: Vec::new(),
+            routing: Default::default(),
             gate: RunGate {
                 id: "verify-template".into(),
                 argv: vec!["/bin/true".into()],

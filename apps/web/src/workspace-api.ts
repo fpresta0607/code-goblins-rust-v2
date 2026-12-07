@@ -33,6 +33,11 @@ export interface TaskRecord {
     gate_id?: string | null;
     summary?: string | null;
   }[];
+  routing?: Record<string, {
+    wanted: string; selected: string; profile_id: string; vendor: string;
+    model: string; effort?: string | null; notes: string[];
+  }>;
+  skill_digests?: Record<string, string>;
   repairs_used: number;
   repair_epoch?: number;
   lifetime_repairs?: number;
@@ -51,6 +56,12 @@ export interface TaskRecord {
   created_at_ms: number;
   updated_at_ms: number;
 }
+export interface SkillSummary {
+  name: string;
+  stages: string[];
+  sha256: string;
+  automatic: boolean;
+}
 export interface TaskRequest {
   id: string;
   project_id: string;
@@ -65,6 +76,7 @@ export interface TaskRequest {
   };
   gate: { argv: string[]; environment_digest?: string };
   repair_budget: { per_signature: number; total: number };
+  skills?: string[];
 }
 export interface PortfolioNode {
   id: string;
@@ -402,6 +414,8 @@ export function createWorkspaceClient(token: string) {
       record<PortfolioPlan>(await request(`/portfolio/plans/${segment(id)}/stop`, {}), "plan"),
     tasks: async (signal?: AbortSignal) =>
       list<TaskRecord>(await request("/tasks", undefined, signal), "tasks"),
+    taskSkills: async (project: string, signal?: AbortSignal) =>
+      list<SkillSummary>(await request(`/projects/${segment(project)}/task-skills`, undefined, signal), "skills"),
     createTask: async (input: TaskRequest) =>
       record<TaskRecord>(await request("/tasks", input), "task"),
     taskAction: async (id: string, action: "cancel" | "cleanup") =>

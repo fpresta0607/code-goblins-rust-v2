@@ -46,6 +46,7 @@ pub fn routes() -> Router<Control> {
             post(answer_question),
         )
         .route("/v2/tasks", get(tasks).post(create_task))
+        .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
         .route("/v2/tasks/{id}/cancel", post(cancel_task))
         .route("/v2/tasks/{id}/resume", post(resume_task))
@@ -658,6 +659,9 @@ async fn terminal_socket(
     let _ = tokio::time::timeout(Duration::from_secs(2), sink.close()).await;
 }
 
+async fn task_skills(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"skills": c.app.task_skills(&id).await?})))
+}
 async fn tasks(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"tasks":c.app.tasks.list().await?})))
 }

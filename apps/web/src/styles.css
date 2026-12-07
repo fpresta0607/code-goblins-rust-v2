@@ -2899,3 +2899,13 @@ details > label + label {
 .repository-index-actions input { flex: 1; min-width: 100px; }
 .repository-hit { padding: 8px 0; overflow-wrap: anywhere; }
 .repository-hit pre { white-space: pre-wrap; margin: 4px 0; }
+
+/* Read-only dependency view. The controller owns all graph transitions. */
+.portfolio-graph-scroll { overflow-x: auto; margin: 10px 0; max-width: 100%; }
+.portfolio-graph { position: relative; }
+.portfolio-graph-edges { position: absolute; inset: 0; pointer-events: none; }
+.portfolio-graph-edges path { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.attention-card .portfolio-graph-node { position: absolute; margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 8px; overflow: hidden; }
+.portfolio-graph-node:disabled { opacity: 1; color: var(--muted); background: var(--surface); cursor: default; }
+.portfolio-graph-node strong, .portfolio-graph-node span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.portfolio-graph-node span { font-size: 11px; }

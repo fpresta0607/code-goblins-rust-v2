@@ -1,4 +1,5 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { resourceFreshness } from "../resource-freshness";
 import { ApprovalList } from "./connections";
 import { TaskBoard } from "./tasks";
 const LiveTerminal = lazy(() =>
@@ -356,10 +357,17 @@ function TerminalSession({
 }
 
 export function ResourcesPane() {
-  const { resources } = useWorkspace();
+  const { resources, connected } = useWorkspace();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   if (!resources)
     return <Empty icon="drive" title="Waiting for measurements" />;
   const { snapshot, budget } = resources;
+  const freshness = resourceFreshness(snapshot.measured_at_ms, now, connected);
+  const freshnessLabel = { recent: "Recent local measurement", stale: "Stale measurement", disconnected: "Disconnected · last known reading", unknown: "Measurement time unknown" }[freshness.state];
   const percent = budget.memory_budget_bytes
     ? Math.min(
         100,
@@ -368,6 +376,7 @@ export function ResourcesPane() {
     : 0;
   return (
     <section className="pane scroll-pane resource-pane" aria-label="Resources">
+      <p className="muted small" role="status">{freshnessLabel}{freshness.ageSeconds === null ? "" : ` · ${freshness.ageSeconds}s ago`}</p>
       <div className="resource-total">
         <span>Job memory reservations</span>
         <strong>

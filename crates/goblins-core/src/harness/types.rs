@@ -140,6 +140,8 @@ pub struct SandboxPolicy {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<crate::delivery_policy::Effort>,
     /// Restrict native review tools and configuration discovery. This does not
     /// itself isolate network access; use an explicit filesystem sandbox too.
     #[serde(default)]

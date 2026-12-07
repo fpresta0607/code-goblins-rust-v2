@@ -4,6 +4,9 @@ This describes the implemented standalone workspace, not every possible feature 
 
 ## Included
 
+- Optional owner-configured pre-dispatch routing lanes, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). These new paths require compilation and live qualification.
+- Portfolio dependency diagram and freshness labels for local resource measurements; neither implies live distributed worker monitoring.
+
 - A Rust core/daemon/CLI, independent React build, one Home workspace, and saved project layouts.
 - Structured Claude Code, Codex, and Pi conversations with exact request identities, ordered bounded events, provider session IDs, cancellation, restart reconciliation, and interactive takeover through Herdr.
 - A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.

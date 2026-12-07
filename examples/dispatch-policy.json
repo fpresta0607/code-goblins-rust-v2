@@ -1,0 +1,21 @@
+{
+  "default_lane": "build",
+  "escalation_lane": "deep",
+  "mechanical_lane": "mechanical",
+  "review_lane": "verify",
+  "start_floor_percent": 10,
+  "quota_max_age_seconds": 300,
+  "lanes": {
+    "build": {"profile_id":"codex", "model":"REPLACE_WITH_YOUR_LEAD_MODEL", "effort":"high"},
+    "deep": {"profile_id":"codex", "model":"REPLACE_WITH_YOUR_STRONG_MODEL", "effort":"xhigh"},
+    "mechanical": {"profile_id":"codex", "model":"REPLACE_WITH_YOUR_SMALL_MODEL", "effort":"medium"},
+    "verify": {"profile_id":"codex", "model":"REPLACE_WITH_A_DIFFERENT_REVIEW_MODEL", "effort":"high"},
+    "fallback": {"profile_id":"claude", "model":"REPLACE_WITH_YOUR_CLAUDE_MODEL", "effort":"high"}
+  },
+  "fallbacks": {"build":["fallback"], "deep":["fallback"], "mechanical":["fallback"], "verify":["fallback"]},
+  "roles": {"build":{"implement":["mechanical"],"repair":["build"],"review":["verify","fallback"]}},
+  "quota": [],
+  "skills": {
+    "project-regression": {"stages":["implement","repair"],"projects":["REPLACE_WITH_REGISTERED_PROJECT_ID"],"body":"Add a targeted regression test for the requested defect or behavior. Report precisely what ran; do not bypass the verification command."}
+  }
+}

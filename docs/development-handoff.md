@@ -1,5 +1,9 @@
 # Development handoff
 
+## Routing, skills and graph checkpoint
+
+This checkpoint extends `9609694` with optional private dispatch policy, model and effort selection for native Codex/Claude, role-specific agent templates, model-scoped imported quota observations, independent automatic review selection, a project-scoped skill inventory and picker, frozen skills and fingerprints, a read-only portfolio dependency diagram, and explicit resource measurement freshness. See [dispatch policy](dispatch-policy.md). This is source implementation, not a live account or V1 parity claim. Authored Rust tests still require the Rust toolchain. Full release qualification and GitHub publication remain open. The original standalone Git history is retained in the exported bundle.
+
 ## Portfolio and mobile checkpoint
 
 This checkpoint extends `cd186a1` with a durable cross-project scheduler and a separately scoped mobile gateway. It adds owner CLI/API/UI controls, an example task graph, bounded recurrence, restart reconciliation, project-scoped pairing, revocation, static-only mobile caching, and authored tests. See [portfolio and mobile setup](portfolio-and-mobile.md). The browser fixture was attempted but Chromium blocked loopback navigation by administrator policy. Rust compilation, formatting, clippy, full frontend dependency-backed checks, live provider and HTTPS/phone qualification remain unverified. No provider dispatch, paid provisioning, remote publication or production release is claimed.

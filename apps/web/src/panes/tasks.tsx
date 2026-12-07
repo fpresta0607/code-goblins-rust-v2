@@ -116,6 +116,10 @@ export function TaskBoard({ view, project }: PaneProps) {
     (signal) => api.tasks(signal),
     2500,
   );
+  const skills = useRemote(
+    `task-skills:${project.id}:${connected}`,
+    (signal) => api.taskSkills(project.id, signal),
+  );
   const [state, patch] = useViewState(`${view.view_id}:tasks`, {
     show: false,
     id: uniqueId("task"),
@@ -125,6 +129,7 @@ export function TaskBoard({ view, project }: PaneProps) {
     reviewer: "",
     workerModel: "",
     reviewerModel: "",
+    skills: "",
     reviewerRuntimePaths: "",
     reviewerCredentialPaths: "",
     reviewerCredentialWrites: false,
@@ -191,6 +196,7 @@ export function TaskBoard({ view, project }: PaneProps) {
           ],
         },
         repair_budget: { per_signature: 3, total: 3 },
+        skills: paths(state.skills || ""),
       });
       patch({ show: false, id: uniqueId("task"), title: "", instruction: "" });
       tasks.refresh();
@@ -374,7 +380,7 @@ export function TaskBoard({ view, project }: PaneProps) {
             </label>
           </div>
           <details>
-            <summary>Base and models</summary>
+            <summary>Base, models & skills</summary>
             <label>
               Base revision
               <input
@@ -391,7 +397,7 @@ export function TaskBoard({ view, project }: PaneProps) {
                   onChange={(event) =>
                     patch({ workerModel: event.target.value })
                   }
-                  placeholder="Harness default"
+                  placeholder="Auto / harness default"
                 />
               </label>
               <label>
@@ -401,10 +407,39 @@ export function TaskBoard({ view, project }: PaneProps) {
                   onChange={(event) =>
                     patch({ reviewerModel: event.target.value })
                   }
-                  placeholder="Harness default"
+                  placeholder="Auto / harness default"
                 />
               </label>
             </div>
+            <fieldset className="compact-form">
+              <legend>Universal task skills</legend>
+              <ErrorText>{skills.error}</ErrorText>
+              {skills.loading && <p className="muted small">Loading approved skills…</p>}
+              {skills.value?.map((skill) => (
+                <label className="check" key={skill.name}>
+                  <input
+                    type="checkbox"
+                    checked={skill.automatic || paths(state.skills || "").includes(skill.name)}
+                    disabled={skill.automatic || !connected || !!skills.error}
+                    onChange={(event) => {
+                      const selected = new Set(paths(state.skills || ""));
+                      if (event.target.checked) selected.add(skill.name);
+                      else selected.delete(skill.name);
+                      patch({ skills: [...selected].join("\n") });
+                    }}
+                  />
+                  <span>{skill.name} · {skill.stages.join(", ")}{skill.automatic ? " (always applied)" : ""}</span>
+                </label>
+              ))}
+              {paths(state.skills || "").filter((name) => skills.value && !skills.value.some((skill) => skill.name === name)).map((name) => (
+                <label className="check" key={name}>
+                  <input type="checkbox" checked onChange={() => patch({ skills: paths(state.skills || "").filter((item) => item !== name).join("\n") })} />
+                  <span>{name} (no longer available; uncheck to remove)</span>
+                </label>
+              ))}
+              <button type="button" disabled={!connected} onClick={skills.refresh}>Refresh skills</button>
+              <p className="muted small">The controller freezes approved instructions and hashes for the selected stages. Skills cannot grant tools or bypass verification.</p>
+            </fieldset>
           </details>
           <p className="muted small">
             Plan → implement → verify → independent read-only review. Up to 3
@@ -458,6 +493,21 @@ export function TaskBoard({ view, project }: PaneProps) {
             )}
             <span>Worktree {task.cleanup}</span>
           </div>
+          {(Object.keys(task.routing || {}).length > 0 || Object.keys(task.skill_digests || {}).length > 0) && (
+            <details className="task-routing">
+              <summary>Routing & frozen skills</summary>
+              {Object.entries(task.routing || {}).map(([stage, choice]) => (
+                <div className="task-step" key={stage}>
+                  <strong>{stage}: {choice.model}{choice.effort ? ` · ${choice.effort}` : ""}</strong>
+                  <p>{choice.profile_id} · {choice.wanted === choice.selected ? choice.selected : `${choice.wanted} → ${choice.selected}`}</p>
+                  <ul>{choice.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>
+                </div>
+              ))}
+              {Object.entries(task.skill_digests || {}).map(([name, digest]) => (
+                <p key={name} className="muted small" title={digest}>{name} · {digest.slice(0, 12)}</p>
+              ))}
+            </details>
+          )}
           <ErrorText>{task.last_error}</ErrorText>
           {task.review && (
             <div className="task-review">

@@ -1,0 +1,75 @@
+use goblins_core::{delivery_policy::{DispatchPolicy, TaskClass, available_skills, classify, freeze_skills, validate_skills}, integrations::{HarnessVendor, HarnessProtocol, RouteCandidate}, tasks::TaskStepKind};
+use serde_json::json;
+
+fn policy() -> DispatchPolicy {
+    serde_json::from_value(json!({
+        "default_lane":"build", "escalation_lane":"deep", "review_lane":"verify", "mechanical_lane":"small",
+        "lanes":{
+            "build":{"profile_id":"codex","model":"lead","effort":"high"},
+            "deep":{"profile_id":"codex","model":"deep","effort":"xhigh"},
+            "small":{"profile_id":"codex","model":"small","effort":"medium"},
+            "alternate":{"profile_id":"claude","model":"strong"},
+            "verify":{"profile_id":"codex","model":"review"}
+        },
+        "fallbacks":{"build":["alternate"],"deep":["alternate"],"verify":["alternate"]},
+        "roles":{"build":{"implement":["small"],"review":["verify","alternate"]}},
+        "quota":[{"profile_id":"codex","model":"build","window":"weekly","remaining_percent":1,"observed_at_ms":1000},
+                 {"profile_id":"codex","model":"lead","window":"weekly","remaining_percent":5,"observed_at_ms":1000}],
+        "skills":{"project-test":{"stages":["implement","repair"],"projects":["atlas"],"body":"Run the relevant regression checks."}}
+    })).unwrap()
+}
+fn candidate(id: &str, vendor: HarnessVendor, eligible: bool) -> RouteCandidate {
+    RouteCandidate { profile_id:id.into(), label:id.into(), vendor, protocol:HarnessProtocol::JsonLines, eligible, rank:0, executable:None, declared_capabilities:Default::default(), effective_capabilities:Default::default(), reasons:Vec::new() }
+}
+
+#[test]
+fn classifies_ask_without_generated_boilerplate() {
+    assert_eq!(classify("Rename a button\n## Constraints\nDo not touch billing\n## Verification\nSecurity scan"), TaskClass::Mechanical);
+    assert_eq!(classify("Implement authentication"), TaskClass::Deep);
+    assert_eq!(classify("Fix broken display"), TaskClass::Debug);
+    assert_eq!(classify("Add a dashboard using `docs/architecture.md`"), TaskClass::Build);
+}
+#[test]
+fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
+    let p=policy(); p.validate().unwrap();
+    let c=[candidate("codex",HarnessVendor::Codex,true),candidate("claude",HarnessVendor::ClaudeCode,true)];
+    let choice=p.choose(&p.lead_order(TaskClass::Build),&c,2000,&[]).unwrap();
+    assert_eq!(choice.selected,"alternate"); assert!(choice.notes.iter().any(|n|n.contains("reserve")));
+    let stale=p.choose(&p.lead_order(TaskClass::Build),&c,400_000,&[]).unwrap();
+    assert_eq!(stale.selected,"build"); assert!(stale.notes.iter().any(|n|n.contains("unknown or stale")));
+    let unavailable=[candidate("codex",HarnessVendor::Codex,false),candidate("claude",HarnessVendor::ClaudeCode,false)];
+    assert!(p.choose(&p.lead_order(TaskClass::Deep),&unavailable,2000,&[]).is_err());
+    assert_eq!(p.lead_order(TaskClass::Deep),vec!["deep".to_owned(),"alternate".to_owned()]);
+}
+#[test]
+fn independent_review_excludes_a_writing_model() {
+    let p=policy(); let c=[candidate("codex",HarnessVendor::Codex,true),candidate("claude",HarnessVendor::ClaudeCode,true)];
+    let lead=p.choose(&p.lead_order(TaskClass::Build),&c,400_000,&[]).unwrap();
+    let writer=p.choose(&p.role_order(&lead,TaskStepKind::Implement),&c,400_000,&[]).unwrap();
+    assert_eq!(writer.selected,"small");
+    let review=p.choose(&["small".into(),"verify".into()],&c,400_000,&[lead,writer]).unwrap();
+    assert_eq!(review.selected,"verify");
+}
+#[test]
+fn skills_are_scoped_frozen_and_integrity_checked() {
+    let p=policy(); let skills=freeze_skills(Some(&p),"atlas",&["project-test".into()]).unwrap();
+    assert!(skills.iter().any(|s|s.name=="project-test"&&s.stages.contains(&TaskStepKind::Repair)));
+    assert!(freeze_skills(Some(&p),"other",&["project-test".into()]).is_err());
+    assert!(freeze_skills(None,"atlas",&["missing".into()]).is_err());
+    let mut modified=skills; modified[0].body.push('!'); assert!(validate_skills(&modified).is_err());
+}
+
+#[test]
+fn skill_inventory_is_project_scoped_and_does_not_return_bodies() {
+    let p = policy();
+    let atlas = available_skills(Some(&p), "atlas");
+    let other = available_skills(Some(&p), "other");
+    assert!(atlas.iter().any(|s| s.name == "project-test" && !s.automatic));
+    assert!(other.iter().all(|s| s.automatic));
+    let listed = atlas.iter().find(|s| s.name == "project-test").unwrap();
+    let frozen = freeze_skills(Some(&p), "atlas", &["project-test".into()]).unwrap();
+    assert_eq!(listed.sha256, frozen.iter().find(|s| s.name == "project-test").unwrap().sha256);
+    let json = serde_json::to_string(&atlas).unwrap();
+    assert!(!json.contains("regression checks"));
+    assert!(!json.contains("body"));
+}

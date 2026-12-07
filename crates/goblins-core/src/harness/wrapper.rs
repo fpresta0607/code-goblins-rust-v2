@@ -198,6 +198,9 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
             "invalid model, session, provider, or timeout".into(),
         ));
     }
+    if value.options.effort.is_some() && (value.kind == HarnessKind::Pi || value.model.is_none()) {
+        return Err(HarnessError::Invalid("explicit effort requires a model and a supported native Codex or Claude driver".into()));
+    }
     if value
         .options
         .claude_mcp_config
@@ -319,6 +322,13 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     }
     if let Some(model) = &d.model {
         args.extend(["--model".into(), model.clone()]);
+    }
+    if let Some(effort) = d.options.effort {
+        match d.kind {
+            HarnessKind::ClaudeCode => args.extend(["--effort".into(), effort.as_str().into()]),
+            HarnessKind::Codex => args.extend(["-c".into(), format!("model_reasoning_effort={}", effort.as_str())]),
+            HarnessKind::Pi => unreachable!("effort validated before launch"),
+        }
     }
     if d.kind == HarnessKind::ClaudeCode {
         let mode = match if d.options.restricted_review {

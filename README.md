@@ -17,13 +17,14 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 | Portfolio CEO | Persistent CEO binding, owner-authorized cross-project graphs, priority, deadlines, bounded recurring runs and owner question inbox |
 | Phone gateway | Optional separately scoped HTTPS-proxied PWA for task summaries and owner decisions, with one-time pairing and revocation |
 | Task control | Cancellation, approval stops, explicit resume after human work, recorded repair-budget renewal, and nondestructive worktree cleanup |
-| Routing | Capability, executable, project scope, auth readiness, environment, tool requirements, and rank determine eligible harnesses |
+| Routing | Capability and account scope plus optional owner-defined model/effort lanes, stage-specific roles, observed quota reserves and declared fallbacks |
+| Universal task skills | Project-scoped skill selection, three built-in stage instructions, frozen instruction hashes and provider-neutral prompts |
 | Connections | Versioned MCP, harness, auth, environment, and browser registry; credentials remain references to private files or environment variables |
 | MCP | Official Rust SDK client for stdio/streamable HTTP, per-project tool allowlists, approval requests, result history, and a scoped provider bridge |
 | Browser | Registered preview/link tiles and controlled browser actions through an explicitly configured MCP provider |
 | Context | Project notes, compare-and-swap edits, SQLite FTS5 search, and opt-in committed source retrieval through project-scoped MCP |
 | Verification and delivery | Content-bound check receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through `gh` |
-| Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, and restart reconciliation |
+| Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, restart reconciliation and measurement freshness labels |
 | Linux isolation | Explicit Bubblewrap profiles for project access, private HOME, credential/runtime mounts, and network policy |
 
 Home uses the original Goblins mascot, uncrowned role portraits, a subdued workshop welcome screen, and Pixelify branding. The conversation layout and composer were refined using inspected Mobbin Claude and Bolt references; normal interface and code text stay readable. All artwork and fonts are local assets with their notices retained.
@@ -32,7 +33,7 @@ The application does not treat a terminal exit, an agent's message, a passing te
 
 ## Portfolio CEO
 
-Open **CEO** in the sidebar or tile picker and assign an existing coding conversation. Every project can reopen that same thread. The controller preserves its harness, project scope and conversation history, and rejects an attempt to assign a different thread once selected. The panel also shows each project’s task and attention counts. Autonomous cross-project planning and delegation still require implementation.
+Open **CEO** in the sidebar or tile picker and assign an existing coding conversation. Every project can reopen that same thread. The controller preserves its harness, project scope and conversation history, and rejects an attempt to assign a different thread once selected. The panel also shows each project’s task and attention counts, scheduled runs and a read-only dependency diagram linking to dispatched tasks. Autonomous cross-project planning and delegation still require implementation.
 
 ## Command Center decisions
 
@@ -132,6 +133,14 @@ Passing deterministic checks is required before independent review. Review must 
 **Ready** means the task has fresh checks and an accepted independent review. It does not mean it has been published. Open its worktree project to inspect files and changes. Explicit delivery controls can commit to a task branch, run checks again for the new HEAD, create a draft PR, and request a merge.
 
 Codex review uses its native read-only mode and restricted configuration. Claude/Pi reviewers require a supported Bubblewrap filesystem boundary. A sandbox's private HOME does not inherit your host login automatically: configure explicit credential/runtime mounts as described in [operations](docs/operations.md). The UI exposes those settings for reviewers.
+
+## Smart routing and universal skills
+
+The optional private `dispatch-policy.json` adds task classification and per-stage routing on top of the integration catalog. Copy `examples/dispatch-policy.json` to the daemon state directory with mode `0600` on Unix, replacing all placeholder models and project IDs. Configure the actual harness profiles and supported account/model combinations before use. A missing policy retains catalog-based routing. An invalid policy stops new task admission. Explicit worker/reviewer selections remain explicit.
+
+The policy routes plan, implementation, repair and independent read-only review; deterministic verification still runs the selected repository command, not a model. Low fresh imported model-specific allowance can move a task to a declared fallback; stale or missing observations are recorded as unknown, not live quota. Deep tasks do not use unrelated lightweight lanes. The task UI records selected lanes, model, effort, reasons and skill hashes. Model and effort availability must be qualified against the actual installed harnesses; Pi reasoning-effort flags are not qualified here.
+
+Three built-in task skills apply across native harnesses. Add optional skills with explicit project scope, applicable stages and body text to the private policy, then select them in the task form. The controller freezes selected instructions at admission. Skills cannot grant tools or supersede controller restrictions. The complete V1 skill library, interactive-chat skill discovery, live account telemetry, runtime model rerouting, and full role parity are not yet ported. See [dispatch policy](docs/dispatch-policy.md) for the configuration and limits.
 
 ## Verification and shipping rules
 
