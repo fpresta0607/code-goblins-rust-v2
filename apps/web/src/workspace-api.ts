@@ -261,6 +261,11 @@ export interface QueuedMessage {
 export type QueueAction =
   | {action: "edit"; expected_revision: number; text: string}
   | {action: "cancel" | "send_next"; expected_revision: number};
+export interface SteeringOperation {
+  id: string;
+  turn_id: string;
+  state: "pending" | "accepted" | "rejected" | "not_sent" | "uncertain";
+}
 export interface Chat {
   id: string;
   title?: string | null;
@@ -272,6 +277,7 @@ export interface Chat {
   turns: ChatTurn[];
   takeovers?: ChatTakeover[];
   message_queue?: QueuedMessage[];
+  live_steering?: { turn_id: string; available: boolean; operations: SteeringOperation[] };
 }
 export interface ChatTakeover {
   operation_id: string;
@@ -644,6 +650,8 @@ export function createWorkspaceClient(token: string) {
         await request(`/chats/${segment(id)}/turns`, turn),
         "turn",
       ),
+    steerTurn: async (chat: string, turn: string, input: {id: string; text: string}) =>
+      record<SteeringOperation>(await request(`/chats/${segment(chat)}/turns/${segment(turn)}/steer`, input), "steer"),
     enqueueMessage: async (chat: string, input: {id: string; text: string}) =>
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
     queueAction: async (chat: string, id: string, action: QueueAction) =>

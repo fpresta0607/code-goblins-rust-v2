@@ -75,3 +75,19 @@ The fixtures exercise actual local subprocess, inherited PTY, and stdin/JSONL be
 ## ACP qualification before migration
 
 `goblinsd acp-qualify` now adds an explicit one-shot ACP v1 prompt exchange through the pinned SDK. It cancels permission callbacks and reports bounded session-specific message and tool counts. It does not register a production ACP driver or persist a Herdr-backed chat. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification) for invocation and live qualification limits.
+
+## Live steering with Pi RPC
+
+To opt in, configure a Pi catalog profile with protocol `json_rpc`, the
+installed Pi executable, no argument templates, and the structured chat
+capability. Choose that profile explicitly when creating a chat. After Pi
+has accepted the current prompt and started its run, the composer offers
+**Send now**. Pi acknowledges the instruction for delivery at its next
+supported boundary, after the current tool calls finish. The ordinary Send
+and Send next controls still use the durable turn queue.
+
+Each request belongs to one running turn and one operation ID. A repeat with
+the same ID returns its recorded result. If a send may have reached Pi and no
+acknowledgment arrives, the turn is marked uncertain and the controller does
+not issue it again. Pi RPC adapter behavior is qualified with a subprocess
+fixture. Actual account and version qualification remains pending.

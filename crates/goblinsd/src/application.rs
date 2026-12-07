@@ -200,6 +200,17 @@ impl Application {
                 ]),
             });
         }
+        support.harness_drivers.push(DriverSupport {
+            vendor: HarnessVendor::Pi,
+            protocol: HarnessProtocol::JsonRpc,
+            capabilities: BTreeSet::from([
+                Capability::StructuredChat,
+                Capability::Streaming,
+                Capability::Resume,
+                Capability::McpTools,
+                Capability::BrowserControl,
+            ]),
+        });
         support.environment_profiles = true;
         support.secret_files = cfg!(unix);
         support.inherited_secret_variables = true;

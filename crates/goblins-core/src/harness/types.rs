@@ -140,6 +140,9 @@ pub struct SandboxPolicy {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessOptions {
+    /// Opt in to the installed Pi adapter's documented RPC transport.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pi_rpc: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<crate::delivery_policy::Effort>,
     /// Restrict native review tools and configuration discovery. This does not
@@ -190,6 +193,30 @@ pub struct ChatCreateRequest {
 pub struct TurnRequest {
     pub id: String,
     pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerState {
+    Pending,
+    Accepted,
+    Rejected,
+    NotSent,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerRecord {
+    pub id: String,
+    pub turn_id: String,
+    pub state: SteerState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveSteering {
+    pub turn_id: String,
+    pub available: bool,
+    pub operations: Vec<SteerRecord>,
 }
 
 /// A message waiting for a safe turn boundary, separate from a scheduled process.
@@ -290,6 +317,8 @@ pub struct ChatRecord {
     pub takeovers: Vec<TakeoverRecord>,
     #[serde(default)]
     pub message_queue: Vec<QueuedMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_steering: Option<LiveSteering>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

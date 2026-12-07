@@ -7,6 +7,7 @@
 mod mcp_config;
 mod sandbox;
 mod service;
+mod steering;
 mod types;
 mod wrapper;
 pub use service::ChatService;

@@ -77,11 +77,17 @@ impl ResolvedIntegration {
         options: HarnessOptions,
     ) -> Result<ChatCreateRequest> {
         super::validate::id(&id)?;
-        if self.harness.protocol != HarnessProtocol::JsonLines
+        let mut options = options;
+        options.pi_rpc = self.harness.protocol == HarnessProtocol::JsonRpc
+            && self.harness.vendor == HarnessVendor::Pi;
+        if (!options.pi_rpc && self.harness.protocol != HarnessProtocol::JsonLines)
             || !self.harness.arguments.is_empty()
             || self.session.argv.len() != 1
         {
-            return Err(IntegrationError::Invalid("native chat requires a JSON Lines profile with no arbitrary argument templates; use its typed driver options".into()));
+            return Err(IntegrationError::Invalid(
+                "structured chat requires a native profile with no arbitrary argument templates"
+                    .into(),
+            ));
         }
         let kind = match self.harness.vendor {
             HarnessVendor::ClaudeCode => HarnessKind::ClaudeCode,
