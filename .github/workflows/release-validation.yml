@@ -93,10 +93,12 @@ jobs:
               cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --nocapture
           fi
       - name: Build exact-source development archive
+        if: ${{ !inputs.qualify_local_embeddings }}
         run: |
           mkdir -p "$RUNNER_TEMP/goblins-candidate"
           sh scripts/package-dev.sh "$RUNNER_TEMP/goblins-candidate"
       - name: Install verified candidate with disposable test key
+        if: ${{ !inputs.qualify_local_embeddings }}
         shell: bash
         run: |
           set -euo pipefail
@@ -122,6 +124,7 @@ jobs:
           printf 'Source commit: %s\nPlatform: %s\nRedis 8 HNSW smoke and staged installed binary checks passed. CI-only test signature; no production signing or live-provider qualification.\n' "$commit" "$platform" > "$output/VALIDATION.txt"
           cat "$output/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Real Herdr Core terminal and controller restart smoke
+        if: ${{ !inputs.qualify_local_embeddings }}
         shell: bash
         run: |
           set -euo pipefail
@@ -144,8 +147,9 @@ jobs:
         # Same-repository PR candidates are downloadable for owner testing;
         # neither those archives nor main development archives are releases.
         if: >-
-          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          !inputs.qualify_local_embeddings &&
+          ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
         uses: actions/upload-artifact@v4
         with:
           name: goblins-v2-linux-development-${{ github.sha }}
