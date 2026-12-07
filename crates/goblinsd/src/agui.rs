@@ -81,6 +81,8 @@ struct Projection {
     text: String,
     cursor: u64,
     state: Option<TurnState>,
+    telemetry: serde_json::Map<String, Value>,
+    telemetry_dirty: bool,
     streaming_text: bool,
     snapshot_only: bool,
 }
@@ -94,6 +96,8 @@ impl Projection {
             text: String::new(),
             cursor: 0,
             state: None,
+            telemetry: Default::default(),
+            telemetry_dirty: false,
             streaming_text: false,
             snapshot_only: false,
         }
@@ -143,6 +147,22 @@ impl Projection {
                     _ => {}
                 }
             }
+            // The shared journal has already scoped and redacted these
+            // observations. Keep only the latest bounded snapshot per kind.
+            let key = match event.kind.as_str() {
+                "agent_plan" => Some("agentPlan"),
+                "context_usage" => Some("contextUsage"),
+                "acp_capabilities" => Some("acpCapabilities"),
+                "configuration" => Some("configuration"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let value = json!({"seq": event.seq, "data": event.data});
+                if value.to_string().len() <= 64 * 1024 {
+                    self.telemetry.insert(key.to_owned(), value);
+                    self.telemetry_dirty = true;
+                }
+            }
             self.cursor = event.seq;
         }
         Ok(changed)
@@ -189,13 +209,14 @@ impl Projection {
     }
 
     fn state_snapshot(&mut self, state: TurnState) -> Option<Value> {
-        if self.state == Some(state) {
+        if self.state == Some(state) && !self.telemetry_dirty {
             return None;
         }
         self.state = Some(state);
+        self.telemetry_dirty = false;
         Some(json!({
             "type":"STATE_SNAPSHOT",
-            "snapshot":{"turnState":state}
+            "snapshot":{"turnState":state, "telemetry":self.telemetry}
         }))
     }
 
@@ -347,6 +368,8 @@ mod tests {
             text: String::new(),
             cursor: 0,
             state: None,
+            telemetry: Default::default(),
+            telemetry_dirty: false,
             streaming_text: false,
             snapshot_only: false,
         }
@@ -399,6 +422,30 @@ mod tests {
         assert_eq!(events[1]["type"], "MESSAGES_SNAPSHOT");
         assert_eq!(events[1]["messages"][1]["id"], "chat:turn:assistant");
         assert_eq!(events[1]["messages"][1]["content"], "Final");
+    }
+
+    #[test]
+    fn telemetry_snapshots_replace_and_replay_without_changing_turn_state() {
+        let mut first = row(1, "agent_plan", "");
+        first.data = json!({"entries":[{"content":"inspect","status":"pending"}]});
+        let mut second = row(2, "agent_plan", "");
+        second.data = json!({"entries":[{"content":"inspect","status":"completed"}]});
+        let mut usage = row(3, "context_usage", "");
+        usage.data = json!({"used":12,"size":100});
+        let mut p = fixture();
+        let rows = [first, second, usage];
+        p.apply(&rows[..1]).unwrap();
+        let initial = p.state_snapshot(TurnState::Running).unwrap();
+        assert_eq!(initial["snapshot"]["telemetry"]["agentPlan"]["seq"], 1);
+        p.apply(&rows[1..]).unwrap();
+        let latest = p.state_snapshot(TurnState::Running).unwrap();
+        assert_eq!(latest["snapshot"]["telemetry"]["agentPlan"]["seq"], 2);
+        assert_eq!(latest["snapshot"]["telemetry"]["contextUsage"]["seq"], 3);
+        assert!(p.state_snapshot(TurnState::Running).is_none());
+
+        let mut replay = fixture();
+        replay.apply(&rows).unwrap();
+        assert_eq!(replay.state_snapshot(TurnState::Running).unwrap(), latest);
     }
 
     #[test]
