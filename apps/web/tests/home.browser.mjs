@@ -443,7 +443,7 @@ await page.route(`${origin}/**`, async (route) => {
           seq: 3,
           turn_id: parts[5],
           kind: "message",
-          text: "I checked the project.\n\nThe controller and web workspace are connected.\n\n### Next steps\n\n- Review the pending changes.\n- Run the project's verification command.\n- Create a draft pull request when you're ready.\n\nThe active terminal is available in its own tile.",
+          text: "I checked the project.\n\nThe controller and web workspace are connected.\n\n### Next steps\n\n- Review the pending changes.\n- Run the project's verification command.\n- Create a draft pull request when you're ready.\n\nThe active terminal is available in its own tile.\n\n```goblin-ui\n{\"version\":1,\"kind\":\"metrics\",\"title\":\"Verification summary\",\"items\":[{\"label\":\"Fixture tests\",\"value\":\"203\",\"note\":\"Sample data\"}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"choice\",\"title\":\"Choose next step\",\"options\":[\"Inspect the diff\",\"Run checks\"]}\n```",
           data: {},
           created_at_ms: 0,
         },
@@ -777,6 +777,16 @@ try {
       .count(),
     1,
   );
+  const widget = page.getByRole("region", { name: "Verification summary", exact: true });
+  await widget.getByText("203", { exact: true }).waitFor();
+  await widget.getByRole("button", { name: "Schema" }).click();
+  await widget.locator("pre").waitFor();
+  const choice = page.getByRole("region", { name: "Choose next step", exact: true });
+  const beforeChoice = requests.filter(r => r.method === "POST").length;
+  await choice.getByRole("button", {name:"Inspect the diff", exact:true}).click();
+  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Inspect the diff");
+  assert.equal(requests.filter(r => r.method === "POST").length,beforeChoice);
+  await page.getByLabel("Message",{exact:true}).fill("");
   assert.deepEqual(
     requests.find((r) => r.path === "/v2/chats").body.selection,
     { mode: "explicit", profile_id: "claude-code" },
