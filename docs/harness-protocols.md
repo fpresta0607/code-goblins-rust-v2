@@ -96,8 +96,27 @@ report it. These are observations, not proof of completed work or remaining
 subscription allowance. Raw authentication methods, thought text and arbitrary
 metadata are excluded.
 
-The driver cancels permission requests and advertises no direct filesystem or
-terminal callbacks. The task coordinator runs ACP planning and independent
+The driver advertises no direct filesystem or terminal callbacks. Permission
+requests are cancelled in uncontained, read-only, restricted-review, inactive
+or foreign-session turns. In a contained writable ACP turn, the wrapper can
+publish a bounded private request record and wait up to five minutes (also
+subject to the prompt timeout) for an explicit owner choice in Command Center.
+
+Only offered `allow_once` and `reject_once` options are selectable. Persistent
+options are never offered. The owner sees an adapter-reported tool description
+and not independently verified command arguments; cancel if that description
+is insufficient. The controller stores an immutable choice against the exact
+turn and request ID. The wrapper returns the corresponding original SDK
+option only while the request is active. Cancel, expiry, missing or conflicting
+state fail closed; no decision is reused in a new turn. A recorded choice or
+prepared response is not proof the agent executed the tool. Decisions and
+requests are private local invocation files; projected journal entries provide
+history. The contained adapter is not given access to those files. Filesystem
+containment does not establish network isolation or prove adapter honesty.
+
+The authenticated desktop/browser Command Center provides the live inbox.
+Mobile approval, unrestricted chat, live provider qualification and complete
+restart/cancellation race qualification remain separate work. The task coordinator runs ACP planning and independent
 review in required read-only Bubblewrap worktrees with a read-only MCP bridge.
 ACP implementation and repair use required worktree containment. Their default
 profile allows writes to the worktree. Configured read-only containment is
