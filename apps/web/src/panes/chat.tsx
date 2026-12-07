@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
@@ -103,11 +103,14 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
           </details>
         )}
         {text ? (
-          <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
+          <>
+            <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
+            {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><span className="arcade-activity-pips" aria-hidden="true"><i /><i /><i /></span>Receiving response…</p>}
+          </>
         ) : ["queued", "running"].includes(turn.state) ? (
-          <p className="muted thinking">
-            <span />
-            {turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+          <p className="muted arcade-activity" data-live={fresh && turn.state === "running"} role="status">
+            <span className="arcade-activity-pips" aria-hidden="true"><i /><i /><i /></span>
+            {!fresh ? "Last reported activity; refresh to confirm." : turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
           </p>
         ) : (
           <p className="muted">No assistant message was recorded.</p>
@@ -191,6 +194,17 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const toolsMenu = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
+  const pendingSelection = useRef<{field: HTMLTextAreaElement; value: string; position: number} | null>(null);
+  // Restore selection after the controlled value commits, not in a later frame
+  // that could steal the selection from the owner's next edit.
+  useLayoutEffect(() => {
+    const selection = pendingSelection.current;
+    if (!selection) return;
+    pendingSelection.current = null;
+    if (messageInput.current !== selection.field || selection.field.value !== selection.value) return;
+    selection.field.focus();
+    selection.field.setSelectionRange(selection.position, selection.position);
+  });
   const profile = harnesses.find((item) => item.id === harness);
   const isNew = !chat?.turns.length;
   const [historyWindow, setHistoryWindow] = useState(30);
@@ -503,7 +517,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           ref={messageInput}
           aria-label="Message"
           value={state.text}
-          onChange={(event) => patch({ text: event.target.value })}
+          onChange={(event) => { pendingSelection.current = null; patch({ text: event.target.value }); }}
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -583,8 +597,9 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               const at=field.selectionStart ?? value.length, end=field.selectionEnd ?? at;
               const before=value.slice(0,at),after=value.slice(end);
               const inserted=(before && !/\s$/.test(before)?" ":"")+words+(after && !/^\s/.test(after)?" ":"");
-              patch({text:before+inserted+after});
-              requestAnimationFrame(()=>{if(messageInput.current===field){field.focus();field.setSelectionRange(at+inserted.length,at+inserted.length);}});
+              const next = before + inserted + after;
+              pendingSelection.current = {field, value: next, position: at + inserted.length};
+              patch({text: next});
             }} />
           {(active && active.state !== "uncertain") ||
           (takeover && takeover.state !== "uncertain") ? (
