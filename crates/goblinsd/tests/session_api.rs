@@ -1326,3 +1326,56 @@ async fn orchestration_observations_are_scoped_and_replayable() {
         }
     }
 }
+
+#[tokio::test]
+async fn ceo_setup_and_start_are_idempotent() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"ceo-fixture","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let request = json!({"project_id":"project","profile_id":"ceo-fixture"});
+    let (status, first) = f
+        .call("POST", "/v2/portfolio/ceo/setup", Some(request.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let binding = first["ceo"].clone();
+    let (status, repeated) = f.call("POST", "/v2/portfolio/ceo/setup", Some(request)).await;
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated["ceo"], binding);
+    let (_, chats) = f.call("GET", "/v2/chats", None).await;
+    assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(chats["chats"][0]["turns"], json!([]));
+
+    let (status, started) = f
+        .call("POST", "/v2/portfolio/ceo/start", Some(binding.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let (status, again) = f
+        .call("POST", "/v2/portfolio/ceo/start", Some(binding.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(started["turn"], again["turn"]);
+    assert_eq!(started["turn"]["id"], "ceo-startup-v1");
+    let (_, chats) = f.call("GET", "/v2/chats", None).await;
+    assert_eq!(chats["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(chats["chats"][0]["turns"].as_array().unwrap().len(), 1);
+    let (_, observed) = f.call("GET", "/v2/portfolio/ceo", None).await;
+    assert_eq!(observed["ceo"], binding);
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo/start",
+            Some(json!({"project_id":"project","chat_id":"wrong"})),
+        )
+        .await;
+    assert!(!status.is_success());
+    assert_eq!(f.runtime()["terminals"], json!([]));
+}
