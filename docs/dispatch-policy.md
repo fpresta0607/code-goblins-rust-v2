@@ -41,7 +41,7 @@ python3 scripts/dispatch-policy.py --policy "$STATE/dispatch-policy.json" \
   import-skill-pack examples/v2-skill-pack.json --project atlas
 ```
 
-The six supplied instructions adapt V1 operational intent to the existing Rust stage and tool boundaries. Review the exact text first. They do not install linked skills, dispatch agents, grant tools or reproduce every V1 skill. The import refuses duplicates and applies the same explicit project scope to every entry.
+The eight supplied instructions adapt V1 operational intent to the existing Rust stage and tool boundaries, including design and site inventory guidance. Review the exact text first. They do not install linked skills, dispatch agents, grant tools, or implement a crawler. The import refuses duplicates and applies the same explicit project scope to every entry. The separate CEO playbook is available on demand through the authenticated, owner-bound MCP bridge; it is not imported into worker prompts. See [V1 skill migration](v1-skill-migration.md) for provenance and remaining parity gaps.
 
 ## Multi-account allowance and decision models
 
