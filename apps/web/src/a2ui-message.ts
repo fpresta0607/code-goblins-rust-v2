@@ -1,10 +1,12 @@
-import { MessageProcessor, STRICT_VALIDATION } from "@a2ui/web_core";
+import { MessageProcessor, STRICT_VALIDATION, type Catalog } from "@a2ui/web_core";
+import type { ReactCatalogComponent } from "@a2ui/react";
 import { basicCatalog } from "@a2ui/web_core/v0_9/basic_catalog";
 
 const CATALOG_091 = "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json";
 // A catalog identifier is an inert identifier, never a URL to fetch.
 export const QUEST_CATALOG = "https://codegoblins.local/a2ui/quest/v0_9_1";
-type CatalogList = ConstructorParameters<typeof MessageProcessor>[0];
+// Retain the concrete React catalog type rather than erasing it via ConstructorParameters.
+type CatalogList = Catalog<ReactCatalogComponent>[];
 const MAX_BYTES = 24 * 1024;
 const MAX_MESSAGES = 48;
 const MAX_SURFACES = 4;
@@ -109,7 +111,7 @@ export function loadA2ui(raw: string, readOnly: boolean, catalogs: CatalogList =
     }
     return { version, [operation]: payload };
   });
-  const processor = new MessageProcessor(catalogs, undefined, { validationConfig: STRICT_VALIDATION });
+  const processor = new MessageProcessor<ReactCatalogComponent>(catalogs, undefined, { validationConfig: STRICT_VALIDATION });
   try {
     if (processor.processMessagesWithErrors(messages).length) throw Error("Invalid A2UI component graph or data");
     return processor;
