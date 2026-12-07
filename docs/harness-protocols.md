@@ -90,6 +90,12 @@ text and tool updates into the Goblins conversation. A timeout sends
 records uncertainty and blocks another prompt until the invocation is
 reconciled.
 
+The event journal records a bounded ACP capability summary, legacy structured
+plan snapshots and context-window usage when the adapter and pinned SDK
+report it. These are observations, not proof of completed work or remaining
+subscription allowance. Raw authentication methods, thought text and arbitrary
+metadata are excluded.
+
 The driver cancels permission requests and advertises no direct filesystem or
 terminal callbacks. The task coordinator runs ACP planning and independent
 review in required read-only Bubblewrap worktrees with a read-only MCP bridge.
@@ -100,11 +106,17 @@ preserved. Supply an explicit local ACP catalog profile with `coding` or
 Restricted Pi planning and review use the native CLI's restricted tool and
 discovery controls. Pi RPC remains available for eligible writable stages.
 
-Provider Plan mode, model overrides, native terminal takeover, and live steering
-remain open for ACP. Adapter processes use the configured environment and OS
-containment. Use `goblinsd acp-qualify` for an explicit one-shot live adapter
-check. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification)
-for invocation and live qualification limits.
+Explicit models and effort use the adapter's advertised `model` and
+`thought_level` selectors. Goblins selects the exact advertised IDs and checks
+the last returned configuration before sending the prompt. If the adapter
+cannot confirm a requested value, the turn stops before sending the prompt.
+Omitting both settings leaves the adapter's current defaults in effect.
+
+Provider Plan mode, native terminal takeover, and live steering remain open
+for ACP. Adapter processes use the configured environment and OS containment.
+Use `goblinsd acp-qualify` for an explicit one-shot live adapter check. See
+[release checkpoint](release-checkpoint.md#acp-prompt-qualification) for
+invocation and live qualification limits.
 
 ## Live steering with Pi RPC
 
