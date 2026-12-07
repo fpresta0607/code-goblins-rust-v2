@@ -1313,8 +1313,7 @@ async fn orchestration_observations_are_scoped_and_replayable() {
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(
-                json!({"name":"goblins_orchestration_current","arguments":arguments})
-                    .to_string(),
+                json!({"name":"goblins_orchestration_current","arguments":arguments}).to_string(),
             ))
             .unwrap();
         let response = f.app.clone().oneshot(request).await.unwrap();
