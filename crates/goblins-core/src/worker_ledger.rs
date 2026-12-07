@@ -2,7 +2,10 @@
 //! an execution target until worker identity, transport, local/remote writer
 //! arbitration and process containment are qualified together. A missed
 //! heartbeat never proves a remote process stopped.
-use crate::{projects::validate_id, state::{Result, StateError, StateStore}};
+use crate::{
+    projects::validate_id,
+    state::{Result, StateError, StateStore},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -11,12 +14,17 @@ const FRESH_MS: i64 = 30_000;
 const LEASE_MS: i64 = 60_000;
 const ACTIVE: &str = "state IN ('reserved','dispatched','uncertain')";
 
-fn invalid(message: &str) -> StateError { StateError::InvalidInput(message.into()) }
+fn invalid(message: &str) -> StateError {
+    StateError::InvalidInput(message.into())
+}
 fn check_id(value: &str) -> Result<()> {
     validate_id(value).map_err(|_| invalid("invalid worker, project or operation ID"))
 }
 fn hex_digest(value: &str, lengths: &[usize]) -> bool {
-    lengths.contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    lengths.contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,7 +37,9 @@ pub struct Demand {
 impl Demand {
     fn validate(&self) -> Result<()> {
         if self.memory_mib == 0 || self.disk_mib == 0 || self.cpu_slots == 0 {
-            return Err(invalid("worker reservation must declare nonzero resource demand"));
+            return Err(invalid(
+                "worker reservation must declare nonzero resource demand",
+            ));
         }
         Ok(())
     }
@@ -76,28 +86,45 @@ fn expire(db: &Connection, now: i64) -> Result<()> {
 
 impl WorkerLedger {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store.call(|db, _| { db.execute_batch(SCHEMA)?; Ok(()) }).await?;
+        store
+            .call(|db, _| {
+                db.execute_batch(SCHEMA)?;
+                Ok(())
+            })
+            .await?;
         Ok(Self(store))
     }
     /// Owner-only configuration. Grant removal is not a remote kill operation.
     pub async fn register(&self, id: String, max_jobs: u16, projects: Vec<String>) -> Result<()> {
         check_id(&id)?;
-        if !(1..=64).contains(&max_jobs) || projects.is_empty() || projects.len()>64 {
+        if !(1..=64).contains(&max_jobs) || projects.is_empty() || projects.len() > 64 {
             return Err(invalid("invalid worker capacity or project grants"));
         }
         let mut unique = std::collections::BTreeSet::new();
         for project in &projects {
             check_id(project)?;
-            if !unique.insert(project) { return Err(invalid("duplicate project grant")); }
+            if !unique.insert(project) {
+                return Err(invalid("duplicate project grant"));
+            }
         }
         drop(unique);
-        self.0.call(move |db, _| {
-            let tx = db.transaction()?;
-            tx.execute("INSERT INTO trusted_workers_v1(id,enabled,max_jobs) VALUES(?1,1,?2)", params![id,max_jobs])?;
-            for project in projects { tx.execute("INSERT INTO worker_project_grants_v1 VALUES(?1,?2)", params![id,project])?; }
-            tx.commit()?;
-            Ok(())
-        }).await
+        self.0
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                tx.execute(
+                    "INSERT INTO trusted_workers_v1(id,enabled,max_jobs) VALUES(?1,1,?2)",
+                    params![id, max_jobs],
+                )?;
+                for project in projects {
+                    tx.execute(
+                        "INSERT INTO worker_project_grants_v1 VALUES(?1,?2)",
+                        params![id, project],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
     /// The caller must authenticate the actual worker before calling this.
     /// Preserve observed_at rather than relabeling stale data on arrival.
@@ -118,9 +145,17 @@ impl WorkerLedger {
     /// from actual resource enforcement on the worker. Paid provisioning is not
     /// supported by this ledger.
     pub async fn reserve(&self, request: LeaseRequest) -> Result<Lease> {
-        for id in [&request.operation_id,&request.project_id,&request.worker_id] { check_id(id)?; }
+        for id in [
+            &request.operation_id,
+            &request.project_id,
+            &request.worker_id,
+        ] {
+            check_id(id)?;
+        }
         request.demand.validate()?;
-        if !hex_digest(&request.request_digest,&[64]) || !hex_digest(&request.source_commit,&[40,64]) {
+        if !hex_digest(&request.request_digest, &[64])
+            || !hex_digest(&request.source_commit, &[40, 64])
+        {
             return Err(invalid("exact request hash and Git commit are required"));
         }
         self.0.call(move |db, clock| {
@@ -146,12 +181,19 @@ impl WorkerLedger {
     }
     /// Mark the durable effect boundary BEFORE attempting transport dispatch.
     /// A repeated call is rejected, not treated as permission to dispatch.
-    pub async fn mark_dispatched(&self, operation: String, worker: String, fence: i64) -> Result<()> {
-        self.transition(operation,worker,fence,"reserved","dispatched",None).await
+    pub async fn mark_dispatched(
+        &self,
+        operation: String,
+        worker: String,
+        fence: i64,
+    ) -> Result<()> {
+        self.transition(operation, worker, fence, "reserved", "dispatched", None)
+            .await
     }
     /// Renew only a confirmed active, unexpired lease from the same worker.
     pub async fn renew(&self, operation: String, worker: String, fence: i64) -> Result<()> {
-        check_id(&operation)?; check_id(&worker)?;
+        check_id(&operation)?;
+        check_id(&worker)?;
         self.0.call(move |db,clock| {
             let now=clock.now_ms(); expire(db,now)?;
             let count=db.execute("UPDATE worker_leases_v1 SET lease_until_ms=max(lease_until_ms,?4) WHERE operation_id=?1 AND worker_id=?2 AND fence=?3 AND state='dispatched' AND EXISTS(SELECT 1 FROM trusted_workers_v1 WHERE id=?2 AND enabled=1 AND last_seen_ms BETWEEN ?5 AND ?6)",params![operation,worker,fence,now.saturating_add(LEASE_MS),now.saturating_sub(FRESH_MS),now])?;
@@ -159,17 +201,49 @@ impl WorkerLedger {
         }).await
     }
     /// Completion means a confirmed stopped invocation, not verified code.
-    pub async fn finish(&self, operation:String, worker:String, fence:i64, receipt_digest:String) -> Result<()> {
-        if !hex_digest(&receipt_digest,&[64]) { return Err(invalid("exact receipt digest required")); }
-        self.transition(operation,worker,fence,"dispatched","completed",Some(receipt_digest)).await
+    pub async fn finish(
+        &self,
+        operation: String,
+        worker: String,
+        fence: i64,
+        receipt_digest: String,
+    ) -> Result<()> {
+        if !hex_digest(&receipt_digest, &[64]) {
+            return Err(invalid("exact receipt digest required"));
+        }
+        self.transition(
+            operation,
+            worker,
+            fence,
+            "dispatched",
+            "completed",
+            Some(receipt_digest),
+        )
+        .await
     }
     /// Owner-only reconciliation after independent proof of process stop.
     /// The note is evidence reference, not a mechanism that stops a process.
-    pub async fn reconcile_stopped(&self, operation:String, worker:String, fence:i64, evidence:String) -> Result<()> {
-        if evidence.trim().is_empty() || evidence.len()>2048 {return Err(invalid("explicit stopped-process evidence required"));}
-        self.transition(operation,worker,fence,"uncertain","released",Some(evidence)).await
+    pub async fn reconcile_stopped(
+        &self,
+        operation: String,
+        worker: String,
+        fence: i64,
+        evidence: String,
+    ) -> Result<()> {
+        if evidence.trim().is_empty() || evidence.len() > 2048 {
+            return Err(invalid("explicit stopped-process evidence required"));
+        }
+        self.transition(
+            operation,
+            worker,
+            fence,
+            "uncertain",
+            "released",
+            Some(evidence),
+        )
+        .await
     }
-    pub async fn revoke(&self, worker:String) -> Result<()> {
+    pub async fn revoke(&self, worker: String) -> Result<()> {
         check_id(&worker)?;
         self.0.call(move |db,_| {
             let tx=db.transaction()?;
@@ -178,12 +252,26 @@ impl WorkerLedger {
             tx.commit()?; Ok(())
         }).await
     }
-    pub async fn status(&self, operation:String) -> Result<Option<Lease>> {
+    pub async fn status(&self, operation: String) -> Result<Option<Lease>> {
         check_id(&operation)?;
-        self.0.call(move |db,clock| {expire(db,clock.now_ms())?;read_lease(db,&operation)}).await
+        self.0
+            .call(move |db, clock| {
+                expire(db, clock.now_ms())?;
+                read_lease(db, &operation)
+            })
+            .await
     }
-    async fn transition(&self, operation:String, worker:String, fence:i64, from:&'static str, to:&'static str, resolution:Option<String>) -> Result<()> {
-        check_id(&operation)?;check_id(&worker)?;
+    async fn transition(
+        &self,
+        operation: String,
+        worker: String,
+        fence: i64,
+        from: &'static str,
+        to: &'static str,
+        resolution: Option<String>,
+    ) -> Result<()> {
+        check_id(&operation)?;
+        check_id(&worker)?;
         self.0.call(move |db,clock| {
             let now=clock.now_ms();expire(db,now)?;
             let count=db.execute("UPDATE worker_leases_v1 SET state=?5,resolution=?6 WHERE operation_id=?1 AND worker_id=?2 AND fence=?3 AND state=?4 AND (?5='released' OR EXISTS(SELECT 1 FROM trusted_workers_v1 WHERE id=?2 AND enabled=1 AND last_seen_ms BETWEEN ?7 AND ?8))",params![operation,worker,fence,from,to,resolution,now.saturating_sub(FRESH_MS),now])?;

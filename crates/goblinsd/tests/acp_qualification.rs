@@ -22,10 +22,22 @@ reply(q,{'stopReason':'end_turn'})
     let result = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
         .args(["acp-qualify", "--cwd"])
         .arg(temp.path())
-        .arg("--prompt-file").arg(&prompt)
-        .args(["--allow-provider-call", "--", "/usr/bin/python3", "-c", agent])
-        .output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        .arg("--prompt-file")
+        .arg(&prompt)
+        .args([
+            "--allow-provider-call",
+            "--",
+            "/usr/bin/python3",
+            "-c",
+            agent,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["stop_reason"], "end_turn");
     assert_eq!(report["events"]["assistant_text"], "hello fixture");
@@ -39,7 +51,8 @@ fn qualification_requires_explicit_provider_call_authorization() {
         .args(["acp-qualify", "--cwd"])
         .arg(temp.path())
         .args(["--prompt-file", "unused", "--", "/nonexistent"])
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-provider-call"));
 }

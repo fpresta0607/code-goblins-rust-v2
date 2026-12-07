@@ -1135,8 +1135,15 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
         .clone();
     assert_eq!(plan["request"]["model"], "fixture-lead");
     assert_eq!(plan["request"]["options"]["effort"], "high");
-    assert!(plan["turn"]["text"].as_str().unwrap().contains("Owner-approved skill project-check"));
-    fixture.finish_chat(TaskStepKind::Plan, Some("Plan the change.")).await;
+    assert!(
+        plan["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Owner-approved skill project-check")
+    );
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
 
     fixture.wait_running(TaskStepKind::Implement).await;
     let implement = fixture.stored_task()["actions"]
@@ -1147,9 +1154,21 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
         .clone();
     assert_eq!(implement["request"]["model"], "fixture-writer");
     assert_eq!(implement["request"]["options"]["effort"], "medium");
-    assert!(implement["turn"]["text"].as_str().unwrap().contains("Owner-approved skill implementation-hygiene"));
-    assert!(!implement["turn"]["text"].as_str().unwrap().contains("Owner-approved skill independent-review"));
-    fixture.finish_chat(TaskStepKind::Implement, Some("Implemented.")).await;
+    assert!(
+        implement["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Owner-approved skill implementation-hygiene")
+    );
+    assert!(
+        !implement["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Owner-approved skill independent-review")
+    );
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
     fixture.finish_gate(0).await;
 
     fixture.wait_running(TaskStepKind::Review).await;
@@ -1161,7 +1180,14 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
         .clone();
     assert_eq!(review["request"]["model"], "fixture-reviewer");
     assert_eq!(review["request"]["options"]["restricted_review"], true);
-    assert!(review["turn"]["text"].as_str().unwrap().contains("Owner-approved skill independent-review"));
-    fixture.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
+    assert!(
+        review["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Owner-approved skill independent-review")
+    );
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
     assert_eq!(fixture.active().await.state, TaskState::Ready);
 }

@@ -136,22 +136,40 @@ fn invalid(message: &str) -> StateError {
 }
 
 fn active(state: TaskState) -> bool {
-    matches!(state, TaskState::Preparing | TaskState::Planning | TaskState::Implementing |
-        TaskState::Verifying | TaskState::Repairing | TaskState::Reviewing | TaskState::Cancelling)
+    matches!(
+        state,
+        TaskState::Preparing
+            | TaskState::Planning
+            | TaskState::Implementing
+            | TaskState::Verifying
+            | TaskState::Repairing
+            | TaskState::Reviewing
+            | TaskState::Cancelling
+    )
 }
 
 fn validate(spec: &PlanSpec) -> Result<()> {
     validate_id(&spec.id).map_err(|_| invalid("invalid plan ID"))?;
-    if spec.title.trim().is_empty() || spec.title.len() > 128 || spec.title.contains('\0')
-        || spec.max_active == 0 || spec.max_active > MAX_NODES
-        || spec.nodes.is_empty() || spec.nodes.len() > MAX_NODES
+    if spec.title.trim().is_empty()
+        || spec.title.len() > 128
+        || spec.title.contains('\0')
+        || spec.max_active == 0
+        || spec.max_active > MAX_NODES
+        || spec.nodes.is_empty()
+        || spec.nodes.len() > MAX_NODES
         || spec.not_before_ms.is_some_and(|time| time < 0)
-        || spec.deadline_ms.is_some_and(|time| time < 0 || time <= spec.not_before_ms.unwrap_or(0))
-        || spec.repeat.as_ref().is_some_and(|r| r.runs < 2 || r.runs > MAX_RUNS || !(60..=31_536_000).contains(&r.interval_seconds))
+        || spec
+            .deadline_ms
+            .is_some_and(|time| time < 0 || time <= spec.not_before_ms.unwrap_or(0))
+        || spec.repeat.as_ref().is_some_and(|r| {
+            r.runs < 2 || r.runs > MAX_RUNS || !(60..=31_536_000).contains(&r.interval_seconds)
+        })
         || spec.nodes.len() * spec.repeat.as_ref().map_or(1, |r| r.runs as usize) > 256
         || serde_json::to_vec(spec)?.len() > 512 * 1024
     {
-        return Err(invalid("invalid portfolio plan limits, timing, or recurrence"));
+        return Err(invalid(
+            "invalid portfolio plan limits, timing, or recurrence",
+        ));
     }
     let ids: BTreeSet<_> = spec.nodes.iter().map(|node| node.id.as_str()).collect();
     if ids.len() != spec.nodes.len() {
@@ -160,26 +178,46 @@ fn validate(spec: &PlanSpec) -> Result<()> {
     for node in &spec.nodes {
         validate_id(&node.id).map_err(|_| invalid("invalid node ID"))?;
         if !(-1000..=1000).contains(&node.priority)
-            || node.task.as_object().is_none_or(|task| task.contains_key("id"))
-            || node.task["project_id"].as_str().is_none_or(|id| validate_id(id).is_err())
-            || node.task["title"].as_str().is_none_or(|title| title.trim().is_empty() || title.len() > 128)
+            || node
+                .task
+                .as_object()
+                .is_none_or(|task| task.contains_key("id"))
+            || node.task["project_id"]
+                .as_str()
+                .is_none_or(|id| validate_id(id).is_err())
+            || node.task["title"]
+                .as_str()
+                .is_none_or(|title| title.trim().is_empty() || title.len() > 128)
             || node.depends_on.len() > MAX_NODES
             || node.depends_on.iter().collect::<BTreeSet<_>>().len() != node.depends_on.len()
-            || node.depends_on.iter().any(|id| id == &node.id || !ids.contains(id.as_str()))
+            || node
+                .depends_on
+                .iter()
+                .any(|id| id == &node.id || !ids.contains(id.as_str()))
         {
-            return Err(invalid("invalid portfolio node, task template, or dependency"));
+            return Err(invalid(
+                "invalid portfolio node, task template, or dependency",
+            ));
         }
     }
     let mut resolved = BTreeSet::new();
     loop {
         let before = resolved.len();
         for node in &spec.nodes {
-            if node.depends_on.iter().all(|id| resolved.contains(id.as_str())) {
+            if node
+                .depends_on
+                .iter()
+                .all(|id| resolved.contains(id.as_str()))
+            {
                 resolved.insert(node.id.as_str());
             }
         }
-        if resolved.len() == ids.len() { break; }
-        if resolved.len() == before { return Err(invalid("portfolio dependency cycle")); }
+        if resolved.len() == ids.len() {
+            break;
+        }
+        if resolved.len() == before {
+            return Err(invalid("portfolio dependency cycle"));
+        }
     }
     Ok(())
 }
@@ -189,17 +227,21 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
         number,
         due_at_ms,
         completed_at_ms: None,
-        nodes: spec.nodes.iter().map(|node| NodeRecord {
-            id: node.id.clone(),
-            task_id: format!("portfolio-{}", Uuid::new_v4().simple()),
-            project_id: node.task["project_id"].as_str().unwrap().into(),
-            title: node.task["title"].as_str().unwrap().into(),
-            priority: node.priority,
-            depends_on: node.depends_on.clone(),
-            phase: Phase::Pending,
-            task_state: None,
-            reason: None,
-        }).collect(),
+        nodes: spec
+            .nodes
+            .iter()
+            .map(|node| NodeRecord {
+                id: node.id.clone(),
+                task_id: format!("portfolio-{}", Uuid::new_v4().simple()),
+                project_id: node.task["project_id"].as_str().unwrap().into(),
+                title: node.task["title"].as_str().unwrap().into(),
+                priority: node.priority,
+                depends_on: node.depends_on.clone(),
+                phase: Phase::Pending,
+                task_state: None,
+                reason: None,
+            })
+            .collect(),
     }
 }
 
@@ -210,7 +252,13 @@ fn all(db: &Connection) -> Result<Vec<StoredPlan>> {
 }
 
 fn load(db: &Connection, id: &str) -> Result<Option<StoredPlan>> {
-    let body: Option<String> = db.query_row("SELECT body FROM portfolio_plans_v1 WHERE id=?1", [id], |r| r.get(0)).optional()?;
+    let body: Option<String> = db
+        .query_row(
+            "SELECT body FROM portfolio_plans_v1 WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
     Ok(body.as_deref().map(serde_json::from_str).transpose()?)
 }
 
@@ -233,103 +281,172 @@ impl PortfolioQueue {
     /// The MCP caller must verify that the source is the currently bound
     /// CEO chat. This service only persists a proposal. `submit` is a
     /// separate owner operation even if an agent asks to run the graph.
-    pub async fn propose(&self, id: String, chat_id: String, spec: PlanSpec) -> Result<PlanProposal> {
+    pub async fn propose(
+        &self,
+        id: String,
+        chat_id: String,
+        spec: PlanSpec,
+    ) -> Result<PlanProposal> {
         validate_id(&id).map_err(|_| invalid("invalid proposal ID"))?;
         validate_id(&chat_id).map_err(|_| invalid("invalid proposal chat ID"))?;
         validate(&spec)?;
         if serde_json::to_vec(&spec)?.len() > MAX_PROPOSAL_BYTES {
             return Err(invalid("portfolio proposal exceeds 64 KiB"));
         }
-        self.0.call(move |db, clock| {
-            let tx = db.transaction()?;
-            let previous: Option<String> = tx.query_row("SELECT body FROM portfolio_proposals_v1 WHERE id=?1", [&id], |r| r.get(0)).optional()?;
-            if let Some(previous) = previous {
-                let proposal: PlanProposal = serde_json::from_str(&previous)?;
-                if proposal.chat_id != chat_id || proposal.spec != spec {
-                    return Err(invalid("proposal ID already identifies another graph"));
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let previous: Option<String> = tx
+                    .query_row(
+                        "SELECT body FROM portfolio_proposals_v1 WHERE id=?1",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(previous) = previous {
+                    let proposal: PlanProposal = serde_json::from_str(&previous)?;
+                    if proposal.chat_id != chat_id || proposal.spec != spec {
+                        return Err(invalid("proposal ID already identifies another graph"));
+                    }
+                    return Ok(proposal);
                 }
-                return Ok(proposal);
-            }
-            let count: i64 = tx.query_row("SELECT count(*) FROM portfolio_proposals_v1", [], |r| r.get(0))?;
-            if count >= MAX_PROPOSALS as i64 { return Err(invalid("portfolio proposal history limit reached")); }
-            let proposal = PlanProposal { id, chat_id, created_at_ms: clock.now_ms(), spec };
-            tx.execute("INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)", params![proposal.id, serde_json::to_string(&proposal)?])?;
-            tx.commit()?;
-            Ok(proposal)
-        }).await
+                let count: i64 =
+                    tx.query_row("SELECT count(*) FROM portfolio_proposals_v1", [], |r| {
+                        r.get(0)
+                    })?;
+                if count >= MAX_PROPOSALS as i64 {
+                    return Err(invalid("portfolio proposal history limit reached"));
+                }
+                let proposal = PlanProposal {
+                    id,
+                    chat_id,
+                    created_at_ms: clock.now_ms(),
+                    spec,
+                };
+                tx.execute(
+                    "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
+                    params![proposal.id, serde_json::to_string(&proposal)?],
+                )?;
+                tx.commit()?;
+                Ok(proposal)
+            })
+            .await
     }
 
     pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
-        self.0.call(|db, _| {
-            let mut stmt = db.prepare("SELECT body FROM portfolio_proposals_v1 ORDER BY id")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            let mut proposals = Vec::new();
-            for row in rows {
-                let proposal: PlanProposal = serde_json::from_str(&row?)?;
-                proposals.push(ProposalSummary {
-                    id: proposal.id, chat_id: proposal.chat_id, created_at_ms: proposal.created_at_ms,
-                    plan_id: proposal.spec.id, title: proposal.spec.title, node_count: proposal.spec.nodes.len(),
-                    project_ids: proposal.spec.nodes.iter().filter_map(|node| node.task["project_id"].as_str().map(str::to_owned)).collect(),
-                });
-            }
-            proposals.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then(a.id.cmp(&b.id)));
-            Ok(proposals)
-        }).await
+        self.0
+            .call(|db, _| {
+                let mut stmt = db.prepare("SELECT body FROM portfolio_proposals_v1 ORDER BY id")?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                let mut proposals = Vec::new();
+                for row in rows {
+                    let proposal: PlanProposal = serde_json::from_str(&row?)?;
+                    proposals.push(ProposalSummary {
+                        id: proposal.id,
+                        chat_id: proposal.chat_id,
+                        created_at_ms: proposal.created_at_ms,
+                        plan_id: proposal.spec.id,
+                        title: proposal.spec.title,
+                        node_count: proposal.spec.nodes.len(),
+                        project_ids: proposal
+                            .spec
+                            .nodes
+                            .iter()
+                            .filter_map(|node| node.task["project_id"].as_str().map(str::to_owned))
+                            .collect(),
+                    });
+                }
+                proposals
+                    .sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then(a.id.cmp(&b.id)));
+                Ok(proposals)
+            })
+            .await
     }
 
     pub async fn proposal(&self, id: String) -> Result<PlanProposal> {
-        self.0.call(move |db, _| {
-            let body: Option<String> = db.query_row("SELECT body FROM portfolio_proposals_v1 WHERE id=?1", [&id], |r| r.get(0)).optional()?;
-            Ok(serde_json::from_str(&body.ok_or_else(|| invalid("unknown portfolio proposal"))?)?)
-        }).await
+        self.0
+            .call(move |db, _| {
+                let body: Option<String> = db
+                    .query_row(
+                        "SELECT body FROM portfolio_proposals_v1 WHERE id=?1",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(serde_json::from_str(
+                    &body.ok_or_else(|| invalid("unknown portfolio proposal"))?,
+                )?)
+            })
+            .await
     }
 
     pub async fn submit(&self, spec: PlanSpec) -> Result<PlanRecord> {
         validate(&spec)?;
-        self.0.call(move |db, clock| {
-            let tx = db.transaction()?;
-            if let Some(existing) = load(&tx, &spec.id)? {
-                if existing.spec != spec { return Err(invalid("plan ID already describes different work")); }
-                return Ok(existing.record);
-            }
-            let count: i64 = tx.query_row("SELECT count(*) FROM portfolio_plans_v1", [], |r| r.get(0))?;
-            if count >= MAX_PLANS as i64 { return Err(invalid("portfolio plan history limit reached")); }
-            let now = clock.now_ms();
-            if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
-                return Err(invalid("portfolio deadline has already passed"));
-            }
-            let record = PlanRecord {
-                id: spec.id.clone(), title: spec.title.clone(), max_active: spec.max_active,
-                deadline_ms: spec.deadline_ms, total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
-                stopped: false, runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
-            };
-            save(&tx, &StoredPlan { spec, record: record.clone() })?;
-            tx.commit()?;
-            Ok(record)
-        }).await
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                if let Some(existing) = load(&tx, &spec.id)? {
+                    if existing.spec != spec {
+                        return Err(invalid("plan ID already describes different work"));
+                    }
+                    return Ok(existing.record);
+                }
+                let count: i64 =
+                    tx.query_row("SELECT count(*) FROM portfolio_plans_v1", [], |r| r.get(0))?;
+                if count >= MAX_PLANS as i64 {
+                    return Err(invalid("portfolio plan history limit reached"));
+                }
+                let now = clock.now_ms();
+                if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
+                    return Err(invalid("portfolio deadline has already passed"));
+                }
+                let record = PlanRecord {
+                    id: spec.id.clone(),
+                    title: spec.title.clone(),
+                    max_active: spec.max_active,
+                    deadline_ms: spec.deadline_ms,
+                    total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
+                    stopped: false,
+                    runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
+                };
+                save(
+                    &tx,
+                    &StoredPlan {
+                        spec,
+                        record: record.clone(),
+                    },
+                )?;
+                tx.commit()?;
+                Ok(record)
+            })
+            .await
     }
 
     pub async fn list(&self) -> Result<Vec<PlanRecord>> {
-        self.0.call(|db, _| Ok(all(db)?.into_iter().map(|plan| plan.record).collect())).await
+        self.0
+            .call(|db, _| Ok(all(db)?.into_iter().map(|plan| plan.record).collect()))
+            .await
     }
 
     /// Stops future dispatch and recurrence only. Already claimed or linked
     /// tasks are retained and must be cancelled through their own owner.
     pub async fn stop(&self, id: String) -> Result<PlanRecord> {
-        self.0.call(move |db, _| {
-            let tx = db.transaction()?;
-            let mut plan = load(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
-            plan.record.stopped = true;
-            for node in &mut plan.record.runs.last_mut().unwrap().nodes {
-                if node.phase == Phase::Pending {
-                    node.phase = Phase::Stopped;
-                    node.reason = Some("future dispatch stopped by owner".into());
+        self.0
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                let mut plan = load(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
+                plan.record.stopped = true;
+                for node in &mut plan.record.runs.last_mut().unwrap().nodes {
+                    if node.phase == Phase::Pending {
+                        node.phase = Phase::Stopped;
+                        node.reason = Some("future dispatch stopped by owner".into());
+                    }
                 }
-            }
-            save(&tx, &plan)?;
-            tx.commit()?;
-            Ok(plan.record)
-        }).await
+                save(&tx, &plan)?;
+                tx.commit()?;
+                Ok(plan.record)
+            })
+            .await
     }
 
     /// Reconcile observed durable tasks and claim at most one dependency-ready
@@ -337,99 +454,160 @@ impl PortfolioQueue {
     /// before the next advance. The cap includes observed active manual tasks;
     /// direct manual admission and actual resource reservations remain separate.
     pub async fn advance(&self, tasks: BTreeMap<String, TaskState>) -> Result<Option<Dispatch>> {
-        self.0.call(move |db, clock| {
-            let tx = db.transaction()?;
-            let now = clock.now_ms();
-            let mut plans = all(&tx)?;
-            let active_count = tasks.values().filter(|state| active(**state)).count();
-            let mut candidates = Vec::new();
-            for (pi, plan) in plans.iter_mut().enumerate() {
-                let record = &mut plan.record;
-                // Keep the entire run history reconcilable across restarts.
-                for run in &mut record.runs {
-                    for node in &mut run.nodes {
-                        if matches!(node.phase, Phase::Dispatching | Phase::Linked | Phase::Uncertain) {
-                            if let Some(state) = tasks.get(&node.task_id) {
-                                node.phase = Phase::Linked;
-                                node.task_state = Some(*state);
-                                node.reason = None;
-                            } else if node.phase != Phase::Uncertain {
-                                node.phase = Phase::Uncertain;
-                                node.task_state = None;
-                                node.reason = Some("claimed task not observed; inspect before any new plan".into());
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let now = clock.now_ms();
+                let mut plans = all(&tx)?;
+                let active_count = tasks.values().filter(|state| active(**state)).count();
+                let mut candidates = Vec::new();
+                for (pi, plan) in plans.iter_mut().enumerate() {
+                    let record = &mut plan.record;
+                    // Keep the entire run history reconcilable across restarts.
+                    for run in &mut record.runs {
+                        for node in &mut run.nodes {
+                            if matches!(
+                                node.phase,
+                                Phase::Dispatching | Phase::Linked | Phase::Uncertain
+                            ) {
+                                if let Some(state) = tasks.get(&node.task_id) {
+                                    node.phase = Phase::Linked;
+                                    node.task_state = Some(*state);
+                                    node.reason = None;
+                                } else if node.phase != Phase::Uncertain {
+                                    node.phase = Phase::Uncertain;
+                                    node.task_state = None;
+                                    node.reason = Some(
+                                        "claimed task not observed; inspect before any new plan"
+                                            .into(),
+                                    );
+                                }
                             }
                         }
                     }
-                }
-                if record.deadline_ms.is_some_and(|deadline| now >= deadline) {
-                    record.stopped = true;
-                }
-                let run = record.runs.last_mut().unwrap();
-                if run.completed_at_ms.is_none() && run.nodes.iter().all(|n| n.phase == Phase::Linked && n.task_state == Some(TaskState::Ready)) {
-                    run.completed_at_ms = Some(now);
-                }
-                if !record.stopped && run.completed_at_ms.is_some() && run.number < record.total_runs {
-                    let interval = i64::from(plan.spec.repeat.as_ref().unwrap().interval_seconds) * 1000;
-                    let due = run.completed_at_ms.unwrap().saturating_add(interval);
-                    if record.deadline_ms.is_none_or(|deadline| due < deadline) {
-                        let number = run.number + 1;
-                        record.runs.push(new_run(&plan.spec, number, due));
-                    } else {
+                    if record.deadline_ms.is_some_and(|deadline| now >= deadline) {
                         record.stopped = true;
                     }
-                }
-                let run = record.runs.last_mut().unwrap();
-                let ready: BTreeSet<_> = run.nodes.iter().filter(|n| n.phase == Phase::Linked && n.task_state == Some(TaskState::Ready)).map(|n| n.id.clone()).collect();
-                for (ni, node) in run.nodes.iter_mut().enumerate() {
-                    if node.phase != Phase::Pending { continue; }
-                    if tasks.contains_key(&node.task_id) {
-                        node.phase = Phase::Stopped;
-                        node.reason = Some("reserved task identifier already exists; refusing dispatch".into());
-                    } else if record.stopped {
-                        node.phase = Phase::Stopped;
-                        node.reason = Some("plan stopped or deadline reached".into());
-                    } else if now < run.due_at_ms {
-                        node.reason = Some("scheduled for later".into());
-                    } else if !node.depends_on.iter().all(|id| ready.contains(id)) {
-                        node.reason = Some("waiting for recorded Ready dependencies".into());
-                    } else if active_count >= record.max_active {
-                        node.reason = Some("portfolio active-task limit reached".into());
-                    } else {
-                        node.reason = Some("eligible for priority dispatch".into());
-                        candidates.push((pi, ni, node.priority, record.deadline_ms.unwrap_or(i64::MAX), run.due_at_ms, record.id.clone(), node.id.clone()));
+                    let run = record.runs.last_mut().unwrap();
+                    if run.completed_at_ms.is_none()
+                        && run.nodes.iter().all(|n| {
+                            n.phase == Phase::Linked && n.task_state == Some(TaskState::Ready)
+                        })
+                    {
+                        run.completed_at_ms = Some(now);
+                    }
+                    if !record.stopped
+                        && run.number < record.total_runs
+                        && let Some(completed_at_ms) = run.completed_at_ms
+                    {
+                        let interval =
+                            i64::from(plan.spec.repeat.as_ref().unwrap().interval_seconds) * 1000;
+                        let due = completed_at_ms.saturating_add(interval);
+                        if record.deadline_ms.is_none_or(|deadline| due < deadline) {
+                            let number = run.number + 1;
+                            record.runs.push(new_run(&plan.spec, number, due));
+                        } else {
+                            record.stopped = true;
+                        }
+                    }
+                    let run = record.runs.last_mut().unwrap();
+                    let ready: BTreeSet<_> = run
+                        .nodes
+                        .iter()
+                        .filter(|n| {
+                            n.phase == Phase::Linked && n.task_state == Some(TaskState::Ready)
+                        })
+                        .map(|n| n.id.clone())
+                        .collect();
+                    for (ni, node) in run.nodes.iter_mut().enumerate() {
+                        if node.phase != Phase::Pending {
+                            continue;
+                        }
+                        if tasks.contains_key(&node.task_id) {
+                            node.phase = Phase::Stopped;
+                            node.reason = Some(
+                                "reserved task identifier already exists; refusing dispatch".into(),
+                            );
+                        } else if record.stopped {
+                            node.phase = Phase::Stopped;
+                            node.reason = Some("plan stopped or deadline reached".into());
+                        } else if now < run.due_at_ms {
+                            node.reason = Some("scheduled for later".into());
+                        } else if !node.depends_on.iter().all(|id| ready.contains(id)) {
+                            node.reason = Some("waiting for recorded Ready dependencies".into());
+                        } else if active_count >= record.max_active {
+                            node.reason = Some("portfolio active-task limit reached".into());
+                        } else {
+                            node.reason = Some("eligible for priority dispatch".into());
+                            candidates.push((
+                                pi,
+                                ni,
+                                node.priority,
+                                record.deadline_ms.unwrap_or(i64::MAX),
+                                run.due_at_ms,
+                                record.id.clone(),
+                                node.id.clone(),
+                            ));
+                        }
                     }
                 }
-            }
-            candidates.sort_by(|a, b| b.2.cmp(&a.2).then(a.3.cmp(&b.3)).then(a.4.cmp(&b.4)).then(a.5.cmp(&b.5)).then(a.6.cmp(&b.6)));
-            let dispatch = candidates.first().map(|candidate| {
-                let plan = &mut plans[candidate.0];
-                let node = &mut plan.record.runs.last_mut().unwrap().nodes[candidate.1];
-                node.phase = Phase::Dispatching;
-                node.reason = None;
-                let mut task = plan.spec.nodes[candidate.1].task.clone();
-                task["id"] = Value::String(node.task_id.clone());
-                Dispatch { plan_id: plan.spec.id.clone(), task_id: node.task_id.clone(), task }
-            });
-            for plan in &plans { save(&tx, plan)?; }
-            tx.commit()?;
-            Ok(dispatch)
-        }).await
+                candidates.sort_by(|a, b| {
+                    b.2.cmp(&a.2)
+                        .then(a.3.cmp(&b.3))
+                        .then(a.4.cmp(&b.4))
+                        .then(a.5.cmp(&b.5))
+                        .then(a.6.cmp(&b.6))
+                });
+                let dispatch = candidates.first().map(|candidate| {
+                    let plan = &mut plans[candidate.0];
+                    let node = &mut plan.record.runs.last_mut().unwrap().nodes[candidate.1];
+                    node.phase = Phase::Dispatching;
+                    node.reason = None;
+                    let mut task = plan.spec.nodes[candidate.1].task.clone();
+                    task["id"] = Value::String(node.task_id.clone());
+                    Dispatch {
+                        plan_id: plan.spec.id.clone(),
+                        task_id: node.task_id.clone(),
+                        task,
+                    }
+                });
+                for plan in &plans {
+                    save(&tx, plan)?;
+                }
+                tx.commit()?;
+                Ok(dispatch)
+            })
+            .await
     }
 
     /// A failed/ambiguous create is visible, never replayed. A subsequently
     /// observed durable task is authoritative and will be linked on advance.
-    pub async fn dispatch_error(&self, plan_id: String, task_id: String, error: String) -> Result<()> {
-        self.0.call(move |db, _| {
-            let tx = db.transaction()?;
-            let mut plan = load(&tx, &plan_id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
-            let node = plan.record.runs.iter_mut().flat_map(|run| &mut run.nodes).find(|node| node.task_id == task_id).ok_or_else(|| invalid("unknown portfolio task claim"))?;
-            if node.phase == Phase::Dispatching {
-                node.phase = Phase::Uncertain;
-                node.reason = Some(error.chars().take(512).collect());
-            }
-            save(&tx, &plan)?;
-            tx.commit()?;
-            Ok(())
-        }).await
+    pub async fn dispatch_error(
+        &self,
+        plan_id: String,
+        task_id: String,
+        error: String,
+    ) -> Result<()> {
+        self.0
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                let mut plan =
+                    load(&tx, &plan_id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
+                let node = plan
+                    .record
+                    .runs
+                    .iter_mut()
+                    .flat_map(|run| &mut run.nodes)
+                    .find(|node| node.task_id == task_id)
+                    .ok_or_else(|| invalid("unknown portfolio task claim"))?;
+                if node.phase == Phase::Dispatching {
+                    node.phase = Phase::Uncertain;
+                    node.reason = Some(error.chars().take(512).collect());
+                }
+                save(&tx, &plan)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 }

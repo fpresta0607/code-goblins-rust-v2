@@ -291,21 +291,42 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
         f.call("GET", "/v2/portfolio/ceo", None).await.1["ceo"],
         binding
     );
-    let descriptor: Value = serde_json::from_slice(&fs::read(f.service.state_dir.join("bridges/chat-codex/bridge.json")).unwrap()).unwrap();
+    let descriptor: Value = serde_json::from_slice(
+        &fs::read(f.service.state_dir.join("bridges/chat-codex/bridge.json")).unwrap(),
+    )
+    .unwrap();
     let plan = json!({"id":"ceo-proposed","title":"Proposed work","max_active":1,"nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]});
-    let body = json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan}});
-    let request = Request::builder().method("POST").uri("/v2/agent/tools/call")
-        .header("Host", "127.0.0.1:32123").header("Origin", "http://127.0.0.1:32123")
-        .header("Authorization", format!("Bearer {}", descriptor["capability_token"].as_str().unwrap()))
-        .header("Content-Type", "application/json").body(Body::from(body.to_string())).unwrap();
+    let body =
+        json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan}});
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/agent/tools/call")
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header(
+            "Authorization",
+            format!(
+                "Bearer {}",
+                descriptor["capability_token"].as_str().unwrap()
+            ),
+        )
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
     let response = f.app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let proposals = f.call("GET", "/v2/portfolio/proposals", None).await.1;
     assert_eq!(proposals["proposals"][0]["plan_id"], "ceo-proposed");
     let id = proposals["proposals"][0]["id"].as_str().unwrap();
-    let saved = f.call("GET", &format!("/v2/portfolio/proposals/{id}"), None).await.1;
+    let saved = f
+        .call("GET", &format!("/v2/portfolio/proposals/{id}"), None)
+        .await
+        .1;
     assert_eq!(saved["proposal"]["spec"]["id"], "ceo-proposed");
-    assert_eq!(f.call("GET", "/v2/portfolio/plans", None).await.1["plans"], json!([]));
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/plans", None).await.1["plans"],
+        json!([])
+    );
     let (status, value) = f
         .call(
             "POST",
@@ -385,7 +406,10 @@ async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_ot
     let proposal = json!({"name":"goblins_propose_graph","arguments":{"id":"unassigned","plan":{"id":"proposal","title":"Unassigned","max_active":1,"nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]}}});
     let response = f.app.clone().oneshot(call(token, proposal)).await.unwrap();
     assert!(!response.status().is_success());
-    assert_eq!(f.call("GET", "/v2/portfolio/proposals", None).await.1["proposals"], json!([]));
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/proposals", None).await.1["proposals"],
+        json!([])
+    );
     let question = json!({"name":"goblins_ask_owner","arguments":{"id":"build","prompt":"Which build?","choices":["Release"],"recommended":0}});
     let response = f.app.clone().oneshot(call(token, question)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -931,14 +955,24 @@ async fn repository_index_owner_routes_refresh_search_and_clear() {
     assert!(status.is_success(), "{result}");
     assert_eq!(result["hits"][0]["path"], "code.txt");
     assert_eq!(result["stale"], false);
-    let response = f.app.clone().oneshot(
-        Request::builder().method("POST").uri(format!("{base}/clear"))
-            .header("Host", "127.0.0.1:32123")
-            .header("Origin", "http://127.0.0.1:32123")
-            .body(Body::empty()).unwrap()
-    ).await.unwrap();
+    let response = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{base}/clear"))
+                .header("Host", "127.0.0.1:32123")
+                .header("Origin", "http://127.0.0.1:32123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let (status, cleared) = f.call("POST", &format!("{base}/clear"), Some(json!({}))).await;
+    let (status, cleared) = f
+        .call("POST", &format!("{base}/clear"), Some(json!({})))
+        .await;
     assert!(status.is_success(), "{cleared}");
     let (_, result) = f.call("GET", &search, None).await;
     assert!(result["snapshot"].is_null());
@@ -951,42 +985,231 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
     f.register().await;
     let other = f.root.path().join("other");
     fs::create_dir(&other).unwrap();
-    assert!(f.call("POST", "/v2/projects", Some(json!({"id":"other","name":"Other","cwd":other}))).await.0.is_success());
-    for project in ["project","other"] {
+    assert!(
+        f.call(
+            "POST",
+            "/v2/projects",
+            Some(json!({"id":"other","name":"Other","cwd":other}))
+        )
+        .await
+        .0
+        .is_success()
+    );
+    for project in ["project", "other"] {
         assert!(f.call("POST","/v2/questions",Some(json!({"project_id":project,"id":"confirm","prompt":"Proceed?","choices":["Yes"],"recommended":0}))).await.0.is_success());
     }
-    assert!(goblinsd::mobile::validate_config("0.0.0.0:8443".parse().unwrap(),"https://mobile.example").is_err());
-    assert!(goblinsd::mobile::validate_config("127.0.0.1:8443".parse().unwrap(),"http://mobile.example").is_err());
-    f.application.mobile_origin.set("https://mobile.example".into()).unwrap();
-    let (status,ticket) = f.call("POST","/v2/mobile/pairing",Some(json!({"label":"Phone","project_ids":["project"]}))).await;
-    assert!(status.is_success(),"{ticket}");
+    assert!(
+        goblinsd::mobile::validate_config(
+            "0.0.0.0:8443".parse().unwrap(),
+            "https://mobile.example"
+        )
+        .is_err()
+    );
+    assert!(
+        goblinsd::mobile::validate_config(
+            "127.0.0.1:8443".parse().unwrap(),
+            "http://mobile.example"
+        )
+        .is_err()
+    );
+    f.application
+        .mobile_origin
+        .set("https://mobile.example".into())
+        .unwrap();
+    let (status, ticket) = f
+        .call(
+            "POST",
+            "/v2/mobile/pairing",
+            Some(json!({"label":"Phone","project_ids":["project"]})),
+        )
+        .await;
+    assert!(status.is_success(), "{ticket}");
     let code = ticket["ticket"]["code"].as_str().unwrap().to_owned();
-    let id = ticket["ticket"]["device"]["id"].as_str().unwrap().to_owned();
-    let gateway = goblinsd::mobile::router(f.application.clone(),"https://mobile.example".into()).unwrap();
-    async fn call(router: &Router, method: &str, path: &str, host: &str, origin: &str, cookie: Option<&str>, body: Option<Value>) -> (StatusCode, HeaderMap, Value) {
-        let mut builder = Request::builder().method(method).uri(path).header("host",host).header("origin",origin).header("content-type","application/json");
-        if let Some(cookie) = cookie { builder = builder.header("cookie",cookie); }
-        let response = router.clone().oneshot(builder.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default())).unwrap()).await.unwrap();
-        let status = response.status(); let headers = response.headers().clone();
+    let id = ticket["ticket"]["device"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let gateway =
+        goblinsd::mobile::router(f.application.clone(), "https://mobile.example".into()).unwrap();
+    async fn call(
+        router: &Router,
+        method: &str,
+        path: &str,
+        host: &str,
+        origin: &str,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host)
+            .header("origin", origin)
+            .header("content-type", "application/json");
+        if let Some(cookie) = cookie {
+            builder = builder.header("cookie", cookie);
+        }
+        let response = router
+            .clone()
+            .oneshot(
+                builder
+                    .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (status,headers,serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            headers,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
-    let host = "mobile.example"; let origin = "https://mobile.example";
-    assert_eq!(call(&gateway,"GET","/api/status",host,origin,None,None).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&gateway,"POST","/api/pair",host,"https://attacker.example",None,Some(json!({"code":code}))).await.0,StatusCode::FORBIDDEN);
-    let (status,headers,_) = call(&gateway,"POST","/api/pair",host,origin,None,Some(json!({"code":code}))).await;
+    let host = "mobile.example";
+    let origin = "https://mobile.example";
+    assert_eq!(
+        call(&gateway, "GET", "/api/status", host, origin, None, None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "POST",
+            "/api/pair",
+            host,
+            "https://attacker.example",
+            None,
+            Some(json!({"code":code}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, headers, _) = call(
+        &gateway,
+        "POST",
+        "/api/pair",
+        host,
+        origin,
+        None,
+        Some(json!({"code":code})),
+    )
+    .await;
     assert!(status.is_success());
     let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
-    assert!(set_cookie.contains("Secure") && set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+    assert!(
+        set_cookie.contains("Secure")
+            && set_cookie.contains("HttpOnly")
+            && set_cookie.contains("SameSite=Strict")
+    );
     let cookie = set_cookie.split(';').next().unwrap();
-    assert_eq!(call(&gateway,"POST","/api/pair",host,origin,None,Some(json!({"code":code}))).await.0,StatusCode::UNAUTHORIZED);
-    let (status,_,body) = call(&gateway,"GET","/api/status",host,origin,Some(cookie),None).await;
-    assert!(status.is_success()); assert_eq!(body["projects"].as_array().unwrap().len(),1); assert_eq!(body["questions"].as_array().unwrap().len(),1); assert!(body["projects"][0].get("cwd").is_none());
-    assert_eq!(call(&gateway,"GET","/v2/catalog",host,origin,Some(cookie),None).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(call(&gateway,"POST","/api/projects/other/questions/confirm/answer",host,origin,Some(cookie),Some(json!({"kind":"choice","index":0}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(
+            &gateway,
+            "POST",
+            "/api/pair",
+            host,
+            origin,
+            None,
+            Some(json!({"code":code}))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _, body) = call(
+        &gateway,
+        "GET",
+        "/api/status",
+        host,
+        origin,
+        Some(cookie),
+        None,
+    )
+    .await;
+    assert!(status.is_success());
+    assert_eq!(body["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(body["questions"].as_array().unwrap().len(), 1);
+    assert!(body["projects"][0].get("cwd").is_none());
+    assert_eq!(
+        call(
+            &gateway,
+            "GET",
+            "/v2/catalog",
+            host,
+            origin,
+            Some(cookie),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "POST",
+            "/api/projects/other/questions/confirm/answer",
+            host,
+            origin,
+            Some(cookie),
+            Some(json!({"kind":"choice","index":0}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let path = "/api/projects/project/questions/confirm/answer";
-    assert!(call(&gateway,"POST",path,host,origin,Some(cookie),Some(json!({"kind":"choice","index":0}))).await.0.is_success());
-    assert_eq!(call(&gateway,"POST",path,host,origin,Some(cookie),Some(json!({"kind":"skip"}))).await.0,StatusCode::CONFLICT);
-    assert!(f.call("POST",&format!("/v2/mobile/devices/{id}/revoke"),None).await.0.is_success());
-    assert_eq!(call(&gateway,"GET","/api/status",host,origin,Some(cookie),None).await.0,StatusCode::UNAUTHORIZED);
+    assert!(
+        call(
+            &gateway,
+            "POST",
+            path,
+            host,
+            origin,
+            Some(cookie),
+            Some(json!({"kind":"choice","index":0}))
+        )
+        .await
+        .0
+        .is_success()
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "POST",
+            path,
+            host,
+            origin,
+            Some(cookie),
+            Some(json!({"kind":"skip"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        f.call("POST", &format!("/v2/mobile/devices/{id}/revoke"), None)
+            .await
+            .0
+            .is_success()
+    );
+    assert_eq!(
+        call(
+            &gateway,
+            "GET",
+            "/api/status",
+            host,
+            origin,
+            Some(cookie),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
 }

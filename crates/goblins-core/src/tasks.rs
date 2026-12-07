@@ -314,7 +314,11 @@ impl TaskService {
             return Ok(previous.record);
         }
         let project = self.projects.get(&request.project_id).await?;
-        for profile in [&mut request.worker, &mut request.reviewer].into_iter().chain(request.implementer.iter_mut()).chain(request.repairer.iter_mut()) {
+        for profile in [&mut request.worker, &mut request.reviewer]
+            .into_iter()
+            .chain(request.implementer.iter_mut())
+            .chain(request.repairer.iter_mut())
+        {
             ensure!(
                 profile.cwd.canonicalize()? == project.cwd,
                 "task harness template must refer to the registered source project"
@@ -396,7 +400,11 @@ impl TaskService {
             worktree_project_id,
             steps: Vec::new(),
             routing: request.routing.clone(),
-            skill_digests: request.skills.iter().map(|s| (s.name.clone(), s.sha256.clone())).collect(),
+            skill_digests: request
+                .skills
+                .iter()
+                .map(|s| (s.name.clone(), s.sha256.clone()))
+                .collect(),
             repairs_used: 0,
             repair_epoch: 0,
             lifetime_repairs: 0,
@@ -808,8 +816,18 @@ impl TaskService {
         let id = stage_id(task, kind);
         let mut request = match kind {
             TaskStepKind::Review => task.spec.reviewer.clone(),
-            TaskStepKind::Implement => task.spec.implementer.as_ref().unwrap_or(&task.spec.worker).clone(),
-            TaskStepKind::Repair => task.spec.repairer.as_ref().unwrap_or(&task.spec.worker).clone(),
+            TaskStepKind::Implement => task
+                .spec
+                .implementer
+                .as_ref()
+                .unwrap_or(&task.spec.worker)
+                .clone(),
+            TaskStepKind::Repair => task
+                .spec
+                .repairer
+                .as_ref()
+                .unwrap_or(&task.spec.worker)
+                .clone(),
             _ => task.spec.worker.clone(),
         };
         let source_chat = request.id.clone();

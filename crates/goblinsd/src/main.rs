@@ -267,9 +267,21 @@ async fn main() -> Result<()> {
             );
             return show(serde_json::to_value(reply)?);
         }
-        Command::AcpQualify { cwd, prompt_file, timeout_seconds, allow_provider_call, argv } => {
-            ensure!(*allow_provider_call, "qualification requires --allow-provider-call; the adapter may use a provider allowance or edit its own files");
-            return show(goblinsd::acp_qualification::qualify(argv, cwd, prompt_file, *timeout_seconds).await?);
+        Command::AcpQualify {
+            cwd,
+            prompt_file,
+            timeout_seconds,
+            allow_provider_call,
+            argv,
+        } => {
+            ensure!(
+                *allow_provider_call,
+                "qualification requires --allow-provider-call; the adapter may use a provider allowance or edit its own files"
+            );
+            return show(
+                goblinsd::acp_qualification::qualify(argv, cwd, prompt_file, *timeout_seconds)
+                    .await?,
+            );
         }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;

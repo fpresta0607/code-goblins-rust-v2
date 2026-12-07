@@ -46,7 +46,10 @@ impl Projection {
             return;
         }
         let update = &value["update"];
-        if self.message_chunks.saturating_add(self.tool_calls).saturating_add(self.tool_updates)
+        if self
+            .message_chunks
+            .saturating_add(self.tool_calls)
+            .saturating_add(self.tool_updates)
             >= MAX_EVENTS
         {
             self.truncated = true;
@@ -55,14 +58,14 @@ impl Projection {
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
                 self.message_chunks += 1;
-                if update["content"]["type"] == "text" {
-                    if let Some(text) = update["content"]["text"].as_str() {
-                        let remaining = MAX_TEXT.saturating_sub(self.assistant_text.len());
-                        if text.len() <= remaining {
-                            self.assistant_text.push_str(text);
-                        } else {
-                            self.truncated = true;
-                        }
+                if update["content"]["type"] == "text"
+                    && let Some(text) = update["content"]["text"].as_str()
+                {
+                    let remaining = MAX_TEXT.saturating_sub(self.assistant_text.len());
+                    if text.len() <= remaining {
+                        self.assistant_text.push_str(text);
+                    } else {
+                        self.truncated = true;
                     }
                 }
             }
@@ -82,14 +85,27 @@ pub async fn qualify(
     timeout_seconds: u64,
 ) -> Result<Value> {
     ensure!(cwd.is_absolute(), "qualification cwd must be absolute");
-    let cwd: PathBuf = cwd.canonicalize().context("resolve qualification directory")?;
+    let cwd: PathBuf = cwd
+        .canonicalize()
+        .context("resolve qualification directory")?;
     ensure!(cwd.is_dir(), "qualification cwd must be a directory");
-    ensure!((1..=600).contains(&timeout_seconds), "timeout must be 1-600 seconds");
+    ensure!(
+        (1..=600).contains(&timeout_seconds),
+        "timeout must be 1-600 seconds"
+    );
     let metadata = std::fs::symlink_metadata(prompt_file).context("read prompt metadata")?;
-    ensure!(metadata.is_file() && !metadata.file_type().is_symlink(), "prompt must be a regular file");
+    ensure!(
+        metadata.is_file() && !metadata.file_type().is_symlink(),
+        "prompt must be a regular file"
+    );
     let mut prompt = String::new();
-    std::fs::File::open(prompt_file)?.take(MAX_PROMPT + 1).read_to_string(&mut prompt)?;
-    ensure!(!prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'), "invalid or oversized prompt");
+    std::fs::File::open(prompt_file)?
+        .take(MAX_PROMPT + 1)
+        .read_to_string(&mut prompt)?;
+    ensure!(
+        !prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'),
+        "invalid or oversized prompt"
+    );
     let agent = AcpAgent::from_args(argv)?;
     let projection = Arc::new(Mutex::new(Projection::default()));
     let messages = projection.clone();
@@ -100,8 +116,12 @@ pub async fn qualify(
         .name("goblins-qualification")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                let value = serde_json::to_value(notification).map_err(|_| Error::invalid_params())?;
-                messages.lock().map_err(|_| Error::invalid_params())?.receive(value);
+                let value =
+                    serde_json::to_value(notification).map_err(|_| Error::invalid_params())?;
+                messages
+                    .lock()
+                    .map_err(|_| Error::invalid_params())?
+                    .receive(value);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -112,7 +132,9 @@ pub async fn qualify(
                     let mut state = permissions.lock().map_err(|_| Error::invalid_params())?;
                     state.denied_permissions = state.denied_permissions.saturating_add(1);
                 }
-                responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled))
+                responder.respond(RequestPermissionResponse::new(
+                    RequestPermissionOutcome::Cancelled,
+                ))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -134,7 +156,10 @@ pub async fn qualify(
                     Some(serde_json::to_value(&id).map_err(|_| Error::invalid_params())?);
             }
             let reply = connection
-                .send_request(PromptRequest::new(id, vec![ContentBlock::Text(TextContent::new(prompt))]))
+                .send_request(PromptRequest::new(
+                    id,
+                    vec![ContentBlock::Text(TextContent::new(prompt))],
+                ))
                 .block_task()
                 .await?;
             // Expose only the stop reason, not arbitrary provider metadata.
@@ -144,7 +169,9 @@ pub async fn qualify(
         .await
         .context("ACP qualification timed out; inspect any partial adapter effects; do not retry automatically")?
         .map_err(|_| anyhow::anyhow!("ACP qualification exchange failed; inspect private adapter diagnostics before any retry"))?;
-    let result = projection.lock().map_err(|_| anyhow::anyhow!("ACP projection unavailable"))?;
+    let result = projection
+        .lock()
+        .map_err(|_| anyhow::anyhow!("ACP projection unavailable"))?;
     Ok(serde_json::json!({
         "protocol": "acp-v1",
         "stop_reason": stop_reason,
@@ -161,12 +188,27 @@ mod tests {
 
     #[test]
     fn projection_ignores_other_sessions_and_private_payloads() {
-        let mut p = Projection { session: Some(json!("s")), ..Projection::default() };
+        let mut p = Projection {
+            session: Some(json!("s")),
+            ..Projection::default()
+        };
         for (session, update) in [
-            ("other", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong"}})),
-            ("s", json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden"}})),
-            ("s", json!({"sessionUpdate":"tool_call","rawInput":{"secret":"hidden"}})),
-            ("s", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}})),
+            (
+                "other",
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong"}}),
+            ),
+            (
+                "s",
+                json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden"}}),
+            ),
+            (
+                "s",
+                json!({"sessionUpdate":"tool_call","rawInput":{"secret":"hidden"}}),
+            ),
+            (
+                "s",
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}),
+            ),
         ] {
             p.receive(json!({"sessionId":session,"update":update}));
         }
@@ -179,7 +221,10 @@ mod tests {
 
     #[test]
     fn text_and_event_limits_are_enforced() {
-        let mut p = Projection { session: Some(json!("s")), ..Projection::default() };
+        let mut p = Projection {
+            session: Some(json!("s")),
+            ..Projection::default()
+        };
         p.receive(json!({"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x".repeat(MAX_TEXT + 1)}}}));
         assert!(p.truncated);
         assert!(p.assistant_text.is_empty());
