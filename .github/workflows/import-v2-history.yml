@@ -2,6 +2,7 @@ name: Import verified V2 history
 on:
   push:
     branches: ['import/v2-history']
+    paths: ['.transfer/code-goblins-v2.bundle', '.github/workflows/import-v2-history.yml']
   workflow_dispatch:
 permissions: {}
 jobs:
