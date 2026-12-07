@@ -1,5 +1,5 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, digest, types::*, validate_id, wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -14,6 +14,10 @@ use std::{
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+#[path = "message_queue.rs"]
+mod message_queue;
+use message_queue::{StoredMessage, load_queue};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredChat {
@@ -60,6 +64,7 @@ impl ChatService {
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
                 UPDATE harness_schema SET version=2;")?;
+            connection.execute_batch(message_queue::SCHEMA)?;
             Ok(())
         }).await?;
         Ok(Arc::new(Self {
@@ -222,17 +227,19 @@ impl ChatService {
         request: TurnRequest,
         only_first: bool,
     ) -> Result<TurnRecord> {
-        validate_id(&request.id)?;
-        if request.text.trim().is_empty()
-            || request.text.len() > MAX_PROMPT
-            || request.text.contains('\0')
-        {
-            return Err(HarnessError::Invalid(
-                "message must contain 1–256 KiB of text without NUL".into(),
-            ));
-        }
-        let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
+        self.turn_locked(chat_id, request, only_first, None).await
+    }
+
+    async fn turn_locked(
+        &self,
+        chat_id: &str,
+        request: TurnRequest,
+        only_first: bool,
+        queued: Option<StoredMessage>,
+    ) -> Result<TurnRecord> {
+        message_queue::validate_message(&request)?;
+        let request_digest = digest(&request)?;
         let mut chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
@@ -244,6 +251,19 @@ impl ChatService {
                 ));
             }
             return Ok(previous.record.clone());
+        }
+        if queued.is_none() {
+            let queue = load_queue(&self.store, chat_id).await?;
+            if queue.iter().any(|item| item.record.id == request.id) {
+                return Err(HarnessError::Conflict(
+                    "message ID belongs to the durable message queue".into(),
+                ));
+            }
+            if queue.iter().any(|item| item.record.state == MessageQueueState::Pending) {
+                return Err(HarnessError::Conflict(
+                    "pending messages exist; enqueue or manage them instead of bypassing the queue".into(),
+                ));
+            }
         }
         if only_first && !turns.is_empty() {
             return Err(HarnessError::Conflict(
@@ -341,6 +361,9 @@ impl ChatService {
                     "UPDATE harness_chats SET stored=?2 WHERE id=?1",
                     params![chat_id, chat_encoded],
                 )?;
+                if let Some(queued) = queued {
+                    message_queue::mark_dispatched(&tx, &chat_id, queued, now)?;
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -372,6 +395,15 @@ impl ChatService {
                 ));
             }
             return takeover_record(previous);
+        }
+        if load_queue(&self.store, chat_id)
+            .await?
+            .iter()
+            .any(|item| item.record.state == MessageQueueState::Pending)
+        {
+            return Err(HarnessError::Conflict(
+                "resolve pending messages before interactive takeover".into(),
+            ));
         }
         if chat.spec.options.restricted_review {
             return Err(HarnessError::Invalid("restricted review conversations cannot enter interactive mode without weakening native configuration restrictions".into()));
@@ -631,6 +663,7 @@ impl ChatService {
                     save_turn(&self.store, &chat.spec.id, &turn).await?;
                 }
             }
+            self.advance_queue(&chat.spec.id).await?;
         }
         Ok(())
     }
@@ -848,6 +881,12 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         .iter()
         .map(takeover_record)
         .collect::<Result<Vec<_>>>()?;
+    let message_queue = load_queue(store, &chat.spec.id)
+        .await?
+        .into_iter()
+        .filter(|item| item.record.state == MessageQueueState::Pending)
+        .map(|item| item.record)
+        .collect();
     Ok(ChatRecord {
         id: chat.spec.id,
         title: chat.spec.title,
@@ -856,6 +895,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         model: chat.spec.model,
         turns,
         takeovers,
+        message_queue,
         created_at_ms: chat.created_at_ms,
         updated_at_ms: chat.updated_at_ms,
     })
