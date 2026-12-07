@@ -15,6 +15,7 @@ const detail: Record<ToolKind, { label: string; description: string }> = {
   connections: { label: "MCP & connections", description: "Harnesses, tools, credentials and permissions" },
   context: { label: "Context", description: "Search shared project knowledge" },
   files: { label: "Files", description: "Browse and read project files" },
+  review: { label: "Review", description: "Annotate project screenshots and save visual feedback" },
   changes: { label: "Git / changes", description: "Inspect diffs and delivery operations" },
   verification: { label: "Verification", description: "Run checks and inspect evidence" },
 };
