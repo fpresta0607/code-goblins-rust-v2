@@ -2,6 +2,10 @@
 
 Status: approved direction from the user's requirements, not a claim that the native shell or global CEO Home is implemented. Preserve the existing independent Rust repository, React components, original mascot, workshop illustration and role portraits. This document guides all coding agents alongside AGENTS.md.
 
+## Canonical Workshop system
+
+Read [the Workshop design contract](docs/design-system/README.md) and [goblins-ui](.agents/skills/goblins-ui/SKILL.md). The owner approved a friendlier, colorful pixel-art evolution and CEO/session-first layout with optional navigation, role-specific characters and contextual tiles. Where the older descriptions below conflict on layout, motion or replacing/supplementing art, the canonical Workshop contract wins. Existing authority and production checks still apply.
+
 ## Product hierarchy
 
 One CEO coordinates all registered projects, using a persistent conversation and global priority/attention feed. Workers, reviewers, chats and terminals belong to projects; a project is not a separate CEO. Home is a global chat-first command center, not the currently selected project dashboard. Selecting a project or a card opens its scoped workspace without changing the identity of the CEO conversation. Return to Home in one action. Do not introduce a CFO or separate executive layer.

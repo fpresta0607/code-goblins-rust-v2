@@ -56,7 +56,7 @@ jobs:
           cp apps/web/src/assets/goblin-mark.svg apps/desktop/offline/
           cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
           cp apps/web/NOTICE.md apps/desktop/src-tauri/runtime/NOTICE.md
-          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/desktop/src-tauri/runtime/
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt apps/desktop/src-tauri/runtime/
       - name: Install pinned Tauri CLI and prepare native icons
         working-directory: apps/desktop
         run: |

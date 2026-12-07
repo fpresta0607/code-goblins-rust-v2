@@ -4,7 +4,9 @@ import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { nextTurnRead, readTurnBatch } from "../turn-observation";
 import { Icon } from "../Icon";
-import { GoblinPortrait, GoblinWelcome } from "../GoblinArt";
+import { GoblinWelcome } from "../GoblinArt";
+import { PixelGoblin } from "../ArcadeUI";
+import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
 import { PANE_META, type PaneKind } from "../workspace-layout";
 import {
   activeTurn,
@@ -22,7 +24,7 @@ import {
   type PaneProps,
 } from "./shared";
 
-function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTurn; agent: string; onChoice?: (text: string) => void }) {
+function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
   const { api, open } = useWorkspace();
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [error, setError] = useState("");
@@ -95,8 +97,8 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
       </div>
       <div className="assistant-message">
         <div className="message-author">
-          <GoblinPortrait motion={turn.state === "running" ? "working" : turn.state === "queued" ? "waiting" : turn.state === "uncertain" ? "attention" : undefined} />
-          <strong>{agent}</strong>
+          <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
+          <strong>{ROLE_LABEL[role]}</strong><small className="muted agent-provider">{agent}</small>
           <Status value={turn.state} />
         </div>
         {entries.length > 0 && (
@@ -173,6 +175,9 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     api,
     catalog,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     connected,
     refresh,
     notify,
@@ -225,9 +230,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const profile = harnesses.find((item) => item.id === harness);
   const isNew = !chat?.turns.length;
-  const agentLabel = chat
-    ? ({ claude_code: "Claude Code", codex: "Codex", pi: "Pi", acp: "ACP" }[chat.kind] || chat.kind)
-    : String(profile?.name || profile?.label || "Agent");
+  const role = chat ? roleForChat(chat.id, ceoBinding, taskRecords) : "neutral";
+  const agentLabel = chat ? providerLabel(chat.kind) : String(profile?.name || profile?.label || "Agent");
   useEffect(() => {
     if (!toolsOpen) return;
     const close = (event: PointerEvent) => {
@@ -375,6 +379,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       aria-label={chat?.title ? `Chat: ${chat.title}` : "New chat"}
     >
       <Toolbar>
+        <PixelGoblin role={role} />
         <select
           aria-label="Chat conversation"
           value={chat?.id || ""}
@@ -467,7 +472,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       <div className="chat-messages" ref={scroll}>
         {chat?.turns.length ? (
           chat.turns.map((turn) => (
-            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
+            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
           ))
         ) : (
           <div className="chat-welcome">

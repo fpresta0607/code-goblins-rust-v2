@@ -12,6 +12,10 @@ Goblins owns project coordination and policy. Herdr Core owns persistent termina
 
 > **Development preview:** this repository contains a working local-first foundation, not a certified V2.0 production release. Review the capabilities and qualification record before using it on valuable repositories. Linux is the automated qualification target; other platforms and real provider accounts require separate validation.
 
+## Arcade Workshop
+
+The [canonical Workshop design system](docs/design-system/README.md) and [UI contributor skill](.agents/skills/goblins-ui/SKILL.md) govern the application. This candidate restores licensed local Nunito and JetBrains Mono, the mint/sky/lavender gradient, a compact searchable tile launcher with exact-session suggestions, original Goblin portraits linked to controller roles, an optional Live crew tile, and Arcade/Minimal appearance. New saved-layout-free CEO projects start with the assigned conversation; existing layouts stay intact. Cross-project docking, expanded original artwork, shared event subscriptions and complete motion/registry acceptance remain open.
+
 ## Application screenshots
 
 These Chromium screenshots show the compiled V2 Home interface at source commit `e048de3` with fixture projects, chat responses, and terminal output.
