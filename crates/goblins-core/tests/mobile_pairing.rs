@@ -96,3 +96,40 @@ async fn expiry_and_revocation_of_pending_tickets_fail_closed() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn portfolio_ceo_access_requires_explicit_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mobile = MobileService::open(StateStore::open(&path).unwrap())
+        .await
+        .unwrap();
+    let ordinary = mobile.issue(request()).await.unwrap();
+    let elevated = mobile.issue_portfolio_ceo(request()).await.unwrap();
+    assert!(!ordinary.device.portfolio_ceo);
+    assert!(elevated.device.portfolio_ceo);
+    let (_, ordinary_token) = mobile.redeem(ordinary.code).await.unwrap().unwrap();
+    let (device, elevated_token) = mobile.redeem(elevated.code).await.unwrap().unwrap();
+    drop(mobile);
+    let mobile = MobileService::open(StateStore::open(&path).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        !mobile
+            .authenticate(ordinary_token)
+            .await
+            .unwrap()
+            .unwrap()
+            .portfolio_ceo
+    );
+    assert!(
+        mobile
+            .authenticate(elevated_token.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .portfolio_ceo
+    );
+    mobile.revoke(device.id).await.unwrap();
+    assert!(mobile.authenticate(elevated_token).await.unwrap().is_none());
+}
