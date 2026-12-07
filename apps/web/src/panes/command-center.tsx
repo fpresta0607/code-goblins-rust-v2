@@ -1,46 +1,89 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
-import type { OwnerAnswer, OwnerQuestion } from "../workspace-api";
-import { message } from "../workspace-state";
+import type { DecisionAnnotation, OwnerAnswer, OwnerDecision, OwnerQuestion } from "../workspace-api";
+import { message, useViewState } from "../workspace-state";
+import type { AnnotationTarget } from "../visual-schema";
 import { GoblinPortrait } from "../GoblinArt";
 import { Icon } from "../Icon";
 import { useRemote, useWorkspace } from "../workspace-state";
 import { ErrorText, IconButton, Status, Toolbar } from "./shared";
+
+function RecordedDecision({ card }: {card: OwnerQuestion}) {
+  const answer = card.answer;
+  if (!answer) return null;
+  const decision = answer.kind === "annotated" ? answer.decision : answer;
+  return <><p>{decision.kind === "choice" ? card.choices[decision.index] : decision.kind === "custom" ? decision.text : "Skipped"}</p>{answer.kind === "annotated" && <section aria-label="Recorded annotations"><h4>Annotations</h4><ul>{answer.annotations.map((annotation, i) => <li key={annotation.target + ":" + i}><strong>{annotation.label}</strong><p>{annotation.note}</p></li>)}</ul></section>}</>;
+}
 
 function QuestionCard({ card, project, disabled, refresh }: {
   card: OwnerQuestion; project: string; disabled: boolean; refresh: () => void;
 }) {
   const { api } = useWorkspace();
   const radioGroup = useId();
-  const [choice, setChoice] = useState<number | null>(card.recommended);
-  const [custom, setCustom] = useState("");
+  const [draft, patch] = useViewState("decision:" + JSON.stringify([card.project_id, card.id]), {
+    choice: card.recommended,
+    custom: "",
+    annotations: [] as DecisionAnnotation[],
+    target: null as AnnotationTarget | null,
+    note: "",
+  });
+  const { choice, custom, annotations, target, note } = draft;
+  const setChoice = (value: number | null) => patch({choice: value});
+  const setCustom = (value: string) => patch({custom: value});
+  const locked = useRef(false);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const annotate = (next: AnnotationTarget) => {
+    if (disabled || busy || annotations.length >= 16) return;
+    patch({target: next});
+    requestAnimationFrame(() => noteRef.current?.focus());
+  };
+  const addNote = () => {
+    if (!target || !note.trim() || annotations.length >= 16) return;
+    if (new TextEncoder().encode(note.trim()).length > 2048) {
+      setError("Annotation exceeds 2048 UTF-8 bytes."); return;
+    }
+    patch({annotations: [...annotations, {...target, note: note.trim()}], note: "", target: null});
+    setError("");
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const answer = async (value: OwnerAnswer) => {
+  const answer = async (value: OwnerDecision) => {
+    if (locked.current || disabled || target || note.trim()) return;
+    locked.current = true;
     setBusy(true);
     setError("");
     try {
-      await api.answerQuestion(card, value);
+      const payload: OwnerAnswer = annotations.length ? {kind: "annotated", decision: value, annotations} : value;
+      await api.answerQuestion(card, payload);
+      patch({annotations: [], target: null, note: "", custom: ""});
     } catch (err) {
       setError(message(err));
     } finally {
       refresh();
+      locked.current = false;
       setBusy(false);
     }
   };
-  return <article className="attention-card">
-    <small>{project}</small>
-    <VisualMessage text={card.prompt} streaming={false} readOnly />
+  return <article className="attention-card decision-card">
+    <header className="decision-card-heading"><GoblinPortrait role="ceo" /><div><small>{project}</small><h3>Human decision</h3></div><Status value="awaiting_approval" /></header>
+    <VisualMessage text={card.prompt} streaming={false} readOnly onAnnotate={disabled || busy ? undefined : annotate} />
+    {target && <div className="decision-annotation-editor">
+      <strong>Annotating: {target.label}</strong>
+      <textarea ref={noteRef} aria-label="Component annotation" value={note} maxLength={2048} disabled={disabled || busy} onChange={e => patch({note: e.target.value})} placeholder="Describe what should change or what needs clarification…" />
+      <div className="decision-actions"><button type="button" disabled={disabled || busy || !note.trim()} onClick={addNote}>Add annotation</button><button type="button" disabled={busy} onClick={() => patch({target: null, note: ""})}>Cancel annotation</button></div>
+    </div>}
+    {annotations.length > 0 && <section className="decision-annotation-list" aria-label="Draft annotations"><h4>Feedback ({annotations.length}/16)</h4><ol>{annotations.map((item, i) => <li key={item.target + ":" + i}><strong>{item.label}</strong><p>{item.note}</p><button type="button" disabled={disabled || busy} aria-label={"Remove annotation " + (i + 1)} onClick={() => patch({annotations: annotations.filter((_, j) => i !== j)})}>Remove</button></li>)}</ol></section>}
     <fieldset disabled={disabled || busy || !!card.answer}>
       <legend>Your decision</legend>
-      {card.choices.map((label, index) => <label key={index}>
+      {card.choices.map((label, index) => <div className="decision-option" key={index}><label>
         <input type="radio" name={radioGroup} checked={choice === index} onChange={() => setChoice(index)} />
         {label}{index === card.recommended && " (recommended)"}
-      </label>)}
+      </label><button type="button" disabled={annotations.length >= 16} aria-label={"Annotate choice " + label} onClick={() => annotate({target: "choice:" + index, label})}>＋</button></div>)}
       <label><input type="radio" name={radioGroup} checked={choice === null} onChange={() => setChoice(null)} />Custom answer</label>
       {choice === null && <textarea aria-label="Custom answer" value={custom} onChange={e => setCustom(e.target.value)} />}
-      <button disabled={choice === null && !custom.trim()} onClick={() => void answer(choice === null ? {kind: "custom", text: custom.trim()} : {kind: "choice", index: choice})}>Send decision</button>
-      <button onClick={() => void answer({kind: "skip"})}>Skip</button>
+      <p className="muted small">Annotations are sent with your decision. They never authorize a tool or change a file.</p>
+      <div className="decision-actions"><button className="primary" disabled={!!target || !!note.trim() || (choice === null && !custom.trim())} onClick={() => void answer(choice === null ? {kind: "custom", text: custom.trim()} : {kind: "choice", index: choice})}>Send decision</button>
+      <button disabled={!!target || !!note.trim()} onClick={() => void answer({kind: "skip"})}>Skip</button></div>
     </fieldset>
     <ErrorText>{error}</ErrorText>
   </article>;
@@ -69,7 +112,7 @@ export function CommandCenterPane() {
         {pendingQuestions.map(card => <QuestionCard key={JSON.stringify([card.project_id, card.id])} card={card} project={name(card.project_id)} disabled={!connected || !!questions.error || !registered(card.project_id)} refresh={questions.refresh} />)}
         {answered.length > 0 && <details><summary>Decision history ({answered.length})</summary>
           {answered.map(card => <article key={JSON.stringify([card.project_id, card.id])}><small>{name(card.project_id)}</small><VisualMessage text={card.prompt} streaming={false} readOnly />
-            <p>{card.answer?.kind === "choice" ? card.choices[card.answer.index] : card.answer?.kind === "custom" ? card.answer.text : "Skipped"}</p>
+            <RecordedDecision card={card} />
           </article>)}
         </details>}
         {pending.map((approval) => (
