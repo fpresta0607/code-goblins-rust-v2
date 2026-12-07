@@ -154,7 +154,7 @@ function AccountQuotas() {
   </details>;
 }
 
-function AcpDirectory() {
+function AcpDirectory({ onSelect }: { onSelect: (agent: AcpListing) => void }) {
   const { api } = useWorkspace();
   const [rows, setRows] = useState<AcpListing[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -172,7 +172,7 @@ function AcpDirectory() {
     <ErrorText>{error}</ErrorText>
     {rows && <><input aria-label="Search ACP agents" placeholder="Search agents" value={filter} onChange={e => setFilter(e.target.value)} />
       <ul>{rows.filter(row => (row.name + " " + row.id).toLowerCase().includes(filter.trim().toLowerCase())).map(row =>
-        <li key={row.id}><strong>{row.name}</strong> · {row.version} · {row.distributions.join(", ")}<p>{row.description}</p></li>)}</ul>
+        <li key={row.id}><strong>{row.name}</strong> · {row.version} · {row.distributions.join(", ")}<p>{row.description}</p><button type="button" onClick={() => onSelect(row)}>Configure agent</button></li>)}</ul>
     </>}
   </details>;
 }
@@ -196,6 +196,32 @@ export function ConnectionsPane({ view, project }: PaneProps) {
     patch({
       selected: selected?.id || "",
       draft: selected ? structuredClone(selected) : newItem(state.category),
+      revision: catalog?.revision || 0,
+      raw: "",
+    });
+    setError("");
+  };
+  const configureAcp = (agent: AcpListing) => {
+    // Registry metadata is discovery only. Never install, execute or enable
+    // a command obtained from the directory without owner configuration.
+    const id = ("acp-" + agent.id.replace(/[^A-Za-z0-9_-]/g, "-")).slice(0, 64);
+    if (rows.some(row => row.id === id)) {
+      select(rows.find(row => row.id === id)!);
+      return;
+    }
+    patch({
+      selected: "",
+      draft: {
+        ...newItem("harnesses"),
+        id,
+        label: agent.name.slice(0, 80),
+        vendor: "custom",
+        protocol: "acp",
+        enabled: false,
+        executable: "",
+        arguments: [],
+        capabilities: ["structured_chat", "streaming"],
+      },
       revision: catalog?.revision || 0,
       raw: "",
     });
@@ -338,7 +364,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           onClick={() => select(null)}
         />
       </Toolbar>
-      {state.category === "harnesses" && <><AcpDirectory /><AccountQuotas /></>}
+      {state.category === "harnesses" && <><AcpDirectory onSelect={configureAcp} /><AccountQuotas /></>}
       <div className="connection-workspace">
         <nav className="connection-list" aria-label="Connection profiles">
           {rows.map((row) => (
@@ -428,7 +454,8 @@ export function ConnectionsPane({ view, project }: PaneProps) {
                         "terminal",
                       ])}
                     </div>
-                    {field("executable", "Executable", "claude")}
+                    {item.protocol === "acp" && <p className="muted small">Install the trusted adapter yourself, sign in using its supported account flow, enter its local executable and arguments, and select an authentication profile before enabling. ACP conversations use the shared session driver. Autonomous ACP tasks, approval callbacks and native takeover are not yet qualified.</p>}
+                    {field("executable", "Executable", item.protocol === "acp" ? "/path/to/adapter" : "claude")}
                     <label>
                       Arguments, one per line
                       <textarea
