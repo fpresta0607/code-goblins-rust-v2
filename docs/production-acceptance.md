@@ -101,13 +101,13 @@ Acceptance: run real native and ACP turns, verify ordered events with stable ide
 
 Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes, project boundaries, retention/expiry and pinned authority. Verify semantic recall and latency against a labeled corpus, with no external calls by default. Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation. Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation. Require live Redis 8 and multi-client latency/throughput qualification separately from inert cache fixtures. Return only current authorized durable records; no cache-controlled approvals or writer leases. Test single-machine operation without Redis.
 
-- Evidence D03 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, two independent loopback clients | Scoped HNSW ranking over 40 concurrent searches with measured latency and throughput, plus shared SQLite-backed snapshot reads | Deterministic vectors and a small corpus; sustained production load and model recall require separate evidence | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
-- Evidence D08 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, isolated local cache | Redis expiration, memory-pressure eviction, socket loss and a three-second pause all preserve the authoritative SQLite snapshot; the resumed cache serves the latest revision | Single controller and an isolated Redis instance | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+- Evidence D03 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, two independent loopback clients | Scoped HNSW ranking over 40 concurrent searches with measured latency and throughput, plus shared SQLite-backed snapshot reads | Deterministic vectors and a small corpus, with sustained production load and model recall still requiring separate evidence | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+- Evidence D08 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, isolated local cache | Redis expiration, memory-pressure eviction, socket loss and a three-second pause preserve SQLite authority and the cache serves the latest revision after recovery | Single controller and an isolated Redis instance | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
 
 ## E. Desktop UI and development tools
 
 - [ ] E01 Tauri native shell and system tray.
-- [ ] E02 Independent draggable, resizable and maximizable tiles.
+- [x] E02 Independent draggable, resizable and maximizable tiles.
 - [ ] E03 Mobbin-informed component and layout review.
 - [ ] E04 Code editor, syntax highlighting and LSP diagnostics.
 - [ ] E05 Editable Git diffs and inline review.
@@ -119,6 +119,8 @@ Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes,
 - [ ] E11 Onboarding, alerts, settings and What's New modals. Owner clarification: provide a central settings/control panel with all supported configuration routes, system diagnostics and contextual help. First launch offers guided agent/account/project setup and explicit CEO creation; subsequent launches reopen the durable assigned CEO without duplicating turns. Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
 
 Acceptance: reopen desktop after closing every window while work continues; distinguish UI restart, controller restart and engine stop. Independent project layouts and draft restoration; test keyboard, touch, focus, overflow, loading/error/stale states, contrast and reduced motion. Human and agent use the same authorized browser profile; test profile isolation, take-control/hand-back, console/network evidence, artifact rendering and annotations against immutable content hashes. Edits must be revision-bound, invalidate verification and respect project permissions. Use genuine captured application screens, not generated mockups. Controls for unavailable backends must be disabled or explain the boundary.
+
+- Evidence E02 | PASS | 6e9de5a0b1f308717ab102c3f08319db9e768434 | Ubuntu 24.04 x86_64 | Built React Home, FlexLayout 0.11.2, pinned Playwright Chromium | Drag an independent tile into another tabset, resize a splitter, maximize and restore focus to the layout, and verify the draft survives switching projects and reloading | Browser fixture with a simulated controller | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47938651915/job/147046118866>
 
 ## F. Distributed execution and storage
 
