@@ -1,6 +1,4 @@
-use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper,
-};
+use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper};
 use crate::{
     controller::{executable_path, private_dir, write_json},
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
@@ -17,7 +15,7 @@ use uuid::Uuid;
 
 #[path = "message_queue.rs"]
 mod message_queue;
-use message_queue::{StoredMessage, load_queue};
+use message_queue::{StoredMessage, load_pending, load_queue};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredChat {
@@ -259,7 +257,10 @@ impl ChatService {
                     "message ID belongs to the durable message queue".into(),
                 ));
             }
-            if queue.iter().any(|item| item.record.state == MessageQueueState::Pending) {
+            if queue
+                .iter()
+                .any(|item| item.record.state == MessageQueueState::Pending)
+            {
                 return Err(HarnessError::Conflict(
                     "pending messages exist; enqueue or manage them instead of bypassing the queue".into(),
                 ));
@@ -396,11 +397,7 @@ impl ChatService {
             }
             return takeover_record(previous);
         }
-        if load_queue(&self.store, chat_id)
-            .await?
-            .iter()
-            .any(|item| item.record.state == MessageQueueState::Pending)
-        {
+        if !load_pending(&self.store, chat_id).await?.is_empty() {
             return Err(HarnessError::Conflict(
                 "resolve pending messages before interactive takeover".into(),
             ));
@@ -881,10 +878,9 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         .iter()
         .map(takeover_record)
         .collect::<Result<Vec<_>>>()?;
-    let message_queue = load_queue(store, &chat.spec.id)
+    let message_queue = load_pending(store, &chat.spec.id)
         .await?
         .into_iter()
-        .filter(|item| item.record.state == MessageQueueState::Pending)
         .map(|item| item.record)
         .collect();
     Ok(ChatRecord {
