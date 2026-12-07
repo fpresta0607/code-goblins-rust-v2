@@ -420,7 +420,11 @@ impl Application {
     ) -> Result<(ChatCreateRequest, Option<DispatchChoice>)> {
         if let Some((policy, order, exclude)) = policy {
             let route = self.route_request(&chat, Some(capability)).await?;
-            let decision = self.catalog.route(&route).await?;
+            let approved_profiles = policy.approved_profiles(order)?;
+            let decision = self
+                .catalog
+                .route_for_policy(&route, &approved_profiles)
+                .await?;
             let choice = policy.choose(
                 order,
                 &decision.candidates,
