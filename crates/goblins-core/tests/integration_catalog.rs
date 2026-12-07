@@ -965,7 +965,9 @@ async fn acp_readiness_supports_explicit_scoped_credentials_without_launching_ad
     assert!(profiles[0].eligible);
     assert!(!serde_json::to_string(&profiles).unwrap().contains(secret));
     let mut route = fixture.route();
-    route.required_capabilities.insert(Capability::StructuredChat);
+    route
+        .required_capabilities
+        .insert(Capability::StructuredChat);
     assert!(
         fixture
             .service
