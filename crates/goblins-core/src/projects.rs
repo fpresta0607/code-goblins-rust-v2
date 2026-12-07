@@ -131,7 +131,7 @@ fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
                 length >= 2 && offset + length <= bytes.len(),
                 "invalid JPEG segment length"
             );
-            if matches!(marker, 0xc0 | 0xc1 | 0xc2) {
+            if matches!(marker, 0xc0..=0xc2) {
                 ensure!(length >= 8, "truncated JPEG frame");
                 let h = u16::from_be_bytes(bytes[offset + 3..offset + 5].try_into()?);
                 let w = u16::from_be_bytes(bytes[offset + 5..offset + 7].try_into()?);
