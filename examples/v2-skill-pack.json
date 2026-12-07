@@ -19,7 +19,7 @@
     {
       "name": "v2-owner-step",
       "stages": ["implement", "repair"],
-      "body": "If an operation needs a decision or credential only the owner can supply, use goblins_ask_owner if that exact tool is available in your scoped MCP bridge. Supply one stable request ID, the specific decision and distinct choices. Retrieve only the matching decision using goblins_owner_decision. Do not treat Skip or an unavailable tool as permission, and do not ask for passwords or tokens in a chat. If blocked, report it rather than repeating the action."
+      "body": "If an operation needs a decision or credential only the owner can supply, use goblins_ask_owner if that exact tool is available in your scoped MCP bridge. Supply one stable request ID, the specific decision and distinct choices, plus a recommendation and evidence where useful. Use bounded goblin-ui visual blocks in the Markdown prompt for charts, diagrams and data. Never request decisions for routine progress, completed work, or recoverable errors. Continue other authorized work while waiting. Retrieve only the matching decision using goblins_owner_decision. Do not treat Skip or an unavailable tool as permission, and do not ask for passwords or tokens in a chat. If blocked, report it rather than repeating the action."
     },
     {
       "name": "v2-context-stow",
