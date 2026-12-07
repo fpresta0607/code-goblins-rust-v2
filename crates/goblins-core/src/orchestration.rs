@@ -113,7 +113,10 @@ struct Redis {
 
 impl Redis {
     fn configured() -> Option<Self> {
-        let port = std::env::var("GOBLINS_REDIS_PORT").ok()?.parse::<u16>().ok()?;
+        let port = std::env::var("GOBLINS_REDIS_PORT")
+            .ok()?
+            .parse::<u16>()
+            .ok()?;
         if port == 0 {
             return None;
         }
@@ -220,7 +223,9 @@ impl Redis {
 
     async fn put(&self, key: &str, data: &[u8]) -> Result<()> {
         // SET requires value before EX; SETEX accepts the value last for -x.
-        let reply = self.request(&["SETEX", key, TTL_SECONDS], Some(data)).await?;
+        let reply = self
+            .request(&["SETEX", key, TTL_SECONDS], Some(data))
+            .await?;
         ensure!(reply == b"OK", "Redis did not confirm write");
         Ok(())
     }
@@ -236,12 +241,14 @@ pub struct Orchestration {
 impl Orchestration {
     /// Call after all existing domain tables have been opened.
     pub async fn open(store: StateStore) -> Result<Self> {
-        store.call(|db, _| {
-            let tx = db.transaction()?;
-            tx.execute_batch(include_str!("orchestration.sql"))?;
-            tx.commit()?;
-            Ok(())
-        }).await?;
+        store
+            .call(|db, _| {
+                let tx = db.transaction()?;
+                tx.execute_batch(include_str!("orchestration.sql"))?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
         Ok(Self {
             store,
             redis: Redis::configured(),
@@ -313,15 +320,20 @@ impl Orchestration {
             |p| format!("project:{}", digest(p.as_bytes())),
         );
         let lookup = scope_key.clone();
-        let (namespace, revision, expected) = self.store.call(move |db, _| {
-            let (namespace, revision): (String, i64) = db.query_row(
-                "SELECT namespace,revision FROM orchestration_meta_v1 WHERE singleton=1", [],
-                |r| Ok((r.get(0)?, r.get(1)?)))?;
-            let expected = db.query_row(
+        let (namespace, revision, expected) = self
+            .store
+            .call(move |db, _| {
+                let (namespace, revision): (String, i64) = db.query_row(
+                    "SELECT namespace,revision FROM orchestration_meta_v1 WHERE singleton=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let expected = db.query_row(
                 "SELECT digest FROM orchestration_cache_digests_v1 WHERE scope=?1 AND revision=?2",
                 params![lookup, revision], |r| r.get::<_, String>(0)).optional()?;
-            Ok((namespace, revision, expected))
-        }).await?;
+                Ok((namespace, revision, expected))
+            })
+            .await?;
         let key = format!("goblins:orch:v1:{namespace}:{scope_key}");
         if let Some(expected) = expected {
             match redis.get(&key).await {
@@ -340,7 +352,9 @@ impl Orchestration {
                             });
                         }
                     } else if !bytes.is_empty() {
-                        self.counters.rejected_values.fetch_add(1, Ordering::Relaxed);
+                        self.counters
+                            .rejected_values
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 Err(_) => {
