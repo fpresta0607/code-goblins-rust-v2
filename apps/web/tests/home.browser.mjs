@@ -234,6 +234,11 @@ const chats = [],
   ],
   gates = [],
   approvals = [];
+const a2uiPreview = [
+  { version: "v0.9.1", createSurface: { surfaceId: "fixture", catalogId: "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json" } },
+  { version: "v0.9.1", updateComponents: { surfaceId: "fixture", components: [{ id: "root", component: "Text", text: { path: "/summary" } }] } },
+  { version: "v0.9.1", updateDataModel: { surfaceId: "fixture", path: "/summary", value: "A2UI verification details" } },
+].map(value => JSON.stringify(value)).join("\n");
 const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?\n\n```goblin-ui\n"+JSON.stringify({version:1,kind:"bar",title:"Decision evidence",unit:"minutes",items:[{label:"Checks",value:2},{label:"Review",value:5}]})+"\n```", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
@@ -454,7 +459,7 @@ await page.route(`${origin}/**`, async (route) => {
           seq: 1,
           turn_id: parts[5],
           kind: "text_delta",
-          text: "I checked the project. ",
+          text: "I checked the project. " + "\n\n```a2ui\n" + a2uiPreview + "\n```",
           data: {},
           created_at_ms: 0,
         },
@@ -772,7 +777,8 @@ try {
   // Help is an in-app guide, not a privileged host lifecycle action.
   const help = page.getByRole("dialog", { name: "Help & setup", exact: true });
   const mutationsBeforeHelp = requests.length;
-  await page.getByRole("button", { name: "Help & setup", exact: true }).click();
+  await page.getByRole("complementary", { name: "Project navigation" })
+    .getByRole("button", { name: "Help & setup", exact: true }).click();
   await help.waitFor();
   await help.getByText("Controller connected.", { exact: true }).waitFor();
   await help.getByText(/1 enabled login profile/).waitFor();
@@ -844,6 +850,7 @@ try {
       .count(),
     1,
   );
+  await page.getByText("A2UI verification details", { exact: true }).waitFor();
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();

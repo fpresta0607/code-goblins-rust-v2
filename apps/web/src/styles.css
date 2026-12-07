@@ -2911,6 +2911,15 @@ details > label + label {
 .portfolio-graph-node span { font-size: 11px; }
 
 /* Visual artifacts use the existing Goblins palette, not agent-provided CSS. */
+.goblin-a2ui {
+  min-width: 0;
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  padding: 12px;
+  overflow: auto;
+}
 .goblin-widget { border:1px solid var(--line); background:var(--surface); border-radius:7px; margin:14px 0; overflow:hidden; min-width:0; }
 .widget-header { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
 .widget-header strong { flex:1; min-width:100px; overflow-wrap:anywhere; }
