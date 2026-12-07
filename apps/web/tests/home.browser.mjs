@@ -824,6 +824,23 @@ try {
   await page.goto(origin);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
   await shot("goblins-home-start.png");
+  // The V1-inspired candidate tour is a read-only, keyboard-operable dialog.
+  const beforeTour = requests.filter(request => request.method === "POST").length;
+  const tourButton = page.getByRole("button", {name: "What\u0027s New", exact: true});
+  await tourButton.click();
+  const tour = page.getByRole("dialog", {name: "What\u0027s new in V2", exact: true});
+  await tour.getByText("Build your own workspace", {exact: true}).waitFor();
+  await tour.getByText(/not a production release/).waitFor();
+  await expect(tour.getByRole("button", {name: "Back", exact: true})).toBeDisabled();
+  await shot("goblins-home-whats-new.png");
+  await page.keyboard.press("ArrowRight");
+  await tour.getByText("Meet the live crew", {exact: true}).waitFor();
+  await page.keyboard.press("ArrowLeft");
+  await tour.getByText("Build your own workspace", {exact: true}).waitFor();
+  await page.keyboard.press("Escape");
+  await tour.waitFor({state: "hidden"});
+  await expect(tourButton).toBeFocused();
+  assert.equal(requests.filter(request => request.method === "POST").length, beforeTour);
   // Help is an in-app guide, not a privileged host lifecycle action.
   const help = page.getByRole("dialog", { name: "Help & setup", exact: true });
   const mutationsBeforeHelp = requests.length;
@@ -874,9 +891,12 @@ try {
   await speech.getByText("Local speech model is not configured.",{exact:true}).waitFor();
   await shot("goblins-home-speech-history.png");
   await speech.getByRole("button",{name:"Insert",exact:true}).click();
-  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Check the test suite");
+  const draftField = page.getByLabel("Message", {exact:true});
+  await expect(draftField).toHaveValue("Check the test suite");
+  await expect(draftField).toBeFocused();
   assert.equal(requests.length,beforeSpeech,"history reuse must not send a message");
-  await page.getByLabel("Message", { exact: true }).fill("Keep this draft while browsing files");
+  await draftField.fill("Keep this draft while browsing files");
+  await expect(draftField).toHaveValue("Keep this draft while browsing files");
   await page.getByRole("button", { name: "Open project tools", exact: true }).click();
   await composerMenu.getByRole("menuitem", { name: "Files", exact: true }).click();
   await page.locator(".file-workspace").waitFor();
@@ -918,6 +938,7 @@ try {
     1,
   );
   await page.getByText("A2UI verification details", { exact: true }).waitFor();
+  await page.locator(".goblin-a2ui").getByText("Agent artifact",{exact:true}).first().waitFor();
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();
@@ -1414,6 +1435,16 @@ try {
   await crew.getByLabel("Search crew",{exact:true}).fill("unlikely-no-match-123");
   await crew.getByText("No matching conversations.",{exact:true}).waitFor();
   await crew.getByLabel("Search crew",{exact:true}).fill("");
+  const rosterEntry = crew.locator(".crew-session-row").first();
+  await rosterEntry.waitFor();
+  assert.ok(await rosterEntry.getAttribute("data-role"));
+  assert.ok(await rosterEntry.getAttribute("data-activity"));
+  assert.ok(await rosterEntry.locator(".crew-role-ribbon").innerText());
+  await rosterEntry.locator(".crew-portrait-frame").waitFor();
+  assert.ok(await rosterEntry.getAttribute("aria-describedby"));
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await expect(rosterEntry).toHaveCSS("transition-duration","0s");
+  await page.emulateMedia({reducedMotion:"no-preference"});
   await shot("goblins-home-crew.png");
   assert.equal(requests.length,beforeCrew);
   await page.getByRole("button",{name:"Add tile",exact:true}).click();

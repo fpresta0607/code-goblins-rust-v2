@@ -55,6 +55,7 @@ import { TilePicker } from "./panes/tile-picker";
 import { TaskBoard } from "./panes/tasks";
 import { CommandCenterPane } from "./panes/command-center";
 import { SetupHelp } from "./panes/setup-help";
+import { WhatsNewDialog } from "./panes/whats-new";
 import { SettingsPanel, CEO_STARTUP_KEY, restoreCeoPreference } from "./panes/settings";
 import { Empty, ErrorText, IconButton, type PaneProps } from "./panes/shared";
 
@@ -151,6 +152,7 @@ function HomeShell({
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [register, setRegister] = useState(false);
   const [help, setHelp] = useState(false);
+  const [whatsNew, setWhatsNew] = useState(false);
   const [settings, setSettings] = useState(false);
   const [restoreCeo, setRestoreCeo] = useState(restoreCeoPreference);
   const [appearance, setAppearance] = useState<Appearance>(readAppearance);
@@ -341,6 +343,7 @@ function HomeShell({
         </nav>
         <div className="sidebar-bottom">
           <button onClick={() => { setSettings(true); setMobileSidebar(false); }}><Icon name="settings" /><span>Settings</span></button>
+          <button onClick={() => { setWhatsNew(true); setMobileSidebar(false); }}><Icon name="sparkle" /><span>What's New</span></button>
           <button onClick={() => { setHelp(true); setMobileSidebar(false); }}>
             <Icon name="question" />
             <span>Help &amp; setup</span>
@@ -547,6 +550,7 @@ function HomeShell({
         </footer>
       </main>
       {settings && <SettingsPanel close={() => setSettings(false)} restoreCeo={restoreCeo} onRestoreCeo={chooseStartup} appearance={appearance} onAppearance={chooseAppearance} navigate={kind => open(kind)} help={() => setHelp(true)} />}
+      {whatsNew && <WhatsNewDialog close={() => setWhatsNew(false)} />}
       {help && <SetupHelp close={() => setHelp(false)} addProject={() => setRegister(true)} connections={() => open("connections")} ceo={() => open("ceo")} />}
       {register && (
         <RegisterProject
