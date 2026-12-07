@@ -50,6 +50,7 @@ pub(crate) async fn initialize(store: &StateStore) -> Result<()> {
             CREATE VIRTUAL TABLE IF NOT EXISTS repository_search_v1
                 USING fts5(project_id UNINDEXED, path, body);",
             )?;
+            db.execute_batch(crate::semantic_index::SCHEMA)?;
             Ok(())
         })
         .await?;
@@ -60,7 +61,7 @@ fn valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-async fn head(root: &Path) -> Result<String> {
+pub(crate) async fn head(root: &Path) -> Result<String> {
     let top = git_read(
         root,
         &["--no-replace-objects", "rev-parse", "--show-toplevel"],
@@ -246,6 +247,8 @@ impl ProjectService {
                 indexed_bytes: bytes,
                 skipped_files: skipped,
             };
+            tx.execute("DELETE FROM semantic_chunks_v1 WHERE project_id=?1", [&project.id])?;
+            tx.execute("DELETE FROM semantic_manifest_v1 WHERE project_id=?1", [&project.id])?;
             tx.execute("DELETE FROM repository_search_v1 WHERE project_id=?1", [&project.id])?;
             {
                 let mut insert = tx.prepare("INSERT INTO repository_search_v1(project_id,path,body) VALUES(?1,?2,?3)")?;
@@ -304,6 +307,8 @@ impl ProjectService {
         self.store
             .call(move |db, _| {
                 let tx = db.transaction()?;
+                tx.execute("DELETE FROM semantic_chunks_v1 WHERE project_id=?1", [&id])?;
+                tx.execute("DELETE FROM semantic_manifest_v1 WHERE project_id=?1", [&id])?;
                 tx.execute(
                     "DELETE FROM repository_search_v1 WHERE project_id=?1",
                     [&id],
