@@ -78,8 +78,8 @@ pub struct WorkerHostSummary {
     pub project_ids: Vec<String>,
     pub sample: Option<HostSample>,
     pub sample_fresh: bool,
-    pub active_leases: u64,
-    pub uncertain_leases: u64,
+    pub active_leases: i64,
+    pub uncertain_leases: i64,
 }
 #[derive(Clone)]
 pub struct WorkerLedger(StateStore);
@@ -121,7 +121,7 @@ impl WorkerLedger {
                 };
                 let sample_fresh=enabled && sample.as_ref().is_some_and(|s|s.observed_at_ms<=now && now.saturating_sub(s.observed_at_ms)<=FRESH_MS);
                 let project_ids=grants.query_map([&id],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                let (active_leases,uncertain_leases)=db.query_row("SELECT count(*),coalesce(sum(CASE WHEN state='uncertain' THEN 1 ELSE 0 END),0) FROM worker_leases_v1 WHERE worker_id=?1 AND state IN ('reserved','dispatched','uncertain')",[&id],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?)))?;
+                let (active_leases,uncertain_leases)=db.query_row("SELECT count(*),coalesce(sum(CASE WHEN state='uncertain' THEN 1 ELSE 0 END),0) FROM worker_leases_v1 WHERE worker_id=?1 AND state IN ('reserved','dispatched','uncertain')",[&id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))?;
                 Ok(WorkerHostSummary{id,enabled,max_jobs,project_ids,sample,sample_fresh,active_leases,uncertain_leases})
             }).collect()
         }).await
