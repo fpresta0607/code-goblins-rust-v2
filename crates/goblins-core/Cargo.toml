@@ -8,6 +8,7 @@ publish.workspace = true
 description = "Durable orchestration and resource scheduling over Herdr Core"
 
 [dependencies]
+agent-client-protocol = "=5.6.1"
 cap-std = "4.0.3"
 anyhow.workspace = true
 hex.workspace = true
@@ -19,6 +20,7 @@ sha2.workspace = true
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "linux-tmpfs"] }
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["compat"] }
 uuid.workspace = true
 url = "2"
 reqwest_mcp = { package = "reqwest", version = "0.13", default-features = false, features = ["json", "rustls"] }

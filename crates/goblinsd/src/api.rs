@@ -1011,7 +1011,7 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
         json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
         "runtime":{"name":"herdr-core","required_version":goblins_core::herdr::PINNED_VERSION,"protocol_generation":goblins_core::herdr::PROTOCOL_GENERATION},
         "resources":c.sessions.resources().await?,"catalog_revision":snapshot.revision,"harnesses":harnesses,
-        "features":{"native_chat":["claude_code","codex","pi"],"terminal_attach":true,"mcp_transports":["stdio","http"],"browser_control":"mcp","autonomous_tasks":true,"remote_execution_nodes":false,"acp_driver":false}}),
+        "features":{"native_chat":["claude_code","codex","pi"],"terminal_attach":true,"mcp_transports":["stdio","http"],"browser_control":"mcp","autonomous_tasks":true,"remote_execution_nodes":false,"acp_driver":true}}),
     ))
 }
 

@@ -851,7 +851,7 @@ impl TaskService {
                 HarnessKind::ClaudeCode => {
                     request.options.claude_permission_mode = ClaudePermissionMode::Plan
                 }
-                HarnessKind::Pi => restrict_review(&mut request),
+                HarnessKind::Pi | HarnessKind::Acp => restrict_review(&mut request),
             }
         }
         if kind == TaskStepKind::Review {
@@ -1459,7 +1459,7 @@ fn restrict_review(profile: &mut ChatCreateRequest) {
         HarnessKind::ClaudeCode => {
             profile.options.claude_permission_mode = ClaudePermissionMode::Plan
         }
-        HarnessKind::Pi => {}
+        HarnessKind::Pi | HarnessKind::Acp => {}
     }
     if profile.kind == HarnessKind::Pi {
         // Pi's built-in MCP extension can load unrelated user server config;

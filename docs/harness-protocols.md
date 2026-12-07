@@ -72,6 +72,28 @@ Subscription login directories and local runtime dependencies outside system pat
 The fixtures exercise actual local subprocess, inherited PTY, and stdin/JSONL behavior without provider credentials. The compiled-daemon test preserves an interactive provider and scoped MCP bridge across a controller restart, delivers a real PTY Ctrl+C, and returns to a structured turn using the original conversation ID. Provider protocol/configuration contracts are source-verified; fake-provider tests do not establish paid-provider authentication or live remote MCP availability. The Linux containment test additionally executes the real installed Bubblewrap when the kernel permits its namespaces and otherwise verifies that the required profile fails closed.
 
 
-## ACP qualification before migration
+## ACP v1 conversations
 
-`goblinsd acp-qualify` now adds an explicit one-shot ACP v1 prompt exchange through the pinned SDK. It cancels permission callbacks and reports bounded session-specific message and tool counts. It does not register a production ACP driver or persist a Herdr-backed chat. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification) for invocation and live qualification limits.
+Register an enabled catalog harness with `protocol: "acp"`, the exact command
+and arguments of a trusted local adapter, and `structured_chat` and `streaming`
+capabilities. Select that profile explicitly when creating a conversation. Keep
+account setup in the adapter's supported login or the catalog credential
+configuration. Goblins negotiates ACP v1 at launch and keeps existing native
+conversations on their original driver.
+
+Each turn uses the existing Herdr wrapper, resource reservation and journal.
+The saved provider session is loaded only when the adapter advertises
+`loadSession`. Replayed history from loading does not become output of the new
+turn. The session receives the existing project-scoped MCP bridge and projects
+text and tool updates into the Goblins conversation. A timeout sends
+`session/cancel` and waits briefly for a final reply. A lost prompt reply
+records uncertainty and blocks another prompt until the invocation is
+reconciled.
+
+The first integrated driver cancels permission requests and advertises no direct
+filesystem or terminal callbacks. Plan mode, independent review, model
+overrides, native terminal takeover, and live steering are unavailable for ACP.
+Adapter processes can perform their own operations under the configured
+environment and OS containment. Use `goblinsd acp-qualify` for an explicit
+one-shot live adapter check. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification)
+for invocation and live qualification limits.

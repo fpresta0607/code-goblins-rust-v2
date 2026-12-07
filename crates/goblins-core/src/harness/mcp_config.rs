@@ -40,6 +40,7 @@ pub(super) fn prepare(
         ))[..16]
     );
     match d.kind {
+        HarnessKind::Acp => unreachable!("ACP sends its MCP configuration at session setup"),
         HarnessKind::ClaudeCode => {
             if d.options.claude_mcp_config.is_some() {
                 return Err(HarnessError::Invalid(

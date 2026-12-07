@@ -517,7 +517,7 @@ async fn gate_cancellation_prevents_a_queued_command_from_later_launching() {
 }
 
 #[tokio::test]
-async fn preview_policy_is_limited_to_registered_origins_and_diagnostics_do_not_claim_acp() {
+async fn preview_policy_is_limited_to_registered_origins_and_diagnostics_report_acp_driver() {
     let f = Fixture::new().await;
     f.register().await;
     let (_, snapshot) = f.call("GET", "/v2/catalog", None).await;
@@ -552,7 +552,7 @@ async fn preview_policy_is_limited_to_registered_origins_and_diagnostics_do_not_
     assert!(policy.contains("frame-src http://127.0.0.1:5173;"));
     assert!(!policy.contains("frame-src *"));
     let (_, doctor) = f.call("GET", "/v2/doctor", None).await;
-    assert_eq!(doctor["features"]["acp_driver"], false);
+    assert_eq!(doctor["features"]["acp_driver"], true);
     assert_eq!(doctor["features"]["remote_execution_nodes"], false);
 }
 
@@ -1485,4 +1485,43 @@ async fn message_queue_persists_edits_and_dispatches_once() {
     let snapshot = reopened.status("queue-chat").await.unwrap();
     assert!(snapshot.message_queue.is_empty());
     assert_eq!(snapshot.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn acp_chat_requires_explicit_profile_and_freezes_its_adapter_command() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"acp-local","label":"Pinned ACP","vendor":"custom","enabled":true,
+        "protocol":"acp","executable":"/bin/echo",
+        "arguments":[{"kind":"literal","value":"--acp"}],
+        "capabilities":["structured_chat","streaming","resume"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, _) = f
+        .call(
+            "POST",
+            "/v2/chats",
+            Some(json!({"id":"agent","project_id":"project"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let request = json!({"id":"agent","project_id":"project",
+        "selection":{"mode":"explicit","profile_id":"acp-local"}});
+    let request = serde_json::from_value(request).unwrap();
+    let resolved = f.application.resolve_chat(request).await.unwrap();
+    assert_eq!(resolved.kind, goblins_core::harness::HarnessKind::Acp);
+    assert_eq!(resolved.options.acp_arguments, ["--acp"]);
+    assert_eq!(resolved.cwd, f.project);
+    let chat = f.application.chats.create(resolved).await.unwrap();
+    assert_eq!(chat.kind, goblins_core::harness::HarnessKind::Acp);
 }

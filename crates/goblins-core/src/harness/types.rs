@@ -38,6 +38,7 @@ pub enum HarnessKind {
     ClaudeCode,
     Codex,
     Pi,
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -140,6 +141,9 @@ pub struct SandboxPolicy {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessOptions {
+    /// Arguments frozen by the owner-configured ACP catalog profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_arguments: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<crate::delivery_policy::Effort>,
     /// Restrict native review tools and configuration discovery. This does not
