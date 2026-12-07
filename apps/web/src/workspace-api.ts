@@ -505,6 +505,26 @@ export function createWorkspaceClient(token: string) {
           signal,
         ),
       ) as unknown as FileContent,
+    image: async (id: string, path: string, signal?: AbortSignal) => {
+      const response = await fetch(`/v2/projects/${segment(id)}/image?path=${segment(path)}`, {
+        signal, cache: "no-store", redirect: "error", headers: {"X-Goblins-Token": token},
+      });
+      if (!response.ok) throw new Error(`Image preview refused (${response.status}).`);
+      const type = response.headers.get("content-type");
+      const sha256 = response.headers.get("x-goblins-sha256") || "";
+      const width = Number(response.headers.get("x-goblins-image-width"));
+      const height = Number(response.headers.get("x-goblins-image-height"));
+      if ((type !== "image/png" && type !== "image/jpeg") ||
+          !/^[a-f0-9]{64}$/.test(sha256) ||
+          !Number.isInteger(width) || !Number.isInteger(height) ||
+          width < 1 || height < 1 || width > 8192 || height > 8192 || width*height > 32000000)
+        throw new Error("Invalid raster preview metadata.");
+      const blob = await response.blob();
+      if (blob.size < 1 || blob.size > 8*1024*1024) throw new Error("Invalid raster preview size.");
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())), b=>b.toString(16).padStart(2,"0")).join("");
+      if (digest !== sha256) throw new Error("Image preview content changed in transit.");
+      return {blob, sha256, width, height};
+    },
     changes: async (id: string, signal?: AbortSignal) =>
       object(
         await request(`/projects/${segment(id)}/changes`, undefined, signal),

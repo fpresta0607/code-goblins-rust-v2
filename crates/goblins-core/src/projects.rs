@@ -86,6 +86,49 @@ pub struct ManagedWorktree {
     pub created_at_ms: i64,
 }
 
+
+/// A bounded raster image for authenticated owner preview; not a chat upload.
+pub struct ProjectImage {
+    pub content: Vec<u8>,
+    pub media_type: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub sha256: String,
+}
+
+// Parse only enough of the bounded raster container to enforce dimensions.
+// This is not a full image decoder; the browser still validates image bytes.
+fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ensure!(bytes.len() >= 33 && bytes[8..12] == [0, 0, 0, 13] && &bytes[12..16] == b"IHDR", "invalid PNG header");
+        let w = u32::from_be_bytes(bytes[16..20].try_into()?);
+        let h = u32::from_be_bytes(bytes[20..24].try_into()?);
+        return Ok(("image/png", w, h));
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut offset = 2;
+        while offset < bytes.len() {
+            ensure!(bytes[offset] == 0xff, "invalid JPEG marker");
+            while bytes.get(offset) == Some(&0xff) { offset += 1; }
+            let marker = *bytes.get(offset).context("truncated JPEG marker")?;
+            offset += 1;
+            if matches!(marker, 0xd9 | 0xda) { break; }
+            ensure!(!matches!(marker, 0x00 | 0x01 | 0xd0..=0xd8), "invalid JPEG segment");
+            let length = bytes.get(offset..offset + 2).context("truncated JPEG segment")?;
+            let length = usize::from(u16::from_be_bytes(length.try_into()?));
+            ensure!(length >= 2 && offset + length <= bytes.len(), "invalid JPEG segment length");
+            if matches!(marker, 0xc0 | 0xc1 | 0xc2) {
+                ensure!(length >= 8, "truncated JPEG frame");
+                let h = u16::from_be_bytes(bytes[offset + 3..offset + 5].try_into()?);
+                let w = u16::from_be_bytes(bytes[offset + 5..offset + 7].try_into()?);
+                return Ok(("image/jpeg", u32::from(w), u32::from(h)));
+            }
+            offset += length;
+        }
+    }
+    bail!("only bounded PNG and JPEG raster previews are supported")
+}
+
 pub struct ProjectService {
     pub store: StateStore,
     state_dir: PathBuf,
@@ -342,7 +385,7 @@ impl ProjectService {
                 .collect(),
         })
     }
-    pub async fn read_file(&self, id: &str, relative: &str) -> Result<FileContent> {
+    async fn read_project_bytes(&self, id: &str, relative: &str, limit: usize) -> Result<Vec<u8>> {
         let project = self.get(id).await?;
         validate_relative(relative, false)?;
         let relative = relative.to_owned();
@@ -379,25 +422,41 @@ impl ProjectService {
             let metadata = file.metadata()?;
             ensure!(metadata.is_file(), "only regular project files can be read");
             ensure!(
-                metadata.len() <= MAX_TEXT as u64,
-                "file exceeds the 512 KiB text-view limit"
+                metadata.len() <= limit as u64,
+                "file exceeds the preview size limit"
             );
             let mut content = Vec::new();
             (&mut file)
-                .take(MAX_TEXT as u64 + 1)
+                .take(limit as u64 + 1)
                 .read_to_end(&mut content)?;
-            ensure!(
-                content.len() <= MAX_TEXT && !content.contains(&0),
-                "file is too large or binary"
-            );
-            let sha256 = hex::encode(Sha256::digest(&content));
-            Ok(FileContent {
-                path: relative,
-                content: String::from_utf8(content).context("file is not UTF-8 text")?,
-                sha256,
-            })
+            ensure!(content.len() <= limit, "file exceeds the preview size limit");
+            Ok(content)
         })
         .await?
+    }
+    pub async fn read_file(&self, id: &str, relative: &str) -> Result<FileContent> {
+        let content = self.read_project_bytes(id, relative, MAX_TEXT).await?;
+        ensure!(!content.contains(&0), "file is binary");
+        let sha256 = hex::encode(Sha256::digest(&content));
+        Ok(FileContent {
+            path: relative.into(),
+            content: String::from_utf8(content).context("file is not UTF-8 text")?,
+            sha256,
+        })
+    }
+
+    /// Owner-only raster preview. Never serve SVG, HTML or arbitrary media.
+    /// The digest identifies the exact bytes, not merely the path.
+    pub async fn read_image(&self, id: &str, relative: &str) -> Result<ProjectImage> {
+        let content = self.read_project_bytes(id, relative, 8 * 1024 * 1024).await?;
+        let (media_type, width, height) = image_dimensions(&content)?;
+        ensure!(
+            width > 0 && height > 0 && width <= 8192 && height <= 8192
+                && u64::from(width) * u64::from(height) <= 32_000_000,
+            "image dimensions exceed the preview limit"
+        );
+        let sha256 = hex::encode(Sha256::digest(&content));
+        Ok(ProjectImage { content, media_type, width, height, sha256 })
     }
     pub async fn changes(&self, id: &str) -> Result<Changes> {
         let project = self.get(id).await?;

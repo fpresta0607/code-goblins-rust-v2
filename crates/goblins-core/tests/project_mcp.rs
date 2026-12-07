@@ -461,3 +461,24 @@ async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_w
     assert_eq!(cleanup.state, "cleanup_pending");
     assert!(worktree.path.join("code.txt").is_file());
 }
+
+
+#[tokio::test]
+async fn raster_preview_is_bounded_content_addressed_and_project_scoped() {
+    let f = Fixture::new().await;
+    let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0, 0, 0, 0];
+    fs::write(f.project.join("one.png"), &png).unwrap();
+    let image = f.projects.read_image("project", "one.png").await.unwrap();
+    assert_eq!((image.media_type, image.width, image.height), ("image/png", 1, 1));
+    assert_eq!(image.content, png);
+    assert_eq!(image.sha256.len(), 64);
+    png[16..20].copy_from_slice(&9000u32.to_be_bytes());
+    fs::write(f.project.join("large.png"), &png).unwrap();
+    assert!(f.projects.read_image("project", "large.png").await.is_err());
+    fs::write(f.project.join("fake.png"), "<svg onload='alert(1)'/>").unwrap();
+    assert!(f.projects.read_image("project", "fake.png").await.is_err());
+    fs::write(f.root.path().join("outside.png"), &png).unwrap();
+    symlink(f.root.path().join("outside.png"), f.project.join("escape.png")).unwrap();
+    assert!(f.projects.read_image("project", "escape.png").await.is_err());
+    assert!(f.projects.read_image("missing", "one.png").await.is_err());
+}
