@@ -1,0 +1,178 @@
+//! Native shell trust boundary. No credentials in URLs, logs or WebView IPC.
+use serde::Deserialize;
+use std::{
+    fs::{self, DirBuilder, OpenOptions},
+    io::Read,
+    net::SocketAddr,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::Path,
+    time::Duration,
+};
+use tauri::Url;
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    protocol_version: u32,
+    address: SocketAddr,
+    instance: String,
+    pid: u32,
+}
+
+pub fn private_state(path: &Path, create: bool) -> Result<()> {
+    if !path.is_absolute() || path == Path::new("/") {
+        return Err("state directory must be an absolute private path".into());
+    }
+    if create {
+        DirBuilder::new().mode(0o700).recursive(true).create(path)?;
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    // SAFETY: geteuid has no arguments.
+    if !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+        || path.canonicalize()? != path
+    {
+        return Err("state directory is not a private canonical owner directory".into());
+    }
+    Ok(())
+}
+
+pub fn read_connection(path: &Path) -> Result<Connection> {
+    private_state(path, false)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path.join("connection.json"))?;
+    let metadata = file.metadata()?;
+    // SAFETY: geteuid has no arguments.
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() > 4096
+    {
+        return Err("invalid private controller connection record".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes)?;
+    if bytes.len() > 4096 {
+        return Err("connection record exceeds size limit".into());
+    }
+    let record: Connection = serde_json::from_slice(&bytes)?;
+    if record.protocol_version != 1
+        || !record.address.ip().is_loopback()
+        || record.address.port() == 0
+        || record.pid == 0
+        || uuid::Uuid::parse_str(&record.instance)
+            .ok()
+            .is_none_or(|id| id.to_string() != record.instance)
+    {
+        return Err("unrecognized controller identity or nonloopback address".into());
+    }
+    Ok(record)
+}
+
+/// Check the public protocol and a protected endpoint before allowing a
+/// navigation. A loopback port alone does not prove controller identity.
+pub fn connect(path: &Path) -> Result<Url> {
+    let record = read_connection(path)?;
+    let origin = format!("http://{}", record.address);
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(1500))
+        .build()?;
+    let response = client
+        .get(format!("{origin}/v2/health"))
+        .send()?
+        .error_for_status()?;
+    let mut health = Vec::new();
+    response.take(4097).read_to_end(&mut health)?;
+    if health.len() > 4096 {
+        return Err("oversized controller health response".into());
+    }
+    let health: serde_json::Value = serde_json::from_slice(&health)?;
+    if health["protocol_version"] != 1
+        || health["api"] != "goblins_v2"
+        || health["status"] != "ready"
+    {
+        return Err("unsupported controller health response".into());
+    }
+    let protected = client
+        .get(format!("{origin}/v2/resources"))
+        .header("x-goblins-token", &record.instance)
+        .send()?;
+    if protected.status() != reqwest::StatusCode::OK {
+        return Err("controller instance authentication failed".into());
+    }
+    Ok(Url::parse(&format!("{origin}/"))?)
+}
+
+pub fn offline() -> Url {
+    Url::parse("tauri://localhost/index.html").expect("constant URL")
+}
+
+pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
+        return matches!(url.path(), "/" | "/index.html");
+    }
+    connected.is_some_and(|base| {
+        url.scheme() == "http" && url.origin() == base.origin()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn only_the_verified_origin_or_offline_page_is_allowed() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        for (url, expected) in [
+            ("http://127.0.0.1:4729/", true),
+            ("http://127.0.0.1:4729/v2/health", true),
+            ("http://127.0.0.1:4730/", false),
+            ("https://127.0.0.1:4729/", false),
+            ("https://example.com/", false),
+            ("http://name@127.0.0.1:4729/", false),
+            ("http://127.0.0.1.example.com:4729/", false),
+            ("tauri://localhost/index.html", true),
+            ("tauri://localhost/other", false),
+        ] {
+            assert_eq!(allowed_navigation(&Url::parse(url).unwrap(), Some(&home)), expected);
+        }
+        assert!(!allowed_navigation(&home, None));
+    }
+
+    #[test]
+    fn connection_requires_a_private_file_and_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        private_state(&state, true).unwrap();
+        let path = state.join("connection.json");
+        let record = |address: &str| serde_json::json!({
+            "protocol_version": 1,
+            "address": address,
+            "instance": "11111111-1111-4111-8111-111111111111",
+            "pid": 1,
+        });
+        fs::write(&path, record("127.0.0.1:4729").to_string()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read_connection(&state).is_ok());
+        fs::write(&path, record("192.0.2.1:4729").to_string()).unwrap();
+        assert!(read_connection(&state).is_err());
+        fs::write(&path, record("127.0.0.1:4729").to_string()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_connection(&state).is_err());
+        fs::rename(&path, state.join("other")).unwrap();
+        symlink(state.join("other"), path).unwrap();
+        assert!(read_connection(&state).is_err());
+    }
+}

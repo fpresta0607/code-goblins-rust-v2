@@ -3136,3 +3136,16 @@ details > label + label {
   .workshop-quest-actions button { width: 100%; min-height: 44px; }
   .settings-route-grid button.workshop-route { min-height: 72px; }
 }
+
+/* Readability pass based on compiled desktop and phone fixture captures. */
+.workshop-banner-copy p { font-size: 13px; line-height: 1.55; }
+.workshop-quest-body p { font-size: 13px; line-height: 1.5; }
+.workshop-quest-state { font-size: 11px; }
+.workshop-quest-actions button { min-height: 40px; }
+.decision-card p { font-size: 13px; line-height: 1.55; }
+.decision-card .decision-actions { flex-wrap: wrap; }
+.decision-card .decision-actions button { min-height: 40px; white-space: normal; }
+.compact-form > p, .compact-form .attention-card li { font-size: 13px; line-height: 1.5; }
+@media (max-width: 600px) {
+  .decision-card .decision-actions button, .workshop-quest-actions button { min-height: 44px; }
+}

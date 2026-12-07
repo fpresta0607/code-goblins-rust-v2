@@ -1,0 +1,113 @@
+name: Native desktop candidate qualification
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/web/**'
+      - 'crates/**'
+      - 'Cargo.*'
+      - '.github/workflows/native-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundle: deb
+          - os: macos-15
+            bundle: dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux webview build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build existing engine and UI
+        run: |
+          npm --prefix apps/web ci --include=dev
+          npm --prefix apps/web run build
+          cargo build --locked --release -p goblinsd
+          mkdir -p apps/desktop/src-tauri/runtime/web
+          cp target/release/goblinsd apps/desktop/src-tauri/runtime/goblinsd
+          cp -R apps/web/dist/. apps/desktop/src-tauri/runtime/web/
+          cp apps/web/src/assets/goblin-mark.svg apps/desktop/offline/
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cp apps/web/NOTICE.md apps/desktop/src-tauri/runtime/NOTICE.md
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/desktop/src-tauri/runtime/
+      - name: Install pinned Tauri CLI and prepare native icons
+        working-directory: apps/desktop
+        run: |
+          cargo install tauri-cli --version 2.13.0 --locked
+          cargo tauri icon ../web/src/assets/goblin-app.png
+      - name: Resolve candidate desktop lock and run native shell tests
+        working-directory: apps/desktop/src-tauri
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Bundle development desktop
+        working-directory: apps/desktop
+        run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+      - name: Linux install and native offline WebView smoke
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.deb' -type f -print)"
+          test -f "$package"
+          sudo dpkg -i "$package"
+          mkdir -m 700 "$RUNNER_TEMP/goblins-native-state"
+          export GOBLINS_STATE_DIR="$RUNNER_TEMP/goblins-native-state"
+          export SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png"
+          xvfb-run -a -s "-screen 0 1440x1000x24" bash -euc '
+            goblins-desktop >"$GOBLINS_STATE_DIR/shell.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            sleep 8
+            kill -0 "$pid"
+            import -window root "$SCREENSHOT"
+            test -s "$SCREENSHOT"
+            test ! -e "$GOBLINS_STATE_DIR/connection.json"
+          '
+      - name: Record qualification scope
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/native-evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/native-evidence/SOURCE_COMMIT"
+          uname -a > "$RUNNER_TEMP/native-evidence/PLATFORM"
+          cp apps/desktop/src-tauri/Cargo.lock "$RUNNER_TEMP/native-evidence/Cargo.lock"
+          printf '%s\n' 'Development bundle only; no production signing, physical-device, authenticated-provider, or full lifecycle qualification.' > "$RUNNER_TEMP/native-evidence/QUALIFICATION.txt"
+          if [ -f "$RUNNER_TEMP/goblins-native-offline.png" ]; then cp "$RUNNER_TEMP/goblins-native-offline.png" "$RUNNER_TEMP/native-evidence/"; fi
+      - name: Upload native candidate and exact lock/evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-native-preview-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/**/*.deb
+            apps/desktop/src-tauri/target/release/bundle/**/*.dmg
+            ${{ runner.temp }}/native-evidence/
+          if-no-files-found: error
+          retention-days: 30
