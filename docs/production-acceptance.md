@@ -11,6 +11,23 @@ Status: **development; production release blocked**. This is the tracked accepta
 - Existing ACP qualification command, signed development staging, local project FTS and the fenced worker ledger are foundations, not complete production features.
 - See [release roadmap](release-roadmap.md) and [capability boundaries](capabilities.md) for more specific constraints. Where documentation conflicts with actual observed test results, preserve the dated evidence and fix the stale text.
 
+### December 7 checkpoint evidence
+
+| Change | Qualified evidence | Production work still open |
+|---|---|---|
+| Desktop message queue | [PR #8](https://github.com/fpresta0607/code-goblins-rust-v2/pull/8), pinned Rust, Chromium fixture and optimized Linux build | Provider-supported live steering and cross-device qualification |
+| AG-UI observation and paired CEO conversation | [PR #9](https://github.com/fpresta0607/code-goblins-rust-v2/pull/9), Linux source and candidate archive checks | Protocol interoperability, mobile tools, and physical iPhone qualification |
+| Candidate installation | [PR #10](https://github.com/fpresta0607/code-goblins-rust-v2/pull/10), Linux archive installation with a disposable Ed25519 key | Production signing, native installers and platform recovery |
+| Native Redis transport | [PR #11](https://github.com/fpresta0607/code-goblins-rust-v2/pull/11), Redis 8.12.0 HNSW and project-scope validation on Linux | Semantic model quality, load, sustained outages, and Streams coordination |
+| Opt-in ACP v1 chats | [PR #13](https://github.com/fpresta0607/code-goblins-rust-v2/pull/13), pinned SDK with subprocess fixtures for resume, cancellation, permission denial, and ambiguous replies | Live providers, interactive permission decisions and scoped callbacks |
+
+The local Redis 8.12.0 qualification now also expires a derived snapshot,
+disconnects its specific cache socket, and verifies that the native client
+recovers while the controller continues to return the SQLite-owned snapshot.
+The tests use an isolated Redis instance. This evidence covers socket recovery
+and cache expiry. Sustained outage and load qualification remain open.
+
+
 ## Architecture decisions
 
 Use Rust for durable authority, policy, resource admission, routing, job identity and orchestration. Reuse Herdr for persistent terminal sessions; use official ACP v1 SDK for universal agent communication, native drivers for existing sessions until migration is verified, AG-UI for the UI event projection, and a bounded A2UI catalog for declarative surfaces. Do not build another terminal mux, protocol, browser engine, or model engine. Use official MCP SDK and existing compatible connectors, FlexLayout, xterm.js, Playwright, Tauri, a suitable editor/LSP, native Command Center annotations and the Crawlee integration, and the local dictation engine where supported. Consult Context7 for pinned library APIs and Mobbin for specific design screens; use the existing V1 design-method procedure rather than copying another product.
