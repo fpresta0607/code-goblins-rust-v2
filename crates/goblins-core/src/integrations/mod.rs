@@ -146,6 +146,16 @@ impl IntegrationService {
         route::decide(&self.catalog().await?, request)
     }
 
+    /// Evaluate only owner-managed ACP lane opt-ins against one catalog snapshot.
+    /// The normal route API retains its explicit ACP selection requirement.
+    pub async fn route_for_policy(
+        &self,
+        request: &RouteRequest,
+        approved_profiles: &BTreeSet<String>,
+    ) -> Result<RouteDecision> {
+        route::decide_for_policy(&self.catalog().await?, request, approved_profiles)
+    }
+
     pub async fn resolve(&self, request: &ResolveRequest) -> Result<ResolvedIntegration> {
         let snapshot = self.catalog().await?;
         if snapshot.revision != request.catalog_revision {
