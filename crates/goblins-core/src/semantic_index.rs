@@ -436,7 +436,10 @@ impl ProjectService {
         let manifest = self.store.call(move |db,_| {
             Ok(db.query_row("SELECT n.namespace,m.snapshot,m.generation,m.dimension FROM semantic_manifest_v1 m JOIN repository_snapshots_v1 s ON s.project_id=m.project_id AND s.snapshot=m.snapshot CROSS JOIN semantic_namespace_v1 n WHERE m.project_id=?1 AND m.model=?2 AND json_extract(s.snapshot,'$.head')=?3",params![project_id,identity,expected],|r|Ok(Manifest{namespace:r.get(0)?,snapshot:r.get(1)?,generation:r.get(2)?,dimension:r.get::<_,u32>(3)? as usize})).optional()?)
         }).await?.context("no current semantic index")?;
-        ensure!((8..=4096).contains(&manifest.dimension), "invalid stored embedding dimension");
+        ensure!(
+            (8..=4096).contains(&manifest.dimension),
+            "invalid stored embedding dimension"
+        );
         let candidates = tokio::time::timeout(Duration::from_secs(5), async {
             embedder.check_model().await?;
             let mut vectors = embedder.embed(&[query.to_owned()]).await?;
