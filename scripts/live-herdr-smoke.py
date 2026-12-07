@@ -27,7 +27,7 @@ def wait_for(description, read, timeout=30):
     raise RuntimeError(f"Timed out waiting for {description}. {last_error}")
 
 
-def smoke(binary, herdr, root, install_root=None, ui_dist=None, observe=None):
+def smoke(binary, herdr, root, install_root=None):
     state, project = root / "state", root / "project"
     project.mkdir()
     session = "v2-qualification"
@@ -58,8 +58,6 @@ def smoke(binary, herdr, root, install_root=None, ui_dist=None, observe=None):
         nonlocal daemon
         if install_root is None:
             argv = [*base, "serve", "--hc", herdr, "--hc-session", session, "--policy", policy]
-            if ui_dist is not None:
-                argv.extend(["--ui-dist", ui_dist])
         else:
             argv = [sys.executable, Path(__file__).with_name("install-development.py"),
                     "--root", install_root, "launch", "--state-dir", state,
@@ -67,7 +65,7 @@ def smoke(binary, herdr, root, install_root=None, ui_dist=None, observe=None):
         with log.open("a") as output:
             daemon = subprocess.Popen(argv, stdout=output, stderr=output)
         wait_for("the controller API", lambda: cli("resources"))
-        if install_root is not None or ui_dist is not None:
+        if install_root is not None:
             address = json.loads((state / "connection.json").read_text())["address"]
             host, port = address.rsplit(":", 1)
             assert host == "127.0.0.1", "installed Home must bind only to loopback"
@@ -107,8 +105,6 @@ def smoke(binary, herdr, root, install_root=None, ui_dist=None, observe=None):
         previous = wait_for("dispatch to real Herdr", running)
         assert previous["address"], "Herdr did not assign a terminal address"
         assert "herdr-ready" in json.dumps(cli("session", "read", "live-terminal"))
-        if observe is not None:
-            observe(state, project, cli, previous)
         stop_controller()
         boot()
         restored = wait_for("the terminal after controller restart", running)
@@ -118,6 +114,15 @@ def smoke(binary, herdr, root, install_root=None, ui_dist=None, observe=None):
         assert (project / "launches").read_text().splitlines() == ["started"], "terminal was launched again"
         assert "herdr-finished" in json.dumps(cli("session", "read", "live-terminal"))
         print("Verified one launch, stable Herdr terminal identity, restart recovery, and retained output.")
+        stop_controller()
+        os.chmod(root, 0o700)
+        snapshot = root / "private-recovery-snapshot"
+        tool = Path(__file__).with_name("state-snapshot.py")
+        subprocess.run([sys.executable, tool, "create", "--state-dir", state,
+                        "--output", snapshot], check=True, timeout=30)
+        subprocess.run([sys.executable, tool, "verify", "--snapshot", snapshot],
+                       check=True, timeout=30)
+
     except Exception:
         for diagnostic in (log, *state.glob("herdr/herdr-core/*/core.log")):
             if diagnostic.is_file():
