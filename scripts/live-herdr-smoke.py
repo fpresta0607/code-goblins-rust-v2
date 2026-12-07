@@ -150,9 +150,17 @@ def smoke(binary, herdr, root, install_root=None):
         ran = root / "queued-gate-ran"
         queued_gate = {**gate, "id": "queued-check", "argv": ["/usr/bin/touch", str(ran)]}
         gate_file.write_text(json.dumps(queued_gate), encoding="utf-8")
-        cli("gate", "run", "queued-gate-smoke", "--file", gate_file)
+        queued_session = cli("gate", "run", "queued-gate-smoke", "--file", gate_file)["gate"]["session_id"]
+
+        def blocked_by_capacity():
+            record = cli("session", "status", queued_session)["session"]
+            return record["launch_state"] == "queued" and any(
+                reason["code"] == "concurrency" and reason["available"] == 0
+                for reason in record["queue_reasons"]
+            )
+
         wait_for("the second gate to wait for capacity",
-                 lambda: cli("gate", "status", "queued-gate-smoke", "queued-check")["gate"]["status"] == "queued")
+                 blocked_by_capacity)
         assert not ran.exists(), "the second gate ran before the first released capacity"
 
         source.write_text("changed during verification\n", encoding="utf-8")
