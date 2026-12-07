@@ -62,7 +62,11 @@ impl Embedder {
         let digest = std::env::var("GOBLINS_EMBED_DIGEST")
             .context("pin GOBLINS_EMBED_DIGEST to the installed model SHA-256")?;
         ensure!(
-            !model.is_empty() && model.len() <= 128 && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b)),
+            !model.is_empty()
+                && model.len() <= 128
+                && model
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b)),
             "invalid embedding model name"
         );
         ensure!(is_digest(&digest), "invalid embedding model digest");
@@ -88,21 +92,40 @@ impl Embedder {
     }
 
     async fn check_model(&self) -> Result<()> {
-        let value = bounded_json(self.client.get(format!("{}/api/tags", self.base)).send().await?).await?;
-        let models = value["models"].as_array().context("invalid local model list")?;
+        let value = bounded_json(
+            self.client
+                .get(format!("{}/api/tags", self.base))
+                .send()
+                .await?,
+        )
+        .await?;
+        let models = value["models"]
+            .as_array()
+            .context("invalid local model list")?;
         ensure!(
-            models.iter().any(|m| m["name"].as_str() == Some(&self.model) && m["digest"].as_str() == Some(&self.digest)),
+            models
+                .iter()
+                .any(|m| m["name"].as_str() == Some(&self.model)
+                    && m["digest"].as_str() == Some(&self.digest)),
             "local embedding model is missing or changed"
         );
         Ok(())
     }
 
     async fn embed(&self, input: &[String]) -> Result<Vec<Vec<f32>>> {
-        let value = bounded_json(self.client.post(format!("{}/api/embed", self.base))
-            .json(&serde_json::json!({"model":self.model,"input":input,"truncate":false}))
-            .send().await?).await?;
+        let value = bounded_json(
+            self.client
+                .post(format!("{}/api/embed", self.base))
+                .json(&serde_json::json!({"model":self.model,"input":input,"truncate":false}))
+                .send()
+                .await?,
+        )
+        .await?;
         let response: EmbeddingReply = serde_json::from_value(value)?;
-        ensure!(response.model == self.model && response.embeddings.len() == input.len(), "embedding response identity or count mismatch");
+        ensure!(
+            response.model == self.model && response.embeddings.len() == input.len(),
+            "embedding response identity or count mismatch"
+        );
         for vector in &response.embeddings {
             vector_bytes(vector)?;
         }
@@ -118,10 +141,18 @@ struct EmbeddingReply {
 
 async fn bounded_json(mut response: reqwest_mcp::Response) -> Result<serde_json::Value> {
     response = response.error_for_status()?;
-    ensure!(response.content_length().is_none_or(|n| n <= MAX_REPLY as u64), "local embedding response too large");
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|n| n <= MAX_REPLY as u64),
+        "local embedding response too large"
+    );
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        ensure!(bytes.len().saturating_add(chunk.len()) <= MAX_REPLY, "local embedding response too large");
+        ensure!(
+            bytes.len().saturating_add(chunk.len()) <= MAX_REPLY,
+            "local embedding response too large"
+        );
         bytes.extend_from_slice(&chunk);
     }
     Ok(serde_json::from_slice(&bytes)?)
@@ -131,12 +162,23 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 fn is_digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn vector_bytes(vector: &[f32]) -> Result<Vec<u8>> {
-    ensure!((8..=4096).contains(&vector.len()), "unsupported embedding dimension");
-    ensure!(vector.iter().all(|v| v.is_finite()) && vector.iter().any(|v| *v != 0.0), "invalid embedding vector");
-    Ok(vector.iter().flat_map(|value| value.to_le_bytes()).collect())
+    ensure!(
+        (8..=4096).contains(&vector.len()),
+        "unsupported embedding dimension"
+    );
+    ensure!(
+        vector.iter().all(|v| v.is_finite()) && vector.iter().any(|v| *v != 0.0),
+        "invalid embedding vector"
+    );
+    Ok(vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect())
 }
 
 #[derive(Debug)]
@@ -162,7 +204,11 @@ fn chunks(files: Vec<(String, String)>) -> Vec<Chunk> {
             let (text, tail) = rest.split_at(end);
             let id = hash(format!("{path}\0{offset}\0{text}").as_bytes());
             if !text.trim().is_empty() {
-                result.push(Chunk { id, path: (*path).clone(), excerpt: text.into() });
+                result.push(Chunk {
+                    id,
+                    path: (*path).clone(),
+                    excerpt: text.into(),
+                });
             }
             *offset += end;
             *rest = tail;
@@ -187,11 +233,33 @@ impl Index {
     async fn ensure(&self, redis: &Redis, dimension: usize) -> Result<()> {
         if redis.request(&["FT.INFO", &self.name], None).await.is_err() {
             let dimension = dimension.to_string();
-            redis.request(&[
-                "FT.CREATE", &self.name, "ON", "HASH", "PREFIX", "1", &self.prefix,
-                "SCHEMA", "scope", "TAG", "embedding", "VECTOR", "HNSW", "6",
-                "TYPE", "FLOAT32", "DIM", &dimension, "DISTANCE_METRIC", "COSINE",
-            ], None).await?;
+            redis
+                .request(
+                    &[
+                        "FT.CREATE",
+                        &self.name,
+                        "ON",
+                        "HASH",
+                        "PREFIX",
+                        "1",
+                        &self.prefix,
+                        "SCHEMA",
+                        "scope",
+                        "TAG",
+                        "embedding",
+                        "VECTOR",
+                        "HNSW",
+                        "6",
+                        "TYPE",
+                        "FLOAT32",
+                        "DIM",
+                        &dimension,
+                        "DISTANCE_METRIC",
+                        "COSINE",
+                    ],
+                    None,
+                )
+                .await?;
         }
         Ok(())
     }
@@ -202,7 +270,9 @@ impl Index {
         let bytes = vector_bytes(vector)?;
         // One atomic operation ensures a crash cannot leave a permanent hash.
         let script = "redis.call('HSET',KEYS[1],'scope',ARGV[1],'embedding',ARGV[3]); return redis.call('EXPIRE',KEYS[1],ARGV[2])";
-        let reply = redis.request(&["EVAL", script, "1", &key, scope, TTL], Some(&bytes)).await?;
+        let reply = redis
+            .request(&["EVAL", script, "1", &key, scope, TTL], Some(&bytes))
+            .await?;
         ensure!(reply == b"1", "Redis did not set vector expiry");
         Ok(())
     }
@@ -212,20 +282,44 @@ impl Index {
         let query = format!("(@scope:{{{scope}}})=>[KNN 20 @embedding $vec AS distance]");
         let bytes = vector_bytes(vector)?;
         // -x supplies the final binary argument without shell/argv encoding.
-        let reply = redis.json_request(&[
-            "FT.SEARCH", &self.name, &query, "SORTBY", "distance", "ASC",
-            "NOCONTENT", "LIMIT", "0", "20", "DIALECT", "2", "PARAMS", "2", "vec",
-        ], Some(&bytes)).await?;
+        let reply = redis
+            .json_request(
+                &[
+                    "FT.SEARCH",
+                    &self.name,
+                    &query,
+                    "SORTBY",
+                    "distance",
+                    "ASC",
+                    "NOCONTENT",
+                    "LIMIT",
+                    "0",
+                    "20",
+                    "DIALECT",
+                    "2",
+                    "PARAMS",
+                    "2",
+                    "vec",
+                ],
+                Some(&bytes),
+            )
+            .await?;
         parse_candidates(&reply, &format!("{}{scope}:", self.prefix))
     }
 }
 fn parse_candidates(reply: &serde_json::Value, prefix: &str) -> Result<Vec<String>> {
     let array = reply.as_array().context("invalid Redis search response")?;
-    ensure!(array.len() <= 21 && array.first().and_then(serde_json::Value::as_u64).is_some(), "invalid vector search count");
+    ensure!(
+        array.len() <= 21 && array.first().and_then(serde_json::Value::as_u64).is_some(),
+        "invalid vector search count"
+    );
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for item in &array[1..] {
-        let id = item.as_str().and_then(|s| s.strip_prefix(prefix)).context("Redis returned an out-of-scope key")?;
+        let id = item
+            .as_str()
+            .and_then(|s| s.strip_prefix(prefix))
+            .context("Redis returned an out-of-scope key")?;
         ensure!(is_digest(id), "invalid Redis chunk identity");
         if seen.insert(id.to_owned()) {
             result.push(id.to_owned());
@@ -246,7 +340,9 @@ impl ProjectService {
     /// Owner-only explicit build. No remote embeddings, automatic downloads,
     /// or agent-initiated indexing. Existing FTS remains usable on failure.
     pub async fn refresh_semantic_index(&self, id: &str) -> Result<SemanticIndex> {
-        let _permit = REBUILDS.try_acquire().context("another semantic index is building")?;
+        let _permit = REBUILDS
+            .try_acquire()
+            .context("another semantic index is building")?;
         let embedder = Embedder::configured()?.context("local embeddings are not configured")?;
         let redis = Redis::configured().context("local Redis is not configured")?;
         let project = self.get(id).await?;
@@ -263,32 +359,41 @@ impl ProjectService {
         let chunks = chunks(files);
         ensure!(!chunks.is_empty(), "no indexed text to embed");
         let identity = embedder.identity();
-        let generation = hash(format!("{namespace}:{id}:{revision}:{identity}:{}", Uuid::new_v4()).as_bytes());
+        let generation =
+            hash(format!("{namespace}:{id}:{revision}:{identity}:{}", Uuid::new_v4()).as_bytes());
         let dimension = tokio::time::timeout(Duration::from_secs(240), async {
             embedder.check_model().await?;
             let mut dimension = None;
             for batch in chunks.chunks(16) {
-                let inputs: Vec<_> = batch.iter().map(|chunk| format!("{}\n{}", chunk.path,chunk.excerpt)).collect();
+                let inputs: Vec<_> = batch
+                    .iter()
+                    .map(|chunk| format!("{}\n{}", chunk.path, chunk.excerpt))
+                    .collect();
                 let vectors = embedder.embed(&inputs).await?;
                 let size = vectors[0].len();
-                let index = Index::new(&namespace,&identity,size);
+                let index = Index::new(&namespace, &identity, size);
                 if let Some(previous) = dimension {
                     ensure!(previous == size, "embedding dimension changed during build");
                 } else {
-                    index.ensure(&redis,size).await?;
+                    index.ensure(&redis, size).await?;
                     dimension = Some(size);
                 }
-                for (chunk,vector) in batch.iter().zip(vectors) {
+                for (chunk, vector) in batch.iter().zip(vectors) {
                     ensure!(vector.len() == size, "embedding dimension mismatch");
-                    index.put(&redis,&generation,&chunk.id,&vector).await?;
+                    index.put(&redis, &generation, &chunk.id, &vector).await?;
                 }
             }
             embedder.check_model().await?;
             dimension.context("no embedding vectors")
-        }).await.context("semantic indexing exceeded time budget")??;
+        })
+        .await
+        .context("semantic indexing exceeded time budget")??;
         let _guard = self.mutations.lock().await;
         self.get(id).await?;
-        ensure!(head(&project.cwd).await? == revision, "HEAD changed during semantic indexing");
+        ensure!(
+            head(&project.cwd).await? == revision,
+            "HEAD changed during semantic indexing"
+        );
         let count = chunks.len();
         let project_id = id.to_owned();
         self.store.call(move |db, _| {
@@ -305,11 +410,24 @@ impl ProjectService {
             tx.commit()?;
             Ok(())
         }).await?;
-        Ok(SemanticIndex { model:embedder.model,model_digest:embedder.digest,dimension,chunks:count,head:revision })
+        Ok(SemanticIndex {
+            model: embedder.model,
+            model_digest: embedder.digest,
+            dimension,
+            chunks: count,
+            head: revision,
+        })
     }
 
-    async fn semantic_candidates(&self,id: &str,query: &str,revision: &str) -> Result<Vec<RepositoryHit>> {
-        let _permit = SEARCHES.try_acquire().context("semantic search capacity exhausted")?;
+    async fn semantic_candidates(
+        &self,
+        id: &str,
+        query: &str,
+        revision: &str,
+    ) -> Result<Vec<RepositoryHit>> {
+        let _permit = SEARCHES
+            .try_acquire()
+            .context("semantic search capacity exhausted")?;
         let embedder = Embedder::configured()?.context("local embeddings are not configured")?;
         let redis = Redis::configured().context("Redis unavailable")?;
         let identity = embedder.identity();
@@ -318,18 +436,30 @@ impl ProjectService {
         let manifest = self.store.call(move |db,_| {
             Ok(db.query_row("SELECT n.namespace,m.snapshot,m.generation,m.dimension FROM semantic_manifest_v1 m JOIN repository_snapshots_v1 s ON s.project_id=m.project_id AND s.snapshot=m.snapshot CROSS JOIN semantic_namespace_v1 n WHERE m.project_id=?1 AND m.model=?2 AND json_extract(s.snapshot,'$.head')=?3",params![project_id,identity,expected],|r|Ok(Manifest{namespace:r.get(0)?,snapshot:r.get(1)?,generation:r.get(2)?,dimension:r.get(3)?})).optional()?)
         }).await?.context("no current semantic index")?;
-        let candidates = tokio::time::timeout(Duration::from_secs(5),async {
+        let candidates = tokio::time::timeout(Duration::from_secs(5), async {
             embedder.check_model().await?;
             let mut vectors = embedder.embed(&[query.to_owned()]).await?;
             let vector = vectors.pop().context("empty embedding response")?;
-            ensure!(vector.len() == manifest.dimension,"embedding dimension changed");
-            let index = Index::new(&manifest.namespace,&embedder.identity(),manifest.dimension);
-            let candidates = index.nearest(&redis,&manifest.generation,&vector).await?;
+            ensure!(
+                vector.len() == manifest.dimension,
+                "embedding dimension changed"
+            );
+            let index = Index::new(
+                &manifest.namespace,
+                &embedder.identity(),
+                manifest.dimension,
+            );
+            let candidates = index.nearest(&redis, &manifest.generation, &vector).await?;
             embedder.check_model().await?;
-            Ok::<_,anyhow::Error>(candidates)
-        }).await.context("semantic retrieval timed out")??;
+            Ok::<_, anyhow::Error>(candidates)
+        })
+        .await
+        .context("semantic retrieval timed out")??;
         let project = self.get(id).await?;
-        ensure!(head(&project.cwd).await? == revision,"HEAD changed during retrieval");
+        ensure!(
+            head(&project.cwd).await? == revision,
+            "HEAD changed during retrieval"
+        );
         let project_id = id.to_owned();
         Ok(self.store.call(move |db,_| {
             let mut stmt = db.prepare("SELECT c.path,c.excerpt FROM semantic_chunks_v1 c JOIN semantic_manifest_v1 m ON m.project_id=c.project_id JOIN repository_snapshots_v1 s ON s.project_id=m.project_id AND s.snapshot=m.snapshot WHERE c.project_id=?1 AND c.chunk_id=?2 AND m.generation=?3 AND m.snapshot=?4")?;
@@ -343,19 +473,32 @@ impl ProjectService {
         }).await?)
     }
 
-    pub async fn hybrid_repository_search(&self,id: &str,query: &str) -> Result<RepositorySearch> {
-        bounded_text(query,512,false)?;
-        let mut result = self.search_repository_index(id,query).await?;
+    pub async fn hybrid_repository_search(
+        &self,
+        id: &str,
+        query: &str,
+    ) -> Result<RepositorySearch> {
+        bounded_text(query, 512, false)?;
+        let mut result = self.search_repository_index(id, query).await?;
         if result.stale || result.snapshot.is_none() {
             return Ok(result);
         }
-        if let Ok(semantic) = self.semantic_candidates(id,query,&result.current_head).await {
+        if let Ok(semantic) = self
+            .semantic_candidates(id, query, &result.current_head)
+            .await
+        {
             // Keep exact lexical matches and add semantic candidates, with a
             // shared response budget. No Redis text is ever rendered.
-            let mut seen: BTreeSet<_> = result.hits.iter().map(|h|(h.path.clone(),h.excerpt.clone())).collect();
+            let mut seen: BTreeSet<_> = result
+                .hits
+                .iter()
+                .map(|h| (h.path.clone(), h.excerpt.clone()))
+                .collect();
             for hit in semantic {
-                if result.hits.len() >= 20 { break; }
-                if seen.insert((hit.path.clone(),hit.excerpt.clone())) {
+                if result.hits.len() >= 20 {
+                    break;
+                }
+                if seen.insert((hit.path.clone(), hit.excerpt.clone())) {
                     result.hits.push(hit);
                 }
             }
@@ -378,23 +521,40 @@ mod tests {
 
     #[test]
     fn chunks_are_bounded_utf8_and_deterministic() {
-        let files = vec![("a.rs".into(),"é".repeat(4000)),("b.rs".into(),"short".into())];
+        let files = vec![
+            ("a.rs".into(), "é".repeat(4000)),
+            ("b.rs".into(), "short".into()),
+        ];
         let first = chunks(files.clone());
         let second = chunks(files);
-        assert_eq!(first[1].path,"b.rs");
-        assert_eq!(first.iter().map(|c| &c.id).collect::<Vec<_>>(),second.iter().map(|c| &c.id).collect::<Vec<_>>());
-        assert!(first.iter().all(|c|c.excerpt.len()<=CHUNK_BYTES && is_digest(&c.id)));
+        assert_eq!(first[1].path, "b.rs");
+        assert_eq!(
+            first.iter().map(|c| &c.id).collect::<Vec<_>>(),
+            second.iter().map(|c| &c.id).collect::<Vec<_>>()
+        );
+        assert!(
+            first
+                .iter()
+                .all(|c| c.excerpt.len() <= CHUNK_BYTES && is_digest(&c.id))
+        );
     }
 
     #[test]
     fn binary_vectors_and_scope_rejection() {
-        let vector = vec![1.0;8];
-        assert_eq!(&vector_bytes(&vector).unwrap()[..4],&1.0_f32.to_le_bytes());
-        assert!(vector_bytes(&[f32::NAN;8]).is_err());
-        assert!(vector_bytes(&[0.0;8]).is_err());
-        let key = format!("scope:{}","a".repeat(64));
-        assert_eq!(parse_candidates(&json!([2,key,key]),"scope:").unwrap().len(),1);
-        assert!(parse_candidates(&json!([1,format!("other:{}","b".repeat(64))]),"scope:").is_err());
+        let vector = vec![1.0; 8];
+        assert_eq!(&vector_bytes(&vector).unwrap()[..4], &1.0_f32.to_le_bytes());
+        assert!(vector_bytes(&[f32::NAN; 8]).is_err());
+        assert!(vector_bytes(&[0.0; 8]).is_err());
+        let key = format!("scope:{}", "a".repeat(64));
+        assert_eq!(
+            parse_candidates(&json!([2, key, key]), "scope:")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            parse_candidates(&json!([1, format!("other:{}", "b".repeat(64))]), "scope:").is_err()
+        );
     }
 
     /// Optional integration test against an explicitly provisioned Redis 8.
@@ -406,16 +566,22 @@ mod tests {
         }
         let redis = Redis::configured().expect("Redis 8 qualification requires a client");
         let namespace = hash(Uuid::new_v4().as_bytes());
-        let index = Index::new(&namespace,&"a".repeat(64),8);
-        index.ensure(&redis,8).await.unwrap();
+        let index = Index::new(&namespace, &"a".repeat(64), 8);
+        index.ensure(&redis, 8).await.unwrap();
         let scope = "b".repeat(64);
         let other = "c".repeat(64);
         let id = "d".repeat(64);
-        let vector = vec![1.0;8];
-        index.put(&redis,&scope,&id,&vector).await.unwrap();
-        index.put(&redis,&other,&"e".repeat(64),&vector).await.unwrap();
-        let found = index.nearest(&redis,&scope,&vector).await.unwrap();
-        assert_eq!(found,vec![id]);
-        redis.request(&["FT.DROPINDEX",&index.name,"DD"],None).await.unwrap();
+        let vector = vec![1.0; 8];
+        index.put(&redis, &scope, &id, &vector).await.unwrap();
+        index
+            .put(&redis, &other, &"e".repeat(64), &vector)
+            .await
+            .unwrap();
+        let found = index.nearest(&redis, &scope, &vector).await.unwrap();
+        assert_eq!(found, vec![id]);
+        redis
+            .request(&["FT.DROPINDEX", &index.name, "DD"], None)
+            .await
+            .unwrap();
     }
 }
