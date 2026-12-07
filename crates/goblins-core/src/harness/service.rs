@@ -620,7 +620,12 @@ impl ChatService {
     pub async fn permissions(&self) -> Result<Vec<super::PermissionCard>> {
         let turns: Vec<(String, StoredTurn)> = self.store.call(|db, _| {
             let mut stmt = db.prepare(
-                "SELECT chat_id,stored FROM harness_turns WHERE json_extract(stored,'$.record.state')='running' ORDER BY chat_id,ordinal",
+                "SELECT t.chat_id,t.stored FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+                 WHERE json_extract(t.stored,'$.record.state')='running'
+                 AND json_extract(c.stored,'$.spec.kind')='acp'
+                 AND json_extract(c.stored,'$.spec.options.sandbox.mode')='project_write'
+                 AND COALESCE(json_extract(c.stored,'$.spec.options.restricted_review'),0)=0
+                 ORDER BY t.chat_id,t.ordinal",
             )?;
             let rows = stmt
                 .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
