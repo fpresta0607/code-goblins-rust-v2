@@ -8,6 +8,10 @@ A local-first agentic development workshop for Claude Code, Codex and Pi. A pers
 
 Goblins owns project coordination and policy. Herdr Core owns persistent terminals. Each coding harness keeps its own model, login, conversation, and coding tools. The legacy Go application is not a build or runtime dependency.
 
+## Contributing to the Workshop UI
+
+Every agent and human contributor follows the [Goblins Workshop design system](docs/design-system/README.md), [DESIGN.md](DESIGN.md), and [goblins-ui repository skill](.agents/skills/goblins-ui/SKILL.md). The visual target is friendly colorful pixel art, one global CEO conversation, a character-backed live crew and contextual full-bleed tools. Existing screenshots below document the earlier build, not this target.
+
 ## Application screenshots
 
 These Chromium screenshots show the compiled V2 Home interface at source commit `e048de3` with fixture projects, chat responses, and terminal output.
