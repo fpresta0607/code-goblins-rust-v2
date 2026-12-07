@@ -12,7 +12,10 @@ use axum::{
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -27,7 +30,11 @@ use goblins_core::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    convert::Infallible,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 pub fn routes() -> Router<Control> {
@@ -47,6 +54,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/mobile/devices/{id}/revoke", post(mobile_revoke))
         .route("/v2/orchestration/current", get(orchestration_current))
         .route("/v2/orchestration/history", get(orchestration_history))
+        .route("/v2/orchestration/stream", get(orchestration_stream))
+        .route("/v2/orchestration/diagnostics", get(orchestration_diagnostics))
         .route("/v2/questions", get(questions).post(ask_question))
         .route(
             "/v2/projects/{project}/questions/{id}/answer",
@@ -254,6 +263,70 @@ async fn orchestration_history(
             .history(&c.app.projects, q.project_id.as_deref(), q.after)
             .await?,
     )?))
+}
+
+async fn orchestration_diagnostics(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.orchestration.diagnostics(),
+    )?))
+}
+
+async fn orchestration_stream(
+    State(c): State<Control>,
+    Query(q): Query<OrchestrationHistoryQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    let after = match headers.get("last-event-id") {
+        Some(value) => value
+            .to_str()
+            .map_err(anyhow::Error::from)?
+            .parse::<i64>()
+            .context("invalid orchestration replay cursor")?,
+        None => q.after,
+    };
+    ensure!(after >= 0, "negative observation cursor");
+    if let Some(project) = &q.project_id {
+        c.app.projects.get(project).await?;
+    }
+    let stream = futures_util::stream::unfold(
+        (c, q.project_id, after, false),
+        |(control, project, mut cursor, ended)| async move {
+            if ended {
+                return None;
+            }
+            loop {
+                if control.stopping.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let page = control
+                    .app
+                    .orchestration
+                    .history(&control.app.projects, project.as_deref(), cursor)
+                    .await;
+                match page {
+                    Ok(history) if !history.observations.is_empty() => {
+                        cursor = history.next;
+                        if let Ok(data) = serde_json::to_string(&history) {
+                            let event = Event::default()
+                                .event("observations")
+                                .id(cursor.to_string())
+                                .data(data);
+                            return Some((Ok(event), (control, project, cursor, false)));
+                        }
+                        return None;
+                    }
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+                    Err(_) => {
+                        let event = Event::default()
+                            .event("observation_error")
+                            .data("Orchestration history unavailable; reconnect and reconcile.");
+                        return Some((Ok(event), (control, project, cursor, true)));
+                    }
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
 }
 
 async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
