@@ -52,6 +52,7 @@ import {
 } from "./panes/project";
 import { ApprovalList, BrowserPane, ConnectionsPane } from "./panes/connections";
 import { TilePicker } from "./panes/tile-picker";
+import { QuickConnectPane } from "./panes/quick-connect";
 import { TaskBoard } from "./panes/tasks";
 import { CommandCenterPane } from "./panes/command-center";
 import { SetupHelp } from "./panes/setup-help";
@@ -680,6 +681,7 @@ function Pane({
   if (view.kind === "browser") return <BrowserPane {...props} />;
   if (view.kind === "board") return <BoardPane {...props} />;
   if (view.kind === "resources") return <ResourcesPane />;
+  if (view.kind === "quick-connect") return <QuickConnectPane key={project.id} {...props} />;
   if (view.kind === "connections") return view.reference_id ? (
     <section className="pane scroll-pane" aria-label="Tool approval"><ApprovalList projectId={project.id} operationId={view.reference_id} /></section>
   ) : <ConnectionsPane {...props} />;
