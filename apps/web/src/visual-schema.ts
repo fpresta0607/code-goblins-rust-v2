@@ -150,6 +150,7 @@ export function parseWidget(raw: string): Widget {
 export type ChatPart =
   | { kind: "markdown"; text: string }
   | { kind: "widget"; raw: string; widget: Widget }
+  | { kind: "a2ui"; raw: string }
   | { kind: "invalid"; raw: string }
   | { kind: "pending" };
 /** Recognize only dedicated, complete fenced blocks, not inline snippets or
@@ -158,7 +159,7 @@ export type ChatPart =
 export function visualParts(source: string, streaming: boolean): ChatPart[] {
   const parts: ChatPart[] = [];
   let prose: string[] = [];
-  let fence: { char: string; size: number; widget: boolean; lines: string[] } | undefined;
+  let fence: { char: string; size: number; widget: "goblin-ui" | "a2ui" | null; lines: string[] } | undefined;
   let count = 0;
   const flush = () => {
     if (prose.length) parts.push({ kind: "markdown", text: prose.join("\n") });
@@ -168,7 +169,8 @@ export function visualParts(source: string, streaming: boolean): ChatPart[] {
     if (!fence) {
       const m = /^( {0,3})(\x60{3,}|~{3,})(.*)$/.exec(line);
       if (!m) { prose.push(line); continue; }
-      const widget = m[2][0] === "\x60" && m[3].trim() === "goblin-ui";
+      const label = m[3].trim();
+      const widget = m[2][0] === "\x60" && (label === "goblin-ui" || label === "a2ui") ? label : null;
       if (widget) flush(); else prose.push(line);
       fence = { char: m[2][0], size: m[2].length, widget, lines: [] };
       continue;
@@ -179,7 +181,12 @@ export function visualParts(source: string, streaming: boolean): ChatPart[] {
         const raw = fence.lines.join("\n");
         try {
           if (++count > MAX_WIDGETS) throw Error("Widget limit");
-          parts.push({ kind: "widget", raw, widget: parseWidget(raw) });
+          if (fence.widget === "a2ui") {
+            if (new TextEncoder().encode(raw).length > MAX_WIDGET_BYTES) throw Error("A2UI size limit");
+            parts.push({ kind: "a2ui", raw });
+          } else {
+            parts.push({ kind: "widget", raw, widget: parseWidget(raw) });
+          }
         } catch { parts.push({ kind: "invalid", raw: raw.slice(0, MAX_WIDGET_BYTES) }); }
       } else prose.push(line);
       fence = undefined;
@@ -194,7 +201,7 @@ export function visualParts(source: string, streaming: boolean): ChatPart[] {
   return parts;
 }
 export function visualInstruction(prompt: string): string {
-  return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]; table columns[string] and rows[string[]]; diff path and lines[{tone:context|add|remove,text}]; image path (project-relative PNG/JPEG) and exact SHA-256 sha256. Image evidence is only loaded in a scoped decision card. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB.";
+  return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]; table columns[string] and rows[string[]]; diff path and lines[{tone:context|add|remove,text}]; image path (project-relative PNG/JPEG) and exact SHA-256 sha256. Image evidence is only loaded in a scoped decision card. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB. For compatible external surfaces you may alternatively use an a2ui JSONL fence with A2UI v0.9.1, the basic catalog, createSurface, updateComponents with a root component, and updateDataModel. Use built-in layout and text components. A2UI surfaces must not request external resources or actions.";
 }
 
 
@@ -206,6 +213,7 @@ export interface AnnotationTarget {
 export function annotationTargets(part: ChatPart, index: number): AnnotationTarget[] {
   const base = "part:" + index;
   if (part.kind === "markdown") return [{target: base, label: "Text / code block " + (index + 1)}];
+  if (part.kind === "a2ui") return [{ target: base, label: "A2UI surface " + (index + 1) }];
   if (part.kind !== "widget") return [];
   const widget = part.widget;
   const targets: AnnotationTarget[] = [{target: base, label: widget.title}];

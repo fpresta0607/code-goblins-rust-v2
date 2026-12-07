@@ -11,7 +11,9 @@ This describes the implemented standalone workspace, not every possible feature 
 - Structured Claude Code, Codex, and Pi conversations with exact request identities, ordered bounded events, provider session IDs, cancellation, restart reconciliation, and interactive takeover through Herdr.
 - A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.
 - Project registration, safe relative text-file views, changes, managed worktree lifecycle, context notes, and SQLite FTS5 search.
-- Temporal task/session/turn/takeover observations with transactional SQLite history, revision-checked optional local Redis read caching, and authenticated cursor replay. This implementation requires source qualification. It does not enable distributed execution, a native Redis connection pool, vector indexing, or a real-time performance guarantee. See [temporal coordination](temporal-coordination.md).
+- Temporal task/session/turn/takeover observations with transactional SQLite history and authenticated cursor replay. Optional Redis 8 uses persistent native async connections for revision-checked snapshots and scoped HNSW repository search. See [temporal coordination](temporal-coordination.md).
+- Opt-in ACP v1 conversations through explicitly selected local adapter profiles. Account qualification, interactive permissions and filesystem callbacks remain open.
+- Completed A2UI v0.9/v0.9.1 JSONL fences can render a bounded basic catalog in chat. Layout, text and local input state use the official renderer. Decision cards allow display components and whole-surface annotations. Agent functions, external media and actions remain outside this surface.
 - A versioned integration catalog with capability routing, declared login readiness, explicit credential references, environment handling, MCP allowlists, and browser profiles.
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
 - Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.
@@ -61,7 +63,6 @@ Keep WSL projects, worktrees, and state on the Linux filesystem. A VM's resource
 ## Explicitly outside this build
 
 - Remote execution-node dispatch, distributed resource leases, automatic SSH/Tailscale setup, and a hosted multi-user service.
-- A generic ACP driver. Declaring `acp` in a profile does not make it runnable.
 - Automatic provider installation or account login, a custom model engine, or a Claude Code fork.
 - VM provisioning, mandatory containers, automatic dependency-tree copying/reflinks, and a custom AST test sharder.
 - A native desktop/mobile application wrapper, universal browser embedding, or an unauthenticated LAN listener.

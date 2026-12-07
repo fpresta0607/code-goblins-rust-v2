@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type PointerEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useState, type PointerEvent } from "react";
 import { message, useWorkspace } from "../workspace-state";
 import Markdown from "react-markdown";
 import { annotationTargets, visualParts, type AnnotationTarget, type Widget } from "../visual-schema";
@@ -94,11 +94,18 @@ function VisualCard({ widget, raw, onChoice, readOnly = false, projectId, onPoin
     {showSource&&<pre className="code-view">{raw}</pre>}
   </section>;
 }
+const AgentSurface = lazy(() => import("./a2ui-surface"));
+
 export function VisualMessage({ text, streaming, onChoice, readOnly = false, onAnnotate, projectId }: { text: string; streaming: boolean; onChoice?: (text: string) => void; readOnly?: boolean; onAnnotate?: (target: AnnotationTarget) => void; projectId?: string }) {
   return <div className="markdown visual-message">{visualParts(text, streaming).map((part,i)=>{
     const annotate = onAnnotate && !streaming ? annotationTargets(part, i) : [];
     const controls = annotate.length > 0 && <details className="component-annotations"><summary><span>＋</span> Annotate component</summary><div>{annotate.map(target => <button type="button" key={target.target} onClick={() => onAnnotate?.(target)}>Annotate {target.label}</button>)}</div></details>;
     if(part.kind==="markdown")return <div key={i}><Markdown skipHtml disallowedElements={readOnly ? ["img", "a"] : undefined} unwrapDisallowed={readOnly}>{part.text}</Markdown>{controls}</div>;
+    if(part.kind==="a2ui") return <div key={i+":"+part.raw}>
+      <Suspense fallback={<p className="muted">Loading A2UI surface…</p>}>
+        <AgentSurface raw={part.raw} readOnly={readOnly} />
+      </Suspense>{controls}
+    </div>;
     if(part.kind==="widget") {
       const widget = part.widget;
       const onPoint = widget.kind === "image" && onAnnotate && !streaming ? (x: number, y: number) => onAnnotate({target: "part:"+i+":point:"+x+":"+y, label: widget.title+" / "+(x/100).toFixed(2)+"%, "+(y/100).toFixed(2)+"%"}) : undefined;
