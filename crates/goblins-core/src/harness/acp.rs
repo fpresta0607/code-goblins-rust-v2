@@ -11,8 +11,10 @@ use agent_client_protocol::{
         schema::{
             CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, McpServer,
             McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SessionId, SessionNotification,
-            StopReason, TextContent,
+            RequestPermissionRequest, RequestPermissionResponse, SessionConfigKind,
+            SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
+            SessionConfigSelectOptions, SessionId, SessionNotification,
+            SetSessionConfigOptionRequest, StopReason, TextContent,
         },
     },
 };
@@ -123,7 +125,7 @@ pub(super) async fn run(
         Err(_) => (
             TurnState::Failed,
             Some(
-                "Could not initialize or load the ACP session. Check the installed adapter, account, and session capabilities.",
+                "Could not initialize, load, or configure the ACP session. Check the adapter, account, and supported session options.",
             ),
         ),
     };
@@ -166,6 +168,8 @@ async fn exchange(
     let cwd = descriptor.cwd.clone();
     let resume = descriptor.resume_id.clone().map(SessionId::new);
     let prompt = descriptor.text.clone();
+    let model = descriptor.model.clone();
+    let effort = descriptor.options.effort.map(|effort| effort.as_str());
     let prompt_timeout = Duration::from_secs(descriptor.options.timeout_seconds.unwrap_or(3600));
     let servers = descriptor
         .options
@@ -223,7 +227,7 @@ async fn exchange(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
-            let session = tokio::time::timeout(SETUP_TIMEOUT, async {
+            let (session, options) = tokio::time::timeout(SETUP_TIMEOUT, async {
                 let init = connection
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
@@ -235,17 +239,20 @@ async fn exchange(
                     if !init.agent_capabilities.load_session {
                         return Err(Error::invalid_params());
                     }
-                    connection
+                    let response = connection
                         .send_request(LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers))
                         .block_task()
                         .await?;
-                    Ok(id)
+                    Ok((id, response.config_options.unwrap_or_default()))
                 } else {
                     let response = connection
                         .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
                         .block_task()
                         .await?;
-                    Ok(response.session_id)
+                    Ok((
+                        response.session_id,
+                        response.config_options.unwrap_or_default(),
+                    ))
                 }
             })
             .await
@@ -268,6 +275,24 @@ async fn exchange(
                     .sync_all()
                     .map_err(|_| Error::internal_error())?;
             }
+            if model.is_some() || effort.is_some() {
+                tokio::time::timeout(
+                    SETUP_TIMEOUT,
+                    configure(&connection, &session, options, model.as_deref(), effort),
+                )
+                .await
+                .map_err(|_| Error::internal_error())??;
+                output
+                    .lock()
+                    .map_err(|_| Error::internal_error())?
+                    .journal
+                    .emit(
+                        "configuration",
+                        None,
+                        json!({"model": model, "effort": effort}),
+                    )
+                    .map_err(|_| Error::internal_error())?;
+            }
             prompt_attempted.store(true, Ordering::Release);
             let prompt = connection
                 .send_request(PromptRequest::new(
@@ -288,6 +313,71 @@ async fn exchange(
             Ok(response.stop_reason)
         })
         .await
+}
+
+async fn configure(
+    connection: &ConnectionTo<Agent>,
+    session: &SessionId,
+    mut options: Vec<SessionConfigOption>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> std::result::Result<(), Error> {
+    use SessionConfigOptionCategory::{Model, ThoughtLevel};
+    let wanted = [(Model, model), (ThoughtLevel, effort)];
+    for (category, value) in &wanted {
+        let Some(value) = value else { continue };
+        let (option, current) =
+            selection(&options, category, value).ok_or_else(Error::invalid_params)?;
+        if current.current_value.0.as_ref() != *value {
+            options = connection
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session.clone(),
+                    option.id.clone(),
+                    *value,
+                ))
+                .block_task()
+                .await?
+                .config_options;
+        }
+    }
+    // Selectors can change one another. Trust the last confirmed full state
+    // before sending a prompt, including when the final setting changes model.
+    for (category, value) in wanted {
+        if let Some(value) = value
+            && selection(&options, &category, value)
+                .is_none_or(|(_, selected)| selected.current_value.0.as_ref() != value)
+        {
+            return Err(Error::invalid_params());
+        }
+    }
+    Ok(())
+}
+
+fn selection<'a>(
+    options: &'a [SessionConfigOption],
+    category: &SessionConfigOptionCategory,
+    value: &str,
+) -> Option<(&'a SessionConfigOption, &'a SessionConfigSelect)> {
+    options.iter().find_map(|option| {
+        if option.category.as_ref() != Some(category) {
+            return None;
+        }
+        let SessionConfigKind::Select(select) = &option.kind else {
+            return None;
+        };
+        let has_value = |choice: &agent_client_protocol::v1::schema::SessionConfigSelectOption| {
+            choice.value.0.as_ref() == value
+        };
+        let supported = match &select.options {
+            SessionConfigSelectOptions::Ungrouped(choices) => choices.iter().any(has_value),
+            SessionConfigSelectOptions::Grouped(groups) => groups
+                .iter()
+                .flat_map(|group| &group.options)
+                .any(has_value),
+            _ => false,
+        };
+        supported.then_some((option, select))
+    })
 }
 
 fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {

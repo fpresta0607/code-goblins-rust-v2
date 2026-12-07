@@ -340,11 +340,12 @@ impl Application {
             .await?;
         anyhow::ensure!(
             request.effort.is_none()
+                || resolved.harness.protocol == HarnessProtocol::Acp
                 || matches!(
                     resolved.harness.vendor,
                     HarnessVendor::Codex | HarnessVendor::ClaudeCode
                 ),
-            "effort is not supported by this native driver"
+            "effort is unavailable on this harness profile"
         );
         let descriptor = self
             .bridge

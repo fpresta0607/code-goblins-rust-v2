@@ -100,11 +100,17 @@ preserved. Supply an explicit local ACP catalog profile with `coding` or
 Restricted Pi planning and review use the native CLI's restricted tool and
 discovery controls. Pi RPC remains available for eligible writable stages.
 
-Provider Plan mode, model overrides, native terminal takeover, and live steering
-remain open for ACP. Adapter processes use the configured environment and OS
-containment. Use `goblinsd acp-qualify` for an explicit one-shot live adapter
-check. See [release checkpoint](release-checkpoint.md#acp-prompt-qualification)
-for invocation and live qualification limits.
+Explicit models and effort use the adapter's advertised `model` and
+`thought_level` selectors. Goblins selects the exact advertised IDs and checks
+the last returned configuration before sending the prompt. If the adapter
+cannot confirm a requested value, the turn stops before sending the prompt.
+Omitting both settings leaves the adapter's current defaults in effect.
+
+Provider Plan mode, native terminal takeover, and live steering remain open
+for ACP. Adapter processes use the configured environment and OS containment.
+Use `goblinsd acp-qualify` for an explicit one-shot live adapter check. See
+[release checkpoint](release-checkpoint.md#acp-prompt-qualification) for
+invocation and live qualification limits.
 
 ## Live steering with Pi RPC
 
