@@ -217,6 +217,7 @@ function HomeShell({
     return () => window.removeEventListener("keydown", close);
   }, [layoutMenu]);
   const selectProject = (id: string) => {
+    startupChecked.current = true;
     setProjectId(id);
     setStored(PROJECT_SELECTION_KEY, id);
     setMobileSidebar(false);
@@ -249,8 +250,13 @@ function HomeShell({
           <Icon name="plus" />
         </button>
         <button className="sidebar-new-chat" disabled={!project} onClick={() => {
-          open("ceo");
+          startupChecked.current = true;
           setMobileSidebar(false);
+          void api.ceo().then(binding => {
+            if (binding && projects.some(item => item.id === binding.project_id))
+              navigation.current?.(binding.project_id, "chat", binding.chat_id);
+            else open("ceo");
+          }).catch(() => open("ceo"));
         }}><Icon name="comment" /> CEO</button>
         <button
           className="sidebar-new-chat sidebar-command-center"
