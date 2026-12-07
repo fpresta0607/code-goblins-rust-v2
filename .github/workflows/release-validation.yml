@@ -89,6 +89,24 @@ jobs:
           test -s "$root/versions/$commit/web/index.html"
           printf 'Source commit: %s\nPlatform: %s\nRedis 8 HNSW smoke and staged installed binary checks passed. CI-only test signature; no production signing or live-provider qualification.\n' "$commit" "$platform" > "$output/VALIDATION.txt"
           cat "$output/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Real Herdr Core terminal and controller restart smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$(mktemp -d)"
+          trap 'rm -rf "$runtime"' EXIT
+          curl --fail --silent --show-error --location --max-time 60 \
+            https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz \
+            --output "$runtime/herdr.tar.gz"
+          (cd "$runtime" && printf '%s\n' 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  herdr.tar.gz' | sha256sum --check)
+          tar -xzf "$runtime/herdr.tar.gz" -C "$runtime" herdr-core
+          "$runtime/herdr-core" --version
+          commit="$(git rev-parse HEAD)"
+          python3 scripts/live-herdr-smoke.py \
+            --goblinsd "$RUNNER_TEMP/goblins-install/versions/$commit/bin/goblinsd" \
+            --herdr "$runtime/herdr-core"
+          printf '\nHerdr Core 0.1.23 on Linux: terminal dispatch, controller restart, and retained output passed.\n' \
+            | tee -a "$RUNNER_TEMP/goblins-candidate/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish downloadable development candidate
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
