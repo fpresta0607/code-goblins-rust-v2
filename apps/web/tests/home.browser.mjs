@@ -1254,10 +1254,16 @@ try {
   await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
   await commandCenter.getByRole("img", { name: "Decision evidence" }).waitFor();
   assert.equal(await commandCenter.getByText("Ready for inspection. Shipping remains explicit.", {exact:true}).count(), 0);
+  await commandCenter.getByText("Annotate component", {exact:false}).last().click();
+  await commandCenter.getByRole("button", {name:"Annotate Decision evidence / Checks", exact:true}).click();
+  await commandCenter.getByRole("textbox",{name:"Component annotation"}).fill("Show the cold-cache benchmark too.");
+  await commandCenter.getByRole("button",{name:"Add annotation",exact:true}).click();
+  await commandCenter.getByRole("region",{name:"Draft annotations"}).getByText("Show the cold-cache benchmark too.").waitFor();
   await commandCenter.getByRole("button", {name: "Send decision"}).click();
   await commandCenter.getByText("Decision history (1)").click();
   await commandCenter.getByText("Run checks", {exact: true}).waitFor();
-  assert.deepEqual(question.answer, {kind: "choice", index: 0});
+  assert.deepEqual(question.answer, {kind: "annotated", decision: {kind:"choice",index:0}, annotations:[{target:"part:1:item:0",label:"Decision evidence / Checks",note:"Show the cold-cache benchmark too."}]});
+  await commandCenter.getByRole("region",{name:"Recorded annotations"}).getByText("Show the cold-cache benchmark too.").waitFor();
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();
