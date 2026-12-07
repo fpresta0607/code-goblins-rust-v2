@@ -665,7 +665,13 @@ pub fn diagnose_acp_profiles(
         request.selection = RouteSelection::Explicit {
             profile_id: profile.id.clone(),
         };
-        profiles.push(candidate(snapshot, profile, &request, &cwd, &BTreeSet::new()));
+        profiles.push(candidate(
+            snapshot,
+            profile,
+            &request,
+            &cwd,
+            &BTreeSet::new(),
+        ));
     }
     Ok(profiles)
 }
