@@ -5,6 +5,10 @@
 //! A missing receipt is uncertainty, never permission to repeat an agent turn.
 
 mod mcp_config;
+mod permission;
+pub use permission::{
+    PermissionCard, PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
+};
 mod sandbox;
 mod service;
 mod steering;
