@@ -1,5 +1,3 @@
-/// <reference types="vite/client" />
-import type { CSSProperties } from "react";
 // Original Code Goblins artwork; see NOTICE.md and LICENSE.code-goblins.
 // Decorative portraits never stand in for reported runtime state.
 const mark = new URL("./assets/goblin-mark.svg", import.meta.url).href;
@@ -15,19 +13,13 @@ export function GoblinWelcome() {
 
 export type GoblinRole = "ceo" | "builder" | "reviewer" | "tester" | "planner" | "finisher";
 
-// Optional original V1 motion sheets are imported from a verified local checkout.
-// Vite bundles only assets present at build time. The original static atlas is
-// always available, including for reduced-motion users.
-const motionArt = import.meta.glob<string>("./assets/motion/*.webp", {
-  eager: true, query: "?url", import: "default",
-});
+// Motion is a lightweight 2D treatment of the original role atlas. No 3D
+// model, generated replacement portrait, downloaded sprite sheet or video.
+export type GoblinMotion = "working" | "waiting" | "attention" | "celebrate";
 export function GoblinPortrait({ role = "builder", motion }: {
   role?: GoblinRole;
-  motion?: "working" | "demon";
+  motion?: GoblinMotion;
 }) {
-  const size = role === "ceo" ? 96 : 80;
-  const url = motion && motionArt[`./assets/motion/goblin-${role}-${motion}-${size}.webp`];
-  return <span className={`goblin-portrait goblin-${role}${url ? " goblin-motion" : ""}`}
-    style={url ? { "--goblin-motion-image": `url("${url}")` } as CSSProperties : undefined}
+  return <span className={`goblin-portrait goblin-${role}${motion ? ` goblin-motion-${motion}` : ""}`}
     aria-hidden="true" />;
 }

@@ -83,7 +83,7 @@ function Turn({ chatId, turn, agent }: { chatId: string; turn: ChatTurn; agent: 
       </div>
       <div className="assistant-message">
         <div className="message-author">
-          <GoblinPortrait />
+          <GoblinPortrait motion={turn.state === "running" ? "working" : turn.state === "queued" ? "waiting" : turn.state === "uncertain" ? "attention" : undefined} />
           <strong>{agent}</strong>
           <Status value={turn.state} />
         </div>

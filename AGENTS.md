@@ -19,7 +19,7 @@ Resource reservations are admission estimates; only report hard limits when the 
 
 ## Product and design
 
-Read `DESIGN.md` and `docs/native-command-center.md` before changing the UI, CEO orchestration, browser, native shell or ACP integration. These documents describe the next build requirements, not completed functionality.
+Read `DESIGN.md`, `docs/native-command-center.md`, and `docs/desktop-lifecycle.md` before changing the UI, CEO orchestration, browser, native shell or ACP integration. These documents describe the next build requirements, not completed functionality.
 
 ## Development
 

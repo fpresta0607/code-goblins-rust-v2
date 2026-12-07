@@ -423,7 +423,7 @@ export function TaskBoard({ view, project }: PaneProps) {
       {local.map((task) => (
         <article className={`development-card task-state-${task.state}`} key={task.id}>
           <header>
-            <GoblinPortrait role={taskRole(task.state)} motion={["implementing", "verifying", "repairing", "reviewing"].includes(task.state) ? "working" : task.state === "needs_attention" ? "demon" : undefined} />
+            <GoblinPortrait role={taskRole(task.state)} motion={["planning", "implementing", "verifying", "repairing", "reviewing"].includes(task.state) ? "working" : task.state === "ready" ? "celebrate" : ["uncertain", "needs_attention"].includes(task.state) ? "attention" : undefined} />
             <h3>{task.title}</h3>
             <Status value={task.state} />
           </header>

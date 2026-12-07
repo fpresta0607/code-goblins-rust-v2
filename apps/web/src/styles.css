@@ -2824,16 +2824,64 @@ details > label + label {
   .tile-picker-grid { grid-template-columns: 1fr; }
   .attention-card button { min-height: 44px; }
 }
-/* Original eight-frame Goblins loops, only when imported and motion is allowed.
-   The base atlas stays visible for reduced-motion preferences. */
+/* 2D arcade motion on the unchanged original atlas. Text and the source
+   runtime status remain stationary. No new images, 3D models or video. */
+.goblin-portrait { position: relative; transform-origin: 50% 92%; }
 @media (prefers-reduced-motion: no-preference) {
-  .goblin-motion {
-    background-image: var(--goblin-motion-image);
-    background-size: 800% 100%;
-    animation: goblin-original-loop 1.6s steps(8, end) infinite;
+  .goblin-motion-working { animation: goblin-work-2d 1.2s steps(4, end) infinite; }
+  .goblin-motion-waiting { animation: goblin-wait-2d 2.4s ease-in-out 2; }
+  .goblin-motion-attention { animation: goblin-attention-2d .55s steps(4, end) 2; }
+  .goblin-motion-celebrate { animation: goblin-celebrate-2d .55s steps(5, end) 2; }
+  .goblin-motion-working::after, .goblin-motion-celebrate::after {
+    content: ""; position: absolute; width: 3px; height: 3px;
+    top: 13%; right: 10%; background: var(--accent);
+    box-shadow: -6px 5px 0 var(--accent), 5px 10px 0 var(--accent);
+    animation: goblin-spark-2d 1.2s steps(3, end) infinite;
+    pointer-events: none;
   }
+  .goblin-motion-celebrate::after { animation-iteration-count: 1; }
 }
-@keyframes goblin-original-loop {
-  from { background-position: 0 0; }
-  to { background-position: 114.285714% 0; }
+@keyframes goblin-work-2d {
+  0%, 100% { transform: translateY(0) rotate(-1deg); }
+  40% { transform: translateY(-2px) rotate(2deg) scaleY(1.03); }
+  75% { transform: translateY(0) rotate(0) scaleY(.97); }
 }
+@keyframes goblin-wait-2d {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
+}
+@keyframes goblin-attention-2d {
+  0%, 100% { transform: rotate(0); }
+  25% { transform: rotate(-5deg); }
+  75% { transform: rotate(5deg); }
+}
+@keyframes goblin-celebrate-2d {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-5px) scaleY(1.04); }
+  80% { transform: translateY(0) scaleY(.96); }
+}
+@keyframes goblin-spark-2d {
+  0% { opacity: 0; transform: translateY(2px); }
+  35% { opacity: .75; }
+  100% { opacity: 0; transform: translateY(-5px); }
+}
+
+/* Global attention entry is subordinate to the new-chat action. */
+.sidebar-command-center { border-style: solid; background: var(--surface); }
+.sidebar-command-center:hover:not(:disabled) { border-color: var(--accent); }
+
+/* First-run and always-available help; native shell lifecycle is separate. */
+.setup-dialog { width: 560px; max-width: calc(100% - 32px); max-height: calc(100% - 32px); overflow-y: auto; color: inherit; margin: auto; }
+.setup-dialog::backdrop { background: #050d11bb; }
+.setup-dialog .setup-title { display: flex; align-items: center; gap: 12px; }
+.setup-title h2, .setup-title p { margin: 0; }
+.setup-title .goblin-portrait { width: 48px; height: 48px; }
+.setup-steps { list-style: none; margin: 0; padding: 0; }
+.setup-steps li { display: flex; align-items: flex-start; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.setup-steps li > .icon { flex: 0 0 18px; color: var(--accent); margin-top: 2px; }
+.setup-steps li > div { flex: 1; min-width: 0; }
+.setup-steps li p, .setup-lifecycle p { font-size: 12px; line-height: 1.5; color: var(--muted); margin: 4px 0; }
+.setup-steps li > button { min-height: 36px; }
+.setup-lifecycle { border-top: 1px solid var(--line); padding: 12px 0; }
+.setup-lifecycle h3 { font-size: 13px; margin: 0 0 6px; }
+@media (max-width: 760px) { .setup-dialog { padding: 14px; } .setup-steps li > button { min-height: 44px; } }

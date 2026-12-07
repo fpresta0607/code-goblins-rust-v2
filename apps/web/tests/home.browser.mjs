@@ -714,6 +714,18 @@ try {
   await page.goto(origin);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
   await shot("goblins-home-start.png");
+  // Help is an in-app guide, not a privileged host lifecycle action.
+  const help = page.getByRole("dialog", { name: "Help & setup", exact: true });
+  const mutationsBeforeHelp = requests.length;
+  await page.getByRole("button", { name: "Help & setup", exact: true }).click();
+  await help.waitFor();
+  await help.getByText("Controller connected.", { exact: true }).waitFor();
+  await help.getByText(/1 enabled login profile/).waitFor();
+  await help.getByText(/2 active and 1 queued jobs/).waitFor();
+  await page.keyboard.press("Escape");
+  await help.waitFor({ state: "hidden" });
+  assert.equal(requests.length, mutationsBeforeHelp);
+
   // The composer menu opens real existing tools; it does not send prompts or
   // imply that local files have been attached to an agent conversation.
   await page.getByRole("button", { name: "Open project tools", exact: true }).click();
@@ -1178,6 +1190,16 @@ try {
       .length,
     deliveryCount,
   );
+  // First-run help remains accessible before any project exists, at phone width.
+  projects.length = 0;
+  await page.reload();
+  await page.getByRole("heading", { name: "Open a project", exact: true }).waitFor();
+  await page.locator(".first-project").getByRole("button", { name: "Help & setup", exact: true }).click();
+  await help.waitFor();
+  await help.getByText("Select an existing project on the machine running Goblins.", { exact: true }).waitFor();
+  await help.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add project", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Close project form", exact: true }).click();
   assert.deepEqual(errors, []);
   console.log(
     "Home browser check passed: native chat and explicit takeover, authenticated live PTY + credits, resize and independent layouts, bounded task resume, context, fresh verification/commit/ship/merge, durable MCP approval history, mobile focus, and view-close isolation.",

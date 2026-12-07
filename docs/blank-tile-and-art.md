@@ -4,9 +4,9 @@
 
 - The header plus creates a blank docked tile. The picker is inside that tile, not an overlay; select a supported tool to replace the picker at the same ID. The layout menu can create blank splits. Mobile focuses the new pane.
 - The picker uses the existing original mascot and workshop illustration. Pixelify Sans headings and restrained jade accents keep the arcade identity while the established chat/editor typography remains readable.
-- A Command Center tile indexes existing task results and pending MCP requests across registered projects. It uses the original crowned CEO and role atlas and opens the exact task or tool approval. It shows stale data honestly; approval actions remain in the existing scoped controls. This is a read-only attention index, not yet the planned durable CEO inbox or a global CEO conversation.
+- A one-click sidebar Command Center entry and a dockable Command Center tile index existing task results and pending MCP requests across registered projects. It uses the original crowned CEO and role atlas and opens the exact task or tool approval. It shows stale data honestly; approval actions remain in the existing scoped controls. This is a read-only attention index, not yet the planned durable CEO inbox or a global CEO conversation.
 - Tasks is a standalone tile in addition to the existing Board. A referenced Tasks tile filters to the requested task.
-- Original V1 motion assets have a pinned, checksum-verified optional importer. Static assets are already present. Motion sheets are not present in this checkout, so actual animation has not been exercised. Rebuild after importing from the original Git repository.
+- The original 2D atlas is animated with lightweight CSS transforms and pixel effects for running, waiting, attention, and ready states. No Blender or 3D sprite sheets are used. Reduced motion retains the original static portraits. These are motion treatments of the original art, not new hand-drawn character frames. The full visual render has not yet been validated.
 
 ## Still required
 

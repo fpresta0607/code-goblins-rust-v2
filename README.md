@@ -44,6 +44,8 @@ npm --prefix apps/web run build
 
 Open the loopback URL printed by the daemon. The Rust process serves both Home and the API. A Node web server, Redis, PostgreSQL, Docker, and the Go application are not needed to serve this build.
 
+The in-app Help & setup guide is available before project registration. Native install, onboarding, restart/quit and signed updates are specified in [desktop lifecycle](docs/desktop-lifecycle.md); the current browser build does not yet perform those native lifecycle actions.
+
 Use the [official Herdr installation instructions](https://github.com/herdrdev/herdr-core#install), selecting version `0.1.23`. Goblins validates protocol generation `1` and the pinned runtime version before dispatch. It does not replace a globally installed Herdr binary. The audited Herdr source is commit `23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46`.
 
 Keep Goblins state outside project checkouts, on local storage. An existing state directory must already be private to your account. Keep the executable at a stable path while jobs run: its private harness wrappers and MCP bridges invoke that path.

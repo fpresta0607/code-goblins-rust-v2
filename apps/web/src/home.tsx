@@ -49,6 +49,7 @@ import { ApprovalList, BrowserPane, ConnectionsPane } from "./panes/connections"
 import { TilePicker } from "./panes/tile-picker";
 import { TaskBoard } from "./panes/tasks";
 import { CommandCenterPane } from "./panes/command-center";
+import { SetupHelp } from "./panes/setup-help";
 import { Empty, ErrorText, IconButton, type PaneProps } from "./panes/shared";
 
 type Placement = "tab" | "right" | "below" | "context";
@@ -139,6 +140,7 @@ function HomeShell({
   const [sidebar, setSidebar] = useState(true);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [register, setRegister] = useState(false);
+  const [help, setHelp] = useState(false);
   const [layoutMenu, setLayoutMenu] = useState(false);
   const [viewCount, setViewCount] = useState(0);
   const [pendingOpen, setPendingOpen] = useState<{
@@ -223,6 +225,17 @@ function HomeShell({
           New chat
           <Icon name="plus" />
         </button>
+        <button
+          className="sidebar-new-chat sidebar-command-center"
+          disabled={!project}
+          onClick={() => {
+            open("command-center");
+            setMobileSidebar(false);
+          }}
+        >
+          <Icon name="command-center" />
+          Command Center
+        </button>
         <div className="sidebar-section-heading">
           <span>Projects</span>
           <IconButton
@@ -284,6 +297,10 @@ function HomeShell({
           )}
         </nav>
         <div className="sidebar-bottom">
+          <button onClick={() => { setHelp(true); setMobileSidebar(false); }}>
+            <Icon name="question" />
+            <span>Help &amp; setup</span>
+          </button>
           <button
             disabled={!project}
             onClick={() => {
@@ -469,6 +486,7 @@ function HomeShell({
               <Icon name="plus" />
               Add project
             </button>
+            <button onClick={() => setHelp(true)}><Icon name="question" /> Help &amp; setup</button>
           </div>
         )}
         <footer className="workspace-status">
@@ -484,6 +502,7 @@ function HomeShell({
           </span>
         </footer>
       </main>
+      {help && <SetupHelp close={() => setHelp(false)} addProject={() => setRegister(true)} connections={() => open("connections")} />}
       {register && (
         <RegisterProject
           close={() => setRegister(false)}

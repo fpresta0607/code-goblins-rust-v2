@@ -24,6 +24,6 @@ The approval dates and original production history above are recorded in the don
 
 Exact versions and registry integrity hashes are recorded in `package-lock.json`. Dependency packages include their upstream license notices. Home uses the standalone Rust `/v2` API and has no runtime import from another checkout.
 
-## Optional original motion sheets
+## Original 2D art motion
 
-`scripts/import-goblin-motion.py` verifies and copies the original Blender-rendered sheets from the donor checkout at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`. Original attribution and approval history are recorded in the donor `frontend/public/assets/NOTICE.txt` (3D model approved Dec 1, 2026; loop sheets approved under AFK mode Dec 3, 2026). The importer is optional; absent motion sheets leave the original static atlas active. Imported source files are bundled by Vite when present. Reduced-motion preferences retain the static atlas. No animation is substituted for measured execution state.
+CSS transform and pixel effects animate the existing original 2D portraits in response to reported task states. The source artwork is unchanged. No Blender-generated motion sheets or additional art downloads are used; reduced-motion preferences show the static portraits. The animations do not certify a task result or substitute for explicit status labels.
