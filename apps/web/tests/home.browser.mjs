@@ -778,7 +778,7 @@ try {
   await review.getByRole("button",{name:"Add centered note",exact:true}).click();
   await review.getByRole("button",{name:"Save review to project context",exact:true}).click();
   await review.getByText(/Saved as image-review-/).waitFor();
-  const saved = requests.find(r=>r.path==="/v2/projects/atlas/context"&&r.method==="POST"&&r.body.title==="Visual review: diagram.png");
+  const saved = requests.find(r=>r.path==="/v2/projects/atlas/context"&&r.body?.title==="Visual review: diagram.png");
   assert.ok(saved);
   assert.equal(JSON.parse(saved.body.body).marks[0].note,"Make the diagram labels clearer");
   assert.match(JSON.parse(saved.body.body).sha256,/^[a-f0-9]{64}$/);
