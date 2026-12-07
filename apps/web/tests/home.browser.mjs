@@ -772,7 +772,8 @@ try {
   // Help is an in-app guide, not a privileged host lifecycle action.
   const help = page.getByRole("dialog", { name: "Help & setup", exact: true });
   const mutationsBeforeHelp = requests.length;
-  await page.getByRole("button", { name: "Help & setup", exact: true }).click();
+  await page.getByRole("complementary", { name: "Project navigation" })
+    .getByRole("button", { name: "Help & setup", exact: true }).click();
   await help.waitFor();
   await help.getByText("Controller connected.", { exact: true }).waitFor();
   await help.getByText(/1 enabled login profile/).waitFor();
