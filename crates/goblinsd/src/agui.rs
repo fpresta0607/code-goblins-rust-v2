@@ -42,13 +42,13 @@ impl Projection {
 
     fn messages(&self) -> Value {
         let mut messages = vec![json!({
-            "id": format!("{}:user", self.run),
+            "id": format!("{}:{}:user", self.thread, self.run),
             "role": "user",
             "content": self.prompt,
         })];
         if !self.text.is_empty() {
             messages.push(json!({
-                "id": format!("{}:assistant", self.run),
+                "id": format!("{}:{}:assistant", self.thread, self.run),
                 "role": "assistant",
                 "content": self.text,
             }));
@@ -98,11 +98,11 @@ impl Projection {
     }
 
     fn started(&self) -> Value {
-        json!({"type":"RUN_STARTED","threadId":self.thread,"runId":self.run})
+        json!({"type":"RUN_STARTED","threadId":self.thread,"runId":format!("{}:{}",self.thread,self.run)})
     }
 
     fn finished(&self) -> Value {
-        json!({"type":"RUN_FINISHED","threadId":self.thread,"runId":self.run})
+        json!({"type":"RUN_FINISHED","threadId":self.thread,"runId":format!("{}:{}",self.thread,self.run)})
     }
 }
 
@@ -152,8 +152,16 @@ impl StreamState {
             });
             self.done = true;
         }
+        if turn.state == TurnState::Uncertain && rows.len() < PAGE {
+            self.pending.push_back(observation_unavailable());
+            self.done = true;
+        }
         Ok(())
     }
+}
+
+fn observation_unavailable() -> Value {
+    json!({"type":"CUSTOM","name":"goblins.observation_unavailable","value":{"message":"Reconnect after reconciling controller state."}})
 }
 
 pub(crate) async fn observe(
@@ -189,7 +197,7 @@ pub(crate) async fn observe(
                 return None;
             }
             if state.read().await.is_err() {
-                state.pending.push_back(failure("Observation unavailable; reconnect."));
+                state.pending.push_back(observation_unavailable());
                 state.done = true;
             }
             if state.pending.is_empty() {
