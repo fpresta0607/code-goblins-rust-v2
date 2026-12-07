@@ -247,7 +247,7 @@ Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser s
 
 ## Release qualification and downloadable development artifacts
 
-[Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) checks the pinned Rust and web source, the Chromium fixture, and the optimized binary. [Release validation](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/release-validation.yml) exercises real Redis 8 HNSW and reconnect behavior, stages a signed Linux development archive with a disposable CI key, and uses the installed binary to check terminal recovery against real Herdr Core. Successful main-branch runs expose downloadable development archives. Production signing and platform qualification remain open.
+[Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml) checks the pinned Rust and web source, the Chromium fixture, and the optimized binary. [Release validation](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/release-validation.yml) exercises real Redis 8 HNSW and reconnect behavior, stages a signed Linux development archive with a disposable CI key, and uses the installed binary to check terminal recovery against real Herdr Core. Successful main-branch and same-repository pull-request validation runs expose downloadable development archives, identified by the actual checked-out commit. See [run a development build](docs/RUN.md) for source and signed archive startup. Production signing and platform qualification remain open.
 
 ## Contributing and maintainership
 

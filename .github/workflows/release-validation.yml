@@ -104,11 +104,16 @@ jobs:
           commit="$(git rev-parse HEAD)"
           python3 scripts/live-herdr-smoke.py \
             --goblinsd "$RUNNER_TEMP/goblins-install/versions/$commit/bin/goblinsd" \
-            --herdr "$runtime/herdr-core"
-          printf '\nHerdr Core 0.1.23 on Linux: terminal dispatch, controller restart, and retained output passed.\n' \
+            --herdr "$runtime/herdr-core" \
+            --install-root "$RUNNER_TEMP/goblins-install"
+          printf '\nHerdr Core 0.1.23 on Linux: selected installed runtime launch, served Home, terminal dispatch, controller restart, and retained output passed.\n' \
             | tee -a "$RUNNER_TEMP/goblins-candidate/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish downloadable development candidate
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        # Same-repository PR candidates are downloadable for owner testing;
+        # neither those archives nor main development archives are releases.
+        if: >-
+          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: goblins-v2-linux-development-${{ github.sha }}

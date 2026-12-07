@@ -65,6 +65,34 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already installed"):
             INSTALL.install(self.installs, *original)
 
+    def test_launch_uses_verified_version_and_disjoint_private_state(self):
+        commit = "d" * 40
+        INSTALL.install(self.installs, *self.package(commit))
+        state = self.root / "separate-state"
+        hc = self.root / "hc"
+        hc.write_bytes(b"fixture executable")
+        hc.chmod(0o700)
+        with self.assertRaisesRegex(ValueError, "select"):
+            INSTALL.launch_args(self.installs, state, hc)
+        INSTALL.select(self.installs, commit)
+        argv = INSTALL.launch_args(self.installs, state, hc, 4729)
+        version = self.installs / "versions" / commit
+        self.assertEqual(argv, [
+            str(version / "bin/goblinsd"), "--state-dir", str(state), "serve",
+            "--hc", str(hc), "--ui-dist", str(version / "web"),
+            "--listen", "127.0.0.1:4729", "--hc-session", "goblins-v2",
+        ])
+        self.assertFalse(state.exists())
+        with self.assertRaisesRegex(ValueError, "disjoint"):
+            INSTALL.launch_args(self.installs, self.installs / "state", hc)
+        with self.assertRaisesRegex(ValueError, "Herdr"):
+            INSTALL.launch_args(self.installs, state, self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "port"):
+            INSTALL.launch_args(self.installs, state, hc, 65536)
+        (version / "web/index.html").write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            INSTALL.launch_args(self.installs, state, hc)
+
     def test_traversal_symlink_hardlink_and_duplicate_rejected(self):
         def add_bad(path, kind=tarfile.REGTYPE, link=""):
             def add(tar, name):

@@ -2,10 +2,12 @@
 """Verify restart and output recovery using a real, isolated Herdr Core."""
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -25,7 +27,7 @@ def wait_for(description, read, timeout=30):
     raise RuntimeError(f"Timed out waiting for {description}. {last_error}")
 
 
-def smoke(binary, herdr, root):
+def smoke(binary, herdr, root, install_root=None):
     state, project = root / "state", root / "project"
     project.mkdir()
     session = "v2-qualification"
@@ -54,12 +56,28 @@ def smoke(binary, herdr, root):
 
     def boot():
         nonlocal daemon
+        if install_root is None:
+            argv = [*base, "serve", "--hc", herdr, "--hc-session", session, "--policy", policy]
+        else:
+            argv = [sys.executable, Path(__file__).with_name("install-development.py"),
+                    "--root", install_root, "launch", "--state-dir", state,
+                    "--hc", herdr, "--hc-session", session, "--policy", policy]
         with log.open("a") as output:
-            daemon = subprocess.Popen(
-                [*base, "serve", "--hc", herdr, "--hc-session", session, "--policy", policy],
-                stdout=output, stderr=output,
-            )
+            daemon = subprocess.Popen(argv, stdout=output, stderr=output)
         wait_for("the controller API", lambda: cli("resources"))
+        if install_root is not None:
+            address = json.loads((state / "connection.json").read_text())["address"]
+            host, port = address.rsplit(":", 1)
+            assert host == "127.0.0.1", "installed Home must bind only to loopback"
+            connection = http.client.HTTPConnection(host, int(port), timeout=10)
+            try:
+                connection.request("GET", "/")
+                response = connection.getresponse()
+                assert response.status == 200, "installed Home was not served"
+                assert b"goblins-instance" in response.read(262144), "installed Home missing instance bootstrap"
+            finally:
+                connection.close()
+            print("Verified installed Home served by selected runtime.", flush=True)
 
     def stop_controller():
         if daemon is not None and daemon.poll() is None:
@@ -114,6 +132,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--goblinsd", type=Path, required=True)
     parser.add_argument("--herdr", type=Path, required=True)
+    parser.add_argument("--install-root", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="goblins-real-herdr-") as directory:
-        smoke(args.goblinsd.resolve(), args.herdr.resolve(), Path(directory))
+        smoke(args.goblinsd.resolve(), args.herdr.resolve(), Path(directory).resolve(),
+              args.install_root.resolve() if args.install_root else None)

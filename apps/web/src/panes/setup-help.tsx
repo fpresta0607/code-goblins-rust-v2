@@ -54,7 +54,7 @@ export function SetupHelp({ close, addProject, connections, ceo }: {
         <h3>Running Goblins</h3>
         <p>{connected && resources ? `${resources.active_jobs} active and ${resources.queued_jobs} queued jobs on this controller.` : "Live job counts are unavailable."}</p>
         <p>Closing a tab or this browser does not cancel a job. Restart or stop the controller through its own launch/service environment, and reconnect from its printed URL. Do not stop Herdr to restart Home.</p>
-        <p>For installation, updates and troubleshooting, follow the runtime package's RUN.md and operations guide. Native install, restart, quit and update controls are not yet provided by this browser build.</p>
+        <p>For installation, updates and troubleshooting, follow the runtime package's docs/RUN.md and operations guide. Native install, restart, quit and update controls are not yet provided by this browser build.</p>
       </section>
       <div className="inline-actions"><button className="primary" onClick={dismiss}>Done</button></div>
     </dialog>

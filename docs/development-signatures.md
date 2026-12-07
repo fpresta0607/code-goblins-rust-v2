@@ -31,7 +31,7 @@ Platform values: `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-arm64
 The Python test suite generates temporary Ed25519 keys and verifies successful signatures, no-overwrite behavior, wrong keys/platforms/commits, modified archive bytes, manifest/signature tampering and insecure private-key permissions. These fixtures do not certify a built Goblins executable. Production signing identity, notarization, native installers and safe automatic update/rollback remain release gates.
 
 
-## Install and select a development archive
+## Install, select and explicitly launch a development archive
 
 Use the trusted installer from a reviewed source checkout; do not execute an installer extracted from an unverified archive. The installation root must be a canonical, absolute, private directory owned by the current user. State and project files must remain outside it. The installer derives the platform from the actual host (WSL2 is Linux), requires the exact commit and a separately trusted public key, and refuses to overwrite an installed version.
 
@@ -52,5 +52,15 @@ If the prior selected version is still compatible with the saved state, select i
 ```sh
 python3 scripts/install-development.py --root "$ROOT" rollback
 ```
+
+To start the selected development version without manually locating its binary and Home directory, use:
+
+```sh
+python3 scripts/install-development.py --root "$ROOT" launch \
+  --state-dir "$HOME/.local/state/goblins-v2" \
+  --hc /absolute/path/to/hc
+```
+
+This checks the installed checksum inventory again and executes the selected version in the foreground, binding only to IPv4 loopback. A second controller cannot take ownership of an active state directory. It does not install Herdr, start a background service, or change selection; stop/restart active work only through the documented lifecycle.
 
 Rollback changes only the selection record. It never downgrades SQLite, removes versions, restarts jobs or deletes state. Platform code signing, native packaging, secure download channels and automatic update activation remain unqualified. The Python fixtures cover inert files, not a clean installation of a compiled executable.
