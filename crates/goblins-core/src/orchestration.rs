@@ -410,3 +410,156 @@ impl Orchestration {
         }).await?)
     }
 }
+
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::projects::RegisterProject;
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    async fn fixture(
+        root: &std::path::Path,
+        store: StateStore,
+    ) -> std::sync::Arc<ProjectService> {
+        let projects = ProjectService::open(store.clone(), root.join("home"))
+            .await
+            .unwrap();
+        for id in ["alpha", "beta"] {
+            let cwd = root.join(id);
+            fs::create_dir_all(&cwd).unwrap();
+            projects
+                .register(RegisterProject {
+                    id: id.into(),
+                    name: id.into(),
+                    cwd,
+                })
+                .await
+                .unwrap();
+        }
+        // The actual production migration runs after these domain services open.
+        store
+            .call(|db, _| {
+                db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS autonomous_tasks_v1(id TEXT PRIMARY KEY,stored TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY,stored TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT,id TEXT,stored TEXT,PRIMARY KEY(chat_id,id));
+                    CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT,id TEXT,stored TEXT,PRIMARY KEY(chat_id,id));",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        projects
+    }
+
+    async fn task(store: &StateStore, id: &str, project: &str, state: &str) {
+        let id = id.to_owned();
+        let value = json!({"record":{"project_id":project,"state":state,"updated_at_ms":1000}});
+        store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO autonomous_tasks_v1 VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET stored=excluded.stored",
+                    params![id, value.to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn current_history_and_scope_survive_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.db");
+        let store = StateStore::open(&path).unwrap();
+        let projects = fixture(root.path(), store.clone()).await;
+        task(&store, "a", "alpha", "planning").await;
+        let mut observations = Orchestration::open(store.clone()).await.unwrap();
+        observations.redis = None;
+        task(&store, "a", "alpha", "reviewing").await;
+        task(&store, "b", "beta", "implementing").await;
+        let a = observations.current(&projects, Some("alpha")).await.unwrap();
+        assert_eq!(a.source, "sqlite");
+        assert_eq!(a.snapshot.observations.len(), 1);
+        assert_eq!(a.snapshot.observations[0].state, "reviewing");
+        let history = observations.history(&projects, Some("alpha"), 0).await.unwrap();
+        assert_eq!(history.observations.len(), 2);
+        assert!(history.observations[0].baseline);
+        assert!(!history.observations[1].baseline);
+        assert_eq!(history.next, a.snapshot.cursor);
+        let all = observations.current(&projects, None).await.unwrap();
+        assert_eq!(all.snapshot.observations.len(), 2);
+        assert!(observations.current(&projects, Some("missing")).await.is_err());
+        let cursor = history.next;
+        drop(observations);
+        drop(projects);
+        drop(store);
+        let store = StateStore::open(&path).unwrap();
+        let projects = ProjectService::open(store.clone(), root.path().join("home"))
+            .await
+            .unwrap();
+        let mut observations = Orchestration::open(store.clone()).await.unwrap();
+        observations.redis = None;
+        task(&store, "a", "alpha", "ready").await;
+        let resumed = observations.history(&projects, Some("alpha"), cursor).await.unwrap();
+        assert_eq!(resumed.observations.len(), 1);
+        assert_eq!(resumed.observations[0].state, "ready");
+        assert!(resumed.next > cursor);
+    }
+
+    /// A deliberately inert CLI fixture exercises process IO, validation and
+    /// fallback, not a live Redis server or its performance.
+    #[tokio::test]
+    async fn cache_rejects_poison_and_stale_values_and_recovers_from_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state.db")).unwrap();
+        let projects = fixture(root.path(), store.clone()).await;
+        let mut observations = Orchestration::open(store.clone()).await.unwrap();
+        let cli = root.path().join("redis-fixture");
+        let cache_dir = root.path().join("cache");
+        fs::create_dir(&cache_dir).unwrap();
+        fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != GET ] && [ \"$1\" != SETEX ]; do [ \"$#\" -gt 0 ] || exit 1; shift; done\ncase \"$1\" in\nGET) /bin/cat '{}/'\"$2\"; printf '\\n';;\nSETEX) /bin/cat > '{}/'\"$2\"; printf 'OK\\n';;\nesac\n",
+                cache_dir.display(),
+                cache_dir.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        observations.redis = Some(Redis {
+            executable: cli.clone(),
+            port: 6379,
+        });
+        task(&store, "a", "alpha", "planning").await;
+        let first = observations.current(&projects, Some("alpha")).await.unwrap();
+        assert_eq!(first.source, "sqlite");
+        let warm = observations.current(&projects, Some("alpha")).await.unwrap();
+        assert_eq!(warm.source, "redis");
+        assert_eq!(first.snapshot, warm.snapshot);
+        let key = fs::read_dir(&cache_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::write(&key, b"{\"project_id\":\"beta\"}").unwrap();
+        let safe = observations.current(&projects, Some("alpha")).await.unwrap();
+        assert_eq!(safe.source, "sqlite");
+        assert_eq!(safe.snapshot, first.snapshot);
+        assert_eq!(observations.diagnostics().rejected_values, 1);
+        task(&store, "a", "alpha", "ready").await;
+        let new = observations.current(&projects, Some("alpha")).await.unwrap();
+        assert_eq!(new.source, "sqlite");
+        assert_eq!(new.snapshot.observations[0].state, "ready");
+        assert!(new.snapshot.revision > first.snapshot.revision);
+        fs::remove_file(&cli).unwrap();
+        let fallback = observations.current(&projects, Some("alpha")).await.unwrap();
+        assert_eq!(fallback.source, "sqlite");
+        assert_eq!(fallback.snapshot, new.snapshot);
+        assert!(observations.diagnostics().redis_errors > 0);
+    }
+}
