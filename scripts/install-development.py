@@ -203,6 +203,43 @@ def select(root, commit=None, rollback=False):
         return {**read_selection(root), "binary": str(version / "bin/goblinsd"), "ui_dist": str(version / "web"), "engine_changed": False}
 
 
+def verify_installed(root, archive, key, manifest, signature, commit=None,
+                     *, activate=False, rollback=False):
+    """Re-establish provenance from the original signed archive, not from
+    mutable installed checksums alone. Optionally select this exact version.
+
+    Hold the installation lock across verification and selection. A failure
+    leaves the selection unchanged. This never starts, stops or migrates a
+    controller; compatibility of its private state is a separate gate.
+    """
+    with locked(root) as root:
+        current = read_selection(root)
+        wanted = current["previous"] if rollback else commit
+        require(RELEASE.valid_commit(wanted), "no valid installed commit selected")
+        require(not rollback or activate, "rollback requires explicit selection")
+        version = root / "versions" / wanted
+        require(version.is_dir() and not version.is_symlink(), "version not installed")
+        with tempfile.TemporaryDirectory(prefix=".recheck-", dir=root) as tmp:
+            tmp = Path(tmp)
+            copied = snapshot(archive, tmp)
+            value = RELEASE.verify(copied, wanted, host_platform(), key, manifest, signature)
+            payload = private_directory(tmp / "payload")
+            extract(copied, payload)
+            check_tree(payload, wanted)
+            check_tree(version, wanted)
+            expected = RELEASE.read_regular(payload / "SHA256SUMS", 4 * 1024**2)
+            actual = RELEASE.read_regular(version / "SHA256SUMS", 4 * 1024**2)
+            require(actual == expected, "installed inventory differs from signed archive")
+            require(os.access(version / "bin/goblinsd", os.X_OK),
+                    "verified runtime is not executable")
+        if activate and wanted != current["selected"]:
+            set_selection(root, wanted, current["selected"])
+        return {**read_selection(root), "verified_commit": wanted,
+                "archive_sha256": value["sha256"], "signed_provenance": True,
+                "binary": str(version / "bin/goblinsd"),
+                "ui_dist": str(version / "web"), "engine_changed": False}
+
+
 def status(root):
     with locked(root) as root:
         return {**read_selection(root), "installed": sorted(p.name for p in (root / "versions").iterdir() if RELEASE.valid_commit(p.name) and p.is_dir() and not p.is_symlink()), "engine_changed": False}
@@ -245,6 +282,12 @@ def main():
     sub.add_parser("select").add_argument("--commit", required=True)
     sub.add_parser("rollback")
     sub.add_parser("status")
+    for action in ("verify-installed", "select-verified", "rollback-verified"):
+        verified = sub.add_parser(action, help="check installed bytes against an independently trusted signed archive")
+        for flag in ("archive", "key", "manifest", "signature"):
+            verified.add_argument("--" + flag, type=Path, required=True)
+        if action != "rollback-verified":
+            verified.add_argument("--commit", required=True)
     run = sub.add_parser("launch", help="explicitly start the selected verified development runtime")
     run.add_argument("--state-dir", type=Path, required=True)
     run.add_argument("--hc", type=Path, required=True)
@@ -259,6 +302,12 @@ def main():
             result = select(args.root, args.commit)
         elif args.action == "rollback":
             result = select(args.root, rollback=True)
+        elif args.action in ("verify-installed", "select-verified", "rollback-verified"):
+            result = verify_installed(
+                args.root, args.archive, args.key, args.manifest, args.signature,
+                getattr(args, "commit", None), activate=args.action != "verify-installed",
+                rollback=args.action == "rollback-verified",
+            )
         elif args.action == "launch":
             argv = launch_args(args.root, args.state_dir, args.hc, args.port, args.hc_session, args.policy)
             os.execv(argv[0], argv)

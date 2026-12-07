@@ -83,7 +83,8 @@ jobs:
           root="$RUNNER_TEMP/goblins-install"
           mkdir -m 700 "$root"
           python3 scripts/install-development.py --root "$root" install --archive "$archive" --commit "$commit" --key "$keys/public.pem" --manifest "$keys/manifest.json" --signature "$keys/manifest.sig"
-          python3 scripts/install-development.py --root "$root" select --commit "$commit"
+          python3 scripts/install-development.py --root "$root" verify-installed --archive "$archive" --commit "$commit" --key "$keys/public.pem" --manifest "$keys/manifest.json" --signature "$keys/manifest.sig"
+          python3 scripts/install-development.py --root "$root" select-verified --archive "$archive" --commit "$commit" --key "$keys/public.pem" --manifest "$keys/manifest.json" --signature "$keys/manifest.sig"
           "$root/versions/$commit/bin/goblinsd" --version
           "$root/versions/$commit/bin/goblinsd" --help >/dev/null
           test -s "$root/versions/$commit/web/index.html"
