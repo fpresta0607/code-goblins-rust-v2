@@ -1267,6 +1267,116 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
     )
     .await;
     assert_eq!(chat["turns"].as_array().unwrap().len(), 1);
+    let steer = json!({"id":"mobile-steer","text":"Prioritize tests"});
+    for (credential, expected) in [
+        (cookie, StatusCode::FORBIDDEN),
+        (elevated_cookie, StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _, _) = call(
+            &gateway,
+            "POST",
+            "/api/ceo/turns/mobile-fixture/steer",
+            host,
+            origin,
+            Some(credential),
+            Some(steer.clone()),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let queued = json!({"id":"mobile-next","text":"Continue the backlog"});
+    assert_eq!(
+        call(
+            &gateway,
+            "POST",
+            "/api/ceo/queue",
+            host,
+            origin,
+            Some(cookie),
+            Some(queued.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    for _ in 0..2 {
+        let (status, _, reply) = call(
+            &gateway,
+            "POST",
+            "/api/ceo/queue",
+            host,
+            origin,
+            Some(elevated_cookie),
+            Some(queued.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{reply}");
+        assert_eq!(reply["revision"], 1);
+    }
+    let (_, desktop) = f.call("GET", "/v2/chats/ceo", None).await;
+    assert_eq!(
+        desktop["chat"]["message_queue"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(desktop["chat"]["message_queue"][0]["id"], "mobile-next");
+    assert!(
+        f.call(
+            "POST",
+            "/v2/chats/ceo/queue/mobile-next",
+            Some(json!({"action":"edit","expected_revision":1,"text":"Edited on desktop"}))
+        )
+        .await
+        .0
+        .is_success()
+    );
+    let path = "/api/ceo/queue/mobile-next";
+    let (status, _, _) = call(
+        &gateway,
+        "POST",
+        path,
+        host,
+        origin,
+        Some(elevated_cookie),
+        Some(json!({"action":"send_next","expected_revision":1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, _, mobile) = call(
+        &gateway,
+        "GET",
+        "/api/ceo",
+        host,
+        origin,
+        Some(elevated_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(mobile["queue"][0]["text"], "Edited on desktop");
+    assert_eq!(mobile["queue"][0]["revision"], 2);
+    let (status, _, promoted) = call(
+        &gateway,
+        "POST",
+        path,
+        host,
+        origin,
+        Some(elevated_cookie),
+        Some(json!({"action":"send_next","expected_revision":2})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{promoted}");
+    assert_eq!(promoted["revision"], 3);
+    let (status, _, cancelled) = call(
+        &gateway,
+        "POST",
+        path,
+        host,
+        origin,
+        Some(elevated_cookie),
+        Some(json!({"action":"cancel","expected_revision":3})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled");
     assert!(
         f.call(
             "POST",
@@ -1616,6 +1726,111 @@ async fn message_queue_persists_edits_and_dispatches_once() {
     let snapshot = reopened.status("queue-chat").await.unwrap();
     assert!(snapshot.message_queue.is_empty());
     assert_eq!(snapshot.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn agui_run_admits_one_durable_turn_and_reconciles_the_same_run_id() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"codex","label":"Codex","vendor":"codex","enabled":true,
+        "protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat"]});
+    assert!(
+        f.call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}})
+            )
+        )
+        .await
+        .0
+        .is_success()
+    );
+    assert!(
+        f.call(
+            "POST",
+            "/v2/chats",
+            Some(json!({"id":"agent","project_id":"project",
+            "selection":{"mode":"explicit","profile_id":"codex"}}))
+        )
+        .await
+        .0
+        .is_success()
+    );
+    let request = |body: &Value, token| {
+        Request::builder()
+            .method("POST")
+            .uri("/v2/agui")
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("X-Goblins-Token", token)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    let mut body = json!({"threadId":"agent","runId":"fixture-run","messages":[
+        {"id":"past","role":"assistant","content":"Earlier conversation"},
+        {"id":"this","role":"user","content":"Current prompt"}
+    ],"tools":[],"state":{},"context":[],"forwardedProps":{}});
+    assert_eq!(
+        f.app
+            .clone()
+            .oneshot(request(&body, "bad-token"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for _ in 0..2 {
+        let response = f
+            .app
+            .clone()
+            .oneshot(request(&body, "test-instance-token"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()[axum::http::header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream")
+        );
+        let frame = response
+            .into_body()
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let line = std::str::from_utf8(&frame)
+            .unwrap()
+            .trim()
+            .strip_prefix("data: ")
+            .unwrap();
+        let started: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            started,
+            json!({"type":"RUN_STARTED","threadId":"agent","runId":"fixture-run"})
+        );
+    }
+    let (_, chat) = f.call("GET", "/v2/chats/agent", None).await;
+    assert_eq!(chat["chat"]["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(chat["chat"]["turns"][0]["text"], "Current prompt");
+
+    body["messages"][1]["content"] = json!("Conflicting retry");
+    assert_eq!(
+        f.call("POST", "/v2/agui", Some(body.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    body["tools"] = json!([{"name":"unapproved","description":"unapproved","parameters":{}}]);
+    assert_eq!(
+        f.call("POST", "/v2/agui", Some(body)).await.0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]

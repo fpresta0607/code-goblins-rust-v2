@@ -1,5 +1,5 @@
 // Cache only immutable/public shell assets. Never cache API data or writes.
-const CACHE="goblins-mobile-shell-v1";
+const CACHE="goblins-mobile-shell-v3";
 const SHELL=["/","/app.js","/app.css","/manifest.webmanifest","/icon.png"];
 self.addEventListener("install",event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL))));
 self.addEventListener("activate",event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith("goblins-mobile-shell-")&&key!==CACHE).map(key=>caches.delete(key))))));

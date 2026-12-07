@@ -4,15 +4,20 @@ const connection = el("connection"), notice = el("notice"), dashboard = el("dash
 let busy = false, refreshing = false, previous = "", activeTab = "decisions", ceoAllowed = false, pendingTurn = null;
 let ceoBusy = false, ceoRefresh = false, ceoEpoch = 0, deviceId = null;
 const transcript = new Map();
+const queueDrafts = new Map();
+let queueSnapshot = "", queueBusy = false;
+let steering = null, lastSteer = null;
 function node(tag, text, parent) { const item = document.createElement(tag); if (text != null) item.textContent = text; if (parent) parent.append(item); return item; }
 function clearDashboard(revoked = false) {
   previous = ""; dashboard.hidden = true;
   el("questions").replaceChildren(); el("projects").replaceChildren(); el("device").textContent = "";
   ceoAllowed = false; ceoEpoch++; transcript.clear();
+  steering = null; el("ceo-steer-status").textContent = "";
+  resetQueue(!revoked);
   el("tab-ceo").hidden = true; el("ceo-history").replaceChildren(); el("ceo-status").textContent = "";
   // On transient connection loss retain the exact pending identity in memory.
   // Revocation or a changed device clears all private text and pending state.
-  if (revoked) { el("ceo-message").value = ""; pendingTurn = null; deviceId = null; }
+  if (revoked) { el("ceo-message").value = ""; pendingTurn = null; lastSteer = null; deviceId = null; }
   updateComposer(); switchTab("decisions");
 }
 async function request(path, input) {
@@ -23,7 +28,7 @@ function render(data) {
   if (deviceId !== null && deviceId !== data.device.id) clearDashboard(true);
   deviceId = data.device.id;
   ceoAllowed = data.device.portfolio_ceo === true;
-  if (!ceoAllowed) { pendingTurn = null; el("ceo-message").value = ""; transcript.clear(); el("ceo-history").replaceChildren(); updateComposer(); }
+  if (!ceoAllowed) { resetQueue(); steering = null; lastSteer = null; pendingTurn = null; el("ceo-message").value = ""; transcript.clear(); el("ceo-history").replaceChildren(); updateComposer(); }
   el("tab-ceo").hidden = !ceoAllowed;
   if (!ceoAllowed && activeTab === "ceo") switchTab("decisions");
   pairing.hidden = true; dashboard.hidden = false; connection.textContent = "Connected to your controller"; el("device").textContent = data.device.label;
@@ -82,8 +87,85 @@ for (const tab of ["decisions","ceo","projects"]) el("tab-"+tab).onclick = () =>
 function updateComposer() {
   el("ceo-message").disabled = ceoBusy || pendingTurn !== null;
   el("ceo-send").disabled = ceoBusy || pendingTurn !== null;
+  el("ceo-steer").hidden = !steering?.available;
+  el("ceo-steer").disabled = ceoBusy || pendingTurn !== null || !el("ceo-message").value.trim();
   el("ceo-check").hidden = pendingTurn === null;
   el("ceo-check").disabled = ceoBusy;
+}
+function resetQueue(preserveDrafts = false) {
+  queueSnapshot = "";
+  if (!preserveDrafts) queueDrafts.clear();
+  el("ceo-queue").replaceChildren();
+  el("ceo-queue").hidden = true;
+}
+async function changeQueuedMessage(item, action) {
+  if (queueBusy || !ceoAllowed || dashboard.hidden) return;
+  const epoch = ceoEpoch;
+  queueBusy = true;
+  try {
+    await request("/api/ceo/queue/"+encodeURIComponent(item.id), action);
+    if (epoch !== ceoEpoch) return;
+    queueDrafts.delete(item.id);
+    el("ceo-status").textContent = {
+      edit: "Queued message updated.",
+      send_next: "Message will run next at a safe turn boundary.",
+      cancel: "Queued message removed."
+    }[action.action];
+    document.activeElement?.blur();
+  } catch (err) {
+    if (epoch !== ceoEpoch) return;
+    el("ceo-status").textContent = err.message;
+    if (err.status === 401 || err.status === 403) { clearDashboard(true); void refresh(); }
+  } finally {
+    queueBusy = false;
+    if (epoch === ceoEpoch && el("ceo-queue").contains(document.activeElement)) document.activeElement.blur();
+    queueSnapshot = "";
+    void refreshCeo();
+  }
+}
+function renderQueue(queue) {
+  const section = el("ceo-queue");
+  const serialized = JSON.stringify(queue);
+  if (queueBusy || serialized === queueSnapshot || section.contains(document.activeElement)) return;
+  queueSnapshot = serialized;
+  for (const id of queueDrafts.keys()) if (!queue.some(item => item.id === id)) queueDrafts.delete(id);
+  section.replaceChildren();
+  section.hidden = queue.length === 0;
+  if (!queue.length) return;
+  node("h2", "Queued messages", section);
+  for (const item of queue) {
+    const card = node("article", null, section);
+    node("p", item.text, card);
+    if (item.blocked_reason) node("p", item.blocked_reason, card);
+    const actions = node("div", null, card);
+    actions.className = "toolbar";
+    const next = node("button", "Send next", actions);
+    next.onclick = () => changeQueuedMessage(item, {action:"send_next",expected_revision:item.revision});
+    const cancel = node("button", "Remove", actions);
+    cancel.onclick = () => {
+      if (confirm("Remove this queued message?")) void changeQueuedMessage(item, {action:"cancel",expected_revision:item.revision});
+    };
+    if (item.editable) {
+      const edit = node("details", null, card);
+      node("summary", "Edit message", edit);
+      const form = node("form", null, edit);
+      const input = node("textarea", null, node("label", "Queued message", form));
+      input.rows = 3;
+      input.maxLength = 8192;
+      const draft = queueDrafts.get(item.id);
+      input.value = draft?.text ?? item.text;
+      edit.open = draft !== undefined;
+      input.oninput = () => queueDrafts.set(item.id, {text:input.value,revision:draft?.revision ?? item.revision});
+      node("button", "Save changes", form).type = "submit";
+      form.onsubmit = event => {
+        event.preventDefault();
+        const pending = queueDrafts.get(item.id);
+        if (!pending || !pending.text.trim()) return;
+        if (pending.revision !== item.revision && !confirm("This message changed on another device. Save your draft over its current text?")) return;
+        void changeQueuedMessage(item, {action:"edit",text:pending.text,expected_revision:item.revision});
+      };
+    }
+  }
 }
 async function refreshCeo() {
   if (ceoRefresh || ceoBusy || !ceoAllowed || activeTab !== "ceo" || dashboard.hidden) return;
@@ -93,8 +175,29 @@ async function refreshCeo() {
     const data = await request("/api/ceo");
     if (epoch !== ceoEpoch || !ceoAllowed || dashboard.hidden) return;
     const turns = Array.isArray(data.turns) ? data.turns : [];
+    const queue = Array.isArray(data.queue) ? data.queue : [];
+    steering = data.live_steering || null;
+    const operations = Array.isArray(steering?.operations) ? steering.operations : [];
+    if (pendingTurn?.turnId && operations.some(operation => operation.id === pendingTurn.id)) {
+      lastSteer = pendingTurn.id;
+      pendingTurn = null; el("ceo-message").value = "";
+    }
+    const recorded = operations.find(operation => operation.id === lastSteer);
+    if (recorded) {
+      el("ceo-steer-status").textContent = {
+        pending: "Waiting for Pi to acknowledge the steering message.",
+        accepted: "Pi accepted the steering message.",
+        rejected: "Pi rejected the steering message.",
+        not_sent: "The turn ended before the steering message was sent.",
+        uncertain: "Pi did not confirm what happened to the steering message."
+      }[recorded.state] || "";
+    }
+    updateComposer();
+    renderQueue(queue);
+    el("ceo-send").textContent = queue.length || turns.some(turn => !["completed","failed","cancelled"].includes(turn.state))
+      ? "Queue message" : "Send message";
     const history = document.createDocumentFragment();
-    if (pendingTurn && turns.some(turn => turn.id === pendingTurn.id)) {
+    if (pendingTurn && !pendingTurn.turnId && [...turns, ...queue].some(turn => turn.id === pendingTurn.id)) {
       pendingTurn = null; el("ceo-message").value = ""; updateComposer();
       el("ceo-status").textContent = "Message recorded.";
     }
@@ -122,31 +225,45 @@ async function refreshCeo() {
   } catch (err) {
     if (epoch !== ceoEpoch) return;
     el("ceo-history").replaceChildren();
+    steering = null; updateComposer();
+    el("ceo-queue").hidden = true;
+    queueSnapshot = "";
     el("ceo-status").textContent = err.message;
     if (err.status === 401 || err.status === 403) { clearDashboard(true); void refresh(); }
   } finally { ceoRefresh = false; }
 }
-async function submitCeo() {
+async function submitCeo(steer = false) {
   if (ceoBusy || !ceoAllowed || dashboard.hidden) return;
   if (!pendingTurn) {
     const text = el("ceo-message").value.trim();
-    if (!text || !confirm("Send this message to your existing CEO?")) return;
-    pendingTurn = {id:"mobile-"+crypto.randomUUID(),text};
+    if (!text || (steer && !steering?.available)) return;
+    if (!confirm(steer ? "Steer the current CEO turn?" : "Submit this message to your existing CEO?")) return;
+    pendingTurn = {id:"mobile-"+crypto.randomUUID(),text,turnId:steer ? steering.turn_id : null};
   }
   const epoch = ceoEpoch;
   ceoBusy = true; updateComposer();
   try {
-    await request("/api/ceo/turns",pendingTurn);
+    const { id, text, turnId } = pendingTurn;
+    const path = turnId ? "/api/ceo/turns/"+encodeURIComponent(turnId)+"/steer" : "/api/ceo/queue";
+    await request(path,{id,text});
     if (epoch !== ceoEpoch) return;
+    if (turnId) lastSteer = id;
     pendingTurn = null; el("ceo-message").value = "";
-    el("ceo-status").textContent = "Message recorded.";
+    el("ceo-status").textContent = turnId ? "Steering request recorded." : "Message recorded.";
   } catch (err) {
     if (epoch !== ceoEpoch) return;
-    el("ceo-status").textContent = "Submission not confirmed. Reconcile the same message ID before sending another.";
+    if ([400, 404, 409].includes(err.status)) {
+      pendingTurn = null;
+      el("ceo-status").textContent = err.message;
+    } else {
+      el("ceo-status").textContent = "Submission not confirmed. Reconcile the same message ID before sending another.";
+    }
     if (err.status === 401 || err.status === 403) { clearDashboard(true); void refresh(); }
   } finally { ceoBusy = false; updateComposer(); void refreshCeo(); }
 }
 el("ceo-form").onsubmit = event => { event.preventDefault(); void submitCeo(); };
+el("ceo-steer").onclick = () => void submitCeo(true);
+el("ceo-message").oninput = updateComposer;
 el("ceo-check").onclick = () => { if(confirm("Retry only the same message identity?")) void submitCeo(); };
 setInterval(()=>{if(!document.hidden)void refresh();},8000); void refresh();
 if("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(()=>{});

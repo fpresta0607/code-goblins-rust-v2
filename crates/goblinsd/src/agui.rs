@@ -1,18 +1,78 @@
-//! Read-only AG-UI observation of an existing durable native chat turn.
-//! A reconnect sends a fresh message snapshot; it never starts a new turn.
-//! The scoped stream is not yet a RunAgentInput execution endpoint.
-
+//! Authenticated AG-UI execution and observation over durable chat turns.
 use crate::control::{ApiResult, Control};
 use axum::{
+    Json,
     extract::{Path, State},
     response::sse::{Event, KeepAlive, Sse},
 };
-use goblins_core::harness::{ChatEvent, TurnRecord, TurnState};
+use goblins_core::harness::{ChatEvent, HarnessError, TurnRecord, TurnRequest, TurnState};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, convert::Infallible, sync::atomic::Ordering, time::Duration};
 
 const PAGE: usize = 500;
 const MAX_TEXT: usize = 1024 * 1024;
+const MAX_MESSAGES: usize = 512;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RunInput {
+    thread_id: String,
+    run_id: String,
+    protocol_version: Option<String>,
+    parent_run_id: Option<String>,
+    state: Option<Value>,
+    messages: Vec<Value>,
+    #[serde(default)]
+    tools: Vec<Value>,
+    #[serde(default)]
+    context: Vec<Value>,
+    forwarded_props: Option<Value>,
+    #[serde(default)]
+    resume: Vec<Value>,
+}
+
+impl RunInput {
+    fn into_turn(self) -> Result<(String, TurnRequest), HarnessError> {
+        if self
+            .protocol_version
+            .as_deref()
+            .is_some_and(|version| version != "1.0")
+            || self.parent_run_id.is_some()
+            || self.state.is_some_and(|state| state != json!({}))
+            || !self.tools.is_empty()
+            || !self.context.is_empty()
+            || self.forwarded_props.is_some_and(|props| props != json!({}))
+            || !self.resume.is_empty()
+        {
+            return Err(HarnessError::Invalid(
+                "this AG-UI endpoint accepts a user turn in an existing conversation; tools and history are configured on the controller".into(),
+            ));
+        }
+        if self.messages.is_empty() || self.messages.len() > MAX_MESSAGES {
+            return Err(HarnessError::Invalid("invalid AG-UI message count".into()));
+        }
+        // Earlier messages may be supplied by the client SDK, but continuing
+        // the saved provider session owns history. Accept only the last user
+        // text as the new effect.
+        let message = self.messages.last().unwrap();
+        if message["role"] != "user" || message["id"].as_str().is_none_or(str::is_empty) {
+            return Err(HarnessError::Invalid(
+                "final AG-UI message must be a user message with an ID".into(),
+            ));
+        }
+        let text = message["content"]
+            .as_str()
+            .ok_or_else(|| HarnessError::Invalid("AG-UI user message must contain text".into()))?;
+        Ok((
+            self.thread_id,
+            TurnRequest {
+                id: self.run_id,
+                text: text.to_owned(),
+            },
+        ))
+    }
+}
 
 struct Projection {
     thread: String,
@@ -21,6 +81,8 @@ struct Projection {
     text: String,
     cursor: u64,
     state: Option<TurnState>,
+    streaming_text: bool,
+    snapshot_only: bool,
 }
 
 impl Projection {
@@ -32,6 +94,8 @@ impl Projection {
             text: String::new(),
             cursor: 0,
             state: None,
+            streaming_text: false,
+            snapshot_only: false,
         }
     }
 
@@ -43,7 +107,7 @@ impl Projection {
         })];
         if !self.text.is_empty() {
             messages.push(json!({
-                "id": format!("{}:{}:assistant", self.thread, self.run),
+                "id": self.assistant_id(),
                 "role": "assistant",
                 "content": self.text,
             }));
@@ -84,6 +148,46 @@ impl Projection {
         Ok(changed)
     }
 
+    fn assistant_id(&self) -> String {
+        format!("{}:{}:assistant", self.thread, self.run)
+    }
+
+    fn emit_changes(
+        &mut self,
+        old_length: usize,
+        old_text_unchanged: bool,
+        out: &mut VecDeque<Value>,
+    ) {
+        if !old_text_unchanged {
+            self.end_text(out);
+            self.snapshot_only = true;
+        }
+        if self.snapshot_only {
+            out.push_back(self.messages());
+            return;
+        }
+        let Some(delta) = self
+            .text
+            .get(old_length..)
+            .filter(|delta| !delta.is_empty())
+        else {
+            return;
+        };
+        let id = self.assistant_id();
+        if !self.streaming_text {
+            out.push_back(json!({"type":"TEXT_MESSAGE_START","messageId":id,"role":"assistant"}));
+            self.streaming_text = true;
+        }
+        out.push_back(json!({"type":"TEXT_MESSAGE_CONTENT","messageId":id,"delta":delta}));
+    }
+
+    fn end_text(&mut self, out: &mut VecDeque<Value>) {
+        if self.streaming_text {
+            out.push_back(json!({"type":"TEXT_MESSAGE_END","messageId":self.assistant_id()}));
+            self.streaming_text = false;
+        }
+    }
+
     fn state_snapshot(&mut self, state: TurnState) -> Option<Value> {
         if self.state == Some(state) {
             return None;
@@ -96,11 +200,11 @@ impl Projection {
     }
 
     fn started(&self) -> Value {
-        json!({"type":"RUN_STARTED","threadId":self.thread,"runId":format!("{}:{}",self.thread,self.run)})
+        json!({"type":"RUN_STARTED","threadId":self.thread,"runId":self.run})
     }
 
     fn finished(&self) -> Value {
-        json!({"type":"RUN_FINISHED","threadId":self.thread,"runId":format!("{}:{}",self.thread,self.run)})
+        json!({"type":"RUN_FINISHED","threadId":self.thread,"runId":self.run})
     }
 }
 
@@ -134,8 +238,13 @@ impl StreamState {
             .chats
             .events(&p.thread, &p.run, p.cursor, PAGE)
             .await?;
+        let old_text = p.text.clone();
         if p.apply(&rows)? {
-            self.pending.push_back(p.messages());
+            p.emit_changes(
+                old_text.len(),
+                p.text.starts_with(&old_text),
+                &mut self.pending,
+            );
         }
         if let Some(snapshot) = p.state_snapshot(turn.state) {
             self.pending.push_back(snapshot);
@@ -143,6 +252,7 @@ impl StreamState {
         // A terminal receipt is authoritative only once all journal pages
         // have been read. An uncertain turn is not a successful run.
         if turn.state.is_terminal() && rows.len() < PAGE {
+            p.end_text(&mut self.pending);
             self.pending.push_back(match turn.state {
                 TurnState::Completed => p.finished(),
                 TurnState::Cancelled => failure("Run cancelled."),
@@ -151,6 +261,7 @@ impl StreamState {
             self.done = true;
         }
         if turn.state == TurnState::Uncertain && rows.len() < PAGE {
+            p.end_text(&mut self.pending);
             self.pending.push_back(observation_unavailable());
             self.done = true;
         }
@@ -175,6 +286,23 @@ pub(crate) async fn observe(
         .into_iter()
         .find(|turn| turn.id == run)
         .ok_or_else(|| anyhow::anyhow!("turn not found"))?;
+    Ok(stream(controller, thread, turn))
+}
+
+pub(crate) async fn run(
+    State(controller): State<Control>,
+    Json(input): Json<RunInput>,
+) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    let (thread, request) = input.into_turn()?;
+    let turn = controller.app.chats.turn(&thread, request).await?;
+    Ok(stream(controller, thread, turn))
+}
+
+fn stream(
+    controller: Control,
+    thread: String,
+    turn: TurnRecord,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let projection = Projection::new(thread, &turn);
     let pending = VecDeque::from([projection.started(), projection.messages()]);
     let state = StreamState {
@@ -195,6 +323,7 @@ pub(crate) async fn observe(
                 return None;
             }
             if state.read().await.is_err() {
+                state.projection.end_text(&mut state.pending);
                 state.pending.push_back(observation_unavailable());
                 state.done = true;
             }
@@ -203,7 +332,7 @@ pub(crate) async fn observe(
             }
         }
     });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
 }
 
 #[cfg(test)]
@@ -218,6 +347,8 @@ mod tests {
             text: String::new(),
             cursor: 0,
             state: None,
+            streaming_text: false,
+            snapshot_only: false,
         }
     }
 
@@ -249,6 +380,25 @@ mod tests {
         replay.apply(&rows[2..]).unwrap();
         assert_eq!(replay.messages(), expected);
         assert!(replay.apply(&rows[3..]).is_err());
+    }
+
+    #[test]
+    fn standard_text_events_and_authoritative_replacements_keep_one_message_id() {
+        let mut p = fixture();
+        let mut events = VecDeque::new();
+        p.apply(&[row(1, "text_delta", "Draft")]).unwrap();
+        p.emit_changes(0, true, &mut events);
+        assert_eq!(events[0]["type"], "TEXT_MESSAGE_START");
+        assert_eq!(events[0]["messageId"], "chat:turn:assistant");
+        assert_eq!(events[1]["delta"], "Draft");
+        events.clear();
+
+        p.apply(&[row(2, "message", "Final")]).unwrap();
+        p.emit_changes("Draft".len(), false, &mut events);
+        assert_eq!(events[0]["type"], "TEXT_MESSAGE_END");
+        assert_eq!(events[1]["type"], "MESSAGES_SNAPSHOT");
+        assert_eq!(events[1]["messages"][1]["id"], "chat:turn:assistant");
+        assert_eq!(events[1]["messages"][1]["content"], "Final");
     }
 
     #[test]

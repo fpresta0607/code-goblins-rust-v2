@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::{
-    harness::{ChatRecord, TurnRequest},
+    harness::{ChatRecord, HarnessError, QueueAction, TurnRequest},
     mobile::Device,
     questions::Answer,
 };
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
 
 const COOKIE: &str = "__Host-goblins-mobile";
+const MAX_MOBILE_MESSAGE_BYTES: usize = 32 * 1024;
 
 #[derive(Clone)]
 pub struct Gateway {
@@ -113,7 +114,10 @@ pub fn router(app: Arc<Application>, origin: String) -> Result<Router> {
         .route("/api/status", get(status))
         .route("/api/ceo", get(ceo_status))
         .route("/api/ceo/turns", post(ceo_turn))
+        .route("/api/ceo/queue", post(ceo_enqueue))
+        .route("/api/ceo/queue/{id}", post(ceo_queue_action))
         .route("/api/ceo/turns/{id}/messages", get(ceo_messages))
+        .route("/api/ceo/turns/{id}/steer", post(ceo_steer))
         .route("/api/logout", post(logout))
         .route(
             "/api/projects/{project}/questions/{id}/answer",
@@ -314,7 +318,24 @@ async fn ceo_status(State(state): State<Gateway>, headers: HeaderMap) -> Respons
             })
         })
         .collect();
-    Json(json!({"chat_id":chat.id,"turns":turns,"truncated":chat.turns.len()>20})).into_response()
+    let queue: Vec<_> = chat
+        .message_queue
+        .iter()
+        .map(|message| {
+            let editable = message.text.len() <= MAX_MOBILE_MESSAGE_BYTES
+                && message.text.encode_utf16().count() <= 8192;
+            json!({
+                "id": message.id,
+                "text": message.text.chars().take(8192).collect::<String>(),
+                "editable": editable,
+                "revision": message.revision,
+                "priority": message.priority,
+                "blocked_reason": message.blocked_reason,
+            })
+        })
+        .collect();
+    Json(json!({"chat_id":chat.id,"turns":turns,"queue":queue,"live_steering":chat.live_steering,"truncated":chat.turns.len()>20}))
+        .into_response()
 }
 
 async fn ceo_messages(
@@ -382,7 +403,7 @@ async fn ceo_turn(
         Ok(chat) => chat,
         Err(response) => return response,
     };
-    if request.text.len() > 32 * 1024 || !request.id.starts_with("mobile-") {
+    if request.text.len() > MAX_MOBILE_MESSAGE_BYTES || !request.id.starts_with("mobile-") {
         return error(
             StatusCode::BAD_REQUEST,
             "invalid mobile turn identity or message size",
@@ -400,6 +421,108 @@ async fn ceo_turn(
             StatusCode::CONFLICT,
             "message not accepted; reconcile the CEO conversation before retrying",
         ),
+    }
+}
+
+async fn ceo_enqueue(
+    State(state): State<Gateway>,
+    headers: HeaderMap,
+    Json(request): Json<TurnRequest>,
+) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if request.text.len() > MAX_MOBILE_MESSAGE_BYTES || !request.id.starts_with("mobile-") {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid mobile turn identity or message size",
+        );
+    }
+    match state.app.chats.enqueue(&chat.id, request).await {
+        Ok(message) => (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "id": message.id, "state": message.state, "revision": message.revision
+            })),
+        )
+            .into_response(),
+        Err(error) => queue_error(error),
+    }
+}
+
+async fn ceo_queue_action(
+    State(state): State<Gateway>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(action): Json<QueueAction>,
+) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if matches!(&action, QueueAction::Edit { text, .. } if text.len() > MAX_MOBILE_MESSAGE_BYTES) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "message is too large to edit on mobile",
+        );
+    }
+    match state.app.chats.queue_action(&chat.id, &id, action).await {
+        Ok(message) => Json(json!({
+            "id": message.id, "state": message.state, "revision": message.revision
+        }))
+        .into_response(),
+        Err(error) => queue_error(error),
+    }
+}
+
+async fn ceo_steer(
+    State(state): State<Gateway>,
+    headers: HeaderMap,
+    Path(turn): Path<String>,
+    Json(request): Json<TurnRequest>,
+) -> Response {
+    let chat = match authorized_ceo(&state, &headers).await {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    if request.text.len() > MAX_MOBILE_MESSAGE_BYTES || !request.id.starts_with("mobile-") {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid mobile steering identity or message size",
+        );
+    }
+    match state.app.chats.steer(&chat.id, &turn, request).await {
+        Ok(record) => (StatusCode::ACCEPTED, Json(record)).into_response(),
+        Err(HarnessError::Conflict(_)) => error(
+            StatusCode::CONFLICT,
+            "the agent is no longer accepting live steering for this turn",
+        ),
+        Err(HarnessError::Invalid(_)) => error(
+            StatusCode::BAD_REQUEST,
+            "live steering is unavailable for this conversation",
+        ),
+        Err(HarnessError::NotFound(_)) => {
+            error(StatusCode::NOT_FOUND, "CEO turn is no longer available")
+        }
+        Err(_) => internal(),
+    }
+}
+
+fn queue_error(cause: HarnessError) -> Response {
+    match cause {
+        HarnessError::NotFound(_) => error(
+            StatusCode::NOT_FOUND,
+            "queued message is no longer available",
+        ),
+        HarnessError::Invalid(_) => {
+            error(StatusCode::BAD_REQUEST, "invalid message or queue is full")
+        }
+        HarnessError::Conflict(_) => error(
+            StatusCode::CONFLICT,
+            "queued message changed; refresh before trying again",
+        ),
+        _ => internal(),
     }
 }
 
