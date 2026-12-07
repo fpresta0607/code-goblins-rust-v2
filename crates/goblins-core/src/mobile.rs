@@ -26,6 +26,9 @@ pub struct Device {
     pub id: String,
     pub label: String,
     pub project_ids: Vec<String>,
+    /// Explicit portfolio-wide CEO chat grant; never implied by project access.
+    #[serde(default)]
+    pub portfolio_ceo: bool,
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
     pub status: String,
@@ -60,12 +63,12 @@ fn valid_secret(value: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<Device>> {
-    let row: Option<(String, String, String, i64, i64, String)> = db.query_row(
-        "SELECT id,label,scope,created_at_ms,expires_at_ms,status FROM mobile_devices_v1 WHERE id=?1",
-        [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
+    let row: Option<(String, String, String, i64, i64, String, bool)> = db.query_row(
+        "SELECT d.id,d.label,d.scope,d.created_at_ms,d.expires_at_ms,d.status,EXISTS(SELECT 1 FROM mobile_ceo_grants_v1 g WHERE g.device_id=d.id) FROM mobile_devices_v1 d WHERE d.id=?1",
+        [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
     ).optional()?;
     row.map(
-        |(id, label, scope, created_at_ms, expires_at_ms, mut status)| {
+        |(id, label, scope, created_at_ms, expires_at_ms, mut status, portfolio_ceo)| {
             if status != "revoked" && expires_at_ms <= now {
                 status = "expired".into();
             }
@@ -73,6 +76,7 @@ fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<Device>> {
                 id,
                 label,
                 project_ids: serde_json::from_str(&scope)?,
+                portfolio_ceo,
                 created_at_ms,
                 expires_at_ms,
                 status,
@@ -93,13 +97,29 @@ impl MobileService {
                 CHECK((status='pending' AND pair_hash IS NOT NULL AND token_hash IS NULL) OR
                       (status='paired' AND pair_hash IS NULL AND token_hash IS NOT NULL) OR
                       (status='revoked' AND pair_hash IS NULL AND token_hash IS NULL))
+            );
+            CREATE TABLE IF NOT EXISTS mobile_ceo_grants_v1 (
+                device_id TEXT PRIMARY KEY REFERENCES mobile_devices_v1(id) ON DELETE CASCADE
             );")?;
             Ok(())
         }).await?;
         Ok(Self(store))
     }
 
-    pub async fn issue(&self, mut request: PairRequest) -> Result<PairTicket> {
+    pub async fn issue(&self, request: PairRequest) -> Result<PairTicket> {
+        self.issue_inner(request, false).await
+    }
+
+    /// Only the authenticated owner API may select this broader grant.
+    pub async fn issue_portfolio_ceo(&self, request: PairRequest) -> Result<PairTicket> {
+        self.issue_inner(request, true).await
+    }
+
+    async fn issue_inner(
+        &self,
+        mut request: PairRequest,
+        portfolio_ceo: bool,
+    ) -> Result<PairTicket> {
         request.label = request.label.trim().to_owned();
         if request.label.is_empty()
             || request.label.len() > 128
@@ -131,6 +151,9 @@ impl MobileService {
             let code = secret();
             tx.execute("INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,pair_hash) VALUES(?1,?2,?3,?4,?5,'pending',?6)",
                 params![id,request.label,serde_json::to_string(&request.project_ids)?,now,now.saturating_add(PAIR_LIFETIME_MS),hash(&code)])?;
+            if portfolio_ceo {
+                tx.execute("INSERT INTO mobile_ceo_grants_v1(device_id) VALUES(?1)", [&id])?;
+            }
             let device = read_device(&tx, &id, now)?.ok_or_else(|| invalid("pairing was not recorded"))?;
             tx.commit()?;
             Ok(PairTicket {device, code})
