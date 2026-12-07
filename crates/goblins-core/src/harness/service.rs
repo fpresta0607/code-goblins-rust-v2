@@ -262,7 +262,8 @@ impl ChatService {
                 .any(|item| item.record.state == MessageQueueState::Pending)
             {
                 return Err(HarnessError::Conflict(
-                    "pending messages exist; enqueue or manage them instead of bypassing the queue".into(),
+                    "pending messages exist; enqueue or manage them instead of bypassing the queue"
+                        .into(),
                 ));
             }
         }

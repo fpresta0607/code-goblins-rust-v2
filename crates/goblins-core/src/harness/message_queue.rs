@@ -51,7 +51,11 @@ pub(super) async fn load_pending(store: &StateStore, chat: &str) -> Result<Vec<S
     load_messages(store, chat, true).await
 }
 
-async fn load_messages(store: &StateStore, chat: &str, pending_only: bool) -> Result<Vec<StoredMessage>> {
+async fn load_messages(
+    store: &StateStore,
+    chat: &str,
+    pending_only: bool,
+) -> Result<Vec<StoredMessage>> {
     let chat = chat.to_owned();
     let mut items: Vec<StoredMessage> = store
         .call(move |db, _| {
@@ -89,7 +93,9 @@ fn replace(
         params![chat, message.record.id, serde_json::to_string(message)?, revision],
     )?;
     if changed != 1 {
-        return Err(StateError::InvalidInput("queued message changed or was dispatched".into()));
+        return Err(StateError::InvalidInput(
+            "queued message changed or was dispatched".into(),
+        ));
     }
     Ok(())
 }
@@ -129,14 +135,18 @@ impl ChatService {
         }
         let turns = load_turns(&self.store, chat).await?;
         if turns.iter().any(|t| t.record.id == request.id) {
-            return Err(HarnessError::Conflict("message ID already belongs to a turn".into()));
+            return Err(HarnessError::Conflict(
+                "message ID already belongs to a turn".into(),
+            ));
         }
         let pending = messages
             .iter()
             .filter(|m| m.record.state == MessageQueueState::Pending)
             .count();
         if pending >= 64 || messages.len() >= 1000 || turns.len() + pending >= 1000 {
-            return Err(HarnessError::Invalid("conversation queue capacity reached".into()));
+            return Err(HarnessError::Invalid(
+                "conversation queue capacity reached".into(),
+            ));
         }
         let now = now_ms();
         let message = StoredMessage {
@@ -184,7 +194,9 @@ impl ChatService {
             .cloned()
             .ok_or_else(|| HarnessError::NotFound(id.into()))?;
         let revision = match &action {
-            QueueAction::Edit { expected_revision, .. }
+            QueueAction::Edit {
+                expected_revision, ..
+            }
             | QueueAction::Cancel { expected_revision }
             | QueueAction::SendNext { expected_revision } => *expected_revision,
         };
@@ -200,7 +212,10 @@ impl ChatService {
         }
         match action {
             QueueAction::Edit { text, .. } => {
-                validate_message(&TurnRequest { id: id.into(), text: text.clone() })?;
+                validate_message(&TurnRequest {
+                    id: id.into(),
+                    text: text.clone(),
+                })?;
                 item.record.text = text;
             }
             QueueAction::Cancel { .. } => item.record.state = MessageQueueState::Cancelled,
@@ -217,7 +232,10 @@ impl ChatService {
                 let takeovers = load_takeovers(&self.store, chat).await?;
                 // Priority selected while running is not permission to
                 // automatically resume after a future failure or cancellation.
-                item.explicit_resume = turns.iter().chain(&takeovers).all(|turn| turn.record.state.is_terminal());
+                item.explicit_resume = turns
+                    .iter()
+                    .chain(&takeovers)
+                    .all(|turn| turn.record.state.is_terminal());
             }
         }
         item.record.revision += 1;
@@ -254,16 +272,32 @@ impl ChatService {
             .any(|turn| !turn.record.state.is_terminal())
         {
             Some("Waiting for the current invocation to finish.".to_owned())
-        } else if turns.last().is_some_and(|turn| turn.record.provider_session_id.is_none()) {
+        } else if turns
+            .last()
+            .is_some_and(|turn| turn.record.provider_session_id.is_none())
+        {
             Some("No confirmed provider session; preserve this message and inspect the previous turn.".to_owned())
-        } else if !item.explicit_resume && (turns.last().is_some_and(|turn| turn.record.state != TurnState::Completed) || takeovers.last().is_some_and(|turn| turn.record.updated_at_ms >= turns.last().map_or(0, |t| t.record.updated_at_ms))) {
-            Some("Previous work needs review. Choose Send next to explicitly resume when safe.".to_owned())
+        } else if !item.explicit_resume
+            && (turns
+                .last()
+                .is_some_and(|turn| turn.record.state != TurnState::Completed)
+                || takeovers.last().is_some_and(|turn| {
+                    turn.record.updated_at_ms >= turns.last().map_or(0, |t| t.record.updated_at_ms)
+                }))
+        {
+            Some(
+                "Previous work needs review. Choose Send next to explicitly resume when safe."
+                    .to_owned(),
+            )
         } else {
             let request = TurnRequest {
                 id: item.record.id.clone(),
                 text: item.record.text.clone(),
             };
-            match self.turn_locked(chat, request, false, Some(item.clone())).await {
+            match self
+                .turn_locked(chat, request, false, Some(item.clone()))
+                .await
+            {
                 Ok(_) => return Ok(()),
                 Err(error) => Some(error.to_string()),
             }

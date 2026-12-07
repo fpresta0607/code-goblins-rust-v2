@@ -216,9 +216,16 @@ pub struct QueuedMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QueueAction {
-    Edit { expected_revision: i64, text: String },
-    Cancel { expected_revision: i64 },
-    SendNext { expected_revision: i64 },
+    Edit {
+        expected_revision: i64,
+        text: String,
+    },
+    Cancel {
+        expected_revision: i64,
+    },
+    SendNext {
+        expected_revision: i64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

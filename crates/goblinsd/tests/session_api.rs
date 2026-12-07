@@ -1416,7 +1416,10 @@ async fn message_queue_persists_edits_and_dispatches_once() {
         assert_eq!(status, StatusCode::ACCEPTED);
     }
     let (_, snapshot) = f.call("GET", "/v2/chats/queue-chat", None).await;
-    assert_eq!(snapshot["chat"]["message_queue"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        snapshot["chat"]["message_queue"].as_array().unwrap().len(),
+        2
+    );
     assert_eq!(snapshot["chat"]["turns"], json!([]));
     let (status, _) = f
         .call(
