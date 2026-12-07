@@ -530,7 +530,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_owner_decision",
-            "Read the owner's response to this chat's question. Skip does not authorize a tool action.",
+            "Read the owner's response to this chat's question. An annotated answer contains the underlying decision and component feedback. Skip (including annotated Skip) and feedback do not authorize a tool action.",
             json!({"id":string()}),
             vec!["id"],
         ),
