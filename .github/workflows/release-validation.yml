@@ -47,7 +47,7 @@ jobs:
           image=docker.io/library/redis:8.12.0
           docker pull "$image"
           docker image inspect --format '{{json .RepoDigests}}' "$image"
-          docker run --rm -d --network none --name goblins-ci-redis "$image"
+          docker run --rm -d --publish 127.0.0.1::6379 --name goblins-ci-redis "$image"
           trap 'docker rm -f goblins-ci-redis >/dev/null 2>&1 || true' EXIT
           for attempt in {1..30}; do
             if docker exec goblins-ci-redis redis-cli PING | grep -qx PONG; then break; fi
@@ -56,12 +56,10 @@ jobs:
           docker exec goblins-ci-redis redis-cli PING | grep -qx PONG
           docker exec goblins-ci-redis redis-cli INFO server | grep '^redis_version:8\.'
           docker exec goblins-ci-redis redis-cli --raw COMMAND INFO FT.SEARCH | grep -qi 'ft.search'
-          client="$RUNNER_TEMP/goblins-redis-cli"
-          docker_path="$(command -v docker)"
-          printf '#!/bin/sh\nexec "%s" exec -i goblins-ci-redis redis-cli "$@"\n' "$docker_path" > "$client"
-          chmod 700 "$client"
-          GOBLINS_REDIS_PORT=6379 GOBLINS_REDIS_CLI="$client" GOBLINS_TEST_REDIS8=1 \
-            cargo test --locked -p goblins-core semantic_index::tests::live_hnsw_scope_and_binary_search -- --exact --nocapture
+          port="$(docker port goblins-ci-redis 6379/tcp)"
+          [[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
+            cargo test --locked -p goblins-core --lib live_ -- --nocapture
       - name: Build exact-source development archive
         run: |
           mkdir -p "$RUNNER_TEMP/goblins-candidate"
