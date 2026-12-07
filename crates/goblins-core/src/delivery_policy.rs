@@ -3,7 +3,7 @@
 //! Policy never probes a provider, grants a tool, or retries an accepted turn.
 use crate::{
     decision_model::DecisionConfig,
-    integrations::{HarnessVendor, RouteCandidate},
+    integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
     tasks::TaskStepKind,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -532,6 +532,18 @@ impl DispatchPolicy {
         unique(order)
     }
 
+    /// Only profiles explicitly named in these owner-approved lanes may opt
+    /// into ACP policy routing; this is not an authorization or health receipt.
+    pub fn approved_profiles(&self, order: &[String]) -> Result<BTreeSet<String>> {
+        let mut profiles = BTreeSet::new();
+        for name in order {
+            let lane = self.lanes.get(name).context("unknown routing lane")?;
+            profiles.insert(lane.profile_id.clone());
+            profiles.extend(lane.alternate_profiles.iter().cloned());
+        }
+        Ok(profiles)
+    }
+
     /// Only pre-dispatch selection. Unknown/stale quota is noted, not treated
     /// as a verified allowance. An independent review cannot use the same
     /// vendor/model as the lead or any writing agent in the provided list.
@@ -563,9 +575,10 @@ impl DispatchPolicy {
                     ));
                     continue;
                 };
-                // Pi effort requires installed CLI capability probing, not yet
-                // provided by this native driver. Never ignore a requested effort.
+                // ACP confirms the advertised thought_level selector before
+                // submitting the prompt. Native Pi cannot qualify effort yet.
                 if lane.effort.is_some()
+                    && candidate.protocol != HarnessProtocol::Acp
                     && !matches!(
                         candidate.vendor,
                         HarnessVendor::ClaudeCode | HarnessVendor::Codex

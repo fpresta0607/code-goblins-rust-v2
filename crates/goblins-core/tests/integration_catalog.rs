@@ -918,3 +918,165 @@ async fn explicit_target_never_falls_back_to_local() {
         );
     }
 }
+
+#[tokio::test]
+async fn owner_task_lanes_can_select_acp_without_enabling_unconfigured_auto_chat() {
+    use goblins_core::delivery_policy::DispatchPolicy;
+
+    let fixture = Fixture::new().await;
+    let mut adapter = native("approved-acp", HarnessVendor::Custom);
+    adapter.protocol = HarnessProtocol::Acp;
+    adapter.capabilities.remove(&Capability::BrowserControl);
+    adapter.auth_profile_id = Some("ready".into());
+    let mut unrelated = adapter.clone();
+    unrelated.id = "unrelated-acp".into();
+    unrelated.rank = 10;
+    let mut disabled = adapter.clone();
+    disabled.id = "disabled-acp".into();
+    disabled.enabled = false;
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: adapter.capabilities.clone(),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    fixture
+        .replace(CatalogDocument {
+            harnesses: vec![adapter, unrelated, disabled],
+            auth_profiles: vec![external_login("ready")],
+            ..Default::default()
+        })
+        .await;
+
+    let policy: DispatchPolicy = serde_json::from_value(json!({
+        "default_lane": "build",
+        "escalation_lane": "build",
+        "review_lane": "build",
+        "lanes": {
+            "build": {
+                "profile_id": "approved-acp",
+                "alternate_profiles": ["disabled-acp"],
+                "model": "chosen",
+                "effort": "high"
+            }
+        }
+    }))
+    .unwrap();
+    policy.validate().unwrap();
+    let order = vec!["build".to_owned()];
+    let approved = policy.approved_profiles(&order).unwrap();
+    let mut route = fixture.route();
+    route.required_capabilities = BTreeSet::from([Capability::Coding, Capability::StructuredChat]);
+    let ordinary = fixture.service.route(&route).await.unwrap();
+    assert!(ordinary.selected_profile_id.is_none());
+    let decision = fixture
+        .service
+        .route_for_policy(&route, &approved)
+        .await
+        .unwrap();
+    assert!(has_blocker(
+        &decision,
+        "unrelated-acp",
+        RouteReasonCode::DriverUnavailable
+    ));
+    assert!(has_blocker(
+        &decision,
+        "disabled-acp",
+        RouteReasonCode::Disabled
+    ));
+    let choice = policy.choose(&order, &decision.candidates, 0, &[]).unwrap();
+    assert_eq!(choice.profile_id, "approved-acp");
+    assert_eq!(choice.model, "chosen");
+    assert!(choice.effort.is_some());
+
+    // Resolve again through the ordinary catalog with explicit selection.
+    route.selection = RouteSelection::Explicit {
+        profile_id: choice.profile_id,
+    };
+    assert_eq!(
+        fixture.resolve(route).await.unwrap().harness.protocol,
+        HarnessProtocol::Acp
+    );
+}
+
+#[tokio::test]
+async fn acp_readiness_supports_explicit_scoped_credentials_without_launching_adapter() {
+    let fixture = Fixture::new().await;
+    let secret = "test-only-private-acp-credential";
+    let path = fixture.root.path().join("acp.secret");
+    write_private(&path, secret);
+    let mut profile = native("custom-acp", HarnessVendor::Custom);
+    profile.protocol = HarnessProtocol::Acp;
+    profile.auth_profile_id = Some("acp-auth".into());
+    profile.environment_id = Some("acp-env".into());
+    profile.arguments = vec![ArgumentTemplate::Literal {
+        value: "--acp".into(),
+    }];
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: profile.capabilities.clone(),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    let auth = AuthProfile {
+        id: "acp-auth".into(),
+        label: "Explicit credential".into(),
+        enabled: true,
+        kind: AuthKind::Environment,
+        readiness: AuthReadiness::DeclaredReady,
+        credential: Some(SecretReference::File { path: path.clone() }),
+        environment_variable: Some("TEST_ACP_TOKEN".into()),
+        login_url: None,
+        project_roots: Vec::new(),
+    };
+    let mut env = local_environment("acp-env");
+    env.mode = EnvironmentMode::Allowlist;
+    env.inherit = vec!["PATH".into()];
+    let mut document = CatalogDocument {
+        harnesses: vec![profile],
+        auth_profiles: vec![auth],
+        environments: vec![env],
+        ..Default::default()
+    };
+    let snapshot = fixture.replace(document.clone()).await;
+    let profiles = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert!(profiles[0].eligible);
+    assert!(!serde_json::to_string(&profiles).unwrap().contains(secret));
+    let mut route = fixture.route();
+    route
+        .required_capabilities
+        .insert(Capability::StructuredChat);
+    assert!(
+        fixture
+            .service
+            .route(&route)
+            .await
+            .unwrap()
+            .selected_profile_id
+            .is_none()
+    );
+    route.selection = RouteSelection::Explicit {
+        profile_id: "custom-acp".into(),
+    };
+    let resolved = fixture.resolve(route).await.unwrap();
+    let chat = resolved
+        .to_chat_request("chat".into(), None, None, HarnessOptions::default())
+        .unwrap();
+    assert_eq!(chat.options.acp_arguments, vec!["--acp"]);
+    assert_eq!(
+        chat.environment.secret_files.get("TEST_ACP_TOKEN"),
+        Some(&path)
+    );
+    assert!(!serde_json::to_string(&chat).unwrap().contains(secret));
+
+    document.auth_profiles[0].readiness = AuthReadiness::NeedsLogin;
+    let snapshot = fixture.replace(document).await;
+    let profiles = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    assert!(!profiles[0].eligible);
+    assert!(profiles[0].reasons.iter().any(|reason| {
+        reason.code == RouteReasonCode::AuthNeedsLogin && reason.severity == ReasonSeverity::Blocker
+    }));
+}
