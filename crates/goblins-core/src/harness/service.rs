@@ -614,6 +614,76 @@ impl ChatService {
         .map_err(|e| HarnessError::Other(e.into()))?
     }
 
+    /// Owner-only live permission inbox. The journal and request files stay
+    /// beside the original turn; stale requests from stopped turns cannot
+    /// become approvals for a different invocation.
+    pub async fn permissions(&self) -> Result<Vec<super::PermissionCard>> {
+        let turns: Vec<(String, StoredTurn)> = self.store.call(|db, _| {
+            let mut stmt = db.prepare(
+                "SELECT t.chat_id,t.stored FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+                 WHERE json_extract(t.stored,'$.record.state')='running'
+                 AND json_extract(c.stored,'$.spec.kind')='acp'
+                 AND json_extract(c.stored,'$.spec.options.sandbox.mode')='project_write'
+                 AND COALESCE(json_extract(c.stored,'$.spec.options.restricted_review'),0)=0
+                 ORDER BY t.chat_id,t.ordinal",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(chat, stored)| Ok((chat, serde_json::from_str(&stored)?)))
+                .collect()
+        }).await?;
+        tokio::task::spawn_blocking(move || {
+            let mut cards = Vec::new();
+            for (chat_id, turn) in turns {
+                if turn.cancel_operation.is_some() || turn.interactive {
+                    continue;
+                }
+                for request in super::permission::pending(&turn.directory, &turn.record.id)? {
+                    cards.push(super::PermissionCard {
+                        chat_id: chat_id.clone(),
+                        request,
+                    });
+                }
+            }
+            cards.sort_by_key(|card| card.request.created_at_ms);
+            Ok(cards)
+        })
+        .await
+        .map_err(|error| HarnessError::Other(error.into()))?
+    }
+
+    pub async fn decide_permission(
+        &self,
+        chat_id: &str,
+        turn_id: &str,
+        request_id: &str,
+        decision: super::PermissionDecision,
+    ) -> Result<super::PermissionDecision> {
+        let _guard = self.operations.lock().await;
+        let chat = load_chat(&self.store, chat_id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        if chat.spec.kind != HarnessKind::Acp
+            || chat.spec.options.restricted_review
+            || chat.spec.options.sandbox.mode != SandboxMode::ProjectWrite
+        {
+            return Err(HarnessError::Invalid(
+                "this chat does not allow owner-selected ACP permissions".into(),
+            ));
+        }
+        let turn = load_turns(&self.store, chat_id)
+            .await?
+            .into_iter()
+            .find(|turn| turn.record.id == turn_id)
+            .ok_or_else(|| HarnessError::NotFound(turn_id.into()))?;
+        let active = turn.record.state == TurnState::Running
+            && turn.cancel_operation.is_none()
+            && !turn.interactive;
+        super::permission::answer(&turn.directory, turn_id, request_id, decision, active)
+    }
+
     pub async fn steer(
         &self,
         chat_id: &str,

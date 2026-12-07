@@ -267,6 +267,17 @@ await page.route("http://localhost:3000/**", (route) =>
     body: '<html><body style="font:16px system-ui;padding:30px;background:#eff5f1;color:#164633"><h2>Atlas preview</h2><p>Project preview fixture</p></body></html>',
   }),
 );
+const acpPermission = {
+  id: "11111111-1111-4111-8111-111111111111",
+  chat_id: "fixture-acp",
+  turn_id: "fixture-turn",
+  title: "Run scoped tests",
+  tool_kind: "execute",
+  options: [{index: 0, kind: "allow_once", label: "Run tests"}, {index: 1, kind: "reject_once", label: "Deny"}],
+  created_at_ms: Date.now(),
+  expires_at_ms: Date.now() + 300000,
+};
+let permissionChoice;
 await page.route(`${origin}/**`, async (route) => {
   const request = route.request(),
     url = new URL(request.url()),
@@ -278,7 +289,13 @@ await page.route(`${origin}/**`, async (route) => {
     if (body) requests.push({ path: url.pathname, body });
     let value;
     const parts = url.pathname.split("/");
-    if (url.pathname === "/v2/mcp/operations")
+    if (url.pathname === "/v2/acp/permissions") value = { permissions: permissionChoice === undefined ? [acpPermission] : [] };
+    else if (url.pathname === "/v2/chats/fixture-acp/turns/fixture-turn/permissions/" + acpPermission.id && method === "POST") {
+      assert.deepEqual(body, {option_index: 0});
+      permissionChoice = body;
+      value = {decision: body, provider_execution_confirmed: false};
+    }
+    else if (url.pathname === "/v2/mcp/operations")
       value = {
         operations: operations.filter(
           (operation) =>
@@ -1306,6 +1323,11 @@ try {
   await addTile("Command Center");
   const commandCenter = page.getByRole("region", {name: "Command Center", exact: true});
   await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
+  await commandCenter.getByText("Run scoped tests", {exact:true}).waitFor();
+  assert.equal(await commandCenter.getByRole("button", {name: /Allow always/}).count(), 0);
+  await commandCenter.getByRole("button", {name: "Allow once · Run tests", exact:true}).click();
+  await commandCenter.getByRole("heading", {name:"Agent permission request", exact:true}).waitFor({state:"hidden"});
+  assert.deepEqual(permissionChoice, {option_index: 0});
   await commandCenter.getByRole("img", { name: "Decision evidence" }).waitFor();
   assert.equal(await commandCenter.getByText("Ready for inspection. Shipping remains explicit.", {exact:true}).count(), 0);
   await commandCenter.getByText("Annotate component", {exact:false}).last().click();

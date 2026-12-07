@@ -90,7 +90,7 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
   const contextKnown = typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&
     typeof size === "number" && Number.isSafeInteger(size) && size > 0;
   const tools = events.filter((event) =>
-    ["tool_start", "tool_update", "tool_end", "permission_denied", "error"].includes(
+    ["tool_start", "tool_update", "tool_end", "permission_requested", "permission_response", "permission_denied", "error"].includes(
       event.kind,
     ),
   );
@@ -125,7 +125,8 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
           <details className="tool-activity">
             <summary>ACP connection · v1</summary>
             <p>Session loading: {capability.load_session === true ? "Advertised" : "Not advertised"}.</p>
-            <p>Permission callbacks: cancelled. Direct filesystem and terminal callbacks: disabled.</p>
+            <p>Permission callbacks: {capability.permission_policy === "owner_once" ? "Single-use owner decision in Command Center" : "Cancelled"}. Direct filesystem and terminal callbacks: disabled.</p>
+            {capability.permission_policy === "owner_once" && <button type="button" onClick={() => open("command-center")}>Open Command Center</button>}
             <p className="muted small">Negotiated capabilities do not prove live account qualification.</p>
           </details>
         )}

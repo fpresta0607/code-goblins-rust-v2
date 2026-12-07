@@ -41,6 +41,11 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/acp/permissions", get(acp_permissions))
+        .route(
+            "/v2/chats/{id}/turns/{turn}/permissions/{request}",
+            post(decide_acp_permission),
+        )
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
         .route("/v2/portfolio/ceo/setup", post(setup_ceo))
         .route("/v2/portfolio/ceo/start", post(start_ceo))
@@ -155,6 +160,23 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
         json!({"agents": crate::acp_registry::discover().await?}),
     ))
 }
+async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"permissions":c.app.chats.permissions().await?}),
+    ))
+}
+
+async fn decide_acp_permission(
+    State(c): State<Control>,
+    Path((id, turn, request)): Path<(String, String, String)>,
+    Json(decision): Json<goblins_core::harness::PermissionDecision>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({
+        "decision":c.app.chats.decide_permission(&id,&turn,&request,decision).await?,
+        "provider_execution_confirmed":false
+    })))
+}
+
 async fn ceo(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"ceo":c.app.portfolio.ceo().await?})))
 }

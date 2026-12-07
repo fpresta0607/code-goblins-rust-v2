@@ -143,7 +143,13 @@ pub(super) fn prepare(
         "/tmp".into(),
     ]);
     let protected_state = turn_directory.ancestors().nth(3);
-    if protected_state.is_some_and(|root| root.starts_with(&d.cwd)) {
+    // A contained ACP child must not be able to read or forge its private
+    // invocation's permission records through an explicitly mounted path.
+    let overlaps_turn = |source: &Path| {
+        d.kind == HarnessKind::Acp
+            && (source.starts_with(turn_directory) || turn_directory.starts_with(source))
+    };
+    if overlaps_turn(&d.cwd) || protected_state.is_some_and(|root| root.starts_with(&d.cwd)) {
         return Err(HarnessError::Invalid(
             "sandbox project cannot contain the Goblins controller state directory".into(),
         ));
@@ -169,7 +175,7 @@ pub(super) fn prepare(
     }
     for path in &policy.runtime_readonly_paths {
         let source = path.canonicalize()?;
-        if protected_state.is_some_and(|root| root.starts_with(&source)) {
+        if overlaps_turn(&source) || protected_state.is_some_and(|root| root.starts_with(&source)) {
             return Err(HarnessError::Invalid(
                 "the Goblins controller state directory cannot be mounted into a provider".into(),
             ));
@@ -178,7 +184,7 @@ pub(super) fn prepare(
     }
     for mount in &policy.credential_mounts {
         let source = mount.path.canonicalize()?;
-        if protected_state.is_some_and(|root| root.starts_with(&source)) {
+        if overlaps_turn(&source) || protected_state.is_some_and(|root| root.starts_with(&source)) {
             return Err(HarnessError::Invalid(
                 "the Goblins controller state directory is not a provider credential mount".into(),
             ));

@@ -345,6 +345,17 @@ export interface McpCall {
   result: unknown;
   error: string | null;
 }
+export interface AcpPermission {
+  id: string;
+  chat_id: string;
+  turn_id: string;
+  title: string;
+  tool_kind: string;
+  options: { index: number; kind: "allow_once" | "reject_once"; label: string }[];
+  created_at_ms: number;
+  expires_at_ms: number;
+}
+
 export interface AcpListing {
   id: string;
   name: string;
@@ -458,6 +469,10 @@ export function createWorkspaceClient(token: string) {
       object(await request(portfolioCeo ? "/mobile/pairing/ceo" : "/mobile/pairing", input)) as unknown as MobilePairTicket,
     revokeMobileDevice: async (id: string) =>
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
+    acpPermissions: async (signal?: AbortSignal) =>
+      list<AcpPermission>(await request("/acp/permissions", undefined, signal), "permissions"),
+    decideAcpPermission: async (permission: AcpPermission, option_index: number | null) =>
+      request(`/chats/${segment(permission.chat_id)}/turns/${segment(permission.turn_id)}/permissions/${segment(permission.id)}`, { option_index }),
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
