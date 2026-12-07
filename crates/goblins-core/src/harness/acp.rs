@@ -637,6 +637,69 @@ fn context_usage(update: &Value) -> Option<Value> {
 mod tests {
     use super::*;
 
+    fn permission_fixture(directory: &Path) -> (Mutex<AcpOutput>, RequestPermissionRequest) {
+        let mut journal = Journal::new(directory, "turn").unwrap();
+        journal.session_id = Some("session".into());
+        journal.secrets = vec!["private-test-token".into()];
+        let request = serde_json::from_value(json!({
+            "sessionId":"session",
+            "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute"},
+            "options":[
+                {"optionId":"always","name":"Always","kind":"allow_always"},
+                {"optionId":"once","name":"Run tests","kind":"allow_once"},
+                {"optionId":"deny","name":"Reject","kind":"reject_once"}
+            ]
+        })).unwrap();
+        (Mutex::new(AcpOutput { journal, final_text: None }), request)
+    }
+
+    #[tokio::test]
+    async fn permission_response_matches_only_the_original_single_use_option() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let owner = async {
+            let cards = loop {
+                let cards = permission::pending(root.path(), "turn").unwrap();
+                if !cards.is_empty() {
+                    break cards;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert_eq!(cards[0].options.len(), 2);
+            assert!(!serde_json::to_string(&cards).unwrap().contains("private-test-token"));
+            assert!(permission::answer(
+                root.path(), "turn", &cards[0].id,
+                permission::PermissionDecision { option_index: Some(0) }, true
+            ).is_err());
+            permission::answer(
+                root.path(), "turn", &cards[0].id,
+                permission::PermissionDecision { option_index: Some(1) }, true
+            ).unwrap();
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(resolve_permission(&request, &output, root.path(), &active, true), owner)
+        }).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["outcome"],
+            json!({"outcome":"selected","optionId":"once"})
+        );
+        assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn permissions_cancel_inactive_or_uncontained_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let response = resolve_permission(&request, &output, root.path(), &active, false).await;
+        assert_eq!(serde_json::to_value(response).unwrap()["outcome"], json!({"outcome":"cancelled"}));
+        active.store(false, Ordering::Release);
+        let response = resolve_permission(&request, &output, root.path(), &active, true).await;
+        assert_eq!(serde_json::to_value(response).unwrap()["outcome"], json!({"outcome":"cancelled"}));
+        assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
+    }
+
     #[test]
     fn capabilities_do_not_publish_auth_secrets_or_unknown_fields() {
         let snapshot = capability_snapshot(&json!({
