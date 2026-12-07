@@ -425,7 +425,6 @@ impl Orchestration {
     }
 }
 
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -433,10 +432,7 @@ mod tests {
     use serde_json::json;
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    async fn fixture(
-        root: &std::path::Path,
-        store: StateStore,
-    ) -> std::sync::Arc<ProjectService> {
+    async fn fixture(root: &std::path::Path, store: StateStore) -> std::sync::Arc<ProjectService> {
         let projects = ProjectService::open(store.clone(), root.join("home"))
             .await
             .unwrap();
@@ -494,18 +490,29 @@ mod tests {
         observations.redis = None;
         task(&store, "a", "alpha", "reviewing").await;
         task(&store, "b", "beta", "implementing").await;
-        let a = observations.current(&projects, Some("alpha")).await.unwrap();
+        let a = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
         assert_eq!(a.source, "sqlite");
         assert_eq!(a.snapshot.observations.len(), 1);
         assert_eq!(a.snapshot.observations[0].state, "reviewing");
-        let history = observations.history(&projects, Some("alpha"), 0).await.unwrap();
+        let history = observations
+            .history(&projects, Some("alpha"), 0)
+            .await
+            .unwrap();
         assert_eq!(history.observations.len(), 2);
         assert!(history.observations[0].baseline);
         assert!(!history.observations[1].baseline);
         assert_eq!(history.next, a.snapshot.cursor);
         let all = observations.current(&projects, None).await.unwrap();
         assert_eq!(all.snapshot.observations.len(), 2);
-        assert!(observations.current(&projects, Some("missing")).await.is_err());
+        assert!(
+            observations
+                .current(&projects, Some("missing"))
+                .await
+                .is_err()
+        );
         let cursor = history.next;
         drop(observations);
         drop(projects);
@@ -517,7 +524,10 @@ mod tests {
         let mut observations = Orchestration::open(store.clone()).await.unwrap();
         observations.redis = None;
         task(&store, "a", "alpha", "ready").await;
-        let resumed = observations.history(&projects, Some("alpha"), cursor).await.unwrap();
+        let resumed = observations
+            .history(&projects, Some("alpha"), cursor)
+            .await
+            .unwrap();
         assert_eq!(resumed.observations.len(), 1);
         assert_eq!(resumed.observations[0].state, "ready");
         assert!(resumed.next > cursor);
@@ -549,9 +559,15 @@ mod tests {
             port: 6379,
         });
         task(&store, "a", "alpha", "planning").await;
-        let first = observations.current(&projects, Some("alpha")).await.unwrap();
+        let first = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
         assert_eq!(first.source, "sqlite");
-        let warm = observations.current(&projects, Some("alpha")).await.unwrap();
+        let warm = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
         assert_eq!(warm.source, "redis");
         assert_eq!(first.snapshot, warm.snapshot);
         let key = fs::read_dir(&cache_dir)
@@ -561,17 +577,26 @@ mod tests {
             .unwrap()
             .path();
         fs::write(&key, b"{\"project_id\":\"beta\"}").unwrap();
-        let safe = observations.current(&projects, Some("alpha")).await.unwrap();
+        let safe = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
         assert_eq!(safe.source, "sqlite");
         assert_eq!(safe.snapshot, first.snapshot);
         assert_eq!(observations.diagnostics().rejected_values, 1);
         task(&store, "a", "alpha", "ready").await;
-        let new = observations.current(&projects, Some("alpha")).await.unwrap();
+        let new = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
         assert_eq!(new.source, "sqlite");
         assert_eq!(new.snapshot.observations[0].state, "ready");
         assert!(new.snapshot.revision > first.snapshot.revision);
         fs::remove_file(&cli).unwrap();
-        let fallback = observations.current(&projects, Some("alpha")).await.unwrap();
+        let fallback = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
         assert_eq!(fallback.source, "sqlite");
         assert_eq!(fallback.snapshot, new.snapshot);
         assert!(observations.diagnostics().redis_errors > 0);
