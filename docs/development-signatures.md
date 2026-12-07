@@ -64,3 +64,18 @@ python3 scripts/install-development.py --root "$ROOT" launch \
 This checks the installed checksum inventory again and executes the selected version in the foreground, binding only to IPv4 loopback. A second controller cannot take ownership of an active state directory. It does not install Herdr, start a background service, or change selection; stop/restart active work only through the documented lifecycle.
 
 Rollback changes only the selection record. It never downgrades SQLite, removes versions, restarts jobs or deletes state. Platform code signing, native packaging, secure download channels and automatic update activation remain unqualified. The Python fixtures cover inert files, not a clean installation of a compiled executable.
+
+## Re-establish installed provenance before selection or rollback
+
+Keep the original signed archive, detached signature, manifest and independently trusted verification key. The installed checksum list alone is not a signature: a coordinated rewrite of an executable and its checksum can pass a local inventory check. For an explicit cryptographic recheck use:
+
+```sh
+python3 scripts/install-development.py --root "$ROOT" verify-installed \
+  --archive /path/to/original.tar.gz --commit FULL_SOURCE_COMMIT \
+  --key /trusted/location/ed25519-public.pem \
+  --manifest /path/to/manifest.json --signature /path/to/manifest.sig
+```
+
+Use the same arguments with `select-verified` to select the checked version. Use `rollback-verified` with the *previous* version's signed archive, signature and manifest, omitting `--commit`. The previous commit is resolved under the installer lock; wrong commit, key, signature, archive or installed inventory fails without changing selection. The verifier snapshots the archive, checks its detached signature and expected host/commit, extracts and checks a private temporary tree, and compares the complete installed file inventory to that signed archive. It requires temporary disk capacity for the archive and expanded payload. No permanent extra archive copy is created.
+
+These operations leave both runtime versions and the controller state in place. They do not prove that an older binary supports the current SQLite schema, prevent another same-user process from changing files later, or perform a native signed update. The legacy development select/rollback and launch paths continue to check local inventory only. The release-validation workflow explicitly exercises signed re-selection using its disposable CI key; real production keys, state-compatible rollback, native signing and active-job lifecycle qualification remain separate requirements.

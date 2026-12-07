@@ -127,6 +127,60 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             INSTALL.select(self.installs, a)
 
+    def test_verified_selection_rejects_rewritten_local_inventory(self):
+        a, b = "a" * 40, "b" * 40
+        old = self.package(a)
+        new = self.package(b)
+        INSTALL.install(self.installs, *old)
+        INSTALL.install(self.installs, *new)
+        INSTALL.select(self.installs, a)
+        archive, commit, key, manifest, signature = new
+        verified = INSTALL.verify_installed(self.installs, archive, key, manifest,
+                                           signature, commit)
+        self.assertTrue(verified["signed_provenance"])
+        self.assertEqual(verified["verified_commit"], b)
+        self.assertEqual(verified["selected"], a)
+        version = self.installs / "versions" / b
+        binary = version / "bin/goblinsd"
+        original_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+        binary.write_bytes(b"modified executable")
+        replacement_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+        inventory = version / "SHA256SUMS"
+        inventory.write_text(inventory.read_text().replace(original_hash, replacement_hash))
+        # Local integrity alone accepts this coordinated rewrite.
+        INSTALL.check_tree(version, b)
+        with self.assertRaisesRegex(ValueError, "differs from signed archive"):
+            INSTALL.verify_installed(self.installs, archive, key, manifest,
+                                     signature, commit, activate=True)
+        self.assertEqual(INSTALL.status(self.installs)["selected"], a)
+
+    def test_signed_rollback_and_failed_provenance_preserve_selection_and_state(self):
+        a, b = "a" * 40, "b" * 40
+        old = self.package(a)
+        new = self.package(b)
+        INSTALL.install(self.installs, *old)
+        INSTALL.install(self.installs, *new)
+        state = self.root / "retained-state"
+        state.write_bytes(b"private data")
+        def verified(pkg, *, rollback=False):
+            archive, commit, key, manifest, signature = pkg
+            return INSTALL.verify_installed(
+                self.installs, archive, key, manifest, signature,
+                None if rollback else commit, activate=True, rollback=rollback,
+            )
+        verified(old)
+        verified(new)
+        with self.assertRaisesRegex(ValueError, "wrong expected commit"):
+            verified(new, rollback=True)
+        self.assertEqual(INSTALL.status(self.installs)["selected"], b)
+        result = verified(old, rollback=True)
+        self.assertEqual(result["selected"], a)
+        self.assertEqual(result["previous"], b)
+        self.assertTrue(result["signed_provenance"])
+        self.assertFalse(result["engine_changed"])
+        self.assertEqual(state.read_bytes(), b"private data")
+        self.assertEqual(INSTALL.status(self.installs)["installed"], [a, b])
+
     def test_no_previous_no_activation_and_private_root(self):
         with self.assertRaisesRegex(ValueError, "no valid"):
             INSTALL.select(self.installs, rollback=True)
