@@ -8,7 +8,7 @@ Home uses the Goblins charcoal, jade, and amber palette and a standalone React w
 
 The unmodified files in `src/assets` are copied from the same Code Goblins baseline above. Its MIT attribution is retained in `LICENSE.code-goblins`.
 
-- `goblin-app.png` and `goblin-personas.webp`: original artwork generated for Code Goblins and approved on September 22, 2026. The atlas was resized per cell by its original project on October 6, 2026. Home displays only the uncrowned builder, reviewer, tester, planner, and finisher portraits as decoration beside actual reported state.
+- `goblin-app.png` and `goblin-personas.webp`: original artwork generated for Code Goblins and approved on September 22, 2026. The atlas was resized per cell by its original project on October 6, 2026. Home uses the crowned CEO and the original builder, reviewer, tester, planner, and finisher portraits as decoration beside actual reported state.
 - `goblin-workshop.webp`: original workshop artwork generated and approved September 23, 2026, then regenerated in the project's palette and approved September 30, 2026. It appears only behind welcome/empty states.
 - `goblin-mark.svg`: the original `frontend/public/favicon.svg`, drawn for Code Goblins after its approved app icon and approved September 30, 2026.
 - `pixelify-sans.woff2`: unmodified local Latin subset of Pixelify Sans, Copyright 2021 The Pixelify Sans Project Authors. The SIL Open Font License 1.1 is included in `src/assets/pixelify-sans-OFL.txt`. Pixelify is used only for the brand and short welcome heading; interface and code text keep system fonts.
@@ -23,3 +23,7 @@ The approval dates and original production history above are recorded in the don
 - react-markdown 10.1.0 — MIT, https://github.com/remarkjs/react-markdown. Renders structured agent messages with raw HTML disabled.
 
 Exact versions and registry integrity hashes are recorded in `package-lock.json`. Dependency packages include their upstream license notices. Home uses the standalone Rust `/v2` API and has no runtime import from another checkout.
+
+## Optional original motion sheets
+
+`scripts/import-goblin-motion.py` verifies and copies the original Blender-rendered sheets from the donor checkout at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`. Original attribution and approval history are recorded in the donor `frontend/public/assets/NOTICE.txt` (3D model approved Dec 1, 2026; loop sheets approved under AFK mode Dec 3, 2026). The importer is optional; absent motion sheets leave the original static atlas active. Imported source files are bundled by Vite when present. Reduced-motion preferences retain the static atlas. No animation is substituted for measured execution state.

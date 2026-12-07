@@ -142,7 +142,7 @@ export function TaskBoard({ view, project }: PaneProps) {
         item.capabilities.includes("structured_chat"),
     ) || [];
   const local =
-    tasks.value?.filter((task) => task.project_id === project.id) || [];
+    tasks.value?.filter((task) => task.project_id === project.id && (view.kind !== "tasks" || !view.reference_id || task.id === view.reference_id)) || [];
   const reviewer = profiles.find((profile) => profile.id === state.reviewer);
   const privateReviewerHome =
     !reviewer || ["claude_code", "pi"].includes(String(reviewer.vendor));
@@ -423,7 +423,7 @@ export function TaskBoard({ view, project }: PaneProps) {
       {local.map((task) => (
         <article className={`development-card task-state-${task.state}`} key={task.id}>
           <header>
-            <GoblinPortrait role={taskRole(task.state)} />
+            <GoblinPortrait role={taskRole(task.state)} motion={["implementing", "verifying", "repairing", "reviewing"].includes(task.state) ? "working" : task.state === "needs_attention" ? "demon" : undefined} />
             <h3>{task.title}</h3>
             <Status value={task.state} />
           </header>

@@ -997,10 +997,10 @@ function OperationHistory({ projectId }: { projectId: string }) {
   );
 }
 
-export function ApprovalList({ projectId }: { projectId: string }) {
+export function ApprovalList({ projectId, operationId }: { projectId: string; operationId?: string }) {
   const { api, connected, refresh } = useWorkspace();
   const approvals = useRemote(
-    `approvals:${projectId}`,
+    `approvals:${projectId}:${operationId || "all"}`,
     (signal) => api.approvals(signal),
     2500,
   );
@@ -1010,7 +1010,7 @@ export function ApprovalList({ projectId }: { projectId: string }) {
   const waiting =
     approvals.value?.filter(
       (row) =>
-        row.project_id === projectId && row.state === "awaiting_approval",
+        row.project_id === projectId && row.state === "awaiting_approval" && (!operationId || operationId === row.operation_id),
     ) || [];
   const decide = async (approval: Approval, approve: boolean) => {
     if (
@@ -1032,12 +1032,14 @@ export function ApprovalList({ projectId }: { projectId: string }) {
       setBusy("");
     }
   };
-  if (!waiting.length && !error && !result)
+  if (!waiting.length && !error && !result) {
+    if (operationId) return <Empty icon="shield" title={approvals.loading ? "Loading request" : approvals.error || !connected ? "Request unavailable" : "Request is no longer pending"}><ErrorText>{approvals.error}</ErrorText></Empty>;
     return <OperationHistory projectId={projectId} />;
+  }
   return (
     <section className="approval-list">
       <h3>Pending approvals</h3>
-      <ErrorText>{error}</ErrorText>
+      <ErrorText>{error || approvals.error}</ErrorText>
       {waiting.map((approval) => (
         <article className="approval-card" key={approval.operation_id}>
           <strong>{approval.tool}</strong>
@@ -1045,14 +1047,14 @@ export function ApprovalList({ projectId }: { projectId: string }) {
           <JsonResult value={approval.arguments} />
           <div className="inline-actions">
             <button
-              disabled={!!busy || !connected}
+              disabled={!!busy || !connected || !!approvals.error}
               onClick={() => void decide(approval, false)}
             >
               Deny
             </button>
             <button
               className="primary"
-              disabled={!!busy || !connected}
+              disabled={!!busy || !connected || !!approvals.error}
               onClick={() => void decide(approval, true)}
             >
               Approve once
@@ -1061,7 +1063,7 @@ export function ApprovalList({ projectId }: { projectId: string }) {
         </article>
       ))}
       {result && <CallResult result={result} />}
-      <OperationHistory projectId={projectId} />
+      {!operationId && <OperationHistory projectId={projectId} />}
     </section>
   );
 }

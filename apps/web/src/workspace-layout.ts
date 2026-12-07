@@ -6,6 +6,8 @@ export const PANE_KINDS = [
   "terminal",
   "browser",
   "board",
+  "tasks",
+  "command-center",
   "resources",
   "connections",
   "context",
@@ -13,7 +15,8 @@ export const PANE_KINDS = [
   "changes",
   "verification",
 ] as const;
-export type PaneKind = (typeof PANE_KINDS)[number];
+export type ToolKind = (typeof PANE_KINDS)[number];
+export type PaneKind = ToolKind | "picker";
 export interface ViewConfig {
   view_id: string;
   kind: PaneKind;
@@ -21,10 +24,13 @@ export interface ViewConfig {
   reference_id?: string;
 }
 export const PANE_META: Record<PaneKind, { title: string; icon: IconName }> = {
+  picker: { title: "New tile", icon: "plus" },
   chat: { title: "Chat", icon: "comment" },
   terminal: { title: "Terminal", icon: "terminal" },
   browser: { title: "Browser", icon: "screen" },
   board: { title: "Board", icon: "kanban" },
+  tasks: { title: "Tasks", icon: "task" },
+  "command-center": { title: "Command Center", icon: "command-center" },
   resources: { title: "Resources", icon: "drive" },
   connections: { title: "Connections", icon: "plug" },
   context: { title: "Context", icon: "database" },
@@ -55,6 +61,17 @@ export function newView(
       project_id: project,
       ...(reference ? { reference_id: reference } : {}),
     } satisfies ViewConfig,
+  };
+}
+
+/** Keep the pane identity and dock placement; selecting a tool is not a launch. */
+export function selectTool(view: ViewConfig, kind: ToolKind) {
+  if (view.kind !== "picker" || !PANE_KINDS.includes(kind))
+    throw new Error("Only an empty tile can select a tool.");
+  return {
+    name: PANE_META[kind].title,
+    component: kind,
+    config: { view_id: view.view_id, project_id: view.project_id, kind } satisfies ViewConfig,
   };
 }
 
@@ -150,7 +167,7 @@ export function readLayout(
           config.view_id !== item.id ||
           config.project_id !== project ||
           config.kind !== item.component ||
-          !PANE_KINDS.includes(config.kind)
+          (config.kind !== "picker" && !PANE_KINDS.includes(config.kind))
         )
           invalid = true;
         if (typeof item.id === "string") ids.add(item.id);

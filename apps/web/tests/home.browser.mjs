@@ -699,11 +699,16 @@ const shot = async (name) => {
   }
 };
 const addTile = async (name, placement = "New tab") => {
-  await page.getByRole("button", { name: "Add tile", exact: true }).click();
-  const menu = page.getByRole("menu", { name: "Add a workspace tile" });
-  const option = menu.getByRole("button", { name: placement, exact: true });
-  if (await option.count()) await option.click();
-  await menu.getByRole("menuitem", { name, exact: true }).click();
+  if (placement === "New tab") {
+    await page.getByRole("button", { name: "Add tile", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: "Workspace layout", exact: true }).click();
+    await page.getByRole("menuitem", { name: placement === "Split right" ? "New tile to the right" : "New tile below", exact: true }).click();
+  }
+  const picker = page.getByRole("region", { name: "Choose a workspace tile", exact: true });
+  await picker.waitFor();
+  await picker.getByRole("button", { name, exact: true }).click();
+  await picker.waitFor({state: "hidden"});
 };
 try {
   await page.goto(origin);

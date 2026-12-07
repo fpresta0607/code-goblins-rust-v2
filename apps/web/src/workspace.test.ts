@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Model } from "flexlayout-react";
+import { Actions, Model } from "flexlayout-react";
 import { assistantText } from "./chat-text.ts";
 import {
   defaultLayout,
@@ -8,6 +8,7 @@ import {
   newView,
   readLayout,
   serializeLayout,
+  selectTool,
 } from "./workspace-layout.ts";
 
 test("structured final messages replace deltas without including terminal or tool output", () => {
@@ -60,4 +61,23 @@ test("layout preferences cannot restore foreign views or popout authentication s
   assert.equal(restored?.global?.tabEnablePopout, false);
   assert.equal(restored?.global?.tabEnableFloat, false);
   assert.equal(readLayout("[".repeat(300_000), "one"), null);
+});
+
+
+test("empty tiles keep their identity and placement when selecting a tool", () => {
+  const empty = newView("picker", "one");
+  const layout = defaultLayout("one");
+  const tabset = layout.layout.children[0];
+  if (tabset.type !== "tabset") throw new Error("expected tabset");
+  tabset.children.push(empty);
+  const restored = readLayout(serializeLayout(layout), "one");
+  assert.ok(restored);
+  const model = Model.fromJson(restored);
+  const config = selectTool(empty.config, "terminal");
+  assert.equal(config.config.view_id, empty.id);
+  assert.equal(config.config.project_id, "one");
+  assert.equal(config.config.kind, "terminal");
+  model.doAction(Actions.updateNodeAttributes(empty.id!, config));
+  assert.ok(readLayout(serializeLayout(model.toJson()), "one"));
+  assert.throws(() => selectTool(config.config, "chat"));
 });

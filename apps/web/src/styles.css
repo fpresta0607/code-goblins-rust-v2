@@ -2780,3 +2780,60 @@ details > label + label {
     margin-top: 8px;
   }
 }
+
+/* In-pane tool selection, using the original workshop and mascot. */
+.goblin-ceo { background-position: 0 0; }
+.tile-picker {
+  overflow: auto;
+  background-image: linear-gradient(#10191bef, #10191be8), url("./assets/goblin-workshop.webp");
+  background-size: cover;
+  background-position: center;
+}
+.tile-picker-content { width: min(100%, 720px); margin: auto; padding: 20px; }
+.tile-picker-heading, .attention-heading { display: flex; align-items: center; gap: 14px; margin: 0 0 18px; }
+.tile-picker-heading .goblin-welcome { width: 58px; height: 58px; }
+.tile-picker-heading h2, .attention-heading h2 { font-family: "Pixelify Sans", monospace; font-size: 24px; font-weight: 500; line-height: 1.2; margin: 0 0 4px; color: var(--accent); }
+.tile-picker-heading p, .attention-heading p { color: var(--muted); font-size: 12px; margin: 0; }
+.tile-picker-search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 0 10px; margin-bottom: 12px; }
+.tile-picker-search input { flex: 1; min-width: 0; background: transparent; border: none; padding: 10px 0; }
+.tile-picker-search:focus-within { outline: 1px solid var(--accent); }
+.tile-picker-search input:focus { outline: none; }
+.tile-picker-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 8px; }
+.tile-choice { display: flex; align-items: flex-start; justify-content: flex-start; min-height: 70px; gap: 10px; padding: 12px; border: 1px solid var(--line); background: var(--surface); text-align: left; }
+.tile-choice > .icon { flex: 0 0 18px; color: var(--accent); margin-top: 2px; }
+.tile-choice > span { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
+.tile-choice strong { font-size: 13px; line-height: 1.2; }
+.tile-choice small, .tile-picker-hint { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.tile-choice:hover:not(:disabled), .tile-choice:focus-visible { border-color: var(--accent); background: #20372b; }
+.tile-picker-hint { margin: 14px 0 0; }
+.attention-heading { padding: 12px; background-image: linear-gradient(#10191be8,#10191bf5), url("./assets/goblin-workshop.webp"); background-size: cover; border: 1px solid var(--line); border-radius: 8px; }
+.attention-heading .goblin-ceo { width: 60px; height: 60px; }
+.attention-heading h2 { font-size: 19px; }
+.attention-content { padding: 12px; }
+.attention-card { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--surface); border-radius: 7px; padding: 12px; margin-bottom: 9px; }
+.attention-card > header { display: flex; align-items: center; gap: 8px; }
+.attention-card > header > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.attention-card h3 { margin: 2px 0; font-size: 14px; }
+.attention-card small { color: var(--muted); font-size: 11px; }
+.attention-card p { font-size: 12px; overflow-wrap: anywhere; }
+.attention-card pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 170px; overflow: auto; }
+.attention-card button { margin-top: 8px; min-height: 34px; }
+@media (max-width: 760px) {
+  .tile-picker-content { padding: 14px; }
+  .tile-choice { min-height: 60px; }
+  .tile-picker-grid { grid-template-columns: 1fr; }
+  .attention-card button { min-height: 44px; }
+}
+/* Original eight-frame Goblins loops, only when imported and motion is allowed.
+   The base atlas stays visible for reduced-motion preferences. */
+@media (prefers-reduced-motion: no-preference) {
+  .goblin-motion {
+    background-image: var(--goblin-motion-image);
+    background-size: 800% 100%;
+    animation: goblin-original-loop 1.6s steps(8, end) infinite;
+  }
+}
+@keyframes goblin-original-loop {
+  from { background-position: 0 0; }
+  to { background-position: 114.285714% 0; }
+}

@@ -22,11 +22,11 @@ import {
   layoutKey,
   MAX_VIEWS,
   newView,
-  PANE_KINDS,
   PANE_META,
   PROJECT_SELECTION_KEY,
   readLayout,
   serializeLayout,
+  selectTool,
   type PaneKind,
   type ViewConfig,
 } from "./workspace-layout";
@@ -45,7 +45,10 @@ import {
   FilesPane,
   VerificationPane,
 } from "./panes/project";
-import { BrowserPane, ConnectionsPane } from "./panes/connections";
+import { ApprovalList, BrowserPane, ConnectionsPane } from "./panes/connections";
+import { TilePicker } from "./panes/tile-picker";
+import { TaskBoard } from "./panes/tasks";
+import { CommandCenterPane } from "./panes/command-center";
 import { Empty, ErrorText, IconButton, type PaneProps } from "./panes/shared";
 
 type Placement = "tab" | "right" | "below" | "context";
@@ -136,9 +139,7 @@ function HomeShell({
   const [sidebar, setSidebar] = useState(true);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [register, setRegister] = useState(false);
-  const [addMenu, setAddMenu] = useState(false);
   const [layoutMenu, setLayoutMenu] = useState(false);
-  const [placement, setPlacement] = useState<Placement>("tab");
   const [viewCount, setViewCount] = useState(0);
   const [pendingOpen, setPendingOpen] = useState<{
     project: string;
@@ -181,24 +182,19 @@ function HomeShell({
     }
   }, [projectId, projects]);
   useEffect(() => {
-    if (!addMenu && !layoutMenu) return;
+    if (!layoutMenu) return;
     const close = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setAddMenu(false);
         setLayoutMenu(false);
       }
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [addMenu, layoutMenu]);
+  }, [layoutMenu]);
   const selectProject = (id: string) => {
     setProjectId(id);
     setStored(PROJECT_SELECTION_KEY, id);
     setMobileSidebar(false);
-  };
-  const add = (kind: PaneKind) => {
-    commands.current?.open(kind, undefined, phone ? "tab" : placement);
-    setAddMenu(false);
   };
   return (
     <div
@@ -358,69 +354,18 @@ function HomeShell({
             <span />
             {connected ? "Connected" : "Disconnected"}
           </div>
-          <div className="header-menu-anchor">
-            <button
-              className="add-tile"
-              aria-expanded={addMenu}
-              onClick={() => {
-                setAddMenu((old) => !old);
-                setLayoutMenu(false);
-              }}
-              disabled={!project}
-            >
-              <Icon name="plus" />
-              <span>Add tile</span>
-            </button>
-            {addMenu && (
-              <>
-                <button
-                  className="menu-scrim"
-                  tabIndex={-1}
-                  aria-label="Close add tile menu"
-                  onClick={() => setAddMenu(false)}
-                />
-                <div
-                  className="add-menu"
-                  role="menu"
-                  aria-label="Add a workspace tile"
-                >
-                  {!phone && (
-                    <div className="placement-options">
-                      {(["tab", "right", "below"] as const).map((value) => (
-                        <button
-                          key={value}
-                          aria-pressed={placement === value}
-                          onClick={() => setPlacement(value)}
-                        >
-                          {value === "tab"
-                            ? "New tab"
-                            : value === "right"
-                              ? "Split right"
-                              : "Split below"}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {PANE_KINDS.map((kind) => (
-                    <button
-                      key={kind}
-                      role="menuitem"
-                      disabled={viewCount >= MAX_VIEWS}
-                      onClick={() => add(kind)}
-                    >
-                      <Icon name={PANE_META[kind].icon} />
-                      <span>{PANE_META[kind].title}</span>
-                      <Icon name="plus" />
-                    </button>
-                  ))}
-                  <p>
-                    {viewCount}/{MAX_VIEWS} views · closing a view keeps work
-                    running
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
+          <button
+            className="add-tile"
+            aria-label="Add tile"
+            onClick={() => {
+              setLayoutMenu(false);
+              commands.current?.open("picker", undefined, "tab");
+            }}
+            disabled={!project || viewCount >= MAX_VIEWS}
+          >
+            <Icon name="plus" />
+            <span>Add tile</span>
+          </button>
           <div className="header-menu-anchor layout-menu-anchor">
             <IconButton
               icon="arrange"
@@ -428,7 +373,6 @@ function HomeShell({
               disabled={!project}
               onClick={() => {
                 setLayoutMenu((old) => !old);
-                setAddMenu(false);
               }}
             />
             {layoutMenu && (
@@ -440,6 +384,15 @@ function HomeShell({
                   onClick={() => setLayoutMenu(false)}
                 />
                 <div className="layout-menu" role="menu">
+                  {!phone && (["right", "below"] as const).map((placement) => (
+                    <button key={placement} role="menuitem" disabled={viewCount >= MAX_VIEWS}
+                      onClick={() => {
+                        commands.current?.open("picker", undefined, placement);
+                        setLayoutMenu(false);
+                      }}>
+                      {placement === "right" ? "New tile to the right" : "New tile below"}
+                    </button>
+                  ))}
                   <button
                     role="menuitem"
                     onClick={() => {
@@ -647,12 +600,19 @@ function Pane({
         }),
       ),
   };
+  if (view.kind === "picker") return (
+    <TilePicker select={(kind) => perform(Actions.updateNodeAttributes(node.getId(), selectTool(view, kind)))} />
+  );
+  if (view.kind === "command-center") return <CommandCenterPane />;
+  if (view.kind === "tasks") return <section className="pane scroll-pane" aria-label="Tasks"><TaskBoard {...props} /></section>;
   if (view.kind === "chat") return <ChatPane {...props} />;
   if (view.kind === "terminal") return <TerminalPane {...props} />;
   if (view.kind === "browser") return <BrowserPane {...props} />;
   if (view.kind === "board") return <BoardPane {...props} />;
   if (view.kind === "resources") return <ResourcesPane />;
-  if (view.kind === "connections") return <ConnectionsPane {...props} />;
+  if (view.kind === "connections") return view.reference_id ? (
+    <section className="pane scroll-pane" aria-label="Tool approval"><ApprovalList projectId={project.id} operationId={view.reference_id} /></section>
+  ) : <ConnectionsPane {...props} />;
   if (view.kind === "context") return <ContextPane {...props} />;
   if (view.kind === "files") return <FilesPane {...props} />;
   if (view.kind === "changes") return <ChangesPane {...props} />;
@@ -783,7 +743,7 @@ function DockWorkspace({
   const views = tabs(model);
   const active = views.find((node) => node.getId() === focused) || views[0];
   const factory = (node: TabNode) => (
-    <Pane key={node.getId()} node={node} project={project} perform={perform} />
+    <Pane key={`${node.getId()}:${node.getConfig().kind}`} node={node} project={project} perform={perform} />
   );
   return (
     <div
