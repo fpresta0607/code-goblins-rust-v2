@@ -17,6 +17,10 @@ Keep ambiguous mutations visible and never automatically repeat a possibly compl
 A successful process exit does not mean work is verified or delivered.
 Resource reservations are admission estimates; only report hard limits when the actual job has been placed under supported enforcement.
 
+## Product and design
+
+Read `DESIGN.md` and `docs/native-command-center.md` before changing the UI, CEO orchestration, browser, native shell or ACP integration. These documents describe the next build requirements, not completed functionality.
+
 ## Development
 
 Read the relevant code before editing.
