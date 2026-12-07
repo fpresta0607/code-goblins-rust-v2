@@ -1031,6 +1031,8 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let snapshot = c.app.catalog.catalog().await?;
     let mut harnesses = Vec::new();
     for project in c.app.projects.list().await? {
+        let acp_profiles =
+            goblins_core::integrations::diagnose_acp_profiles(&snapshot, project.cwd.clone());
         let decision = c
             .app
             .catalog
@@ -1045,7 +1047,15 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
                 browser_profile_id: None,
             })
             .await;
-        harnesses.push(json!({"project_id":project.id,"routing":decision.as_ref().ok(),"error":decision.err().map(|e|e.to_string())}));
+        harnesses.push(json!({
+            "project_id":project.id,
+            "routing":decision.as_ref().ok(),
+            "error":decision.err().map(|e|e.to_string()),
+            "acp_profiles":acp_profiles.as_ref().ok(),
+            "acp_error":acp_profiles.err().map(|e|e.to_string()),
+            "acp_catalog_revision":snapshot.revision,
+            "acp_qualification":"configuration_only"
+        }));
     }
     Ok(Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
