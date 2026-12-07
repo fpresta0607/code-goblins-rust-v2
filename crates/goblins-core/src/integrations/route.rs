@@ -420,6 +420,7 @@ fn candidate(
     profile: &HarnessProfile,
     request: &RouteRequest,
     cwd: &Path,
+    policy_profiles: &BTreeSet<String>,
 ) -> RouteCandidate {
     let mut reasons = Vec::new();
     if !profile.enabled {
@@ -457,12 +458,14 @@ fn candidate(
             "this vendor and protocol have no registered runtime driver",
         );
     }
-    if profile.protocol == HarnessProtocol::Acp && matches!(request.selection, RouteSelection::Auto)
+    if profile.protocol == HarnessProtocol::Acp
+        && matches!(request.selection, RouteSelection::Auto)
+        && !policy_profiles.contains(&profile.id)
     {
         block(
             &mut reasons,
             RouteReasonCode::DriverUnavailable,
-            "ACP chat requires explicit selection of a pinned adapter profile",
+            "ACP requires an explicit adapter profile or an owner-configured task lane",
         );
     }
     let pi_rpc =
@@ -634,6 +637,16 @@ fn candidate(
 }
 
 pub(super) fn decide(snapshot: &CatalogSnapshot, request: &RouteRequest) -> Result<RouteDecision> {
+    decide_for_policy(snapshot, request, &BTreeSet::new())
+}
+
+/// This is an internal policy evaluation, not a browser-supplied route grant.
+/// The final chosen profile still undergoes explicit resolution at this revision.
+pub(super) fn decide_for_policy(
+    snapshot: &CatalogSnapshot,
+    request: &RouteRequest,
+    policy_profiles: &BTreeSet<String>,
+) -> Result<RouteDecision> {
     let cwd = project_dir(request)?;
     if let RouteSelection::Explicit { profile_id } = &request.selection {
         validate::id(profile_id)?;
@@ -677,7 +690,7 @@ pub(super) fn decide(snapshot: &CatalogSnapshot, request: &RouteRequest) -> Resu
         .document
         .harnesses
         .iter()
-        .map(|profile| candidate(snapshot, profile, request, &cwd))
+        .map(|profile| candidate(snapshot, profile, request, &cwd, policy_profiles))
         .collect::<Vec<_>>();
     candidates.sort_by(|a, b| {
         b.rank
