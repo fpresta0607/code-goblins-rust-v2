@@ -575,7 +575,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           </select>
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
-          <SpeechControls key={view.reference_id || state.chat_id} api={api} project={project.id} disabled={busy || !connected} input={messageInput}
+          <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={project.id} disabled={busy || !connected} input={messageInput}
             onInsert={words=>{
               const field=messageInput.current;
               if (!field || busy) return;

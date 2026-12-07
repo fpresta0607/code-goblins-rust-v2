@@ -273,7 +273,9 @@ impl Application {
             goblins_core::orchestration::Orchestration::open(sessions.store.clone()).await?,
         );
         bridge.attach_orchestration(orchestration.clone())?;
-        let speech = goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir).await?;
+        let speech =
+            goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
+                .await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,

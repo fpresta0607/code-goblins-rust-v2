@@ -9,8 +9,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{
-        DefaultBodyLimit,
-        Path, Query, State, WebSocketUpgrade,
+        DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -48,7 +47,10 @@ pub fn routes() -> Router<Control> {
                 .post(recognize_speech)
                 .layer(DefaultBodyLimit::max(goblins_core::speech::MAX_WAV_BYTES)),
         )
-        .route("/v2/projects/{id}/speech/{entry}/delete", post(delete_speech))
+        .route(
+            "/v2/projects/{id}/speech/{entry}/delete",
+            post(delete_speech),
+        )
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
@@ -164,7 +166,10 @@ pub fn routes() -> Router<Control> {
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
 }
 
-async fn speech_history(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn speech_history(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     c.app.projects.get(&id).await?;
     Ok(Json(json!({
         "status":c.app.speech.status(),
@@ -180,10 +185,15 @@ async fn recognize_speech(
 ) -> ApiResult<Json<Value>> {
     c.app.projects.get(&id).await?;
     ensure!(
-        headers.get("content-type").and_then(|value| value.to_str().ok()) == Some("audio/wav"),
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            == Some("audio/wav"),
         "expected audio/wav"
     );
-    Ok(Json(json!({"entry":c.app.speech.recognize(id,&wav).await?})))
+    Ok(Json(
+        json!({"entry":c.app.speech.recognize(id,&wav).await?}),
+    ))
 }
 
 async fn delete_speech(
@@ -191,7 +201,7 @@ async fn delete_speech(
     Path((id, entry)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     c.app.projects.get(&id).await?;
-    c.app.speech.delete(id,entry).await?;
+    c.app.speech.delete(id, entry).await?;
     Ok(Json(json!({"deleted":true})))
 }
 

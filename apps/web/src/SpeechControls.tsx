@@ -28,6 +28,7 @@ export function SpeechControls({api,project,disabled,input,onInsert}:{
   const disabledRef=useRef(disabled);
   disabledRef.current=disabled;
   const alive=useRef(true);
+  const historyRequest=useRef<AbortController|null>(null);
   const closeRecording=(session:Recording)=>{
     clearTimeout(session.timeout);
     session.stream?.getTracks().forEach(track=>track.stop());
@@ -43,13 +44,17 @@ export function SpeechControls({api,project,disabled,input,onInsert}:{
   };
   useEffect(()=>{
     alive.current=true;
-    return ()=>{alive.current=false;abandon();};
+    return ()=>{alive.current=false;historyRequest.current?.abort();abandon();};
   },[api,project]);
   const refresh=async()=>{
+    historyRequest.current?.abort();
+    const request=new AbortController();
+    historyRequest.current=request;
     setLoading(true);setError("");
-    try{const value=await api.speechHistory(project);if(alive.current)setHistory(value);}
-    catch(error){if(alive.current)setError(errorMessage(error));}
-    finally{if(alive.current)setLoading(false);}
+    const current=()=>alive.current && historyRequest.current===request && !request.signal.aborted;
+    try{const value=await api.speechHistory(project,request.signal);if(current())setHistory(value);}
+    catch(error){if(current())setError(errorMessage(error));}
+    finally{if(current())setLoading(false);}
   };
   const openHistory=()=>{setHistoryOpen(true);void refresh();};
   useEffect(()=>{

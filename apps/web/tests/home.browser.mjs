@@ -308,6 +308,11 @@ await page.route(`${origin}/**`, async (route) => {
       permissionChoice = body;
       value = {decision: body, provider_execution_confirmed: false};
     }
+    else if (url.pathname === "/v2/projects/atlas/speech") {
+      assert.equal(method,"GET");
+      value={status:{configuration_ready:false,engine:"sherpa-onnx-offline",message:"Local speech model is not configured."},
+        entries:[{id:"11111111-1111-4111-8111-111111111111",text:"Check the test suite",created_at_ms:1000}]};
+    }
     else if (url.pathname === "/v2/mcp/operations")
       value = {
         operations: operations.filter(
@@ -862,6 +867,15 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await composerMenu.count(), 0);
   assert.equal(requests.filter((request) => request.method === "POST").length, beforeMenuRequests);
+  const beforeSpeech=requests.length;
+  await page.getByRole("button",{name:"Speech history",exact:true}).click();
+  const speech=page.getByRole("dialog",{name:"Speech history",exact:true});
+  await speech.getByText("Check the test suite",{exact:true}).waitFor();
+  await speech.getByText("Local speech model is not configured.",{exact:true}).waitFor();
+  await shot("goblins-home-speech-history.png");
+  await speech.getByRole("button",{name:"Insert",exact:true}).click();
+  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Check the test suite");
+  assert.equal(requests.length,beforeSpeech,"history reuse must not send a message");
   await page.getByLabel("Message", { exact: true }).fill("Keep this draft while browsing files");
   await page.getByRole("button", { name: "Open project tools", exact: true }).click();
   await composerMenu.getByRole("menuitem", { name: "Files", exact: true }).click();
