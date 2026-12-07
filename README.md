@@ -6,6 +6,20 @@ A standalone Rust application for developing projects with Claude Code, Codex, a
 
 Goblins owns project coordination and policy. Herdr Core owns persistent terminals. Each coding harness keeps its own model, login, conversation, and coding tools. The legacy Go application is not a build or runtime dependency.
 
+## Application screenshots
+
+These are actual Chromium captures of the compiled V2 Home interface at source commit `ccfb199`, using the repository's deterministic browser fixture. They show the real UI with sample projects, chat responses and terminal output; they do not claim a live authenticated provider or live Herdr run.
+
+### Workspace
+
+![Code Goblins V2 Home with chat, project navigation, task board and terminal](docs/screenshots/goblins-home-desktop.png)
+
+### Welcome screen
+
+![Code Goblins V2 Home welcome screen](docs/screenshots/goblins-home-start.png)
+
+Reproduce locally after building the web app: `GOBLINS_CAPTURE_ONLY=1 GOBLINS_SCREENSHOT_DIR=/absolute/output node apps/web/tests/home.browser.mjs (with the corrected skill fixture)`.
+
 ## Latest development checkpoint
 
 See [release-checkpoint](docs/release-checkpoint.md) for the exact evidence and uncompleted release gates. New in this source: an explicit ACP v1 prompt qualification command (permission cancellation by default), signed side-by-side development archive installation and selection/rollback, periodic private quota snapshot ingestion, a six-skill portable pack, and a fenced worker lease foundation. None enables unqualified production ACP or remote routing. The installer does not restart an engine or migrate state. Full Rust and dependency-backed web validation remains required before publication.
