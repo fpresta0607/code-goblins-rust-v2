@@ -66,6 +66,7 @@ pub struct BridgeService {
     projects: Arc<ProjectService>,
     mcp: Arc<McpService>,
     questions: crate::questions::QuestionInbox,
+    orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
     root: PathBuf,
     origin: String,
     mutations: Mutex<()>,
@@ -92,6 +93,7 @@ impl BridgeService {
         let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
         let service = Arc::new(Self {
             questions,
+            orchestration: std::sync::OnceLock::new(),
             store,
             projects,
             mcp,
@@ -105,6 +107,38 @@ impl BridgeService {
             service.rotate(&scope).await?;
         }
         Ok(service)
+    }
+
+    pub fn attach_orchestration(
+        &self,
+        orchestration: Arc<crate::orchestration::Orchestration>,
+    ) -> Result<()> {
+        ensure!(
+            self.orchestration.set(orchestration).is_ok(),
+            "orchestration already attached"
+        );
+        Ok(())
+    }
+
+    async fn observation_scope<'a>(
+        &self,
+        scope: &'a BridgeScope,
+        portfolio: bool,
+    ) -> Result<Option<&'a str>> {
+        if !portfolio {
+            return Ok(Some(&scope.project_id));
+        }
+        ensure!(!scope.read_only, "review scope is project-only");
+        let binding = crate::portfolio::Portfolio::open(self.store.clone())
+            .await?
+            .ceo()
+            .await?
+            .context("no CEO is assigned")?;
+        ensure!(
+            binding.chat_id == scope.chat_id && binding.project_id == scope.project_id,
+            "only the assigned CEO may observe portfolio metadata"
+        );
+        Ok(None)
     }
 
     pub async fn prepare(&self, scope: BridgeScope) -> Result<PathBuf> {
@@ -318,6 +352,42 @@ impl BridgeService {
                 Ok(
                     json!({"id":a.id,"answer":self.questions.decision(scope.project_id.clone(),id).await?}),
                 )
+            }
+            "goblins_orchestration_current" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    #[serde(default)]
+                    portfolio: bool,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let project = self.observation_scope(scope, a.portfolio).await?;
+                let orchestration = self
+                    .orchestration
+                    .get()
+                    .context("orchestration unavailable")?;
+                Ok(serde_json::to_value(
+                    orchestration.current(&self.projects, project).await?,
+                )?)
+            }
+            "goblins_orchestration_history" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    #[serde(default)]
+                    portfolio: bool,
+                    #[serde(default)]
+                    after: i64,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let project = self.observation_scope(scope, a.portfolio).await?;
+                let orchestration = self
+                    .orchestration
+                    .get()
+                    .context("orchestration unavailable")?;
+                Ok(serde_json::to_value(
+                    orchestration.history(&self.projects, project, a.after).await?,
+                )?)
             }
             "goblins_context_search" => {
                 #[derive(Deserialize)]
@@ -533,6 +603,18 @@ fn tools() -> Vec<Tool> {
             "Read the owner's response to this chat's question. An annotated answer contains the underlying decision and component feedback. Skip (including annotated Skip) and feedback do not authorize a tool action.",
             json!({"id":string()}),
             vec!["id"],
+        ),
+        (
+            "goblins_orchestration_current",
+            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true. Results are observations, not permission or execution authority.",
+            json!({"portfolio":{"type":"boolean"}}),
+            vec![],
+        ),
+        (
+            "goblins_orchestration_history",
+            "Replay committed state transitions after a durable cursor. Follow next while more=true. Portfolio metadata is available only to the assigned CEO. Baseline records do not imply earlier observed transitions.",
+            json!({"portfolio":{"type":"boolean"},"after":{"type":"integer","minimum":0}}),
+            vec![],
         ),
         (
             "goblins_context_search",
