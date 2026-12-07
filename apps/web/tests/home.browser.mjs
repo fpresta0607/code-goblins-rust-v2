@@ -251,6 +251,8 @@ const a2uiPreview = [
   { version: "v0.9.1", createSurface: { surfaceId: "fixture", catalogId: "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json" } },
   { version: "v0.9.1", updateComponents: { surfaceId: "fixture", components: [{ id: "root", component: "Text", text: { path: "/summary" } }] } },
   { version: "v0.9.1", updateDataModel: { surfaceId: "fixture", path: "/summary", value: "A2UI verification details" } },
+  { version: "v0.9.1", createSurface: { surfaceId: "quest-fixture", catalogId: "https://codegoblins.local/a2ui/quest/v0_9_1" } },
+  { version: "v0.9.1", updateComponents: { surfaceId: "quest-fixture", components: [{id:"root",component:"QuestPanel",title:"Workshop quest",child:"body"},{id:"body",component:"Text",text:"Review the reported test evidence."}] } },
 ].map(value => JSON.stringify(value)).join("\n");
 const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?\n\n```goblin-ui\n"+JSON.stringify({version:1,kind:"bar",title:"Decision evidence",unit:"minutes",items:[{label:"Checks",value:2},{label:"Review",value:5}]})+"\n```", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
@@ -939,6 +941,11 @@ try {
   );
   await page.getByText("A2UI verification details", { exact: true }).waitFor();
   await page.locator(".goblin-a2ui").getByText("Agent artifact",{exact:true}).first().waitFor();
+  const quest = page.getByRole("region",{name:"Workshop quest",exact:true});
+  await quest.getByRole("heading",{name:"Workshop quest",exact:true}).waitFor();
+  await quest.getByText("Review the reported test evidence.",{exact:true}).waitFor();
+  assert.equal(await quest.getByRole("button").count(),0);
+  await shot("goblins-home-a2ui-quest.png");
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();
