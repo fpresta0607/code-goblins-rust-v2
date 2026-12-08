@@ -267,6 +267,38 @@
 }
 
 /* A field inside a frame shows its focus on the frame, so no box sits inside a box. */
+@utility glyph-key {
+  border: 2px solid var(--color-action-edge);
+  border-bottom-width: 4px;
+  border-radius: var(--radius-control);
+  background: var(--color-action);
+  color: var(--color-on-action);
+  box-shadow: inset 0 2px 0 var(--color-key-shine);
+  transition: box-shadow 160ms ease-out;
+  &:hover:not(:disabled) {
+    box-shadow: inset 0 2px 0 var(--color-key-shine), 0 0 16px var(--color-send-glow);
+  }
+  &:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+  &:disabled {
+    cursor: not-allowed;
+    border-color: transparent;
+    background: var(--color-sunk);
+    color: var(--color-muted);
+    box-shadow: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@utility glyph-key-stop {
+  border-color: var(--color-stop-edge);
+  background: var(--color-stop);
+}
+
 @utility field-frame {
   &:has(:is(input, textarea):focus-visible) {
     outline: 2px solid var(--color-focus);

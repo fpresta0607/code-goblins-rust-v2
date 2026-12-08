@@ -1,5 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { IconButton } from "./icon-button";
+import { GlyphKey } from "./glyph-key";
+import { sendKeyKind } from "./send-key-kind";
 
 type TileInputProps = {
   draft: string;
@@ -13,6 +15,7 @@ type TileInputProps = {
 };
 
 export function TileInput({ draft, placeholder, canSend = true, onDraftChange, onAttach, onPause, onSend, onStop }: TileInputProps) {
+  const keyKind = sendKeyKind(draft, onStop !== undefined);
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -34,7 +37,7 @@ export function TileInput({ draft, placeholder, canSend = true, onDraftChange, o
         className="min-w-0 flex-1 bg-transparent px-1 text-text placeholder:text-muted"
       />
       {onPause && <IconButton icon="pause" label="Pause" onClick={onPause} />}
-      <IconButton isSend icon="send" label="Send" disabled={!canSend} onClick={onSend} />
+      <GlyphKey glyph={keyKind} label={keyKind === "stop" ? "Stop" : "Send"} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
     </div>
   );
 }

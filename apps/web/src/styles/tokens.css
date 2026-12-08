@@ -65,6 +65,10 @@
   --color-on-action: var(--night-975);
   --color-working: var(--jade-300);
   --color-waiting: var(--gold-400);
+  --color-stop: var(--gold-400);
+  --color-stop-edge: var(--gold-700);
+  --color-key-shine: color-mix(in srgb, var(--lilac-50) 45%, transparent);
+  --color-send-glow: color-mix(in srgb, var(--jade-400) 55%, transparent);
   --color-danger: var(--coral-400);
   --color-added: color-mix(in srgb, var(--jade-300) 16%, transparent);
   --color-removed: color-mix(in srgb, var(--coral-400) 18%, transparent);
