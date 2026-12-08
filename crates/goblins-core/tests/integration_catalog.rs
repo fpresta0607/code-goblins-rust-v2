@@ -352,6 +352,79 @@ async fn seeded_acp_agents_are_registry_data_and_an_unresolved_command_is_not_re
 }
 
 #[tokio::test]
+async fn an_acp_profile_a_request_cannot_select_is_blocked_without_a_path_probe() {
+    let fixture = Fixture::new().await;
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: BTreeSet::from([Capability::StructuredChat, Capability::Streaming]),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    fixture
+        .replace(CatalogDocument {
+            harnesses: vec![
+                registry_profile("ready-agent", "linux-x86_64").unwrap(),
+                registry_profile("missing-agent", "linux-x86_64").unwrap(),
+                terminal("shell"),
+            ],
+            ..CatalogDocument::default()
+        })
+        .await;
+    let explicit = |id: &str| {
+        let mut route = fixture.route();
+        route.selection = RouteSelection::Explicit {
+            profile_id: id.into(),
+        };
+        route
+    };
+    for route in [
+        fixture.route(),
+        explicit("shell"),
+        explicit("missing-agent"),
+    ] {
+        let decision = fixture.service.route(&route).await.unwrap();
+        let unselected = decision
+            .candidates
+            .iter()
+            .find(|candidate| candidate.profile_id == "ready-agent")
+            .unwrap();
+        assert!(unselected.executable.is_none());
+        assert!(!unselected.eligible);
+        assert!(has_blocker(
+            &decision,
+            "ready-agent",
+            RouteReasonCode::DriverUnavailable
+        ));
+        assert!(!has_blocker(
+            &decision,
+            "ready-agent",
+            RouteReasonCode::ExecutableMissing
+        ));
+    }
+    let selected = fixture
+        .service
+        .route(&explicit("ready-agent"))
+        .await
+        .unwrap();
+    assert_eq!(selected.selected_profile_id.as_deref(), Some("ready-agent"));
+    assert!(
+        selected
+            .candidates
+            .iter()
+            .find(|candidate| candidate.profile_id == "ready-agent")
+            .unwrap()
+            .executable
+            .is_some()
+    );
+    assert!(has_blocker(
+        &selected,
+        "missing-agent",
+        RouteReasonCode::DriverUnavailable
+    ));
+}
+
+#[tokio::test]
 async fn concurrent_catalog_replacements_are_compare_and_swap_and_survive_reopen() {
     let fixture = Fixture::new().await;
     let mut first = CatalogDocument::default();

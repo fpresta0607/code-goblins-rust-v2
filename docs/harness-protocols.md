@@ -88,7 +88,8 @@ A binary listed for this platform is named by its program and found on PATH; oth
 An entry whose distribution sets environment variables is refused for now, because a harness profile cannot carry them.
 A new catalog is seeded with these profiles; an existing catalog is not changed.
 Seeding installs nothing and starts nothing.
-An agent whose command does not resolve is not eligible, the routing decision and the doctor report say why, and nothing runs in its place.
+An agent whose command does not resolve is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
+A routing decision that cannot select an ACP profile marks it so and does not look for its program, because a PATH miss scans every directory.
 
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
