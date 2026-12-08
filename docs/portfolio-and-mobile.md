@@ -14,6 +14,12 @@ goblinsd portfolio stop three-project-docs
 
 The assigned writable CEO conversation may call `goblins_propose_graph` with `{ "id": "stable-request-id", "plan": { ... } }` using the same plan structure. The controller checks the current owner-bound chat and persists an immutable proposal. A proposal has no launch, credential or approval authority. Home lists proposals, loads their full JSON for review, and requires separate owner authorization to start a plan. Other chats and read-only review cannot submit proposals. The owner may edit before submitting.
 
+A playbook is a saved graph for one kind of work.
+The assigned CEO lists them with `goblins_playbooks` and proposes one with `goblins_propose_playbook` and `{ "id": "stable-request-id", "playbook_id": "design-work", "project_id": "...", "objective": "..." }`.
+The controller fills in the project and the objective and stores the result exactly like a `goblins_propose_graph` proposal, so the same owner review applies and nothing is launched.
+The built-in playbooks are design work, bug fix, new feature and security review; Home reads the same list from `GET /v2/playbooks`.
+A stage's skills must be approved for the project before its task can be dispatched, and its connectors are written into the task instruction with their free fallback.
+
 A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold is advisory scheduling admission, not a machine-wide hard limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A missing task after a durable claim is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
 
 ## CEO and worker messages
