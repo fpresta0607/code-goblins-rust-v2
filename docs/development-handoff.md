@@ -128,6 +128,8 @@ A worker listed as running belongs to that session; if the session has ended, re
 
 1. Merge the work in flight.
 2. Away mode in the engine, ported from V1's AFK contract (rules are in the acceptance document, section A).
+   After it, assignment and overlap, which the owner put into 2.0 on December 8 with "Yes add it all for 2.0": one engine record of what is running, where, on what and since when; stages that name what they will touch; a wake when two running goblins edit the same file; one line per open quest at the start of a session; and the CEO's choice among adding work to the session that holds it, queueing it, or starting a new session, with the reason on the quest's card.
+   It is not started: it changes the same controller files as Away mode and waits for an engine build slot.
 3. Remove the older per-agent drivers so ACP is the only driver, then qualify each starter agent live.
 4. Wire the web contract to real routes: accounts, keys and environment in the keychain, usage and spend, updates, storage.
 5. Shared rules and skills, lean sessions and the compaction capability (acceptance document, section B).
