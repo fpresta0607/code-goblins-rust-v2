@@ -52,7 +52,7 @@ const ARMS = {
   hip: { x: 9, y: 10, rows: ["s.", ".s", "s."] },
   out: { x: 9, y: 10, rows: ["ss"] },
   raise: { x: 9, y: 9, rows: [".s", "s."] },
-  cheer: { x: 9, y: 8, rows: ["..s", ".s.", "s.."] },
+  flex: { x: 9, y: 9, rows: ["..s", "ss."] },
   low: { x: 9, y: 10, rows: ["s.", ".s"] },
   strike: { x: 9, y: 10, rows: ["s.", ".s", ".s"] },
   pull: { x: 9, y: 10, rows: ["sss"] },
@@ -122,13 +122,13 @@ function composeFrame(pose: Pose): SpriteFrame {
 
 /** A lit page held at the right. Its lines are three and two marks: d once read, v not yet. */
 function page(firstLine: string, secondLine: string): Part {
-  return { x: 11, y: 8, rows: ["eeee.", `e${firstLine}e`, "eeeee", `e${secondLine}ee`, "eeeee"] };
+  return { x: 11, y: 9, rows: ["eeee.", `e${firstLine}e`, "eeeee", `e${secondLine}ee`, "eeeee"] };
 }
-const PAGE_TURNING: Part = { x: 11, y: 8, rows: ["ee.", "eve", "eee", "eve", "eee"] };
+const PAGE_TURNING: Part = { x: 11, y: 9, rows: ["ee.", "eve", "eee", "eve", "eee"] };
 
-/** A terminal on a stand at the right. A line is five marks: d a character, e the cursor, v nothing. */
-function terminal(typedLine: string, sentLine = "vvvvv"): Part {
-  return { x: 10, y: 9, rows: [".ddddd", `.${sentLine}`, `.${typedLine}`, ".vvvvv", "dddddd", "..ddd."] };
+/** A terminal with a key ledge at the right. A line is three marks: d a character, e the cursor, v nothing. */
+function terminal(typedLine: string, sentLine = "vvv"): Part {
+  return { x: 10, y: 9, rows: [".ddddd", `.d${sentLine}d`, `.d${typedLine}d`, ".dvvvd", "dddddd", "..ddd."] };
 }
 
 /** The thing the goblin reaches for, as one lit cell. */
@@ -168,15 +168,15 @@ const POSES: Readonly<Record<GoblinActivity, { poses: readonly Pose[]; isOnce?: 
   running: {
     still: 3,
     poses: [
-      { eyes: "right", arms: ["hang", "low"], prop: terminal("evvvv"), ticks: 2 },
-      { eyes: "right", arms: ["hang", "low"], prop: terminal("vvvvv"), ticks: 2 },
-      { eyes: "right", arms: ["hang", "raise"], prop: terminal("evvvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "strike"], prop: terminal("devvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "raise"], prop: terminal("devvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "strike"], prop: terminal("ddevv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "low"], ears: ["rest", "perk"], prop: terminal("ddevv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "raise"], prop: terminal("ddvvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "strike"], prop: terminal("evvvv", "ddvvv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "low"], prop: terminal("evv"), ticks: 2 },
+      { eyes: "right", arms: ["hang", "low"], prop: terminal("vvv"), ticks: 2 },
+      { eyes: "right", arms: ["hang", "raise"], prop: terminal("evv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("dev"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "raise"], prop: terminal("dev"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("dde"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "low"], ears: ["rest", "perk"], prop: terminal("dde"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "raise"], prop: terminal("ddv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("evv", "ddv"), ticks: 1 },
     ],
   },
   // Leans back, reaches out, pulls the find in, pockets it, and the next one drifts into view.
@@ -206,20 +206,20 @@ const POSES: Readonly<Record<GoblinActivity, { poses: readonly Pose[]; isOnce?: 
       { arms: ["hip", "hip"], eyes: "shut", ticks: 1 },
     ],
   },
-  // Crouches, hops with both arms up, lands with a squash, and rests with one arm raised.
+  // Crouches, hops with both fists up, lands with a squash, and rests with one fist raised.
   done: {
     isOnce: true,
     still: 8,
     poses: [
       { ticks: 1 },
       { sink: 1, ears: "perk", arms: ["out", "out"], ticks: 2 },
-      { lift: 1, legs: "long", ears: "flat", arms: ["raise", "raise"], ticks: 1 },
-      { lift: 2, legs: "tuck", ears: "flat", eyes: "up", arms: ["cheer", "cheer"], ticks: 2 },
-      { lift: 1, ears: "perk", arms: ["cheer", "cheer"], ticks: 1 },
-      { ears: "perk", arms: ["raise", "raise"], ticks: 1 },
-      { sink: 1, ears: "perk", arms: ["out", "out"], ticks: 1 },
-      { ears: "flat", arms: ["hang", "raise"], ticks: 1 },
-      { arms: ["hang", "cheer"], ticks: 1 },
+      { lift: 1, legs: "long", ears: "flat", ticks: 1 },
+      { lift: 2, legs: "tuck", ears: "flat", eyes: "up", arms: ["flex", "flex"], ticks: 2 },
+      { lift: 1, ears: "perk", arms: ["flex", "flex"], ticks: 1 },
+      { ears: "perk", arms: ["out", "out"], ticks: 1 },
+      { sink: 1, arms: ["out", "out"], ticks: 1 },
+      { ears: "flat", arms: ["hang", "out"], ticks: 1 },
+      { arms: ["hang", "flex"], ticks: 1 },
     ],
   },
   // Startles, then the ears fall, the head sinks, and it rests slumped after one slow blink.
