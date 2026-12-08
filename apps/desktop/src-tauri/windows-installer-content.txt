@@ -1,0 +1,12 @@
+CustomAction	Action=LaunchApplication	Type=210	Source=Path	Target=[LAUNCHAPPARGS]	ExtendedType=
+CustomAction	Action=SetARPINSTALLLOCATION	Type=51	Source=ARPINSTALLLOCATION	Target=[INSTALLDIR]	ExtendedType=
+CustomAction	Action=SetARPNOMODIFY	Type=51	Source=ARPNOMODIFY	Target=1	ExtendedType=
+CustomAction	Action=WixUIPrintEula	Type=65	Source=WixUIWixca	Target=PrintEula	ExtendedType=
+CustomAction	Action=WixUIValidatePath	Type=65	Source=WixUIWixca	Target=ValidatePath	ExtendedType=
+Directory	Directory=DesktopFolder	Directory_Parent=TARGETDIR	DefaultDir=Desktop
+Directory	Directory=ProgramFiles64Folder	Directory_Parent=TARGETDIR	DefaultDir=PFiles
+Directory	Directory=ProgramMenuFolder	Directory_Parent=TARGETDIR	DefaultDir=.
+Directory	Directory=TARGETDIR	Directory_Parent=	DefaultDir=SourceDir
+Directory	Directory={dir:runtime/engine}	Directory_Parent={dir:runtime}	DefaultDir=engine
+Directory	Directory={dir:runtime}	Directory_Parent=INSTALLDIR	DefaultDir=runtime
+Media	DiskId=1	LastSequence=9	DiskPrompt=	Cabinet=#app.cab	VolumeLabel=	Source=
