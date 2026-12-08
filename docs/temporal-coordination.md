@@ -15,9 +15,8 @@ Graphiti runtime. Borrow temporal knowledge concepts, not another engine.
   The initial baseline describes what is visible at migration, not an
   invented history. A later observation of the same entity supersedes it
   without deleting the earlier evidence.
-- The current index is a projection, not an execution queue. An observation
-  includes only bounded identifiers, state, relationship and reservation
-  metadata, not prompts, secrets, environment or terminal contents.
+- The current index is a projection, not an execution queue.
+  An observation includes only bounded identifiers, the goblin's name on a turn or takeover, state, relationship and reservation metadata, not prompts, secrets, environment or terminal contents.
 - Optional Redis values expire after 15 seconds. Scope, authoritative
   revision and a SQLite-held SHA-256 digest must match. A changed revision,
   corrupt value, failed client, or saturated cache admission falls back to

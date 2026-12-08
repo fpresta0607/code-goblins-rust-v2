@@ -147,6 +147,7 @@ pub struct SessionContext {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct HeldSession {
     pub chat_id: String,
+    pub name: Option<String>,
     pub context: Option<SessionContext>,
 }
 
@@ -170,6 +171,7 @@ pub enum FollowUpRoute {
     ExistingSession {
         task_id: String,
         chat_id: String,
+        goblin_name: Option<String>,
         context: Option<SessionContext>,
     },
     NotRouted {
@@ -1046,6 +1048,7 @@ impl TaskService {
         Ok(FollowUpRoute::ExistingSession {
             task_id: id.clone(),
             chat_id: chat.id,
+            goblin_name: chat.name,
             context,
         })
     }
@@ -1124,6 +1127,7 @@ impl TaskService {
                     Ok(chat) => Some(HeldSession {
                         context: session_context(&chat),
                         chat_id: chat.id,
+                        name: chat.name,
                     }),
                     Err(HarnessError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),

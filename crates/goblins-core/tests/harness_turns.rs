@@ -3,14 +3,15 @@
 use goblins_core::{
     controller::write_json,
     harness::{
-        ChatCreateRequest, ChatService, TakeoverRequest, TurnRequest, TurnState, run_interactive,
-        run_wrapper,
+        ChatCreateRequest, ChatRecord, ChatService, TakeoverRequest, TurnRequest, TurnState,
+        choose_goblin_name, goblin_names, run_interactive, run_wrapper,
     },
     resources::ResourcePolicy,
     session::{SessionService, SessionStartRequest},
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -264,11 +265,14 @@ async fn services(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Ar
     (sessions, chats)
 }
 async fn create(chats: &ChatService, root: &Path) {
+    create_goblin(chats, root, "chat-one").await;
+}
+async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord {
     let request: ChatCreateRequest = serde_json::from_value(
-        json!({"id":"chat-one","kind":"codex","executable":executables().0,"cwd":root}),
+        json!({"id":id,"kind":"codex","executable":executables().0,"cwd":root}),
     )
     .unwrap();
-    chats.create(request).await.unwrap();
+    chats.create(request).await.unwrap()
 }
 fn finish(root: &Path) {
     let path = root.join("terminals.json");
@@ -1645,5 +1649,68 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
                 .count(),
             1
         );
+    }
+}
+
+#[tokio::test]
+async fn every_goblin_keeps_its_name_across_a_restart_even_past_the_end_of_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let names = goblin_names();
+    let mut created = Vec::new();
+    for number in 0..names.len() + 2 {
+        let id = format!("goblin-{number}");
+        let chat = create_goblin(&chats, root.path(), &id).await;
+        created.push((id, chat.name.unwrap()));
+    }
+
+    let again = create_goblin(&chats, root.path(), "goblin-0").await;
+    drop(chats);
+    drop(sessions);
+    let (_sessions, chats) = services(root.path()).await;
+    let restored: Vec<_> = chats
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|chat| (chat.id, chat.name.unwrap()))
+        .collect();
+
+    let (within, beyond) = created.split_at(names.len());
+    let distinct: BTreeSet<_> = within.iter().map(|(_, name)| name).collect();
+    assert_eq!(distinct.len(), names.len());
+    for (id, name) in beyond {
+        assert_eq!(name, choose_goblin_name(names, id, &BTreeSet::new()));
+    }
+    assert_eq!(again.name.as_ref(), Some(&created[0].1));
+    assert_eq!(restored, created);
+}
+
+#[tokio::test]
+async fn an_old_goblin_holds_its_name_while_its_last_turn_is_open_or_failed() {
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = completed_chat(root.path()).await;
+    let name = chats.status("chat-one").await.unwrap().name.unwrap();
+    let database = rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let mut probes = (0..)
+        .map(|number| format!("probe-{number}"))
+        .filter(|id| choose_goblin_name(goblin_names(), id, &BTreeSet::new()) == name);
+
+    for (state, is_held) in [
+        ("completed", false),
+        ("failed", true),
+        ("running", true),
+        ("cancelled", false),
+    ] {
+        database
+            .execute_batch(&format!(
+                "UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0);
+                 UPDATE harness_turns SET stored=json_set(stored,'$.record.state','{state}');"
+            ))
+            .unwrap();
+
+        let probe = create_goblin(&chats, root.path(), &probes.next().unwrap()).await;
+
+        assert_eq!(probe.name.as_ref() != Some(&name), is_held, "{state}");
     }
 }
