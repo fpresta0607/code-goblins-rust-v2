@@ -7,7 +7,7 @@ import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
 import type { SetupProject } from "../ui/cards/setup-projects-card";
 import type { CeoChoice } from "../ui/cards/setup-ceo-card";
-import type { SlashItem } from "../ui/slash-menu";
+import type { AgentCommand } from "../stream-items";
 
 export const QUESTION_NOTES: readonly QuestionNote[] = [
   { text: "The checkout test fails about 1 run in 12." },
@@ -159,8 +159,9 @@ export const STAGE_ROUTING: Readonly<Record<string, StageRoutingFixture>> = {
   },
 };
 
-export const SLASH_ITEMS: readonly SlashItem[] = [
-  { id: "review", icon: "spark", name: "/review", detail: "Check the current changes" },
-  { id: "tdd", icon: "spark", name: "/tdd", detail: "Write the failing test first" },
-  { id: "compact", icon: "terminal", name: "/compact", detail: "Free up context" },
+export const SLASH_COMMANDS: readonly AgentCommand[] = [
+  { name: "review", description: "Check the current changes", inputHint: "path" },
+  { name: "tdd", description: "Write the failing test first", inputHint: "" },
+  { name: "compact", description: "Free up context", inputHint: "" },
+  { name: "pr-review", description: "", inputHint: "number" },
 ];

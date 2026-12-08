@@ -221,6 +221,11 @@ try {
   await expect(composer).toHaveAttribute("data-mode", "ask");
   assert.equal(requests.length, 0, "the mode is a local preference: no controller call exists for it");
 
+  // Before the CEO's agent has reported any command, a slash lists nothing.
+  await heroField.fill("/");
+  await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
+  await heroField.fill("");
+
   // When the update checker reports one ready update, Home shows one notice that applies it. The engine does not serve the report yet: the fixture does here.
   await expect(page.getByRole("status").filter({ hasText: "Lantern" })).toHaveCount(0);
   fixture.updates = {
@@ -271,6 +276,7 @@ try {
     row(ceoTurn, 8, "tool_end", null, { id: "t3" }, 5900),
     row(ceoTurn, 9, "thought_chunk", "A kind this build does not know."),
     row(ceoTurn, 10, "message", "Pip found the cause: the session token refreshes after it has already expired."),
+    row(ceoTurn, 11, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }),
   );
   ceoTurn.state = "completed";
   await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
@@ -281,6 +287,28 @@ try {
   await ceo.getByText("Thought chunk").waitFor();
   await ceo.getByText("GitHub", { exact: true }).waitFor();
   assert.equal(posts("/queue").length, 1, "a turn is sent once");
+
+  // A slash lists the commands the CEO's agent reported, in its words. Picking one fills the draft and sends nothing.
+  const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
+  await dockField.fill("/");
+  await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);
+  await expect(dockField).toHaveAttribute("aria-expanded", "true");
+  await page.mouse.move(0, 0);
+  await review("slash-menu");
+  await dockField.fill("/comp");
+  await expect(slashMenu.getByRole("option")).toHaveCount(1);
+  await dockField.press("Enter");
+  await expect(dockField).toHaveValue("/compact ");
+  await expect(slashMenu).toHaveCount(0);
+  await dockField.fill("/");
+  await dockField.press("ArrowDown");
+  await expect(slashMenu.getByRole("option", { selected: true })).toContainText("/compact");
+  await dockField.press("Escape");
+  await expect(slashMenu).toHaveCount(0);
+  await expect(dockField).toHaveValue("/");
+  await dockField.fill("");
+  assert.equal(posts("/queue").length, 1, "picking a command sends nothing");
+  assert.equal(posts("/cancel").length, 0, "Escape on the menu stops nothing");
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };

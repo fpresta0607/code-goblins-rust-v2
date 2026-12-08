@@ -2,6 +2,7 @@ import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
 import { joinClasses } from "../ui/join-classes";
 import { PixelHeading } from "../ui/pixel-heading";
+import type { ComposerSlash } from "../ui/composer";
 import type { ChatSession } from "../use-chat-session";
 import { HomeComposer, type HomeBlocker } from "./home-composer";
 import { PhoneFaces } from "./phone-faces";
@@ -10,6 +11,7 @@ import { useShell } from "./shell-context";
 
 type PhoneHomeProps = {
   session: ChatSession;
+  slash: ComposerSlash & { error: string };
   ceoState: GoblinState;
   blocker: HomeBlocker | null;
   connectionError: string;
@@ -18,7 +20,7 @@ type PhoneHomeProps = {
 };
 
 /** Home on a phone: one top bar, the greeting, the composer and the crew as faces. */
-export function PhoneHome({ session, ceoState, blocker, connectionError, hasCeoConversation, onOpenCeo }: PhoneHomeProps) {
+export function PhoneHome({ session, slash, ceoState, blocker, connectionError, hasCeoConversation, onOpenCeo }: PhoneHomeProps) {
   const { mode } = useShell();
   return (
     <>
@@ -28,7 +30,7 @@ export function PhoneHome({ session, ceoState, blocker, connectionError, hasCeoC
         <PixelHeading as="h1" size="xl" className="text-center">
           {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
         </PixelHeading>
-        <HomeComposer session={session} blocker={blocker} connectionError={connectionError} focusRevision={0} />
+        <HomeComposer session={session} slash={slash} blocker={blocker} connectionError={connectionError} focusRevision={0} />
         <PhoneFaces ceoState={ceoState} hasCeoConversation={hasCeoConversation} onOpenCeo={onOpenCeo} />
       </div>
     </>

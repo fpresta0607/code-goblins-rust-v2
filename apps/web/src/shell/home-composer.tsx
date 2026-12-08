@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Composer } from "../ui/composer";
+import { Composer, type ComposerSlash } from "../ui/composer";
 import type { ChatSession } from "../use-chat-session";
 import { FirstRun } from "./first-run";
 import { useShell } from "./shell-context";
@@ -10,13 +10,14 @@ export type HomeBlocker = { text: string; tone: "muted" | "danger"; isFirstRun: 
 
 type HomeComposerProps = {
   session: ChatSession;
+  slash: ComposerSlash & { error: string };
   blocker: HomeBlocker | null;
   connectionError: string;
   focusRevision: number;
 };
 
 /** Home's one composer, or the one line that says why the CEO cannot be reached yet. */
-export function HomeComposer({ session, blocker, connectionError, focusRevision }: HomeComposerProps) {
+export function HomeComposer({ session, slash, blocker, connectionError, focusRevision }: HomeComposerProps) {
   const { mode, setMode, isPhone } = useShell();
   const frameRef = useRef<HTMLDivElement>(null);
   const isReady = blocker === null;
@@ -26,7 +27,7 @@ export function HomeComposer({ session, blocker, connectionError, focusRevision 
 
   if (blocker?.isFirstRun) return <FirstRun />;
   if (blocker) return <StatusLine text={blocker.text} tone={blocker.tone} />;
-  const failure = session.error || connectionError;
+  const failure = session.error || slash.error || connectionError;
   return (
     <div ref={frameRef} className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
       <Composer
@@ -35,6 +36,7 @@ export function HomeComposer({ session, blocker, connectionError, focusRevision 
         draft={session.draft}
         placeholder="Tell the CEO what to build"
         canSend={session.canSend}
+        slash={slash}
         onDraftChange={session.setDraft}
         onModeChange={setMode}
         onSend={session.send}
