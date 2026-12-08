@@ -27,5 +27,6 @@ pub mod workflow;
 pub mod workspace;
 
 pub mod bridge;
+pub mod checking;
 
 pub mod worker_ledger;
