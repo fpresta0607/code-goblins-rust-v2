@@ -78,6 +78,15 @@ class SignedArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "private key"):
             self.sign()
 
+    def test_manifest_written_without_the_key_verifies_once_openssl_signs_it(self):
+        value = RELEASE.write_manifest(self.archive, self.commit, self.platform, self.manifest)
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(self.private), "-in", str(self.manifest),
+                        "-out", str(self.signature)], check=True, capture_output=True)
+
+        self.assertEqual(self.verify(), value)
+        with self.assertRaisesRegex(ValueError, "overwrite"):
+            RELEASE.write_manifest(self.archive, self.commit, self.platform, self.manifest)
+
 
 if __name__ == "__main__":
     unittest.main()

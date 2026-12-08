@@ -1,0 +1,8 @@
+/.github/CODEOWNERS @fpresta0607
+/.github/workflows/ @fpresta0607
+/apps/desktop/package.json @fpresta0607
+/apps/desktop/package-lock.json @fpresta0607
+/apps/desktop/src-tauri/tauri.conf.json @fpresta0607
+/apps/desktop/src-tauri/tauri.windows.conf.json @fpresta0607
+/apps/desktop/src-tauri/windows-installer-content.txt @fpresta0607
+/scripts/ @fpresta0607
