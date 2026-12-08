@@ -5,7 +5,8 @@ import { assistantText } from "../chat-text";
 import { useTurnObservation } from "../use-turn-observation";
 import { Icon } from "../Icon";
 import { ActivityPips, MetadataLine, QuietStatus, QuestWelcome } from "../design-system/primitives";
-import { ProviderMark } from "../design-system/provider-mark";
+import { ProviderIdentity, ProviderMark } from "../design-system/provider-mark";
+import { HomeCrewStrip } from "./home-crew";
 import { GoblinWelcome } from "../GoblinArt";
 import { PixelGoblin } from "../ArcadeUI";
 import { SpeechControls } from "../SpeechControls";
@@ -66,7 +67,7 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
       <div className="assistant-message">
         <div className="message-author">
           <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
-          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<span className="provider-inline"><ProviderMark name={agent}/>{agent}</span>,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
+          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<ProviderIdentity name={agent} label={agent}/>,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
         </div>
         {entries.length > 0 && (
           <details className="tool-activity" open={turn.state === "running"}>
@@ -360,7 +361,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   };
   return (
     <section
-      className={`pane chat-pane ${isNew ? "is-new" : "has-conversation"}`}
+      className={`pane chat-pane ${isNew ? "is-new" : "has-conversation"}${role==="ceo"?" ceo-chat":""}`}
       aria-label={chat?.title ? `Chat: ${chat.title}` : "New chat"}
     >
       <Toolbar>
@@ -412,6 +413,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           onClick={() => setOptions((old) => !old)}
         />
       </Toolbar>
+      {role==="ceo" && chat && <HomeCrewStrip projectId={project.id}/>}
       {options && (
         <div className="routing-options">
           {chat ? <>
@@ -472,8 +474,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           ))}
           </>
         ) : (
-          <QuestWelcome className="chat-welcome" character={role} portrait={<GoblinWelcome role={role}/>} title="What are we building?"
-            context={<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
+          <QuestWelcome className="chat-welcome" character={role} portrait={<GoblinWelcome role={role}/>} title={role==="ceo"?"What should the Goblins work on today?":"What are we building?"}
+            context={role==="ceo"?undefined:<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
         )}
       </div>
       <div className="chat-compose">
@@ -576,8 +578,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </div>
             )}
           </div>
-          <ProviderMark name={chat?.kind || String(profile?.vendor || profile?.id || "")}/>
-          {chat ? <span className="agent-provider" title="Recorded agent harness">{agentLabel}</span> : <select
+          {chat ? <ProviderIdentity name={chat.kind} label={agentLabel}/> : <><ProviderMark name={String(profile?.vendor || profile?.id || "")}/><select
             aria-label="Coding agent"
             value={harness}
             onChange={(event) => patch({ harness: event.target.value })}
@@ -593,7 +594,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             ) : (
               <option value="">Configure an agent</option>
             )}
-          </select>}
+          </select></>}
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
           <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={project.id} disabled={busy || !connected} input={messageInput}

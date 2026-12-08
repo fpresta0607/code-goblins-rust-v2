@@ -44,3 +44,10 @@ export function ProviderMark({name,fallback}: {name:string;fallback?:string}){
   const initial=(fallback||name).trim().charAt(0).toUpperCase();
   return initial?<span className="workshop-provider-mark provider-initial" aria-hidden="true">{initial}</span>:null;
 }
+
+/** Use a known local mark instead of repeated provider text. Unknown/ACP
+ * adapters keep their actual label; a protocol is not a model vendor. */
+export function ProviderIdentity({name,label}: {name:string;label:string}){
+  if(!providerKey(name))return <span className="provider-text">{label}</span>;
+  return <span className="provider-identity" role="img" aria-label={label} title={label}><ProviderMark name={name}/></span>;
+}

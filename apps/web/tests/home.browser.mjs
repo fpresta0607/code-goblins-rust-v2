@@ -866,7 +866,9 @@ try {
   assert.equal(await page.locator(".flexlayout__tab_button").count(),1,"fresh workspace starts with only chat");
   assert.equal(await page.getByRole("region",{name:"Board",exact:true}).count(),0);
   assert.equal(await page.getByRole("region",{name:"Terminal",exact:true}).count(),0);
+  assert.ok(await page.locator(".app-shell.sidebar-collapsed").count(),"fresh Home has no permanent sidebar");
   await shot("goblins-home-start.png");
+  await page.getByRole("button",{name:"Toggle project navigation",exact:true}).click();
   // The V1-inspired candidate tour is a read-only, keyboard-operable dialog.
   const beforeTour = requests.filter(request => request.method === "POST").length;
   const tourButton = page.getByRole("button", {name: "What\u0027s New", exact: true});
@@ -1223,6 +1225,7 @@ try {
   await newChat
     .getByLabel("Message", { exact: true })
     .fill("A separate conversation draft");
+  await page.locator(".sidebar-project-settings > summary").click();
   await page.getByRole("button", { name: "Studio", exact: true }).click();
   await page.getByRole("button", { name: "Atlas", exact: true }).click();
   assert.equal(

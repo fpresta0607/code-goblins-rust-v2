@@ -48,7 +48,7 @@ interface WorkspaceState {
   completeOperation: (scope: string) => void;
   drafts: Record<string, Record<string, unknown>>;
   updateDraft: (view: string, patch: Record<string, unknown>) => void;
-  open: (kind: PaneKind, reference?: string) => void;
+  open: (kind: PaneKind, reference?: string, placement?: "context" | "right") => void;
   openProject: (project: string, kind: PaneKind, reference?: string) => void;
 }
 const Runtime = createContext<WorkspaceState | null>(null);
@@ -64,7 +64,7 @@ export function WorkspaceProvider({
   onProject,
 }: {
   children: ReactNode;
-  onOpen: (kind: PaneKind, reference?: string) => void;
+  onOpen: (kind: PaneKind, reference?: string, placement?: "context" | "right") => void;
   onProject: (project: string, kind: PaneKind, reference?: string) => void;
 }) {
   const token =

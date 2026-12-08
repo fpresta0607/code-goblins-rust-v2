@@ -5,7 +5,7 @@ import { PixelCharacter, type CharacterMotion } from "./design-system/pixel-char
 import { providerLabel, ROLE_LABEL, sessionActivity, type CrewRole } from "./session-identity";
 import type { Chat } from "./workspace-api";
 import { MetadataLine, QuietStatus } from "./design-system/primitives";
-import { ProviderMark } from "./design-system/provider-mark";
+import { ProviderIdentity } from "./design-system/provider-mark";
 
 export const APPEARANCE_KEY = "goblins.preferences.appearance.v1";
 export type Appearance = "arcade" | "minimal";
@@ -56,7 +56,7 @@ export function CrewSessionRow({ chat, role, fresh, project, onOpen, disabled }:
     <span className="crew-session-copy">
       <span className="crew-session-title"><span className="crew-role-ribbon">{ROLE_LABEL[role]}</span><span aria-hidden="true" className="metadata-dot">·</span><strong>{chat.title || "Untitled conversation"}</strong></span>
       <span className="crew-session-details" id={detailId}>
-        <MetadataLine items={[<span className="provider-inline"><ProviderMark name={chat.kind}/>{providerLabel(chat.kind)}</span>,project,<QuietStatus tone={activity==="Working"||activity==="Terminal active"?"live":activity==="Needs inspection"||activity==="Failed"?"attention":"neutral"}>{activity==="Needs inspection"?"Needs your attention":activity}</QuietStatus>]}/>
+        <MetadataLine items={[<ProviderIdentity name={chat.kind} label={providerLabel(chat.kind)}/>,project,<QuietStatus tone={activity==="Working"||activity==="Terminal active"?"live":activity==="Needs inspection"||activity==="Failed"?"attention":"neutral"}>{activity==="Needs inspection"?"Needs your attention":activity}</QuietStatus>]}/>
       </span>
     </span>
     <Icon name="chevron" />
