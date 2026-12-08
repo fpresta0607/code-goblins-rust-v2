@@ -198,6 +198,12 @@ A worker listed as running belongs to that session; if the session has ended, re
   Statements that are not true until the work behind them lands: "signed installer" and "notarized app" (`InstallTabs.tsx:10,16`), "Updates take one press" (`InstallTabs.tsx:36`), Away mode (`GoblinsLanding.tsx:17`, `goblins.ts:94`), the live tiles (`GoblinsLanding.tsx:15`, `goblins.ts:91`), the installer setting up WSL2 (`InstallTabs.tsx:11`), and a download promised in `public/llms.txt:23`.
   V1 leftovers: the Work card reads `.siqstack/content.json:111-120`, which overrides `projects.ts`, and `ServicesBento.tsx:149` still describes V1.
   The branch tracked `origin/main`, so a plain push would have aimed at `main`; it now tracks `origin/feat/goblins-v2`.
+  A pass on December 8 left six local commits on that branch, `ab2396b` to `e51752e`, not pushed, with every check the site's CI runs passing.
+  `src/data/goblins.ts` now holds one record with the release state, the version and each installer's unchanging name and `releases/latest/download/` address; while the state is `pending` the page links no file.
+  Going live is one line, `state: 'released', version: 'v2.0.0'`, then `npm run goblins:check-release`, which fails unless the newest release is that tag, `SHA256SUMS` lists every installer and every address answers, then the deploy on the owner's word.
+  Every claim on the page was tied to a gate or to `DESIGN.md` or reworded, the V1 leftovers on the Work and Services cards describe V2, and `public/llms.txt` promises no download while pending.
+  The page still needs six captures from the real app in `docs/screenshots` at the release tag: `desktop-window.webp`, `hero.webp`, `goblin-tile.webp`, `command-center.webp`, `playbook.webp` and `away-recap.webp`.
+  For the owner to decide: the page says Windows 10 or 11 while only Windows 11 was tested; it says Ubuntu 24.04 on amd64 with no support matrix written; and its macOS step assumes the default disk image.
 
 ## Remaining work, in order
 
@@ -417,6 +423,12 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
   The owner id is 82167077 and the repository id is 1486469215; the portal's form asks for both.
   The prefix is read from GitHub; the ending `:environment:release` follows the documented environment syntax and is proven only by the first credentialed run, whose error names the exact subject presented if it does not match.
   An earlier version of this section gave the subject without the ids, which would have saved without error and failed at the token exchange.
+  Later on December 8 the release environment held the secret names `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `ENGINE_SIGNING_KEY`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, placed by him, and the repository held `ENGINE_SIGNING_PUBLIC_KEY` and `TAURI_UPDATER_PUBLIC_KEY`.
+  Both public keys were read back and are well formed: the engine key is an Ed25519 public key and the update key decodes to a minisign public key, each equal to the public file he generated.
+  His key files were in `C:\Users\fpres\goblins-release-keys`, to be saved in his password manager and then removed by him.
+  The five Apple secrets and `APPLE_SIGNING_IDENTITY` are not set: when given the Mac steps he said "i dont have a mac", after answering "Silicon" about his Mac earlier that day, so ask which it is before planning the Mac install check.
+  Without a Mac the certificate is made from Windows: an RSA 2048 key and a request with OpenSSL in WSL, the request uploaded at Apple's developer site for a Developer ID Application certificate, and the downloaded certificate joined with the key by `openssl pkcs12 -export -legacy`, whose older algorithms are the ones the Mac's `security import` reads.
+  That command chain was proven with a throwaway key and a stand-in certificate; the Mac runner importing the result is proven only by the first signing run.
   On December 8, asked whether he already has an Apple Developer ID certificate, he answered "Yes", so the five Apple secrets and `APPLE_SIGNING_IDENTITY` are his to place and the release workflow keeps requiring them.
   He was given the exact commands for every step that day; when he says they are in, check that each name is present with `gh api repos/fpresta0607/code-goblins-rust-v2/environments/release/secrets` and the variables routes, which show names and never values.
   The release workflow accepts only a tag whose commit is on `main`, pre-release included, and requires `tauri.conf.json` to carry the tag's version, so the first signed build needs his word to merge to `main`, the version set to `2.0.0-1`, and his push of the tag `v2.0.0-1`.
