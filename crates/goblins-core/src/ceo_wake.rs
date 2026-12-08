@@ -128,7 +128,9 @@ impl CeoWake {
                     CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
                         seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
                         project_id TEXT NOT NULL, question_id TEXT NOT NULL,
-                        UNIQUE(project_id,question_id));",
+                        UNIQUE(project_id,question_id));
+                    CREATE INDEX IF NOT EXISTS ceo_wake_open_questions_v1
+                        ON ceo_wake_questions_v1(project_id,question_id) WHERE is_settled=0;",
                 )?;
                 Ok(())
             })
@@ -457,17 +459,20 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
     // A task is reported in its present state, and only if it entered a wake
     // state in this interval and is still in one. Work that already moved on
     // is progress again, and a task archived with its project is out of view.
+    // The interval's own events select the tasks, so the cost follows what
+    // changed and not how many tasks ever finished.
     let tasks = db
         .prepare(&format!(
             "SELECT now.entity_id,json_extract(t.stored,'$.record.title'),now.project_id,now.state
-             FROM orchestration_current_v1 c
+             FROM (SELECT DISTINCT e.entity_id FROM orchestration_events_v1 e
+                   WHERE e.seq>?1 AND e.seq<=?2 AND e.kind='task' AND e.parent_id=''
+                     AND e.baseline=0 AND e.state IN ({states})) entered
+             JOIN orchestration_current_v1 c
+               ON c.kind='task' AND c.parent_id='' AND c.entity_id=entered.entity_id
              JOIN orchestration_events_v1 now ON now.seq=c.seq
              JOIN autonomous_tasks_v1 t ON t.id=c.entity_id
-             WHERE c.kind='task' AND c.parent_id='' AND now.state IN ({states})
+             WHERE now.state IN ({states})
                AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=now.project_id)
-               AND EXISTS(SELECT 1 FROM orchestration_events_v1 e
-                          WHERE e.kind='task' AND e.parent_id='' AND e.entity_id=c.entity_id
-                            AND e.baseline=0 AND e.state IN ({states}) AND e.seq>?1 AND e.seq<=?2)
              ORDER BY now.seq"
         ))?
         .query_map(params![from.observation_seq, to.observation_seq], |row| {

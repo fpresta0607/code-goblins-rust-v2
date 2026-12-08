@@ -49,6 +49,13 @@ The earlier conversation is never deleted: `GET /v2/portfolio/ceo` lists it in `
 A wake the full conversation refused is delivered once to the successor after its first turn, and the owner's answers to what an earlier conversation proposed or asked reach the successor.
 There is one CEO conversation at a time, and the role moves only by this owner request.
 
+## What a controller pass reads
+
+Each pass of the controller reads what is still open, not what ever existed: sessions that hold a reservation or wait for admission, verification gates that have not settled, tasks still being driven, open plans with the tasks their nodes name, and the changes since the last wake.
+Partial indexes over the stored records keep those reads proportional to the open work.
+A fixture test times a pass with one task in an agent turn and one in its verification command, behind ten and behind five thousand finished tasks, proposals, plans and wakes, and requires about the same cost.
+That measurement leaves out the chat service's step of the pass, which still reads every conversation and its turns and so grows with the number of conversations ever created.
+
 ## Follow-ups to held work
 
 A follow-up hands more work to the goblin that already holds a task, in that task's own worktree and conversation, so no new session starts.
@@ -100,7 +107,7 @@ A wake never starts a conversation, and changes are not kept for a CEO that is u
 The cursor starts at the first controller tick after this feature is installed, so earlier history is not reported.
 The owner can edit, cancel or send next a queued wake like any other queued message, and a cancelled wake is not sent again.
 `GET /v2/portfolio/ceo` reports the owed wake and the reason when the queue refused it; the refused wake is retried every tick.
-A plan node is reported as not started, with its recorded reason, when its task or follow-up could not be created, when a claimed task or follow-up was not observed afterwards, and when its reserved identifier or the task it follows up is refused.
+A plan node is reported as not started, with its recorded reason, when its task or follow-up could not be created, when a claimed task or follow-up was not observed afterwards, and when its reserved identifier already exists.
 Such a node is never retried; the CEO proposes corrected work under a new request ID or asks the owner.
 A node stopped by the owner or by a plan deadline is not reported.
 A question a task's goblin asks the owner directly is reported once, while it is unanswered, so the CEO knows that the task waits for a person; the answer still goes to that goblin.

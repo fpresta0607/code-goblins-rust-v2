@@ -12,6 +12,7 @@ use crate::{
         ChatCreateRequest, ChatRecord, ChatService, ClaudePermissionMode, CodexSandbox,
         HarnessError, HarnessKind, SandboxMode, TurnRequest, TurnState,
     },
+    portfolio_queue::{Observed, Tracked},
     projects::{
         ManagedWorktree, ProjectService, RegisterProject, bounded_text, git_read, validate_id,
     },
@@ -232,17 +233,18 @@ pub enum TaskState {
     Cancelled,
 }
 impl TaskState {
+    /// The states in which the controller is still driving a task.
+    const ACTIVE: [Self; 7] = [
+        Self::Preparing,
+        Self::Planning,
+        Self::Implementing,
+        Self::Verifying,
+        Self::Repairing,
+        Self::Reviewing,
+        Self::Cancelling,
+    ];
     fn active(self) -> bool {
-        matches!(
-            self,
-            Self::Preparing
-                | Self::Planning
-                | Self::Implementing
-                | Self::Verifying
-                | Self::Repairing
-                | Self::Reviewing
-                | Self::Cancelling
-        )
+        Self::ACTIVE.contains(&self)
     }
 }
 
@@ -598,13 +600,20 @@ impl TaskService {
         let Ok(_scheduler) = self.scheduler.try_lock() else {
             return Ok(());
         };
-        let ids = self
-            .list()
-            .await?
-            .into_iter()
-            .filter(|task| task.state.active())
-            .map(|task| task.id)
-            .collect::<Vec<_>>();
+        // Only tasks still being driven are read, so a pass does not grow
+        // with finished tasks.
+        let active = sql_states(&TaskState::ACTIVE)?;
+        let ids: Vec<String> = self
+            .store
+            .call(move |db, _| {
+                let mut query = db.prepare(&format!(
+                    "SELECT id FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({active}) ORDER BY rowid"
+                ))?;
+                Ok(query
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
         for id in ids {
             let _guard = self.operations.lock().await;
             let mut task = self.load(&id).await?;
@@ -821,6 +830,52 @@ impl TaskService {
             .await?)
     }
 
+    /// What the portfolio queue reads on each pass: the state of every tracked
+    /// task that exists and of every task still being driven, and which
+    /// tracked follow-up claims the task they continue has recorded.
+    pub async fn observe(&self, tracked: Vec<Tracked>) -> Result<Observed> {
+        let ids = serde_json::to_string(
+            &tracked
+                .iter()
+                .flat_map(|node| [Some(&node.task_id), node.follows.as_ref()])
+                .flatten()
+                .collect::<BTreeSet<_>>(),
+        )?;
+        let claims = serde_json::to_string(
+            &tracked
+                .iter()
+                .filter_map(|node| Some((&node.task_id, node.follows.as_ref()?)))
+                .collect::<Vec<_>>(),
+        )?;
+        let active = sql_states(&TaskState::ACTIVE)?;
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut tasks = BTreeMap::new();
+                let mut query = db.prepare(&format!(
+                    "SELECT id,json_extract(stored,'$.record.state') FROM autonomous_tasks_v1 WHERE id IN (SELECT value FROM json_each(?1))
+                     UNION
+                     SELECT id,json_extract(stored,'$.record.state') FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({active})"
+                ))?;
+                let mut rows = query.query([ids])?;
+                while let Some(row) = rows.next()? {
+                    let state = serde_json::from_value(serde_json::Value::String(row.get(1)?))?;
+                    tasks.insert(row.get(0)?, state);
+                }
+                let mut query = db.prepare(
+                    "SELECT json_extract(claim.value,'$[0]') FROM json_each(?1) claim
+                     JOIN autonomous_tasks_v1 t ON t.id=json_extract(claim.value,'$[1]')
+                     WHERE EXISTS(SELECT 1 FROM json_each(t.stored,'$.record.follow_ups') applied
+                                  WHERE applied.value=json_extract(claim.value,'$[0]'))",
+                )?;
+                let follow_ups = query
+                    .query_map([claims], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(Observed { tasks, follow_ups })
+            })
+            .await?)
+    }
+
     /// Where a follow-up to this task would go. Nothing is changed.
     pub async fn follow_up_route(&self, id: &str, project_id: &str) -> Result<FollowUpRoute> {
         validate_id(project_id)?;
@@ -1018,17 +1073,11 @@ impl TaskService {
     /// Every live task and the most recently finished ones, with the
     /// conversation a follow-up would continue. Archived projects are left out.
     pub async fn held_work(&self) -> Result<HeldWorkList> {
-        let live = sql_states(&[
-            TaskState::Preparing,
-            TaskState::Planning,
-            TaskState::Implementing,
-            TaskState::Verifying,
-            TaskState::Repairing,
-            TaskState::Reviewing,
-            TaskState::Cancelling,
-            TaskState::NeedsAttention,
-            TaskState::Uncertain,
-        ])?;
+        let live = format!(
+            "{},{}",
+            sql_states(&TaskState::ACTIVE)?,
+            sql_states(&[TaskState::NeedsAttention, TaskState::Uncertain])?
+        );
         let finished = [
             sql_states(&[TaskState::Ready])?,
             sql_states(&[TaskState::Cancelled])?,

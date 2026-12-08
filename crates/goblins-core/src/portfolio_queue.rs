@@ -127,6 +127,13 @@ pub struct Dispatch {
     pub task: Value,
 }
 
+/// A node whose task the scheduler needs to see on its next pass.
+#[derive(Debug)]
+pub struct Tracked {
+    pub task_id: String,
+    pub follows: Option<String>,
+}
+
 /// What the task service holds for the work the queue tracks.
 #[derive(Debug, Default)]
 pub struct Observed {
@@ -694,6 +701,25 @@ impl PortfolioQueue {
             .await
     }
 
+    /// The nodes of open plans that can still change. The caller reads their
+    /// tasks and passes what it saw to `advance`.
+    pub async fn tracked(&self) -> Result<Vec<Tracked>> {
+        self.0
+            .call(|db, _| {
+                Ok(open_plans(db)?
+                    .into_iter()
+                    .flat_map(|plan| plan.record.runs)
+                    .flat_map(|run| run.nodes)
+                    .filter(|node| node.phase != Phase::Stopped)
+                    .map(|node| Tracked {
+                        task_id: node.task_id,
+                        follows: node.follows,
+                    })
+                    .collect())
+            })
+            .await
+    }
+
     /// Every node the scheduler has not claimed, with the reason it last recorded.
     pub async fn waiting(&self) -> Result<Vec<WaitingNode>> {
         self.0
@@ -829,18 +855,18 @@ impl PortfolioQueue {
                         if node.phase != Phase::Pending {
                             continue;
                         }
-                        let held = node.follows.as_ref().map(|held| tasks.get(held));
+                        // A held task that was not observed, such as one of a
+                        // plan admitted after the caller looked, is not ready.
+                        let is_held_ready = node
+                            .follows
+                            .as_ref()
+                            .is_none_or(|held| tasks.get(held) == Some(&TaskState::Ready));
                         if tasks.contains_key(&node.task_id) || follow_ups.contains(&node.task_id)
                         {
                             node.phase = Phase::Stopped;
                             node.reason = Some(
                                 "reserved task identifier already exists; refusing dispatch".into(),
                             );
-                            stalls.push((record.id.clone(), node.clone()));
-                        } else if held == Some(None) {
-                            node.phase = Phase::Stopped;
-                            node.reason =
-                                Some("the task to follow up does not exist; refusing dispatch".into());
                             stalls.push((record.id.clone(), node.clone()));
                         } else if record.stopped {
                             node.phase = Phase::Stopped;
@@ -849,7 +875,7 @@ impl PortfolioQueue {
                             node.reason = Some("scheduled for later".into());
                         } else if !node.depends_on.iter().all(|id| ready.contains(id)) {
                             node.reason = Some("waiting for recorded Ready dependencies".into());
-                        } else if held.is_some_and(|state| state != Some(&TaskState::Ready)) {
+                        } else if !is_held_ready {
                             node.reason =
                                 Some("waiting for the held task to be ready for a follow-up".into());
                         } else if active_count >= record.max_active {

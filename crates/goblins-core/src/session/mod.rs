@@ -233,7 +233,7 @@ impl SessionService {
     /// A blocked large task does not prevent a smaller independent task running.
     pub async fn tick(&self) -> Result<()> {
         let _tick = self.scheduler.lock().await;
-        for observed in store::all(&self.store).await? {
+        for observed in store::unsettled(&self.store).await? {
             // Keep one scheduler but release operation ownership between
             // sessions. A queued control need not wait for the whole fleet.
             let _guard = self.operations.lock().await;
@@ -250,7 +250,7 @@ impl SessionService {
                 }
             }
         }
-        for observed in store::all(&self.store).await? {
+        for observed in store::unsettled(&self.store).await? {
             let _guard = self.operations.lock().await;
             let mut value = store::get(&self.store, &observed.record.id).await?;
             if value.record.launch_state != "queued" {
@@ -267,7 +267,7 @@ impl SessionService {
                 }
                 continue;
             }
-            let active = reservations(&store::all(&self.store).await?);
+            let active = reservations(&store::unsettled(&self.store).await?);
             let snapshot = self.monitor.lock().await.snapshot(&value.request.cwd);
             let admission = resources::admit(
                 &snapshot,

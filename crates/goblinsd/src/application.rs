@@ -17,7 +17,6 @@ use goblins_core::{
         RuntimeSupport,
     },
     mcp::McpService,
-    portfolio_queue::Observed,
     projects::ProjectService,
     resources::ResourceRequest,
     session::SessionService,
@@ -409,17 +408,8 @@ impl Application {
         self.chats.tick().await?;
         self.gates.tick().await?;
         self.tasks.tick().await?;
-        let tasks = self.tasks.list().await?;
-        let observed = Observed {
-            follow_ups: tasks
-                .iter()
-                .flat_map(|task| task.follow_ups.iter().cloned())
-                .collect(),
-            tasks: tasks
-                .into_iter()
-                .map(|task| (task.id, task.state))
-                .collect(),
-        };
+        let tracked = self.portfolio_queue.tracked().await?;
+        let observed = self.tasks.observe(tracked).await?;
         if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
             let result = match dispatch.follows {
                 Some(held) => match (

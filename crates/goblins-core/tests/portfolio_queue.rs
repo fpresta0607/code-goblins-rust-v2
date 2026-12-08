@@ -720,7 +720,7 @@ async fn a_claimed_follow_up_that_was_not_applied_is_uncertain_and_never_claimed
 }
 
 #[tokio::test]
-async fn a_follow_up_to_a_task_that_does_not_exist_is_stopped_with_a_reason() {
+async fn a_follow_up_whose_held_task_was_not_observed_waits_and_is_not_claimed() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
@@ -729,13 +729,20 @@ async fn a_follow_up_to_a_task_that_does_not_exist_is_stopped_with_a_reason() {
     queue.submit(follow_up_plan()).await.unwrap();
 
     // Act
+    let tracked = queue.tracked().await.unwrap();
     let dispatch = queue.advance(Observed::default()).await.unwrap();
 
     // Assert
+    assert_eq!(tracked.len(), 1);
+    assert_eq!(tracked[0].follows.as_deref(), Some("held"));
     assert!(dispatch.is_none());
     let node = only_node(&queue).await;
-    assert_eq!(node.phase, Phase::Stopped);
-    assert!(node.reason.unwrap().contains("does not exist"));
+    assert_eq!(node.phase, Phase::Pending);
+    assert_eq!(tracked[0].task_id, node.task_id);
+    assert_eq!(
+        node.reason.as_deref(),
+        Some("waiting for the held task to be ready for a follow-up")
+    );
 }
 
 #[tokio::test]
