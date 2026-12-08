@@ -1,5 +1,5 @@
 use crate::secrets::SecretValue;
-use std::{ffi::OsStr, process::Command};
+use std::process::Command;
 
 pub const BASE_ENVIRONMENT: [&str; 45] = [
     "PATH",
@@ -49,17 +49,6 @@ pub const BASE_ENVIRONMENT: [&str; 45] = [
     "NPM_CONFIG_NOPROXY",
 ];
 
-pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
-    command.env_clear();
-    inherit(&mut command, &BASE_ENVIRONMENT);
-    command
-}
-
-pub(crate) fn async_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
-    tokio::process::Command::from(command(program))
-}
-
 pub(crate) fn inherit(command: &mut Command, names: &[impl AsRef<str>]) {
     for name in names {
         if let Some(value) = std::env::var_os(name.as_ref()) {
@@ -78,7 +67,9 @@ mod tests {
 
     #[test]
     fn a_child_starts_from_the_base_environment_only() {
-        let printed = command("/usr/bin/env").output().unwrap();
+        let printed = crate::agents::agent_process("/usr/bin/env")
+            .output()
+            .unwrap();
         let names: Vec<String> = String::from_utf8(printed.stdout)
             .unwrap()
             .lines()

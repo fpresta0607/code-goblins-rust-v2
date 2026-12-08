@@ -5,7 +5,6 @@
 
 use super::{AgentConfig, AgentError, Result, failure::plain};
 use crate::{
-    child_process,
     controller::executable_path,
     integrations::{AgentManifest, DistributionChoice},
 };
@@ -273,7 +272,7 @@ async fn package(
         staging,
         "installing this agent needs Node.js and npm",
     )?;
-    let mut command = child_process::async_command(npm);
+    let mut command = super::async_agent_process(npm);
     command
         .arg("install")
         .arg("--prefix")
@@ -357,16 +356,13 @@ async fn archive(
         )));
     }
     let command = if archive_is_zip(url)? {
-        let mut command = child_process::async_command(tool(
-            Path::new("unzip"),
-            staging,
-            "unpacking needs unzip",
-        )?);
+        let mut command =
+            super::async_agent_process(tool(Path::new("unzip"), staging, "unpacking needs unzip")?);
         command.arg("-q").arg(&download).arg("-d").arg(staging);
         command
     } else {
         let mut command =
-            child_process::async_command(tool(Path::new("tar"), staging, "unpacking needs tar")?);
+            super::async_agent_process(tool(Path::new("tar"), staging, "unpacking needs tar")?);
         command
             .arg("-xf")
             .arg(&download)

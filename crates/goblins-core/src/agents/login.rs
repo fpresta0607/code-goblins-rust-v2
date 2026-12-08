@@ -1,5 +1,5 @@
 use super::Result;
-use crate::{child_process, environment::Delivery, harness::read_private_bytes};
+use crate::{environment::Delivery, harness::read_private_bytes};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -24,7 +24,7 @@ pub async fn login_command(descriptor: &Path) -> Result<Command> {
     std::fs::remove_file(descriptor)?;
     let launch: LoginLaunch = serde_json::from_slice(&bytes)?;
     let owner = launch.delivered.resolve().await?;
-    let mut command = child_process::command(&launch.program);
+    let mut command = super::agent_process(&launch.program);
     command.args(&launch.arguments).envs(&launch.environment);
     owner.apply(&mut command);
     Ok(command)

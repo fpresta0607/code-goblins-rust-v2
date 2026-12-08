@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -29,6 +30,17 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Child, sync::Mutex};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+pub(crate) fn agent_process(program: impl AsRef<OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear();
+    child_process::inherit(&mut command, &child_process::BASE_ENVIRONMENT);
+    command
+}
+
+pub(crate) fn async_agent_process(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    tokio::process::Command::from(agent_process(program))
+}
 
 const AUTH_REQUIRED: i32 = -32000;
 const INTERNAL_ERROR: i32 = -32603;
@@ -357,7 +369,7 @@ pub(super) async fn negotiate(
     limit: Duration,
     authenticate: Option<(&str, Duration)>,
 ) -> Negotiation {
-    let mut command = child_process::async_command(launch.program);
+    let mut command = async_agent_process(launch.program);
     command
         .args(launch.arguments)
         .envs(launch.environment)

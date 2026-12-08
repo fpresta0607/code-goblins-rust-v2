@@ -32,6 +32,7 @@ pub use overview::{
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
+pub(crate) use probe::{agent_process, async_agent_process};
 pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
 pub use update::{PendingUpdate, UpdateOutcome, UpdateRecord};
 

@@ -64,7 +64,7 @@ pub(super) async fn run(
         &[],
         directory,
     )?;
-    let mut command = crate::child_process::async_command(&launch.executable);
+    let mut command = crate::agents::async_agent_process(&launch.executable);
     command
         .args(launch.args)
         .current_dir(&descriptor.cwd)
