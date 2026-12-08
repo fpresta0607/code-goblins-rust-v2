@@ -96,6 +96,6 @@ export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBl
     case "unknown":
       return <StreamNote icon="question" text={block.count > 1 ? `${toWords(block.eventKind)}, ${block.count} events` : toWords(block.eventKind)} detail={block.text || undefined} />;
     case "working":
-      return <WorkingLine phase={block.phase} />;
+      return <WorkingLine phase={block.phase} activity={block.activity} />;
   }
 }

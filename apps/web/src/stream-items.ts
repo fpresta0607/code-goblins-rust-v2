@@ -1,8 +1,9 @@
 import type { IconName } from "./Icon";
 import { diffCounts, diffRows, type DiffRow } from "./line-diff.ts";
 import type { GoblinState } from "./ui/goblin-art.ts";
+import type { GoblinActivity } from "./ui/sprite-layout.ts";
 import type { PlanStep } from "./ui/stream/plan-card";
-import type { WorkingPhase } from "./ui/working-phase.ts";
+import { goblinActivity, type WorkingPhase } from "./ui/working-phase.ts";
 import { visualParts, type Widget } from "./visual-schema.ts";
 import type { ChatEvent, ChatTurn } from "./workspace-api";
 
@@ -39,7 +40,7 @@ export type StreamItem =
   | { kind: "compaction"; id: string; status: ToolStatus; summary: string; error?: string }
   | { kind: "note"; id: string; tone: "muted" | "danger"; text: string }
   | { kind: "unknown"; id: string; eventKind: string; count: number; text: string }
-  | { kind: "working"; id: string; phase: WorkingPhase };
+  | { kind: "working"; id: string; phase: WorkingPhase; activity: GoblinActivity };
 
 export type StreamTurn = Pick<ChatTurn, "id" | "text" | "state" | "error">;
 export type StreamBlock = Exclude<StreamItem, ToolItem> | { kind: "tools"; id: string; tools: readonly ToolItem[] };
@@ -663,7 +664,7 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[]):
   if (turn.state === "cancelled") items.push({ kind: "note", id: `${turn.id}:cancelled`, tone: "muted", text: "Stopped" });
   if (turn.state === "completed" && reply.length === 0) items.push({ kind: "note", id: `${turn.id}:empty`, tone: "muted", text: "No reply recorded" });
   const phase = activityPhase(turn.state, drafts);
-  if (phase) items.push({ kind: "working", id: `${turn.id}:working`, phase });
+  if (phase) items.push({ kind: "working", id: `${turn.id}:working`, phase, activity: goblinActivity(turn.state, events.at(-1)) });
   return items;
 }
 

@@ -243,6 +243,25 @@ for (const { state, expected } of PHASE_CASES) {
   });
 }
 
+const ACTIVITY_CASES: readonly { name: string; state: string; rows: Parameters<typeof journal>[0]; activity: string }[] = [
+  { name: "a running turn with nothing journaled", state: "running", rows: [], activity: "thinking" },
+  { name: "a running turn that is writing", state: "running", rows: [{ kind: "text_delta", text: "On it" }], activity: "thinking" },
+  { name: "a running turn reading a file", state: "running", rows: [{ kind: "tool_start", data: { id: "a", kind: "read", name: "Read src/auth.rs" } }], activity: "reading" },
+  { name: "a running turn running a command", state: "running", rows: [{ kind: "tool_start", data: { id: "a", name: "Bash" } }], activity: "running" },
+  { name: "a running turn calling a connector", state: "running", rows: [{ kind: "tool_start", data: { id: "a", name: "mcp__github__search_issues" } }], activity: "searching" },
+  { name: "a running turn asking for permission", state: "running", rows: [{ kind: "permission_requested", data: { request_id: "p" } }], activity: "waiting" },
+  { name: "a running turn whose newest row is a kind not known", state: "running", rows: [{ kind: "tool_start", data: { id: "a", name: "Bash" } }, { kind: "brand_new_kind" }], activity: "thinking" },
+  { name: "a queued turn", state: "queued", rows: [], activity: "idle" },
+  { name: "a turn being stopped", state: "cancelling", rows: [{ kind: "tool_start", data: { id: "a", name: "Bash" } }], activity: "idle" },
+];
+
+for (const { name, state, rows, activity } of ACTIVITY_CASES) {
+  test(`the working goblin of ${name} acts out ${activity}`, () => {
+    const last = turnStreamItems({ ...TURN, state }, journal(rows)).at(-1);
+    assert.equal(last?.kind === "working" ? last.activity : null, activity);
+  });
+}
+
 test("an empty journal on a running turn is the question and the working line", () => {
   assert.deepEqual(kinds(turnStreamItems({ ...TURN, state: "running" }, [])), ["user", "working"]);
 });
@@ -286,7 +305,7 @@ test("thinking still arriving has no duration, and the working line says so", ()
   const items = turnStreamItems(RUNNING, journal([{ kind: "thought_delta", text: "Hm", at: 1000 }, { kind: "thought_delta", text: "m", at: 2000 }]));
   assert.deepEqual(reply(items), [
     { kind: "thought", id: "turn:1", text: "Hmm", attachments: [], isStreaming: true },
-    { kind: "working", id: "turn:working", phase: { kind: "working", word: "Thinking" } },
+    { kind: "working", id: "turn:working", phase: { kind: "working", word: "Thinking" }, activity: "thinking" },
   ]);
 });
 
@@ -491,7 +510,7 @@ test("a compaction is one row that follows its status and keeps its summary", ()
   const running = turnStreamItems(RUNNING, journal(started));
   assert.deepEqual(reply(running), [
     { kind: "compaction", id: "turn:1", status: "running", summary: "" },
-    { kind: "working", id: "turn:working", phase: { kind: "compacting" } },
+    { kind: "working", id: "turn:working", phase: { kind: "compacting" }, activity: "reading" },
   ]);
   const finished = turnStreamItems(
     RUNNING,
@@ -499,7 +518,7 @@ test("a compaction is one row that follows its status and keeps its summary", ()
   );
   assert.deepEqual(reply(finished), [
     { kind: "compaction", id: "turn:1", status: "done", summary: "Kept the login fix." },
-    { kind: "working", id: "turn:working", phase: { kind: "working", word: "Working" } },
+    { kind: "working", id: "turn:working", phase: { kind: "working", word: "Working" }, activity: "thinking" },
   ]);
   const failed = reply(turnStreamItems(TURN, journal([{ kind: "compaction", data: { id: "c2", status: "failed", error: "Out of room", summary: [{ type: "text", text: "Partial." }] } }])));
   assert.deepEqual(failed, [{ kind: "compaction", id: "turn:1", status: "failed", summary: "Partial.", error: "Out of room" }]);

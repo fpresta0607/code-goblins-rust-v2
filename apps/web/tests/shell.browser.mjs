@@ -258,6 +258,8 @@ try {
   const ceoJournal = [row(ceoTurn, 1, "text_delta", "On it. Pip has the fix ")];
   fixture.turnEvents.set(ceoTurn.id, ceoJournal);
   await ceo.getByText("On it. Pip has the fix", { exact: true }).waitFor();
+  const workingGoblin = working.locator("[data-activity]");
+  await expect(workingGoblin).toHaveAttribute("data-activity", "thinking");
   ceoJournal.push(
     row(ceoTurn, 2, "text_delta", "and Moss will check the patch."),
     row(ceoTurn, 3, "tool_start", null, { id: "t1", name: "Read" }, 1000),
@@ -268,6 +270,7 @@ try {
   await ceo.getByText("0.8s", { exact: true }).waitFor();
   await ceo.getByText("Search issues", { exact: true }).waitFor();
   await expect(working).toBeVisible();
+  await expect(workingGoblin).toHaveAttribute("data-activity", "searching");
   await page.mouse.move(0, 0);
   await review("ceo-streaming");
   ceoJournal.push(
