@@ -37,7 +37,7 @@ impl AgentService {
                     .await?;
             }
             if signs_in || recorded {
-                changed.push(self.probed(status, record, outcome).await?);
+                changed.push(self.probed(record, outcome).await?);
             }
         }
         Ok(changed)
@@ -69,9 +69,7 @@ impl AgentService {
             let outcome = self.negotiate_with(record, None, Some(id)).await?;
             if outcome.state() == AgentState::Ready {
                 self.environment.record_sign_in(id, &status.id).await?;
-                return Ok(Some(
-                    self.probed(status.clone(), record.clone(), outcome).await?,
-                ));
+                return Ok(Some(self.probed(record.clone(), outcome).await?));
             }
         }
         Ok(None)

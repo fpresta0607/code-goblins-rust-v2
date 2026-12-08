@@ -59,6 +59,8 @@ pub struct AgentReport {
     pub agent_version: Option<String>,
     pub capabilities: ReportedCapabilities,
     pub sign_in_methods: Vec<SignInMethod>,
+    #[serde(default)]
+    pub withheld_sign_in_methods: Vec<String>,
     /// Models, modes and effort levels, when a session setup returned them.
     pub config_options: Option<Vec<ConfigOption>>,
     pub reported_at_ms: i64,
@@ -125,6 +127,7 @@ pub(super) struct Negotiation {
     /// The advertised terminal sign-in methods with the values they set.
     /// They are used to start a login and are never stored.
     pub terminal_methods: Vec<AuthMethodTerminal>,
+    pub digest: Option<String>,
 }
 
 impl Negotiation {
@@ -133,6 +136,7 @@ impl Negotiation {
             finding: Finding::Failed(AgentFailure::new(category, message)),
             report: None,
             terminal_methods: Vec::new(),
+            digest: None,
         }
     }
 
@@ -186,11 +190,22 @@ fn variable_name(name: &str) -> bool {
 fn report(init: &InitializeResponse) -> AgentReport {
     let wire = serde_json::to_value(init).unwrap_or_default();
     let supported = |path: &str| wire.pointer(path).and_then(Value::as_bool) == Some(true);
-    let sign_in_methods = init
+    let (kept, withheld): (Vec<_>, Vec<_>) = init
         .auth_methods
         .iter()
         .take(MAX_METHODS)
-        .filter(|method| failure::plain(&method.id().0) == *method.id().0)
+        .partition(|method| failure::plain(&method.id().0) == *method.id().0);
+    let withheld_sign_in_methods = withheld
+        .iter()
+        .map(|method| {
+            format!(
+                "the sign-in method named {} was not kept because its ID looks like a credential",
+                bounded(&failure::plain(method.name()), 160)
+            )
+        })
+        .collect();
+    let sign_in_methods = kept
+        .into_iter()
         .map(|method| {
             let (kind, arguments, mut environment_names) = match method {
                 AuthMethod::Terminal(terminal) => (
@@ -243,6 +258,7 @@ fn report(init: &InitializeResponse) -> AgentReport {
             mcp_sse: supported("/agentCapabilities/mcpCapabilities/sse"),
         },
         sign_in_methods,
+        withheld_sign_in_methods,
         config_options: None,
         reported_at_ms: crate::state::now_ms(),
     }
@@ -509,6 +525,7 @@ pub(super) async fn negotiate(
             .report
             .and_then(|report| scrubbed(report, launch.owner)),
         terminal_methods: exchange.terminal_methods,
+        digest: None,
     }
 }
 
@@ -535,12 +552,19 @@ mod tests {
         }))
         .unwrap();
 
-        let methods = report(&init).sign_in_methods;
+        let reported = report(&init);
+        let methods = &reported.sign_in_methods;
 
         assert_eq!(methods.len(), 1);
         assert_eq!(methods[0].id, "terminal-login");
         assert_eq!(methods[0].arguments[0], "--login");
-        let kept = serde_json::to_string(&methods).unwrap();
+        assert_eq!(
+            reported.withheld_sign_in_methods,
+            [
+                "the sign-in method named Sign in was not kept because its ID looks like a credential"
+            ]
+        );
+        let kept = serde_json::to_string(&reported).unwrap();
         assert!(!kept.contains(&token), "{kept}");
     }
 }

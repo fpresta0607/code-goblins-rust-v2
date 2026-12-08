@@ -48,15 +48,15 @@ impl AgentService {
         let requested = Event::UpdateRequested {
             version: agent.version.clone(),
         };
-        self.record_event(status, &requested).await?;
+        self.record_event(&status.id, &status.name, &requested)
+            .await?;
         let newer = match self.install_version(agent, registry).await {
             Ok(newer) => newer,
             Err(AgentError::Install(_)) => return self.status(&agent.id).await,
             Err(error) => return Err(error),
         };
         let found = self.negotiate(&newer, None).await?;
-        let status = self.status(&agent.id).await?;
-        self.probed(status, newer, found).await?;
+        self.probed(newer, found).await?;
         self.switch_when_quiet(&agent.id).await
     }
 
@@ -71,8 +71,7 @@ impl AgentService {
         let home = self.directory.join(agent_id);
         self.chats
             .when_quiet(&home, |waiting_for| async move {
-                let status = self.status(agent_id).await?;
-                self.record_event(status, &Event::Activity { waiting_for })
+                self.record_event(agent_id, &status.name, &Event::Activity { waiting_for })
                     .await
             })
             .await
@@ -88,15 +87,19 @@ impl AgentService {
             match self.install_record(agent_id, &version).await? {
                 Some(record) => {
                     let found = self.negotiate(&record, None).await?;
-                    self.probed(status, record, found).await?;
+                    self.probed(record, found).await?;
                 }
                 None => {
                     let finding = Finding::Failed(AgentFailure::new(
                         FailureCategory::NotInstalled,
                         "this version was never installed",
                     ));
-                    self.record_event(status, &Event::Probed { version, finding })
-                        .await?;
+                    self.record_event(
+                        &status.id,
+                        &status.name,
+                        &Event::Probed { version, finding },
+                    )
+                    .await?;
                 }
             }
         }

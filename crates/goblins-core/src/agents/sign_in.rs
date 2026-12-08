@@ -7,7 +7,7 @@
 //! owner types into Herdr's terminal and the engine never reads what is typed.
 
 use super::{
-    AgentError, AgentService, AgentState, AgentStatus, InstallRecord, Result, SignInKind,
+    AgentError, AgentService, AgentState, AgentStatus, Event, InstallRecord, Result, SignInKind,
     SignInMethod, life,
     login::{LOGIN_COMMAND, LoginLaunch},
     safe_id,
@@ -187,7 +187,7 @@ impl AgentService {
         if record.report.is_none() {
             // Its methods are not known until it has answered a probe.
             let found = self.negotiate(&record, None).await?;
-            self.probed(status, record, found).await?;
+            self.probed(record, found).await?;
             (status, record) = self.signing_in(agent_id).await?;
         }
         let methods = record
@@ -216,7 +216,7 @@ impl AgentService {
                 } else {
                     SignInOutcome::NotSignedIn
                 };
-                self.probed(status, record, found).await?;
+                self.probed(record, found).await?;
                 self.switch_when_quiet(agent_id).await?;
                 Ok(json!({"outcome": outcome, "method_id": method.id}))
             }
@@ -246,7 +246,7 @@ impl AgentService {
         let program = record.program.clone();
         let agent_id = record.agent_id.clone();
         let launch = record.clone();
-        let mut status = self.probed(status, record, found).await?;
+        self.probed(record, found).await?;
         let (Some(method), Some(program)) = (method, program) else {
             return Err(AgentError::Conflict(
                 "the agent no longer offers this terminal sign-in".into(),
@@ -281,13 +281,12 @@ impl AgentService {
                 priority: 0,
             })
             .await?;
-        status.sign_in = Some(PendingSignIn {
+        let started = Event::LoginStarted(PendingSignIn {
             session_id: session_id.clone(),
             method_id: method_id.to_owned(),
             started_at_ms: now_ms(),
         });
-        status.updated_at_ms = now_ms();
-        self.save_status(&status).await?;
+        self.record_event(&agent_id, &status.name, &started).await?;
         Ok(json!({
             "outcome": SignInOutcome::TerminalStarted,
             "method_id": method_id,
@@ -313,10 +312,11 @@ impl AgentService {
         if !ended {
             return Ok(());
         }
-        let (mut status, record) = self.signing_in(agent_id).await?;
-        status.sign_in = None;
+        let (_, record) = self.signing_in(agent_id).await?;
         let found = self.negotiate(&record, None).await?;
-        self.probed(status, record, found).await?;
+        self.probed(record, found).await?;
+        self.record_event(agent_id, &waiting.name, &Event::LoginEnded)
+            .await?;
         self.switch_when_quiet(agent_id).await?;
         Ok(())
     }

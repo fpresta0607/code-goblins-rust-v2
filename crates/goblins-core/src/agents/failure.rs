@@ -40,6 +40,13 @@ impl AgentFailure {
         }
     }
 
+    pub(crate) fn stated(category: FailureCategory, message: &str) -> Self {
+        Self {
+            message: one_line(split_words(message).map(str::to_owned)),
+            ..Self::new(category, "")
+        }
+    }
+
     /// The failure as one sentence for a place that shows a single line.
     pub fn sentence(&self) -> String {
         let lead = match self.category {
@@ -318,9 +325,12 @@ const MIN_RANDOM_TOKEN: usize = 24;
 const MIN_ONE_CLASS_TOKEN: usize = 32;
 const MIN_RANDOM_BITS_PER_CHARACTER: f64 = 3.5;
 const MIN_ONE_CLASS_BITS_PER_CHARACTER: f64 = 4.2;
+const MAX_WORD_SEGMENT: usize = 10;
 
 fn names_a_secret(name: &str) -> bool {
-    let name = name.trim_matches(QUOTES_AND_BRACKETS);
+    let name = name
+        .trim_matches(QUOTES_AND_BRACKETS)
+        .trim_start_matches('-');
     !name.is_empty() && crate::integrations::sensitive_variable_name(name)
 }
 
@@ -340,19 +350,38 @@ fn bits_per_character(token: &str) -> f64 {
         .sum()
 }
 
+fn classes(token: &str) -> (bool, bool, bool) {
+    let has = |kind: fn(&char) -> bool| token.chars().any(|c| kind(&c));
+    (
+        has(char::is_ascii_uppercase),
+        has(char::is_ascii_lowercase),
+        has(char::is_ascii_digit),
+    )
+}
+
+fn hyphenated_words(token: &str) -> bool {
+    let segments = || token.split('-');
+    token.contains('-')
+        && segments().all(|segment| {
+            (1..=MAX_WORD_SEGMENT).contains(&segment.len())
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+        && segments().any(|segment| {
+            segment.len() >= 3 && segment.bytes().all(|byte| byte.is_ascii_lowercase())
+        })
+}
+
 fn random_looking(word: &str) -> bool {
     let token =
         word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c)));
     let shaped = !token.starts_with('/')
+        && !hyphenated_words(token)
         && token
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c));
-    let has = |kind: fn(&char) -> bool| token.chars().any(|c| kind(&c));
-    let (upper, lower, digit) = (
-        has(char::is_ascii_uppercase),
-        has(char::is_ascii_lowercase),
-        has(char::is_ascii_digit),
-    );
+    let (upper, lower, digit) = classes(token);
     let bits = bits_per_character(token);
     let mixed = (upper || lower) && digit && bits >= MIN_RANDOM_BITS_PER_CHARACTER;
     shaped
@@ -399,6 +428,17 @@ fn each_part(text: &str, separators: &[char], redact: &dyn Fn(&str) -> String) -
 
 fn address_without_secrets(text: &str) -> String {
     let Some(start) = text.find("://") else {
+        let path = text.trim_start_matches('/');
+        let (upper, lower, digit) = classes(path);
+        if path.contains('/')
+            && path.len() >= MIN_ONE_CLASS_TOKEN
+            && upper
+            && lower
+            && digit
+            && random_looking(path)
+        {
+            return format!("{}{REDACTED}", &text[..text.len() - path.len()]);
+        }
         return each_part(text, &['/'], &|segment| {
             each_part(segment, &[';', '&'], &hidden)
         });
@@ -439,34 +479,40 @@ fn introduces_a_secret(word: &str) -> bool {
     bare.eq_ignore_ascii_case("bearer")
         || bare.eq_ignore_ascii_case("basic")
         || (bare.ends_with([':', '=']) && names_a_secret(&bare[..bare.len() - 1]))
+        || (bare.starts_with('-') && !bare.contains('=') && names_a_secret(bare))
+}
+
+fn one_line(words: impl Iterator<Item = String>) -> String {
+    let line = words.collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_MESSAGE) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
+}
+
+fn split_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
 }
 
 /// One bounded line of someone else's words, safe to store and show.
 pub(crate) fn plain(text: &str) -> String {
-    let mut words = Vec::new();
     let mut hides_next = false;
     let mut named = false;
-    for word in text.split(|c: char| c.is_whitespace() || c.is_control()) {
-        if word.is_empty() {
-            continue;
-        }
+    one_line(split_words(text).map(|word| {
         let introduces = introduces_a_secret(word) || (named && SEPARATORS.contains(&word));
         let scheme = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
-        words.push(if hides_next && !scheme {
+        let kept = if hides_next && !scheme {
             REDACTED.to_owned()
         } else if introduces {
             word.to_owned()
         } else {
             redact_word(word).unwrap_or_else(|| word.to_owned())
-        });
+        };
         hides_next = introduces;
         named = names_a_secret(word);
-    }
-    let line = words.join(" ");
-    match line.char_indices().nth(MAX_MESSAGE) {
-        Some((end, _)) => format!("{}...", &line[..end]),
-        None => line,
-    }
+        kept
+    }))
 }
 
 #[cfg(test)]
@@ -547,6 +593,14 @@ mod tests {
             ),
             ("api_key=abc;url=https://a.example/", "=abc"),
             ("api_key = plainvalue77 was refused", "plainvalue77"),
+            (
+                "ran login --password plainvalue77 --verbose",
+                "plainvalue77",
+            ),
+            (
+                "fetch https://hooks.example/Zq7XkP2mWv9/RtY4nLb8sHc3/JdF6gQe1AuIo failed",
+                "RtY4nLb8sHc3",
+            ),
             (r#""password" : "plainvalue77""#, "plainvalue77"),
             (
                 "the agent printed Zq7XkP2mWv9RtY4nLb8s and stopped",
@@ -605,6 +659,9 @@ mod tests {
             "the program /home/owner/.local/share/goblins-v2/agents/fixture-agent/1.0.0/bin/agent exited",
             "You've hit your usage limit. Try again in 2 hours 5 minutes.",
             "see https://status.example.com/incidents for details",
+            "Model claude-sonnet-4-5-20250929 is not available to this account",
+            "gpt-4o-2024-08-06 refused the request",
+            "see https://github.com/Org/RepoName/pull/123 for details",
         ] {
             assert_eq!(plain(text), text);
         }
