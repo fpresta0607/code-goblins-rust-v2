@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatAgo, formatDay, formatMoney, formatReset, formatShare, formatSize, formatTokens, joinWords, monthName } from "./figure-format.ts";
+import { formatAgo, formatDay, formatMoney, formatReset, formatShare, formatSize, formatTokens, joinWords, monthName, monthOf } from "./figure-format.ts";
 
 const NOW = Date.UTC(2026, 11, 8, 12);
 const HOUR_MS = 3_600_000;
@@ -83,6 +83,12 @@ for (const [age, text] of AGES) {
 test("monthName reads the month of a YYYY-MM value", () => {
   assert.equal(monthName("2026-12"), "December");
   assert.equal(monthName("2027-01"), "January");
+});
+
+test("monthOf names the month a moment falls in, in the given time zone", () => {
+  assert.equal(monthOf(NOW, "UTC"), "2026-12");
+  assert.equal(monthOf(Date.UTC(2027, 0, 1, 2), "UTC"), "2027-01");
+  assert.equal(monthOf(Date.UTC(2027, 0, 1, 2), "America/New_York"), "2026-12");
 });
 
 test("joinWords joins two with and, and more with commas", () => {

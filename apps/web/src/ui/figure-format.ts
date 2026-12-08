@@ -60,6 +60,11 @@ export function formatAgo(at: number, now: number): string {
   return relative.format(-Math.floor(minutes / (24 * 60)), "day");
 }
 
+/** The calendar month a moment falls in, as YYYY-MM. */
+export function monthOf(at: number, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", timeZone }).format(at);
+}
+
 /** "2026-12" reads "December". */
 export function monthName(month: string): string {
   const [year, monthNumber] = month.split("-").map(Number);
