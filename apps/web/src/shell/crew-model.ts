@@ -73,10 +73,13 @@ export function isQuestInPlay(task: Pick<TaskRecord, "state" | "cleanup">): bool
   return task.state !== "cancelled" && task.cleanup !== "removed";
 }
 
-export function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
+function stageRole(step: TaskRecord["steps"][number] | undefined): CrewRole {
+  return step ? roleForStage(step.kind) : "neutral";
+}
+
+export function questMember(task: TaskRecord, sources: CrewSources, role: CrewRole = stageRole(task.steps.at(-1))): CrewMember {
   const step = latestGoblinStep(task);
   const chat = sources.chats.find((candidate) => candidate.id === step?.chat_id);
-  const role = step ? roleForStage(step.kind) : "neutral";
   const goblinState = chat ? chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)) : null;
   return {
     id: `quest:${task.id}`,
@@ -128,7 +131,7 @@ export function memberForChat(chatId: string, sources: CrewSources): CrewMember 
   const chat = sources.chats.find((candidate) => candidate.id === chatId);
   if (!chat) return null;
   const quest = sources.tasks.find((task) => task.state !== "cancelled" && latestGoblinStep(task)?.chat_id === chatId);
-  return quest ? questMember(quest, sources) : goblinMember(chat, sources);
+  return quest ? questMember(quest, sources, stageRole(latestGoblinStep(quest))) : goblinMember(chat, sources);
 }
 
 export function ceoState(chat: Chat | undefined, isFresh: boolean, isWaiting: boolean): GoblinState {
