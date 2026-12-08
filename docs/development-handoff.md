@@ -466,6 +466,9 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
   Apple's pages do not say what happens to the team id or the existing certificates, nor how long the change takes.
   Once the membership names the company he makes a new Developer ID Application certificate the same way as before and replaces `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY`; the API key changes only if the team does.
   The release workflow is to refuse a stable release whose Mac identity does not name the Windows publisher; that check is being added.
+  He then set a condition: "I guess my personal if it's gonna cost money though".
+  Apple's pages, read that day, give one price for the program, 99 US dollars per membership year, which he already pays as an individual, and a free D-U-N-S number; they state neither a fee nor the absence of one for changing a membership to an organisation.
+  So the company stays the plan unless Apple asks him for a payment during the change; if it does, he keeps the personal certificate, and then the contract sentence on the company's name and the workflow check that enforces it are both taken out.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
