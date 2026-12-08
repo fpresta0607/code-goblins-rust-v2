@@ -36,7 +36,7 @@ export function ConnectionsPanel({ connectors, openId, failure, onToggle, onRetr
                     <AccountLine
                       lead={<ProviderLogo provider={connector.id} className="mx-1 size-icon-lg" />}
                       name={connector.name}
-                      detail={toolCount(connector.toolCount)}
+                      detail={connector.waitingCount > 0 ? `${toolCount(connector.toolCount)}, ${connector.waitingCount} waiting` : toolCount(connector.toolCount)}
                       isOpen={isOpen}
                       onSelect={() => onToggle(connector.id)}
                     >
@@ -51,7 +51,7 @@ export function ConnectionsPanel({ connectors, openId, failure, onToggle, onRetr
         </Loaded>
         {failure && <StateLine kind="error" text={failure} onRetry={onRetry} />}
       </ListGroup>
-      <StateLine kind="note" text="Registry and sign-in not reported yet" />
+      <StateLine kind="note" text="Adding connectors and signing in are not reported yet" />
     </PanelBody>
   );
 }

@@ -31,12 +31,12 @@ const call = (operationId: string, parts: Partial<ConnectorCall> = {}): Connecto
 
 const viewOf = (connectors: readonly ConnectorDetail[], calls: readonly ConnectorCall[] = [], signIns: readonly ConnectorSignIn[] = []) => connectorViews(connectors, signIns, calls, PROJECTS, NOW);
 
-test("each connector keeps the catalog's order, its name and its allowlisted tools", () => {
-  const views = viewOf([connector("github", { label: "GitHub", allowed_tools: ["search_issues", "create_issue"] }), connector("sentry", { label: "Sentry", allowed_tools: [] })]);
+test("each connector keeps the catalog's order, its name and its allowlisted tools in words", () => {
+  const views = viewOf([connector("github", { label: "GitHub", allowed_tools: ["search_issues", "createIssue"] }), connector("sentry", { label: "Sentry", allowed_tools: [] })]);
   assert.deepEqual(
     views.map(({ id, name, toolCount, tools }) => ({ id, name, toolCount, tools })),
     [
-      { id: "github", name: "GitHub", toolCount: 2, tools: ["search_issues", "create_issue"] },
+      { id: "github", name: "GitHub", toolCount: 2, tools: ["Search issues", "Create issue"] },
       { id: "sentry", name: "Sentry", toolCount: 0, tools: [] },
     ],
   );
@@ -56,25 +56,37 @@ for (const [name, parts, calls, state] of STATES) {
   });
 }
 
-const FACTS: readonly (readonly [string, Partial<ConnectorDetail>, readonly ConnectorSignIn[], readonly string[]])[] = [
-  ["a local connector that asks first", {}, [], ["Local process", "Asks first"]],
-  ["a remote connector that runs without asking", { transport: { kind: "http" }, approval_required: false }, [], ["Remote server", "No approval"]],
-  ["a connector whose sign-in needs the owner", { auth_profile_id: "login" }, [{ id: "login", label: "Login", readiness: "needs_login" }], ["Local process", "Asks first", "Needs sign-in"]],
-  ["a connector marked signed in", { auth_profile_id: "login" }, [{ id: "login", label: "Login", readiness: "declared_ready" }], ["Local process", "Asks first", "Marked ready"]],
-  ["a connector whose sign-in was not checked", { auth_profile_id: "login" }, [{ id: "login", label: "Login", readiness: "unchecked" }], ["Local process", "Asks first", "Not checked"]],
-  ["a connector naming a sign-in the catalog lacks", { auth_profile_id: "gone" }, [], ["Local process", "Asks first", "Sign-in missing"]],
+test("a connector counts its own calls that wait for the owner", () => {
+  const views = viewOf(
+    [connector("github"), connector("sentry")],
+    [call("op-1", { state: "awaiting_approval" }), call("op-2", { state: "awaiting_approval", project_id: "studio" }), call("op-3"), call("op-4", { state: "awaiting_approval", server_id: "sentry" })],
+  );
+  assert.deepEqual(
+    views.map((view) => view.waitingCount),
+    [2, 1],
+  );
+});
+
+const LOGIN = (readiness: ConnectorSignIn["readiness"]): ConnectorSignIn[] => [{ id: "login", label: "Login", readiness }];
+const FACTS: readonly (readonly [string, Partial<ConnectorDetail>, readonly ConnectorSignIn[], readonly (readonly [string, string | undefined])[]])[] = [
+  ["a local connector that asks first", {}, [], [["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
+  ["a remote connector that runs without asking", { transport: { kind: "http" }, approval_required: false }, [], [["Runs on a remote server", undefined], ["Runs its tools without asking", undefined]]],
+  ["a connector whose sign-in needs the owner", { auth_profile_id: "login" }, LOGIN("needs_login"), [["Needs you to sign in", "waiting"], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
+  ["a connector marked signed in", { auth_profile_id: "login" }, LOGIN("declared_ready"), [["Marked as signed in", undefined], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
+  ["a connector whose sign-in was not checked", { auth_profile_id: "login" }, LOGIN("unchecked"), [["Sign-in not checked", undefined], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
+  ["a connector naming a sign-in the catalog lacks", { auth_profile_id: "gone" }, [], [["Sign-in not set up", "waiting"], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
 ];
 
-for (const [name, parts, signIns, texts] of FACTS) {
-  test(`${name} reads ${texts.join(", ")}`, () => {
+for (const [name, parts, signIns, expected] of FACTS) {
+  test(`${name} reads ${expected.map(([text]) => text).join(", ")}`, () => {
     assert.deepEqual(
-      viewOf([connector("github", parts)], [], signIns)[0].facts.map((fact) => fact.text),
-      texts,
+      viewOf([connector("github", parts)], [], signIns)[0].facts.map((fact) => [fact.text, fact.tone]),
+      expected,
     );
   });
 }
 
-test("past calls are the connector's own, newest first, each with its project and age", () => {
+test("calls are the connector's own, newest first, each in words with its project and age", () => {
   const views = viewOf(
     [connector("github")],
     [
@@ -86,13 +98,27 @@ test("past calls are the connector's own, newest first, each with its project an
     ],
   );
   assert.deepEqual(views[0].calls, [
-    { id: "studio:op-new", tool: "search_issues", detail: "Studio, just now", state: "waiting" },
-    { id: "atlas:op-mid", tool: "create_issue", detail: "Atlas, 5m ago", state: "unknown" },
-    { id: "atlas:op-old", tool: "search_issues", detail: "Atlas, 3h ago", state: "denied" },
-    { id: "gone:op-unknown-project", tool: "search_issues", detail: "gone, 2d ago", state: "running" },
+    { id: "studio:op-new", tool: "Search issues", detail: "Studio, just now", state: "waiting" },
+    { id: "atlas:op-mid", tool: "Create issue", detail: "Atlas, 5m ago", state: "unknown" },
+    { id: "atlas:op-old", tool: "Search issues", detail: "Atlas, 3h ago", state: "denied" },
+    { id: "gone:op-unknown-project", tool: "Search issues", detail: "gone, 2d ago", state: "working" },
   ]);
 });
 
-test("a completed call reads as ran", () => {
-  assert.equal(viewOf([connector("github")], [call("op-1")])[0].calls[0].state, "ran");
-});
+const ENDINGS: readonly (readonly [ConnectorCall["state"], string])[] = [
+  ["complete", "done"],
+  ["awaiting_approval", "waiting"],
+  ["pending", "working"],
+  ["denied", "denied"],
+  ["uncertain", "unknown"],
+];
+
+for (const [state, ending] of ENDINGS) {
+  test(`every ${state} call ends as ${ending}`, () => {
+    const calls = viewOf([connector("github")], [call("op-1", { state }), call("op-2", { state, tool: "create_issue" })])[0].calls;
+    assert.deepEqual(
+      calls.map((view) => view.state),
+      [ending, ending],
+    );
+  });
+}

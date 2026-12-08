@@ -9,6 +9,7 @@ const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const MINUTE = 60_000;
+const NIGHT_WAITING = "rgb(255, 194, 51)";
 
 const fixture = createFixtureController();
 const { requests, chats, catalog, operations, approvals } = fixture;
@@ -37,6 +38,7 @@ const call = (operation_id, server_id, tool, state, minutesAgo, project_id = "at
 });
 operations.push(
   call("issue-made", "github", "create_issue", "complete", 30),
+  call("pulls-listed", "github", "listPullRequests", "pending", 10),
   call("search-login", "github", "search_issues", "awaiting_approval", 0),
   call("issue-refused", "github", "create_issue", "denied", 180, "studio"),
   call("issue-lost", "github", "create_issue", "uncertain", 60 * 24 * 2),
@@ -104,9 +106,9 @@ try {
   await page.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Connections", exact: true }).click();
 
   await expect(row("Browser tools")).toContainText("3 tools");
-  await expect(row("GitHub")).toContainText("2 tools");
+  await expect(row("GitHub")).toContainText("2 tools, 1 waiting");
   await expect(row("Sentry")).toContainText("1 tool");
-  await expect(row("Browser tools").getByRole("img", { name: "on", exact: true })).toBeVisible();
+  await expect(row("Browser tools").getByRole("img"), "a connector that is on and quiet needs no mark").toHaveCount(0);
   await expect(row("GitHub").getByRole("img", { name: "waiting", exact: true })).toBeVisible();
   await expect(row("Sentry")).toContainText("off");
   const logo = (name) => row(name).locator('span[aria-hidden="true"]').first().evaluate((mark) => mark.style.maskImage);
@@ -115,7 +117,7 @@ try {
   assert.match(sentryMark, /^url\("data:image\/svg\+xml|\.svg"\)$/);
   assert.notEqual(githubMark, sentryMark, "each connector wears its own mark");
   await expect(row("Browser tools").locator(":scope > svg"), "a connector without a mark of its own shows the plug").toHaveCount(1);
-  await tile.getByText("Registry and sign-in not reported yet", { exact: true }).waitFor();
+  await tile.getByText("Adding connectors and signing in are not reported yet", { exact: true }).waitFor();
   await expect(tile.getByRole("button", { name: /add|sign in|install|connect/i })).toHaveCount(0);
   await expect(tile.getByRole("textbox")).toHaveCount(0);
   for (const name of ["Browser tools", "GitHub", "Sentry"]) await expect(row(name)).toHaveAttribute("aria-expanded", "false");
@@ -123,21 +125,32 @@ try {
 
   await row("GitHub").click();
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "true");
-  for (const fact of ["Remote server", "Asks first", "Needs sign-in"]) await expect(detail.getByText(fact, { exact: true })).toBeVisible();
+  await expect(detail.getByRole("listitem")).toHaveText(["Needs you to sign in", "Runs on a remote server", "Asks you before each call"]);
+  const factColor = (text) => detail.getByRole("listitem").filter({ hasText: text }).evaluate((item) => getComputedStyle(item).color);
+  assert.equal(await factColor("Needs you to sign in"), NIGHT_WAITING, "the fact that needs the owner stands out");
+  assert.notEqual(await factColor("Runs on a remote server"), NIGHT_WAITING);
   const tools = detail.getByRole("group", { name: "Tools", exact: true });
-  await expect(tools.getByText("search_issues", { exact: true })).toBeVisible();
-  await expect(tools.getByText("create_issue", { exact: true })).toBeVisible();
-  const past = detail.getByRole("group", { name: "Approvals", exact: true });
-  await expect(past.getByText(/^(search_issues|create_issue)$/)).toHaveText(["search_issues", "create_issue", "create_issue", "create_issue"]);
-  await expect(past.getByText(/^(Atlas|Studio),/)).toHaveText(["Atlas, just now", "Atlas, 30m ago", "Studio, 3h ago", "Atlas, 2d ago"]);
-  for (const mark of ["waiting", "ran", "unknown"]) await expect(past.getByRole("img", { name: mark, exact: true })).toBeVisible();
-  await expect(past.getByText("denied", { exact: true })).toBeVisible();
+  await expect(tools.getByText("Search issues", { exact: true })).toBeVisible();
+  await expect(tools.getByText("Create issue", { exact: true })).toBeVisible();
+  await expect(detail.getByText(/^[a-z]+(?:_[a-z]+)+$/), "no tool is shown as its identifier").toHaveCount(0);
+  const past = detail.getByRole("group", { name: "Tool calls", exact: true });
+  await expect(past.getByText(/^(Search issues|Create issue|List pull requests)$/)).toHaveText(["Search issues", "List pull requests", "Create issue", "Create issue", "Create issue"]);
+  await expect(past.getByText(/^(Atlas|Studio),/)).toHaveText(["Atlas, just now", "Atlas, 10m ago", "Atlas, 30m ago", "Studio, 3h ago", "Atlas, 2d ago"]);
+  const endings = await past.evaluate((group) =>
+    [...group.children]
+      .filter((child) => child.tagName !== "H3")
+      .map((line) => {
+        const last = line.lastElementChild;
+        return last.getAttribute("role") === "img" ? `mark ${last.getAttribute("aria-label")}` : `word ${last.textContent}`;
+      }),
+  );
+  assert.deepEqual(endings, ["mark waiting", "mark working", "mark done", "word denied", "word outcome unknown"], "every call ends in a named state mark, or a word where no mark exists");
   const leaked = await page.evaluate(() => document.body.innerHTML);
   assert.ok(!leaked.includes("not-for-the-screen") && !leaked.includes("/secret/github-token") && !leaked.includes("<script>"), "nothing about where a connector lives or what it answered reaches the screen");
   assert.equal(await page.evaluate(() => "owned" in window), false);
   await review("connections-open");
 
-  await past.getByRole("button", { name: /^search_issues/ }).click();
+  await past.getByRole("button", { name: /^Search issues/ }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
   await commandCenter.getByText('search_issues {"query":"login"}', { exact: true }).waitFor();
   await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
@@ -146,8 +159,8 @@ try {
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "false");
   await expect(detail).toHaveCount(0);
   await row("Sentry").click();
-  for (const text of ["No approval", "No calls yet"]) await expect(detail.getByText(text, { exact: true })).toBeVisible();
-  await expect(detail.getByText("Needs sign-in", { exact: true })).toHaveCount(0);
+  for (const text of ["Runs its tools without asking", "List issues", "No calls yet"]) await expect(detail.getByText(text, { exact: true })).toBeVisible();
+  await expect(detail.getByText("Needs you to sign in", { exact: true })).toHaveCount(0);
 
   operations.push(call("snapshot", "browser-tools", "browser_snapshot", "awaiting_approval", 0, "studio"));
   await expect(row("Browser tools").getByRole("img", { name: "waiting", exact: true }), "a call that starts waiting shows on its connector").toBeVisible();
@@ -162,7 +175,7 @@ try {
 
   assert.deepEqual(requests, [], "the Connections tile reads and never writes");
   assert.deepEqual(errors, []);
-  console.log("Connections browser check passed against the fixture controller: launcher, each connector with its mark, tool count and state, a row opened to its facts, tools and past approvals, a waiting approval opening the Command Center, registry and sign-in not reported yet, live state, a failed read, nothing written, both themes at desktop and phone width.");
+  console.log("Connections browser check passed against the fixture controller: launcher, each connector with its mark, tool count and state, a row opened to its facts with sign-in standing out, its tools and calls in words each ending in a named state mark or word, a waiting call opening the Command Center, adding and signing in not reported yet, live state, a failed read, nothing written, both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });
