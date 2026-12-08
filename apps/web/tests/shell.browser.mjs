@@ -365,6 +365,7 @@ try {
     row(pipTurn, 5, "tool_start", null, { id: "b", name: "Run cargo test login" }, 2000),
     row(pipTurn, 6, "tool_end", null, { id: "b", is_error: true }, 5400),
     row(pipTurn, 7, "message", `One test still assumed the old order.\n\n\`\`\`goblin-ui\n${metrics}\n\`\`\``),
+    row(pipTurn, 8, "available_commands", null, { commands: [{ name: "test", description: "Run the suite" }] }),
   ]);
   const pipRow = crew.getByRole("button", { name: /^Login tests/ });
   await pipRow.waitFor();
@@ -390,8 +391,13 @@ try {
   await page.mouse.move(0, 0);
   await review("tile-open");
 
+  const pipField = pipTile.getByRole("textbox", { name: "Message Builder", exact: true });
+  await pipField.fill("/");
+  await expect(pipTile.getByRole("listbox", { name: "Skills and commands", exact: true }).getByRole("option")).toHaveText([/^\/test\s*Run the suite$/]);
+  await pipField.fill("");
+
   // A message to a busy goblin queues, and the queue stays visible in its stream.
-  await pipTile.getByRole("textbox", { name: "Message Builder", exact: true }).fill("Also cover the expired case.");
+  await pipField.fill("Also cover the expired case.");
   await page.keyboard.press("Enter");
   await pipTile.getByRole("button", { name: /^Queued/ }).waitFor();
   assert.deepEqual(posts("/chats/pip-chat/queue").map((request) => request.body.text), ["Also cover the expired case."]);
