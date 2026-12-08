@@ -90,11 +90,38 @@ text and tool updates into the Goblins conversation. A timeout sends
 records uncertainty and blocks another prompt until the invocation is
 reconciled.
 
-The event journal records a bounded ACP capability summary, legacy structured
-plan snapshots and context-window usage when the adapter and pinned SDK
-report it. These are observations, not proof of completed work or remaining
-subscription allowance. Raw authentication methods, thought text and arbitrary
-metadata are excluded.
+The event journal records a bounded ACP capability summary and one typed event for every session update the pinned protocol version defines.
+
+| Session update | Journal event |
+| --- | --- |
+| `agent_message_chunk` | `text_delta`, or `message_content` for a block that is not text |
+| `agent_thought_chunk` | `thought_delta`, or `thought_content` |
+| `user_message_chunk` | `user_delta`, or `user_content` |
+| `tool_call` | `tool_start` with its kind, tool name, content and locations |
+| `tool_call_update` | `tool_update`, or `tool_end` once completed or failed |
+| `plan` | `agent_plan` with the status and priority of each entry |
+| `plan_update`, `plan_removed` | `agent_plan_update`, `agent_plan_removed` |
+| `available_commands_update` | `available_commands` |
+| `current_mode_update` | `current_mode` |
+| `config_option_update` | `acp_config_options` |
+| `session_info_update` | `session_info` |
+| `usage_update` | `context_usage` with the tokens used, the window size and the reported cost |
+| `notice` | `notice` |
+| `compaction_update` | `compaction` |
+| `compaction_summary_chunk` | `compaction_summary_delta`, or `compaction_summary_content` |
+| `subagent_update` | `subagent` |
+| `session_message` | `session_message` |
+| `session_message_chunk` | `session_message_delta`, or `session_message_content` |
+| any other kind | `unhandled_update` naming the kind |
+
+Tool content keeps text and diffs within a per-event budget, and an event that had to cut anything is marked `truncated`.
+A terminal or a helper session is recorded by its identifier, because ACP v1 embeds them by reference.
+An image, an audio clip or a binary resource is recorded by its type and encoded size, not its bytes.
+An update the pinned SDK cannot parse, or one this client has no projection for, becomes `unhandled_update`; none is dropped.
+The SDK skips a tool content item or a config option it cannot parse before this client sees it.
+Raw authentication methods, `rawInput`, `rawOutput` and `_meta` are never copied, and known secret values are redacted from every string.
+The client advertises no plan, notice, compaction or subagent capability yet, so a conforming agent does not send those kinds.
+These are observations, not proof of completed work or remaining subscription allowance.
 
 The driver advertises no direct filesystem or terminal callbacks. Permission
 requests are cancelled in uncontained, read-only, restricted-review, inactive

@@ -8,7 +8,7 @@ use crate::harness::{
     permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
-    Agent, ByteStreams, Client, Error,
+    Agent, ByteStreams, Client, Error, Handled, JsonRpcMessage, UntypedMessage,
     schema::ProtocolVersion,
     v1::{
         ConnectionTo,
@@ -23,7 +23,7 @@ use agent_client_protocol::{
     },
 };
 use anyhow::Context;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     path::Path,
     process::Stdio,
@@ -39,6 +39,10 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const MAX_FINAL_TEXT: usize = MAX_EVENT_LINE / 8;
+const MAX_EVENT_TEXT: usize = MAX_EVENT_LINE / 8;
+const MAX_LABEL: usize = 1024;
+const MAX_ITEMS: usize = 64;
+const MAX_COMMANDS: usize = 512;
 
 struct AcpOutput {
     journal: Journal,
@@ -197,19 +201,18 @@ async fn exchange(
         .v1()
         .name("goblins")
         .on_receive_notification(
-            async move |notification: SessionNotification, _cx| {
-                let mut output = messages.lock().map_err(|_| Error::internal_error())?;
-                if !notification.session_id.0.as_ref().eq(output
-                    .journal
-                    .session_id
-                    .as_deref()
-                    .unwrap_or(""))
-                {
-                    return Ok(());
+            // Received untyped: the SDK discards a typed notification it
+            // cannot parse, and no session update may vanish unrecorded.
+            async move |notification: UntypedMessage, cx| {
+                if !SessionNotification::matches_method(notification.method()) {
+                    return Ok(Handled::No {
+                        message: (notification, cx),
+                        retry: false,
+                    });
                 }
-                let update = serde_json::to_value(notification.update)
-                    .map_err(|_| Error::invalid_params())?;
-                project_update(&mut output, &update).map_err(|_| Error::internal_error())
+                let mut output = messages.lock().map_err(|_| Error::internal_error())?;
+                record_update(&mut output, &notification).map_err(|_| Error::internal_error())?;
+                Ok(Handled::Yes)
             },
             agent_client_protocol::on_receive_notification!(),
         )
@@ -589,61 +592,420 @@ fn selection<'a>(
     })
 }
 
+/// One journal event's allowance for agent-supplied strings. JSON escaping can
+/// grow a string sixfold, so this keeps every line under MAX_EVENT_LINE.
+struct Budget {
+    left: usize,
+    clipped: bool,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            left: MAX_EVENT_TEXT,
+            clipped: false,
+        }
+    }
+
+    fn take(&mut self, text: &str, limit: usize) -> String {
+        let mut end = text.len().min(limit).min(self.left);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.clipped |= end < text.len();
+        self.left -= end;
+        text[..end].to_owned()
+    }
+
+    fn text(&mut self, value: &Value) -> Value {
+        value
+            .as_str()
+            .map_or(Value::Null, |text| self.take(text, usize::MAX).into())
+    }
+
+    /// Copies the named wire strings under their journal names. An explicit
+    /// null is kept because ACP uses it to clear a value.
+    fn labels(&mut self, source: &Value, fields: &[(&str, &str)]) -> Map<String, Value> {
+        let mut data = Map::new();
+        for (wire, name) in fields {
+            match source.get(*wire) {
+                Some(Value::Null) => {
+                    data.insert((*name).to_owned(), Value::Null);
+                }
+                Some(Value::String(text)) => {
+                    data.insert((*name).to_owned(), self.take(text, MAX_LABEL).into());
+                }
+                _ => {}
+            }
+        }
+        data
+    }
+
+    fn list<'a>(&mut self, value: &'a Value, limit: usize) -> &'a [Value] {
+        let items = value.as_array().map_or(&[][..], Vec::as_slice);
+        self.clipped |= items.len() > limit;
+        &items[..items.len().min(limit)]
+    }
+}
+
+// Every update for the bound session reaches the journal. One the pinned SDK
+// cannot parse is recorded by kind only, because its fields are unvalidated.
+fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Result<()> {
+    let params = notification.params();
+    let session = params.get("sessionId").and_then(Value::as_str);
+    if session.is_none() || session != output.journal.session_id.as_deref() {
+        return Ok(());
+    }
+    match SessionNotification::parse_message(notification.method(), params) {
+        Ok(parsed) => project_update(output, &serde_json::to_value(parsed.update)?),
+        Err(_) => unhandled(&mut output.journal, &params["update"], false),
+    }
+}
+
+fn unhandled(journal: &mut Journal, update: &Value, parsed: bool) -> Result<()> {
+    let kind = update["sessionUpdate"].as_str().map(|kind| {
+        kind.chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect::<String>()
+    });
+    journal.emit(
+        "unhandled_update",
+        None,
+        json!({"kind": kind, "parsed": parsed}),
+    )
+}
+
 fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
-    match update["sessionUpdate"].as_str() {
-        Some("agent_message_chunk") if update["content"]["type"] == "text" => {
-            let text = update.pointer("/content/text");
-            let chunk = text.and_then(Value::as_str).unwrap_or_default();
-            if let Some(final_text) = &mut output.final_text {
+    let journal = &mut output.journal;
+    let mut budget = Budget::new();
+    let (kind, mut data): (&str, Value) = match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk") => {
+            if update["content"]["type"] == "text"
+                && let Some(final_text) = &mut output.final_text
+            {
+                let chunk = update["content"]["text"].as_str().unwrap_or_default();
                 if final_text.len() + chunk.len() <= MAX_FINAL_TEXT {
                     final_text.push_str(chunk);
                 } else {
                     output.final_text = None;
                 }
             }
-            output.journal.text("text_delta", text)?;
+            return chunk(journal, update, "text_delta", "message_content", &[]);
         }
-        Some("tool_call") | Some("tool_call_update") => {
-            let start = update["sessionUpdate"] == "tool_call";
-            if start {
+        Some("agent_thought_chunk") => {
+            return chunk(journal, update, "thought_delta", "thought_content", &[]);
+        }
+        Some("user_message_chunk") => {
+            return chunk(journal, update, "user_delta", "user_content", &[]);
+        }
+        Some("compaction_summary_chunk") => {
+            return chunk(
+                journal,
+                update,
+                "compaction_summary_delta",
+                "compaction_summary_content",
+                &[("compactionId", "id")],
+            );
+        }
+        Some("session_message_chunk") => {
+            return chunk(
+                journal,
+                update,
+                "session_message_delta",
+                "session_message_content",
+                &[("messageId", "message_id")],
+            );
+        }
+        Some(tag @ ("tool_call" | "tool_call_update")) => {
+            let kind = if tag == "tool_call" {
                 // Text before tool work is live commentary. Review consumes
                 // only the response after the final tool boundary.
                 output.final_text = Some(String::new());
-            }
-            let status = update["status"].as_str();
-            let kind = if start {
                 "tool_start"
-            } else if matches!(status, Some("completed" | "failed")) {
+            } else if matches!(update["status"].as_str(), Some("completed" | "failed")) {
                 "tool_end"
             } else {
                 "tool_update"
             };
-            output.journal.emit(kind, None, json!({"id": update.get("toolCallId"), "name": update.get("title"), "status": status}))?;
-        }
-        Some("plan") => {
-            if let Some(entries) = update.get("entries").and_then(Value::as_array) {
-                output
-                    .journal
-                    .emit("agent_plan", None, plan_snapshot(entries))?;
+            let mut data = budget.labels(
+                update,
+                &[
+                    ("toolCallId", "id"),
+                    ("title", "name"),
+                    ("status", "status"),
+                    ("kind", "kind"),
+                    ("name", "tool"),
+                ],
+            );
+            for name in ["id", "name", "status"] {
+                data.entry(name).or_insert(Value::Null);
             }
-        }
-        Some("config_option_update") => {
-            if let Some(options) = update.get("configOptions").and_then(Value::as_array) {
-                output.journal.emit(
-                    "acp_config_options",
-                    None,
-                    config_snapshot(options, "update"),
-                )?;
+            if update.get("content").is_some() {
+                let content = budget
+                    .list(&update["content"], MAX_ITEMS)
+                    .iter()
+                    .map(|item| tool_content(item, &mut budget))
+                    .collect::<Vec<_>>();
+                data.insert("content".into(), content.into());
             }
-        }
-        Some("usage_update") => {
-            if let Some(usage) = context_usage(update) {
-                output.journal.emit("context_usage", None, usage)?;
+            if update.get("locations").is_some() {
+                let locations = budget
+                    .list(&update["locations"], MAX_ITEMS)
+                    .iter()
+                    .map(|location| {
+                        let mut data = budget.labels(location, &[("path", "path")]);
+                        if let Some(line) = location["line"].as_u64() {
+                            data.insert("line".into(), line.into());
+                        }
+                        Value::Object(data)
+                    })
+                    .collect::<Vec<_>>();
+                data.insert("locations".into(), locations.into());
             }
+            (kind, data.into())
         }
-        _ => {}
+        Some("plan") => (
+            "agent_plan",
+            plan_snapshot(update["entries"].as_array().map_or(&[], Vec::as_slice)),
+        ),
+        Some("plan_update") => {
+            let plan = &update["plan"];
+            let mut data = budget.labels(
+                plan,
+                &[("planId", "plan_id"), ("type", "format"), ("path", "path")],
+            );
+            match plan["type"].as_str() {
+                Some("items") => {
+                    let entries = plan["entries"].as_array().map_or(&[][..], Vec::as_slice);
+                    if let Value::Object(snapshot) = plan_snapshot(entries) {
+                        data.extend(snapshot);
+                    }
+                }
+                Some("markdown") => {
+                    data.insert("content".into(), budget.text(&plan["content"]));
+                }
+                _ => return unhandled(journal, update, true),
+            }
+            ("agent_plan_update", data.into())
+        }
+        Some("plan_removed") => (
+            "agent_plan_removed",
+            budget.labels(update, &[("planId", "plan_id")]).into(),
+        ),
+        Some("available_commands_update") => {
+            let commands = budget
+                .list(&update["availableCommands"], MAX_COMMANDS)
+                .iter()
+                .map(|command| {
+                    let mut data =
+                        budget.labels(command, &[("name", "name"), ("description", "description")]);
+                    data.extend(budget.labels(&command["input"], &[("hint", "input_hint")]));
+                    Value::Object(data)
+                })
+                .collect::<Vec<_>>();
+            ("available_commands", json!({"commands": commands}))
+        }
+        Some("current_mode_update") => (
+            "current_mode",
+            budget
+                .labels(update, &[("currentModeId", "mode_id")])
+                .into(),
+        ),
+        Some("config_option_update") => (
+            "acp_config_options",
+            config_snapshot(
+                update["configOptions"]
+                    .as_array()
+                    .map_or(&[], Vec::as_slice),
+                "update",
+            ),
+        ),
+        Some("session_info_update") => (
+            "session_info",
+            budget
+                .labels(update, &[("title", "title"), ("updatedAt", "updated_at")])
+                .into(),
+        ),
+        Some("usage_update") => match context_usage(update) {
+            Some(usage) => ("context_usage", usage),
+            None => return unhandled(journal, update, true),
+        },
+        Some("notice") => (
+            "notice",
+            budget
+                .labels(
+                    update,
+                    &[
+                        ("severity", "severity"),
+                        ("title", "title"),
+                        ("description", "description"),
+                    ],
+                )
+                .into(),
+        ),
+        Some("compaction_update") => {
+            let mut data = budget.labels(
+                update,
+                &[
+                    ("compactionId", "id"),
+                    ("status", "status"),
+                    ("error", "error"),
+                ],
+            );
+            if let Some(summary) = update.get("summary") {
+                data.insert("summary".into(), blocks(summary, &mut budget));
+            }
+            ("compaction", data.into())
+        }
+        Some("subagent_update") => {
+            let mut data = budget.labels(
+                update,
+                &[
+                    ("sessionId", "session_id"),
+                    ("title", "title"),
+                    ("description", "description"),
+                    ("cwd", "cwd"),
+                ],
+            );
+            data.extend(budget.labels(
+                &update["state"],
+                &[("state", "state"), ("stopReason", "stop_reason")],
+            ));
+            ("subagent", data.into())
+        }
+        Some("session_message") => {
+            let mut data = budget.labels(
+                update,
+                &[
+                    ("messageId", "message_id"),
+                    ("senderSessionId", "sender_session_id"),
+                    ("recipientSessionId", "recipient_session_id"),
+                    ("senderMessageId", "sender_message_id"),
+                    ("recipientMessageId", "recipient_message_id"),
+                ],
+            );
+            if let Some(content) = update.get("content") {
+                data.insert("content".into(), blocks(content, &mut budget));
+            }
+            ("session_message", data.into())
+        }
+        _ => return unhandled(journal, update, true),
+    };
+    if budget.clipped
+        && let Some(data) = data.as_object_mut()
+    {
+        data.insert("truncated".into(), true.into());
     }
-    Ok(())
+    journal.emit(kind, None, data)
+}
+
+// A streamed text chunk is journaled whole in `text`, like message text. Any
+// other block is described without its binary payload.
+fn chunk(
+    journal: &mut Journal,
+    update: &Value,
+    delta: &str,
+    other: &str,
+    ids: &[(&str, &str)],
+) -> Result<()> {
+    let mut budget = Budget::new();
+    let mut data = budget.labels(update, ids);
+    let content = &update["content"];
+    if content["type"] == "text" {
+        return match content["text"].as_str().filter(|text| !text.is_empty()) {
+            Some(text) => journal.emit(delta, Some(text.to_owned()), data.into()),
+            None => Ok(()),
+        };
+    }
+    data.insert("block".into(), content_block(content, &mut budget));
+    if budget.clipped {
+        data.insert("truncated".into(), true.into());
+    }
+    journal.emit(other, None, data.into())
+}
+
+fn blocks(value: &Value, budget: &mut Budget) -> Value {
+    if value.is_null() {
+        return Value::Null;
+    }
+    budget
+        .list(value, MAX_ITEMS)
+        .iter()
+        .map(|block| content_block(block, budget))
+        .collect::<Vec<_>>()
+        .into()
+}
+
+// Text is kept within the event budget. Images, audio and blobs are reported
+// by their encoded size; the journal is not a binary store.
+fn content_block(block: &Value, budget: &mut Budget) -> Value {
+    let encoded = |data: &Value| Value::from(data.as_str().map_or(0, str::len));
+    let (kind, mut data) = match block["type"].as_str() {
+        Some("text") => {
+            let mut data = Map::new();
+            data.insert("text".into(), budget.text(&block["text"]));
+            ("text", data)
+        }
+        Some(kind @ ("image" | "audio")) => {
+            let mut data = budget.labels(block, &[("mimeType", "mime_type"), ("uri", "uri")]);
+            data.insert("encoded_bytes".into(), encoded(&block["data"]));
+            (kind, data)
+        }
+        Some("resource_link") => {
+            let mut data = budget.labels(
+                block,
+                &[
+                    ("uri", "uri"),
+                    ("name", "name"),
+                    ("title", "title"),
+                    ("description", "description"),
+                    ("mimeType", "mime_type"),
+                ],
+            );
+            if let Some(size) = block["size"].as_i64() {
+                data.insert("size".into(), size.into());
+            }
+            ("resource_link", data)
+        }
+        Some("resource") => {
+            let resource = &block["resource"];
+            let mut data = budget.labels(resource, &[("uri", "uri"), ("mimeType", "mime_type")]);
+            match resource.get("text") {
+                Some(text) => data.insert("text".into(), budget.text(text)),
+                None => data.insert("encoded_bytes".into(), encoded(&resource["blob"])),
+            };
+            ("resource", data)
+        }
+        _ => ("unhandled", budget.labels(block, &[("type", "kind")])),
+    };
+    data.insert("type".into(), kind.into());
+    data.into()
+}
+
+fn tool_content(item: &Value, budget: &mut Budget) -> Value {
+    let (kind, mut data) = match item["type"].as_str() {
+        Some("content") => return content_block(&item["content"], budget),
+        Some("diff") => {
+            let mut data = budget.labels(item, &[("path", "path")]);
+            data.insert("old_text".into(), budget.text(&item["oldText"]));
+            data.insert("new_text".into(), budget.text(&item["newText"]));
+            ("diff", data)
+        }
+        // ACP v1 embeds a terminal by reference. Its output is read through
+        // the terminal callbacks this client does not advertise.
+        Some("terminal") => (
+            "terminal",
+            budget.labels(item, &[("terminalId", "terminal_id")]),
+        ),
+        Some("session") => (
+            "session",
+            budget.labels(item, &[("sessionId", "session_id")]),
+        ),
+        _ => ("unhandled", budget.labels(item, &[("type", "kind")])),
+    };
+    data.insert("type".into(), kind.into());
+    data.into()
 }
 
 // Only report bounded, known, read-only model/mode/effort selections.
@@ -745,21 +1107,37 @@ fn plan_snapshot(entries: &[Value]) -> Value {
                 "completed" => "completed",
                 _ => return None,
             };
-            Some(json!({"content":content,"status":status}))
+            let mut item = json!({"content":content,"status":status});
+            if let Some(priority @ ("high" | "medium" | "low")) = entry["priority"].as_str() {
+                item["priority"] = priority.into();
+            }
+            Some(item)
         })
         .collect();
     json!({"entries":items,"truncated":entries.len() > 32})
 }
 
-// ACP context consumption is distinct from billing or subscription quota.
-// Do not forward raw cost metadata or guess a missing value.
+// ACP context consumption and cost are what the agent reported, distinct from
+// billing or subscription quota. Do not forward raw cost metadata or guess a
+// missing value.
 fn context_usage(update: &Value) -> Option<Value> {
     let used = update.get("used")?.as_u64()?;
     let size = update.get("size")?.as_u64()?;
     if size == 0 {
         return None;
     }
-    Some(json!({"used":used,"size":size}))
+    let mut usage = json!({"used":used,"size":size});
+    let cost = &update["cost"];
+    let amount = cost["amount"]
+        .as_f64()
+        .filter(|amount| amount.is_finite() && *amount >= 0.0);
+    let currency = cost["currency"].as_str().filter(|currency| {
+        (1..=8).contains(&currency.len()) && currency.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if let (Some(amount), Some(currency)) = (amount, currency) {
+        usage["cost"] = json!({"amount":amount,"currency":currency});
+    }
+    Some(usage)
 }
 
 #[cfg(test)]
@@ -950,5 +1328,178 @@ mod tests {
         );
         assert!(context_usage(&json!({"used":12,"size":0})).is_none());
         assert!(context_usage(&json!({"size":100})).is_none());
+        assert_eq!(
+            context_usage(&json!({
+                "used":12,"size":100,"cost":{"amount":0.5,"currency":"USD","_meta":"private"}
+            })),
+            Some(json!({"used":12,"size":100,"cost":{"amount":0.5,"currency":"USD"}}))
+        );
+        for cost in [
+            json!({"amount":-1,"currency":"USD"}),
+            json!({"amount":1,"currency":"not a currency"}),
+        ] {
+            assert_eq!(
+                context_usage(&json!({"used":12,"size":100,"cost":cost})),
+                Some(json!({"used":12,"size":100}))
+            );
+        }
+    }
+
+    fn update_fixture(directory: &Path) -> AcpOutput {
+        let mut journal = Journal::new(directory, "turn").unwrap();
+        journal.session_id = Some("session".into());
+        journal.secrets = vec!["private-test-token".into()];
+        AcpOutput {
+            journal,
+            final_text: None,
+        }
+    }
+
+    fn update(session: &str, update: Value) -> UntypedMessage {
+        UntypedMessage::new(
+            "session/update",
+            json!({"sessionId": session, "update": update}),
+        )
+        .unwrap()
+    }
+
+    fn journal_rows(directory: &Path) -> Vec<Value> {
+        std::fs::read_to_string(directory.join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn an_update_this_client_cannot_project_is_journaled_by_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let mut output = update_fixture(root.path());
+        for wire in [
+            json!({"sessionUpdate":"not_in_the_schema","secret":"private-test-token"}),
+            json!({"sessionUpdate":"tool_call","title":"no identifier"}),
+            json!({"sessionUpdate":format!("long\n{}", "x".repeat(100))}),
+            json!({"payload":"no kind"}),
+        ] {
+            record_update(&mut output, &update("session", wire)).unwrap();
+        }
+        // A kind the SDK parses after an upgrade, before this client learns it.
+        project_update(&mut output, &json!({"sessionUpdate":"added_later"})).unwrap();
+        project_update(
+            &mut output,
+            &json!({"sessionUpdate":"usage_update","used":1,"size":0}),
+        )
+        .unwrap();
+        record_update(
+            &mut output,
+            &update("other", json!({"sessionUpdate":"plan","entries":[]})),
+        )
+        .unwrap();
+        output.journal.session_id = None;
+        record_update(
+            &mut output,
+            &update("session", json!({"sessionUpdate":"plan","entries":[]})),
+        )
+        .unwrap();
+
+        let rows = journal_rows(root.path());
+        assert!(rows.iter().all(|row| row["kind"] == "unhandled_update"));
+        let data: Vec<_> = rows.iter().map(|row| row["data"].clone()).collect();
+        assert_eq!(
+            data,
+            [
+                json!({"kind":"not_in_the_schema","parsed":false}),
+                json!({"kind":"tool_call","parsed":false}),
+                json!({"kind":format!("long{}", "x".repeat(60)),"parsed":false}),
+                json!({"kind":null,"parsed":false}),
+                json!({"kind":"added_later","parsed":true}),
+                json!({"kind":"usage_update","parsed":true}),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_content_is_bounded_redacted_and_keeps_no_binary_payload() {
+        let root = tempfile::tempdir().unwrap();
+        let mut output = update_fixture(root.path());
+        let wire = json!({
+            "sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Write file",
+            "name":"write","kind":"edit","status":"in_progress",
+            "rawInput":{"command":"raw-marker"},"rawOutput":"raw-marker","_meta":{"note":"raw-marker"},
+            "content":[
+                {"type":"content","content":{"type":"text","text":"token private-test-token"}},
+                {"type":"content","content":{"type":"image","mimeType":"image/png","data":"QUJD"}},
+                {"type":"content","content":{"type":"resource","resource":{"uri":"file:///a","text":"body"}}},
+                {"type":"content","content":{"type":"resource","resource":{"uri":"file:///b","blob":"QUJDRA=="}}},
+                {"type":"session","sessionId":"child"},
+                {"type":"diff","path":"/project/new.txt","newText":"é".repeat(MAX_EVENT_TEXT)},
+                {"type":"diff","path":"/project/late.txt","oldText":"dropped","newText":"dropped"}
+            ]
+        });
+        record_update(&mut output, &update("session", wire)).unwrap();
+
+        let line = std::fs::read_to_string(root.path().join("events.jsonl")).unwrap();
+        assert!(line.len() < MAX_EVENT_LINE);
+        assert!(!line.contains("private-test-token"));
+        assert!(!line.contains("raw-marker"));
+        assert!(!line.contains("QUJD"));
+        let data = &journal_rows(root.path())[0]["data"];
+        assert_eq!(data["tool"], "write");
+        assert_eq!(data["truncated"], true);
+        let content = data["content"].as_array().unwrap();
+        assert_eq!(content[0], json!({"type":"text","text":"token [redacted]"}));
+        assert_eq!(
+            content[1],
+            json!({"type":"image","mime_type":"image/png","encoded_bytes":4})
+        );
+        assert_eq!(
+            content[2],
+            json!({"type":"resource","uri":"file:///a","text":"body"})
+        );
+        assert_eq!(
+            content[3],
+            json!({"type":"resource","uri":"file:///b","encoded_bytes":8})
+        );
+        assert_eq!(content[4], json!({"type":"session","session_id":"child"}));
+        assert_eq!(content[5]["old_text"], Value::Null);
+        let kept = content[5]["new_text"].as_str().unwrap();
+        assert!(!kept.is_empty() && kept.len() < MAX_EVENT_TEXT);
+        assert!(kept.chars().all(|c| c == 'é'));
+        assert_eq!(
+            content[6],
+            json!({"type":"diff","path":"","old_text":"","new_text":""})
+        );
+    }
+
+    #[test]
+    fn only_agent_message_text_feeds_the_final_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let mut output = update_fixture(root.path());
+        output.final_text = Some(String::new());
+        let text = |text: &str| json!({"type":"text","text":text});
+        for wire in [
+            json!({"sessionUpdate":"agent_message_chunk","content":text("draft")}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Run"}),
+            json!({"sessionUpdate":"agent_thought_chunk","content":text("thinking")}),
+            json!({"sessionUpdate":"user_message_chunk","content":text("echo")}),
+            json!({"sessionUpdate":"agent_message_chunk","content":text("final")}),
+        ] {
+            record_update(&mut output, &update("session", wire)).unwrap();
+        }
+        assert_eq!(output.final_text.as_deref(), Some("final"));
+        let kinds: Vec<_> = journal_rows(root.path())
+            .iter()
+            .map(|row| row["kind"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "text_delta",
+                "tool_start",
+                "thought_delta",
+                "user_delta",
+                "text_delta"
+            ]
+        );
     }
 }

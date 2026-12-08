@@ -1068,6 +1068,40 @@ if mode == 'disconnect':
 if mode == 'cancel':
     assert read('session/cancel')['params']['sessionId'] == 'saved-acp'
     reply(prompt, stopReason='cancelled')
+elif mode == 'updates':
+    def emit(tag, **fields):
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': dict(sessionUpdate=tag, **fields)})
+    def block(text):
+        return {'type': 'text', 'text': text}
+    emit('user_message_chunk', content=block('echoed prompt'))
+    emit('agent_thought_chunk', content=block('weighing options'))
+    emit('agent_message_chunk', content={'type': 'resource_link', 'uri': 'file:///report.md', 'name': 'report.md'})
+    emit('tool_call', toolCallId='tool-1', title='Edit notes', kind='edit', status='in_progress',
+         content=[{'type': 'content', 'content': block('editing')},
+                  {'type': 'diff', 'path': '/project/notes.md', 'oldText': 'before', 'newText': 'after'},
+                  {'type': 'terminal', 'terminalId': 'term-1'}],
+         locations=[{'path': '/project/notes.md', 'line': 3}], rawInput={'command': 'raw-input-marker'})
+    emit('tool_call_update', toolCallId='tool-1', status='completed',
+         content=[{'type': 'content', 'content': block('terminal says done')}])
+    emit('plan', entries=[{'content': 'fixture plan', 'priority': 'high', 'status': 'in_progress'}])
+    emit('plan_update', plan={'type': 'items', 'planId': 'plan-1', 'entries': [
+        {'content': 'identified step', 'priority': 'low', 'status': 'pending'}]})
+    emit('plan_removed', planId='plan-1')
+    emit('available_commands_update', availableCommands=[
+        {'name': 'review', 'description': 'Review changes', 'input': {'hint': 'scope'}}])
+    emit('current_mode_update', currentModeId='plan-mode')
+    emit('config_option_update', configOptions=options())
+    emit('session_info_update', title='Fixture session')
+    emit('usage_update', used=1200, size=200000, cost={'amount': 0.42, 'currency': 'USD'})
+    emit('notice', severity='warning', title='Rate limited', description='Retrying soon')
+    emit('compaction_update', compactionId='c1', status='in_progress')
+    emit('compaction_summary_chunk', compactionId='c1', content=block('summary so far'))
+    emit('subagent_update', sessionId='child-1', title='Helper')
+    emit('session_message', messageId='m1', senderSessionId='child-1', content=[block('helper says hi')])
+    emit('session_message_chunk', messageId='m1', content=block(' and more'))
+    emit('future_update', payload='not in the pinned schema')
+    update('saved-acp', 'final answer')
+    reply(prompt, stopReason='end_turn')
 else:
     update('other-session', 'foreign output')
     update('saved-acp', 'current output')
@@ -1087,9 +1121,12 @@ else:
 async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let path = descriptor(root.path(), "acp", json!({}));
+    // The script outgrew the per-argument bound, so the adapter reads it from a file.
+    let script = root.path().join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
     modify(&path, |value| {
         value["executable"] = json!("/usr/bin/python3");
-        value["options"]["acp_arguments"] = json!(["-c", ACP_FIXTURE, mode]);
+        value["options"]["acp_arguments"] = json!([script, mode]);
         value["options"]["timeout_seconds"] = json!(1);
         if mode.starts_with("config-") {
             value["model"] = json!("chosen");
@@ -1120,6 +1157,112 @@ async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
         assert!(!journal.contains("old history"));
         assert!(!journal.contains("foreign output"));
     }
+}
+
+#[tokio::test]
+async fn acp_journals_every_session_update_as_a_typed_event() {
+    let (_root, path) = acp_fixture("updates", false).await;
+    assert_eq!(result(&path)["state"], "completed");
+    let journal = events(&path);
+    let rows: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let one = |kind: &str| -> &Value {
+        let found: Vec<_> = rows.iter().filter(|row| row["kind"] == kind).collect();
+        assert_eq!(found.len(), 1, "expected exactly one {kind} event");
+        found[0]
+    };
+    assert_eq!(one("user_delta")["text"], "echoed prompt");
+    assert_eq!(one("thought_delta")["text"], "weighing options");
+    assert_eq!(
+        one("message_content")["data"]["block"],
+        json!({"type":"resource_link","uri":"file:///report.md","name":"report.md"})
+    );
+    assert_eq!(
+        one("tool_start")["data"],
+        json!({
+            "id": "tool-1", "name": "Edit notes", "status": "in_progress", "kind": "edit",
+            "content": [
+                {"type":"text","text":"editing"},
+                {"type":"diff","path":"/project/notes.md","old_text":"before","new_text":"after"},
+                {"type":"terminal","terminal_id":"term-1"}
+            ],
+            "locations": [{"path":"/project/notes.md","line":3}]
+        })
+    );
+    assert!(!journal.contains("raw-input-marker"));
+    assert_eq!(
+        one("tool_end")["data"],
+        json!({
+            "id": "tool-1", "name": null, "status": "completed",
+            "content": [{"type":"text","text":"terminal says done"}]
+        })
+    );
+    assert_eq!(
+        one("agent_plan")["data"]["entries"],
+        json!([{"content":"fixture plan","status":"in_progress","priority":"high"}])
+    );
+    assert_eq!(
+        one("agent_plan_update")["data"],
+        json!({
+            "plan_id": "plan-1", "format": "items", "truncated": false,
+            "entries": [{"content":"identified step","status":"pending","priority":"low"}]
+        })
+    );
+    assert_eq!(
+        one("agent_plan_removed")["data"],
+        json!({"plan_id":"plan-1"})
+    );
+    assert_eq!(
+        one("available_commands")["data"],
+        json!({"commands":[{"name":"review","description":"Review changes","input_hint":"scope"}]})
+    );
+    assert_eq!(one("current_mode")["data"], json!({"mode_id":"plan-mode"}));
+    let reported = rows
+        .iter()
+        .find(|row| row["kind"] == "acp_config_options" && row["data"]["source"] == "update")
+        .expect("config option update is journaled");
+    assert_eq!(reported["data"]["options"][0]["selected"], "preset");
+    assert_eq!(
+        one("session_info")["data"],
+        json!({"title":"Fixture session"})
+    );
+    assert_eq!(
+        one("context_usage")["data"],
+        json!({"used":1200,"size":200000,"cost":{"amount":0.42,"currency":"USD"}})
+    );
+    assert_eq!(
+        one("notice")["data"],
+        json!({"severity":"warning","title":"Rate limited","description":"Retrying soon"})
+    );
+    assert_eq!(
+        one("compaction")["data"],
+        json!({"id":"c1","status":"in_progress"})
+    );
+    let summary = one("compaction_summary_delta");
+    assert_eq!(summary["text"], "summary so far");
+    assert_eq!(summary["data"], json!({"id":"c1"}));
+    assert_eq!(
+        one("subagent")["data"],
+        json!({"session_id":"child-1","title":"Helper"})
+    );
+    assert_eq!(
+        one("session_message")["data"],
+        json!({
+            "message_id": "m1", "sender_session_id": "child-1",
+            "content": [{"type":"text","text":"helper says hi"}]
+        })
+    );
+    let chunk = one("session_message_delta");
+    assert_eq!(chunk["text"], " and more");
+    assert_eq!(chunk["data"], json!({"message_id":"m1"}));
+    assert_eq!(
+        one("unhandled_update")["data"],
+        json!({"kind":"future_update","parsed":false})
+    );
+    assert_eq!(one("text_delta")["text"], "final answer");
+    assert_eq!(one("message")["text"], "final answer");
 }
 
 #[tokio::test]

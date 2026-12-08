@@ -329,8 +329,9 @@ pub struct ChatRecord {
     pub updated_at_ms: i64,
 }
 
-/// Public projection of a provider event. Raw protocol records, environment,
-/// provider reasoning, and tool input/output are deliberately not copied here.
+/// Public projection of a provider event. Raw protocol records, environment
+/// and provider metadata are deliberately not copied here. ACP turns carry
+/// bounded thought text and tool content; native turns carry neither.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatEvent {
     pub seq: u64,
