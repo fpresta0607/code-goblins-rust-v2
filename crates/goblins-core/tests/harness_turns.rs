@@ -1687,7 +1687,7 @@ async fn every_goblin_keeps_its_name_across_a_restart_even_past_the_end_of_the_l
 }
 
 #[tokio::test]
-async fn an_old_goblin_holds_its_name_while_its_last_turn_is_open_or_failed() {
+async fn an_old_goblin_holds_its_name_while_it_has_open_work_or_its_last_turn_failed() {
     let root = tempfile::tempdir().unwrap();
     let (_sessions, chats) = completed_chat(root.path()).await;
     let name = chats.status("chat-one").await.unwrap().name.unwrap();
@@ -1695,22 +1695,89 @@ async fn an_old_goblin_holds_its_name_while_its_last_turn_is_open_or_failed() {
     let mut probes = (0..)
         .map(|number| format!("probe-{number}"))
         .filter(|id| choose_goblin_name(goblin_names(), id, &BTreeSet::new()) == name);
+    let pending = json!({"record":{"state":"pending"}}).to_string();
+    let open = json!({"record":{"state":"running"}}).to_string();
 
-    for (state, is_held) in [
-        ("completed", false),
-        ("failed", true),
-        ("running", true),
-        ("cancelled", false),
+    for (case, turn_state, work, is_held) in [
+        ("a completed last turn", "completed", None, false),
+        ("a failed last turn", "failed", None, true),
+        ("a running turn", "running", None, true),
+        ("a cancelled last turn", "cancelled", None, false),
+        (
+            "a message waiting in its queue",
+            "completed",
+            Some(("harness_message_queue_v1", &pending)),
+            true,
+        ),
+        (
+            "an open takeover",
+            "completed",
+            Some(("harness_takeovers", &open)),
+            true,
+        ),
     ] {
         database
             .execute_batch(&format!(
-                "UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0);
-                 UPDATE harness_turns SET stored=json_set(stored,'$.record.state','{state}');"
+                "DELETE FROM harness_message_queue_v1; DELETE FROM harness_takeovers;
+                 UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0);
+                 UPDATE harness_turns SET stored=json_set(stored,'$.record.state','{turn_state}');"
             ))
             .unwrap();
+        if let Some((table, stored)) = work {
+            database
+                .execute(
+                    &format!(
+                        "INSERT INTO {table}(chat_id,id,ordinal,stored) VALUES('chat-one','work',0,?1)"
+                    ),
+                    [stored],
+                )
+                .unwrap();
+        }
 
         let probe = create_goblin(&chats, root.path(), &probes.next().unwrap()).await;
 
-        assert_eq!(probe.name.as_ref() != Some(&name), is_held, "{state}");
+        assert_eq!(probe.name.as_ref() != Some(&name), is_held, "{case}");
     }
+}
+const STEPS_A_DEEPER_INDEX_CAN_ADD: u64 = 256;
+
+async fn steps_to_create_a_goblin_after(finished: usize) -> u64 {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let mut database = rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let history = database.transaction().unwrap();
+    for number in 0..finished {
+        let id = format!("finished-{number}");
+        let chat = json!({"name":"Pip","created_at_ms":number,"updated_at_ms":0});
+        let turn = json!({"record":{"state":"completed"}});
+        history
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+                rusqlite::params![id, chat.to_string()],
+            )
+            .unwrap();
+        history
+            .execute(
+                "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,'turn',0,?2)",
+                rusqlite::params![id, turn.to_string()],
+            )
+            .unwrap();
+    }
+    history.commit().unwrap();
+    create_goblin(&chats, root.path(), "warm").await;
+
+    let before = sessions.store.steps();
+    create_goblin(&chats, root.path(), "measured").await;
+    sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn creating_a_goblin_reads_the_goblins_in_play_not_every_finished_session() {
+    let few = steps_to_create_a_goblin_after(100).await;
+    let many = steps_to_create_a_goblin_after(2_000).await;
+
+    assert!(
+        many <= few + STEPS_A_DEEPER_INDEX_CAN_ADD,
+        "SQLite steps to create a goblin after 100 and 2000 finished sessions: {few}, {many}"
+    );
 }

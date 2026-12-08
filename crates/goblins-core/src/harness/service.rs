@@ -81,6 +81,7 @@ impl ChatService {
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
+            connection.execute_batch(goblin_names::NAMING_INDEXES)?;
             if version < NAMED_GOBLINS_SCHEMA {
                 let tx = connection.transaction()?;
                 goblin_names::name_existing_goblins(&tx, clock.now_ms())?;

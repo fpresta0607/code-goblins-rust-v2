@@ -407,7 +407,8 @@ impl TaskService {
                 CREATE TRIGGER IF NOT EXISTS task_events_no_update BEFORE UPDATE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
                 CREATE TRIGGER IF NOT EXISTS task_events_no_delete BEFORE DELETE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
-                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));")?;
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';")?;
             tx.commit()?;Ok(())
         }).await?;
         let service = Arc::new(Self {

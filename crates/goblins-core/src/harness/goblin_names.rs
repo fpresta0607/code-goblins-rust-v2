@@ -3,25 +3,33 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
 const RECENT_GOBLIN_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) const NAMING_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS harness_chats_by_update_v1 ON harness_chats(json_extract(stored,'$.updated_at_ms'));
+CREATE INDEX IF NOT EXISTS harness_failed_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state')='failed';
+";
 const QUEST_CHATS_IN_PLAY: &str = "SELECT json_extract(step.value,'$.chat_id')
     FROM autonomous_tasks_v1 task,json_each(task.stored,'$.record.steps') step
     WHERE json_extract(task.stored,'$.record.state')<>'cancelled'
       AND json_extract(task.stored,'$.record.cleanup')<>'removed'
       AND json_extract(step.value,'$.chat_id') IS NOT NULL";
 const NO_QUEST_CHATS: &str = "SELECT NULL WHERE 0";
-const ROSTER: &str = "SELECT chat.id,json_extract(chat.stored,'$.name'),
-    chat.id IN (SELECT chat_id FROM quest_chats)
-    OR json_extract(chat.stored,'$.updated_at_ms')>?1
-    OR EXISTS(SELECT 1 FROM harness_turns turn WHERE turn.chat_id=chat.id
-        AND json_extract(turn.stored,'$.record.state') NOT IN ('completed','failed','cancelled'))
-    OR (SELECT json_extract(turn.stored,'$.record.state') FROM harness_turns turn
-        WHERE turn.chat_id=chat.id ORDER BY turn.ordinal DESC LIMIT 1) IS 'failed'
-    OR EXISTS(SELECT 1 FROM harness_takeovers takeover WHERE takeover.chat_id=chat.id
-        AND json_extract(takeover.stored,'$.record.state') NOT IN ('completed','failed','cancelled'))
-    OR EXISTS(SELECT 1 FROM harness_message_queue_v1 message WHERE message.chat_id=chat.id
-        AND json_extract(message.stored,'$.record.state')='pending')
-    FROM harness_chats chat ORDER BY chat.rowid";
-
+const IN_PLAY: &str = "SELECT chat_id FROM quest_chats
+    UNION ALL SELECT id FROM harness_chats WHERE json_extract(stored,'$.updated_at_ms')>?1
+    UNION ALL SELECT chat_id FROM harness_turns
+        WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+    UNION ALL SELECT turn.chat_id FROM harness_turns turn
+        WHERE json_extract(turn.stored,'$.record.state')='failed'
+          AND turn.ordinal=(SELECT MAX(later.ordinal) FROM harness_turns later WHERE later.chat_id=turn.chat_id)
+    UNION ALL SELECT chat_id FROM harness_takeovers
+        WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+    UNION ALL SELECT chat_id FROM harness_message_queue_v1
+        WHERE json_extract(stored,'$.record.state')='pending'";
+const HELD_NAMES: &str = "SELECT DISTINCT json_extract(chat.stored,'$.name') FROM harness_chats chat
+    WHERE chat.id IN (SELECT chat_id FROM in_play) AND json_extract(chat.stored,'$.name') IS NOT NULL";
+const ROSTER: &str =
+    "SELECT chat.id,json_extract(chat.stored,'$.name'),chat.id IN (SELECT chat_id FROM in_play)
+    FROM harness_chats chat ORDER BY json_extract(chat.stored,'$.created_at_ms'),chat.id";
 pub fn goblin_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
     NAMES.get_or_init(|| {
@@ -54,15 +62,26 @@ fn has_table(db: &Connection, table: &str) -> rusqlite::Result<bool> {
     )
 }
 
-fn roster(db: &Connection, now_ms: i64) -> rusqlite::Result<Vec<RosterEntry>> {
+fn in_play(db: &Connection) -> rusqlite::Result<String> {
     let quest_chats = if has_table(db, "autonomous_tasks_v1")? {
         QUEST_CHATS_IN_PLAY
     } else {
         NO_QUEST_CHATS
     };
-    let mut statement = db.prepare(&format!(
-        "WITH quest_chats(chat_id) AS ({quest_chats}) {ROSTER}"
-    ))?;
+    Ok(format!(
+        "WITH quest_chats(chat_id) AS ({quest_chats}), in_play(chat_id) AS ({IN_PLAY})"
+    ))
+}
+
+fn held_names(db: &Connection, now_ms: i64) -> rusqlite::Result<BTreeSet<String>> {
+    let mut statement = db.prepare(&format!("{} {HELD_NAMES}", in_play(db)?))?;
+    statement
+        .query_map([now_ms - RECENT_GOBLIN_MS], |row| row.get(0))?
+        .collect()
+}
+
+fn roster(db: &Connection, now_ms: i64) -> rusqlite::Result<Vec<RosterEntry>> {
+    let mut statement = db.prepare(&format!("{} {ROSTER}", in_play(db)?))?;
     statement
         .query_map([now_ms - RECENT_GOBLIN_MS], |row| {
             Ok(RosterEntry {
@@ -71,14 +90,6 @@ fn roster(db: &Connection, now_ms: i64) -> rusqlite::Result<Vec<RosterEntry>> {
                 is_in_play: row.get(2)?,
             })
         })?
-        .collect()
-}
-
-fn names_in_play(roster: &[RosterEntry]) -> BTreeSet<String> {
-    roster
-        .iter()
-        .filter(|entry| entry.is_in_play)
-        .filter_map(|entry| entry.name.clone())
         .collect()
 }
 
@@ -100,14 +111,18 @@ pub(super) fn name_for_new_goblin(
     id: &str,
     now_ms: i64,
 ) -> rusqlite::Result<String> {
-    let held = names_in_play(&roster(db, now_ms)?);
+    let held = held_names(db, now_ms)?;
     Ok(choose_goblin_name(goblin_names(), id, &held).to_owned())
 }
 
 pub(super) fn name_existing_goblins(db: &Connection, now_ms: i64) -> rusqlite::Result<()> {
     let ceos = ceo_chats(db)?;
     let roster = roster(db, now_ms)?;
-    let mut held = names_in_play(&roster);
+    let mut held: BTreeSet<String> = roster
+        .iter()
+        .filter(|entry| entry.is_in_play)
+        .filter_map(|entry| entry.name.clone())
+        .collect();
     for entry in roster
         .iter()
         .filter(|entry| entry.name.is_none() && !ceos.contains(&entry.chat_id))

@@ -2188,15 +2188,23 @@ async fn goblins_from_before_names_are_named_in_order_by_the_same_rule_and_ceos_
         .unwrap();
     let shared = first_name("retired");
     let [first, second] = ids_first_named(shared, "goblin");
-    for id in ["retired", first.as_str(), second.as_str()] {
+    for id in [second.as_str(), "retired", first.as_str()] {
         fixture
             .chats
             .create(fixture.conversation(id))
             .await
             .unwrap();
     }
-    Connection::open(&fixture.database)
-        .unwrap()
+    let database = Connection::open(&fixture.database).unwrap();
+    for (id, created_at_ms) in [("retired", 1), (first.as_str(), 2), (second.as_str(), 3)] {
+        database
+            .execute(
+                "UPDATE harness_chats SET stored=json_set(stored,'$.created_at_ms',?2) WHERE id=?1",
+                params![id, created_at_ms],
+            )
+            .unwrap();
+    }
+    database
         .execute_batch(
             "UPDATE harness_chats SET stored=json_remove(stored,'$.name');
              UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0) WHERE id='retired';
@@ -2217,6 +2225,55 @@ async fn goblins_from_before_names_are_named_in_order_by_the_same_rule_and_ceos_
     assert_ne!(next, shared);
     assert_eq!(migrated[&second].as_deref(), Some(next));
     assert_eq!(restarted, migrated);
+}
+
+#[tokio::test]
+async fn a_goblin_named_on_a_state_without_ceo_tables_loses_its_name_when_bound_as_the_ceo() {
+    let fixture = Fixture::new().await;
+    let goblin = fixture
+        .chats
+        .create(fixture.conversation("first-ceo"))
+        .await
+        .unwrap();
+    fixture
+        .chats
+        .create(fixture.conversation("second-ceo"))
+        .await
+        .unwrap();
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute_batch(
+            "UPDATE harness_chats SET stored=json_remove(stored,'$.name');
+             UPDATE harness_schema SET version=2;",
+        )
+        .unwrap();
+    let migrated = fixture.names().await;
+    let portfolio = Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+
+    portfolio
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "first-ceo".into(),
+        })
+        .await
+        .unwrap();
+    let bound = fixture.chats.status("first-ceo").await.unwrap();
+    portfolio
+        .succeed(portfolio.ceo().await.unwrap().unwrap(), "second-ceo".into())
+        .await
+        .unwrap();
+    let succeeded = fixture.chats.status("second-ceo").await.unwrap();
+
+    assert!(goblin.name.is_some());
+    assert!(migrated["first-ceo"].is_some());
+    assert!(migrated["second-ceo"].is_some());
+    for ceo in [bound, succeeded] {
+        assert_eq!(ceo.name, None, "{}", ceo.id);
+        assert!(serde_json::to_value(&ceo).unwrap().get("name").is_none());
+    }
+    assert_eq!(fixture.names().await["first-ceo"], None);
 }
 
 #[tokio::test]
