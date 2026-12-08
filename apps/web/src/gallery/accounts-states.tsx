@@ -25,6 +25,9 @@ export function AccountsStates() {
       <StateTile icon="settings" name="Settings" detail="update available">
         <AgentsFixture agents={AGENTS} updates={[AGENT_UPDATE]} />
       </StateTile>
+      <StateTile icon="settings" name="Settings" detail="a press in flight">
+        <AgentsFixture agents={AGENTS} updates={[AGENT_UPDATE]} isRegistryOpen isBusy />
+      </StateTile>
       <StateTile icon="settings" name="Settings" detail="agent registry">
         <AgentsFixture agents={AGENTS_EVERY_STATE.slice(0, 5)} updates={[]} isRegistryOpen />
       </StateTile>

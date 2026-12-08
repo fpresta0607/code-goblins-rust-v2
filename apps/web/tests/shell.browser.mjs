@@ -233,10 +233,17 @@ try {
   await expect(updateNotice).toContainText("Faster startup");
   await page.mouse.move(0, 0);
   await review("update-notice");
-  await updateNotice.getByRole("button", { name: "Update", exact: true }).click();
+  await updateNotice.getByRole("button", { name: "Update", exact: true }).dblclick();
   await expect(updateNotice).toHaveCount(0);
   assert.equal(posts("/updates/agent/lantern/apply").length, 1, "the notice applies the one update it names, once");
+  const unreadable = "The controller returned a response this screen does not understand.";
+  fixture.updates = { app_version: "2.0.0", checked_at_ms: Date.now(), updates: [{ kind: "agent", id: "lantern", state: "half applied" }] };
+  await page.reload();
+  await page.getByRole("alert").filter({ hasText: unreadable }).waitFor();
   fixture.updates = null;
+  await page.reload();
+  await heroField.waitFor();
+  await expect(page.getByRole("alert").filter({ hasText: unreadable })).toHaveCount(0);
 
   // A streaming CEO turn that finishes.
   await heroField.fill("Fix the failing login tests on atlas.");

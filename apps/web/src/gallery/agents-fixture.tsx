@@ -4,9 +4,9 @@ import { AgentsSection } from "../ui/settings/agents-section";
 import { noop } from "./fixtures";
 import { REGISTRY } from "./settings-fixtures";
 
-type AgentsFixtureProps = { agents: readonly InstalledAgent[]; updates: readonly PendingUpdate[]; isRegistryOpen?: boolean };
+type AgentsFixtureProps = { agents: readonly InstalledAgent[]; updates: readonly PendingUpdate[]; isRegistryOpen?: boolean; isBusy?: boolean };
 
-export function AgentsFixture({ agents, updates, isRegistryOpen = false }: AgentsFixtureProps) {
+export function AgentsFixture({ agents, updates, isRegistryOpen = false, isBusy = false }: AgentsFixtureProps) {
   const [isOpen, setIsOpen] = useState(isRegistryOpen);
   return (
     <AgentsSection
@@ -14,6 +14,7 @@ export function AgentsFixture({ agents, updates, isRegistryOpen = false }: Agent
       registry={{ status: "ready", data: REGISTRY }}
       updates={updates}
       isRegistryOpen={isOpen}
+      isBusy={isBusy}
       onSignIn={noop}
       onApplyUpdate={noop}
       onInstall={noop}

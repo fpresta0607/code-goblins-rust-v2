@@ -151,7 +151,7 @@ export function ShellApp() {
   const alert = unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
   ) : (
-    <UpdateNotice updates={updateNotice.updates} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
+    <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const ceoArea = (ceoView: "home" | "chat") => (

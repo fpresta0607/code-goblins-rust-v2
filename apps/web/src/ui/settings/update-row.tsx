@@ -11,10 +11,11 @@ type UpdateRowProps = {
   update: PendingUpdate;
   /** The only update pending: its action is the tile's one keycap. */
   isPrimary: boolean;
+  isBusy?: boolean;
   onApply: () => void;
 };
 
-export function UpdateRow({ update, isPrimary, onApply }: UpdateRowProps) {
+export function UpdateRow({ update, isPrimary, isBusy = false, onApply }: UpdateRowProps) {
   const actionLabel = updateActionLabel(update.state);
   const stateLabel = updateStateLabel(update.state);
   return (
@@ -36,11 +37,11 @@ export function UpdateRow({ update, isPrimary, onApply }: UpdateRowProps) {
       )}
       {actionLabel &&
         (isPrimary && update.state === "ready" ? (
-          <Keycap icon="refresh" aria-label={`${actionLabel} ${update.name}`} onClick={onApply}>
+          <Keycap icon="refresh" aria-label={`${actionLabel} ${update.name}`} disabled={isBusy} onClick={onApply}>
             {actionLabel}
           </Keycap>
         ) : (
-          <TextButton aria-label={`${actionLabel} ${update.name}`} onClick={onApply}>
+          <TextButton aria-label={`${actionLabel} ${update.name}`} disabled={isBusy} onClick={onApply}>
             {actionLabel}
           </TextButton>
         ))}

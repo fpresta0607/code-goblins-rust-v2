@@ -191,15 +191,25 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: updates in flight"), "img", ["installing", "waiting", "rolled back"], label);
   await assertNamed(state("Settings: updates in flight"), "button", ["Retry Chromium"], label);
   const notices = scene("Update notice").getByRole("status");
-  assert.deepEqual(await notices.locator("span.font-semibold").allTextContents(), ["Goblins 2.0.1", "3 updates ready"], `${label}: update notices`);
+  assert.deepEqual(await notices.locator("span.font-semibold").allTextContents(), ["Goblins 2.0.1", "Goblins 2.0.1", "3 updates ready"], `${label}: update notices`);
   await assertShown(scene("Update notice"), ["faster tile resize", "Goblins, Codex, and GitHub"], label);
   await assertNamed(scene("Update notice"), "button", ["Update", "Open"], label);
+  assert.deepEqual(
+    await notices.getByRole("button", { name: "Update", exact: true }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
+    [false, true],
+    `${label}: an update being applied cannot be applied again`,
+  );
 
   assert.equal(await state("Settings: one account").getByText("dana@atlas.example").count(), 1, `${label}: one account`);
   await assertNamed(state("Settings: several accounts"), "button", ["Sign in dana@atlas.example"], label);
   await assertNamed(state("Settings: plan at its limit"), "img", ["limit reached"], label);
   await assertShown(state("Settings: models"), ["Opus 5.5", "$5 in, $25 out", "200K", "Default, Plan, Accept edits", "Low, Medium, High", "Per million tokens, models.dev, Dec 1"], label);
   await assertNamed(state("Settings: update available"), "button", ["Update Codex", "Sign in Gemini CLI"], label);
+  assert.deepEqual(
+    await state("Settings: a press in flight").getByRole("button", { name: /^(Update|Sign in|Install) / }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
+    [true, true, true, true],
+    `${label}: while a press is with the engine no other press is offered`,
+  );
   await assertShown(state("Settings: agent registry"), ["Quill", "1.2.0"], label);
   await assertNamed(state("Settings: agent registry"), "button", ["Install Quill"], label);
   await assertShown(state("Settings: agent states"), ["0.4.1, installed", "1.2.0, per use, failed, no reply to its probe"], label);

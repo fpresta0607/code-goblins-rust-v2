@@ -7,6 +7,7 @@ import { TextButton } from "../text-button";
 
 type AgentLineProps = {
   agent: InstalledAgent;
+  isBusy?: boolean;
   onSignIn: () => void;
   /** Present when an update for this agent is ready. */
   onUpdate?: () => void;
@@ -14,13 +15,13 @@ type AgentLineProps = {
 
 /** One installed agent, drawn from what the registry and the agent report: its mark, version,
     how its work is charged, its state in one word, and at most one action. */
-export function AgentLine({ agent, onSignIn, onUpdate }: AgentLineProps) {
+export function AgentLine({ agent, isBusy = false, onSignIn, onUpdate }: AgentLineProps) {
   const action = agentAction(agent, onUpdate !== undefined);
   const stateWord = agentStateWord(agent.state);
   return (
     <AccountLine lead={<AgentMark id={agent.id} className="mx-1 size-icon-lg" />} name={agent.name} detail={agentDetail(agent)}>
       {action ? (
-        <TextButton aria-label={`${AGENT_ACTION_LABELS[action]} ${agent.name}`} onClick={action === "sign-in" ? onSignIn : onUpdate}>
+        <TextButton aria-label={`${AGENT_ACTION_LABELS[action]} ${agent.name}`} disabled={isBusy} onClick={action === "sign-in" ? onSignIn : onUpdate}>
           {AGENT_ACTION_LABELS[action]}
         </TextButton>
       ) : (

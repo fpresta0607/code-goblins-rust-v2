@@ -16,6 +16,7 @@ type AgentsSectionProps = {
   updates: readonly PendingUpdate[];
   isRegistryOpen: boolean;
   failure?: string;
+  isBusy?: boolean;
   onSignIn: (agentId: string) => void;
   onApplyUpdate: (update: PendingUpdate) => void;
   onInstall: (agentId: string) => void;
@@ -25,7 +26,7 @@ type AgentsSectionProps = {
 };
 
 /** Installed agents, then the registry they are added from. */
-export function AgentsSection({ agents, registry, updates, isRegistryOpen, failure, onSignIn, onApplyUpdate, onInstall, onToggleRegistry, onRetry, onRetryRegistry }: AgentsSectionProps) {
+export function AgentsSection({ agents, registry, updates, isRegistryOpen, failure, isBusy = false, onSignIn, onApplyUpdate, onInstall, onToggleRegistry, onRetry, onRetryRegistry }: AgentsSectionProps) {
   const installed = agents.status === "ready" ? agents.data : null;
   return (
     <ListGroup label="Agents">
@@ -36,7 +37,7 @@ export function AgentsSection({ agents, registry, updates, isRegistryOpen, failu
           ) : (
             list.map((agent) => {
               const update = updates.find((candidate) => candidate.kind === "agent" && candidate.id === agent.id && candidate.state === "ready");
-              return <AgentLine key={agent.id} agent={agent} onSignIn={() => onSignIn(agent.id)} onUpdate={update ? () => onApplyUpdate(update) : undefined} />;
+              return <AgentLine key={agent.id} agent={agent} isBusy={isBusy} onSignIn={() => onSignIn(agent.id)} onUpdate={update ? () => onApplyUpdate(update) : undefined} />;
             })
           )
         }
@@ -50,7 +51,7 @@ export function AgentsSection({ agents, registry, updates, isRegistryOpen, failu
       />
       {isRegistryOpen && (
         <Loaded state={registry} unavailable="The registry is not reported yet" onRetry={onRetryRegistry}>
-          {(listings) => <RegistryList agents={availableAgents(listings, installed ?? [])} onInstall={installed ? onInstall : undefined} />}
+          {(listings) => <RegistryList agents={availableAgents(listings, installed ?? [])} isBusy={isBusy} onInstall={installed ? onInstall : undefined} />}
         </Loaded>
       )}
       {failure && <StateLine kind="error" text={failure} />}

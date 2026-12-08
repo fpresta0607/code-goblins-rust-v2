@@ -26,6 +26,7 @@ export function UpdatesStates() {
       <GalleryGroup title="Update notice">
         <div className="flex flex-wrap items-start gap-6">
           <UpdateNotice updates={UPDATES_ONE.updates} onApply={noop} onOpen={noop} onDismiss={noop} />
+          <UpdateNotice updates={UPDATES_ONE.updates} isApplying onApply={noop} onOpen={noop} onDismiss={noop} />
           <UpdateNotice updates={UPDATES_SEVERAL.updates} onApply={noop} onOpen={noop} onDismiss={noop} />
         </div>
       </GalleryGroup>
