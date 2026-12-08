@@ -2,6 +2,7 @@ import { AwayCard } from "../ui/cards/away-card";
 import { ReviewCard } from "../ui/cards/review-card";
 import { RunCard } from "../ui/cards/run-card";
 import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
+import { ready } from "../ui/loadable";
 import { BarList } from "../ui/stream/bar-list";
 import { AWAY_FACTS, AWAY_STATS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
 import { noop } from "./fixtures";
@@ -11,6 +12,7 @@ import { PageSample } from "./page-sample";
 import { QuestionCardFixture } from "./question-card-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
 import { SetupProjectsFixture } from "./setup-projects-fixture";
+import { SetupStates } from "./setup-states";
 import { StepCardFixture } from "./step-card-fixture";
 
 export function CardsSection() {
@@ -81,12 +83,13 @@ export function CardsSection() {
       <GalleryGroup title="Setup">
         <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <div className="col-span-2">
-            <SetupAgentsCard agents={SETUP_AGENTS} onAct={noop} onSkip={noop} onContinue={noop} />
+            <SetupAgentsCard agents={ready(SETUP_AGENTS)} onAct={noop} onContinue={noop} />
           </div>
           <SetupProjectsFixture />
           <SetupCeoFixture />
         </div>
       </GalleryGroup>
+      <SetupStates />
     </GallerySection>
   );
 }

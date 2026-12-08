@@ -343,6 +343,7 @@ impl ChatService {
                 provider_session_id: None,
                 exit_code: None,
                 error: None,
+                failure: None,
                 created_at_ms: now,
                 updated_at_ms: now,
             },
@@ -480,6 +481,7 @@ impl ChatService {
                 provider_session_id: Some(provider_session_id),
                 exit_code: None,
                 error: None,
+                failure: None,
                 created_at_ms: now,
                 updated_at_ms: now,
             },
@@ -741,6 +743,64 @@ impl ChatService {
         Ok(turn.record)
     }
 
+    /// The programs of conversations with a turn queued, running or being
+    /// cancelled, so nothing is switched under a turn in flight.
+    pub async fn active_executables(&self) -> Result<Vec<PathBuf>> {
+        let programs: Vec<String> = self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare(
+                    "SELECT DISTINCT json_extract(c.stored,'$.spec.executable')
+                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+                     WHERE json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling')",
+                )?;
+                let rows = statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(programs.into_iter().map(PathBuf::from).collect())
+    }
+
+    /// Finished turns that failed for a stated reason at or after a time,
+    /// oldest first, so the agent service can reflect them on the agent.
+    pub async fn turn_failures(&self, since_ms: i64) -> Result<Vec<TurnFailure>> {
+        let rows: Vec<(String, String, String)> = self
+            .store
+            .call(move |db, _| {
+                let mut statement = db.prepare(
+                    "SELECT t.chat_id,t.stored,json_extract(c.stored,'$.spec.executable')
+                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+                     WHERE json_extract(t.stored,'$.record.failure') IS NOT NULL
+                     AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
+                     ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.ordinal
+                     LIMIT 256",
+                )?;
+                let rows = statement
+                    .query_map([since_ms], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        let mut failures = Vec::new();
+        for (chat_id, stored, executable) in rows {
+            let turn: StoredTurn = serde_json::from_str(&stored)?;
+            if let Some(failure) = turn.record.failure {
+                failures.push(TurnFailure {
+                    chat_id,
+                    turn_id: turn.record.id,
+                    executable: executable.into(),
+                    failure,
+                    finished_at_ms: turn.record.updated_at_ms,
+                });
+            }
+        }
+        Ok(failures)
+    }
+
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.operations.lock().await;
         for chat in all_chats(&self.store).await? {
@@ -859,6 +919,17 @@ impl ChatService {
                 ));
             }
             turn.usage = Some(usage);
+        }
+        let failure_path = turn.directory.join(super::FAILURE_FILE);
+        if turn.record.failure.is_none() && failure_path.exists() {
+            let report: crate::agents::TurnFailureReport =
+                wrapper::read_private(&failure_path, 16 * 1024)?;
+            if report.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "failure report belongs to another turn".into(),
+                ));
+            }
+            turn.record.failure = Some(report.failure);
         }
         turn.record.updated_at_ms = now_ms();
         save_turn(&self.store, chat_id, turn).await

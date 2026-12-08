@@ -16,6 +16,7 @@ import { WorkChat } from "./work-chat";
 export function PlanReviewScene() {
   const [notes, setNotes] = useState<readonly PlanNote[]>(PLAN_NOTES);
   const [draft, setDraft] = useState("");
+  const [declineNote, setDeclineNote] = useState<string | null>(null);
   const addNote = () => {
     setNotes((current) => [...current, { target: "Whole plan", text: draft.trim() }]);
     setDraft("");
@@ -50,6 +51,7 @@ export function PlanReviewScene() {
               }
               notes={notes}
               draft={draft}
+              decline={{ note: declineNote, onNoteChange: setDeclineNote, onConfirm: noop }}
               onDraftChange={setDraft}
               onAddNote={addNote}
               onDictate={noop}

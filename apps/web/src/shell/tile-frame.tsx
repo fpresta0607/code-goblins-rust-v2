@@ -9,6 +9,7 @@ type TileFrameProps = {
   lead: ReactNode;
   name: string;
   detail?: ReactNode;
+  meter?: ReactNode;
   action?: ReactNode;
   hasNewTile?: boolean;
   children: ReactNode;
@@ -16,7 +17,7 @@ type TileFrameProps = {
 };
 
 /** A tile's one thin title line on the desktop, and the top bar of the focused pane on a phone. */
-export function TileFrame({ tileId, lead, name, detail, action, hasNewTile = true, children, footer }: TileFrameProps) {
+export function TileFrame({ tileId, lead, name, detail, meter, action, hasNewTile = true, children, footer }: TileFrameProps) {
   const { isPhone, tiles, showHome } = useShell();
   if (isPhone) {
     return (
@@ -36,7 +37,12 @@ export function TileFrame({ tileId, lead, name, detail, action, hasNewTile = tru
       lead={lead}
       name={name}
       detail={detail}
-      action={action ?? maximize}
+      action={
+        <>
+          {meter}
+          {action ?? maximize}
+        </>
+      }
       onNewTile={hasNewTile ? () => tiles.openLauncher(tileId) : undefined}
       onClose={() => tiles.close(tileId)}
       footer={footer}

@@ -6,6 +6,7 @@ import * as fixtures from "./gallery/settings-fixtures.ts";
 import {
   accountSchema,
   agentModelsSchema,
+  agentOverviewSchema,
   ceoChoiceSchema,
   connectorSchema,
   createSettingsClient,
@@ -43,6 +44,7 @@ const each = <Item>(schema: z.ZodType<Item, z.ZodTypeDef, unknown>, items: reado
 const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknown>, unknown])[] = [
   ...each(updatesReportSchema, [fixtures.UPDATES_NONE, fixtures.UPDATES_ONE, fixtures.UPDATES_TWO, fixtures.UPDATES_SEVERAL, fixtures.UPDATES_IN_FLIGHT]),
   ...each(installedAgentSchema, fixtures.AGENTS_EVERY_STATE),
+  ...each(agentOverviewSchema, [fixtures.AGENT_OVERVIEW]),
   ...each(registryAgentSchema, fixtures.REGISTRY),
   ...each(accountSchema, fixtures.ACCOUNTS),
   ...each(agentModelsSchema, [fixtures.MODELS]),
@@ -118,6 +120,37 @@ test("an update is applied by kind and id with its operation", async () => {
   });
 });
 
+test("the agent overview reads the engine's shape and keeps only what the screens use", async () => {
+  const failure = { category: "no_answer", message: "no reply to its probe", retry_at_ms: null, at_ms: 5 };
+  const engine = {
+    agents: [
+      { id: "claude-acp", name: "Claude Code", description: "ACP adapter", icon_url: "https://cdn.example/claude.svg", state: "ready", version: "0.115.1", offered_version: "0.116.0", update_available: true, reason: null, sign_in: null, report: { protocol_version: 1 }, probed_at_ms: 4 },
+      { id: "pi-acp", name: "Pi", state: "failed", version: "0.0.35", offered_version: null, update_available: false, reason: failure, sign_in: null, report: null, probed_at_ms: null },
+    ],
+    available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", description: "", distributions: ["npx"], state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+    registry: { source: "starter" },
+  };
+  await withResponses([{ body: engine }], async (calls) => {
+    const overview = await createSettingsClient("token").agents();
+    assert.equal(calls[0].path, "/v2/agents");
+    assert.deepEqual(overview, {
+      agents: [
+        { id: "claude-acp", name: "Claude Code", state: "ready", version: "0.115.1", reason: null },
+        { id: "pi-acp", name: "Pi", state: "failed", version: "0.0.35", reason: { message: "no reply to its probe" } },
+      ],
+      available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+    });
+  });
+});
+
+test("installing an agent sends its operation once and reads nothing back", async () => {
+  await withResponses([{ body: { agent: { id: "opencode", state: "installed" } } }], async (calls) => {
+    assert.equal(await createSettingsClient("token").installAgent("opencode", "operation-1"), undefined);
+    assert.equal(calls[0].path, "/v2/agents/opencode/install");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1" });
+  });
+});
+
 test("an endpoint the engine does not serve yet fails as a 404", async () => {
   await withResponses([{ status: 404, body: { error: "not found" } }], async () => {
     await assert.rejects(createSettingsClient("token").accounts(), (error: unknown) => error instanceof ApiError && error.status === 404);
@@ -132,6 +165,15 @@ test("the CEO runner is null before setup and reads the bound chat after", async
   await withResponses([{ body: { ceo: { project_id: "atlas", chat_id: "ceo-1" } } }, { body: { chat: { id: "ceo-1", kind: "codex", model: null } } }], async (calls) => {
     assert.deepEqual(await createSettingsClient("token").ceoRunner(), { chat_id: "ceo-1", harness: "codex", model: null });
     assert.equal(calls[1].path, "/v2/chats/ceo-1");
+  });
+});
+
+test("the CEO can be set up only on an enabled catalog profile that holds a structured chat", async () => {
+  const harness = (id: string, enabled: boolean, capabilities: string[]) => ({ id, label: id.toUpperCase(), vendor: "claude_code", enabled, executable: "claude", protocol: "json_lines", capabilities });
+  const harnesses = [harness("chat", true, ["coding", "structured_chat"]), harness("off", false, ["structured_chat"]), harness("terminal", true, ["coding"])];
+  await withResponses([{ body: { revision: 1, document: { harnesses, mcp_servers: [] } } }], async (calls) => {
+    assert.deepEqual(await createSettingsClient("token").ceoProfiles(), [{ id: "chat", label: "CHAT", vendor: "claude_code", enabled: true, capabilities: ["coding", "structured_chat"] }]);
+    assert.equal(calls[0].path, "/v2/catalog");
   });
 });
 

@@ -14,6 +14,7 @@ import { PlanReviewScene } from "./plan-review-scene";
 import { PlanSection } from "./plan-section";
 import { SessionScene } from "./session-scene";
 import { SettingsSection } from "./settings-section";
+import { StreamDetailSection } from "./stream-detail-section";
 import { StreamSection } from "./stream-section";
 import { TileSection } from "./tile-section";
 import { TokensSection } from "./tokens-section";
@@ -61,6 +62,7 @@ export function Gallery() {
       <ControlsSection />
       <FramesSection />
       <StreamSection />
+      <StreamDetailSection />
       <ComposerSection />
       <CardsSection />
       <TileSection />

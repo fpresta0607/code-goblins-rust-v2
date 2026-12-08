@@ -1,14 +1,11 @@
-import { useState } from "react";
 import { Composer } from "../ui/composer";
-import { SlashMenu } from "../ui/slash-menu";
 import { ComposerFixture } from "./composer-fixture";
-import { SLASH_ITEMS } from "./card-fixtures";
+import { SLASH_COMMANDS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
 
 export function ComposerSection() {
-  const [activeId, setActiveId] = useState(SLASH_ITEMS[0]?.id ?? "");
   return (
     <GallerySection id="composer" title="Composer">
       <GalleryGroup title="Two modes. Shift Tab switches, and the outline shows which is on">
@@ -28,10 +25,14 @@ export function ComposerSection() {
           <Composer variant="dock" mode="ask" draft="" placeholder="Tell the CEO" canSend={false} onDraftChange={noop} onModeChange={noop} onSend={noop} />
         </div>
       </GalleryGroup>
-      <GalleryGroup title="Typing a slash lists skills and commands">
-        <div className="grid max-w-composer gap-2">
-          <SlashMenu items={SLASH_ITEMS} activeId={activeId} onPick={setActiveId} />
-          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="/" />
+      <GalleryGroup title="Typing a slash lists the skills and commands the agent reported">
+        <div className="grid max-w-composer gap-4 pt-slash-menu">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="/" commands={SLASH_COMMANDS} />
+        </div>
+      </GalleryGroup>
+      <GalleryGroup title="A slash with nothing reported lists nothing">
+        <div className="grid max-w-composer gap-4">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="/" commands={[]} />
         </div>
       </GalleryGroup>
     </GallerySection>

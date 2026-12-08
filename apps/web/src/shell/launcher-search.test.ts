@@ -17,7 +17,8 @@ const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => (
 
 const CREW = ["Login tests", "Checkout review", "Export speed", "Deploy script"].map((title) => member(title));
 const EVERYONE = [...CREW, member("Old cleanup", { roleName: "Builder", repository: "Atlas", harness: "codex" })];
-const titles = (query: string, isListingAll = false) => launcherResults(query, CREW, EVERYONE, isListingAll).map((result) => (result.kind === "goblin" ? result.member.title : "Settings"));
+const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help" } as const;
+const titles = (query: string, isListingAll = false) => launcherResults(query, CREW, EVERYONE, isListingAll).map((result) => (result.kind === "goblin" ? result.member.title : TOOL_TITLES[result.kind]));
 
 test("with no search the launcher suggests a few goblins from active work", () => {
   assert.deepEqual(titles(""), CREW.slice(0, SUGGESTION_COUNT).map((item) => item.title));
@@ -35,6 +36,11 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["codex", ["Old cleanup"]],
   ["sett", ["Settings"]],
   ["theme", ["Settings"]],
+  ["agents", ["Settings"]],
+  ["usage", ["Usage"]],
+  ["context", ["Usage"]],
+  ["help", ["Help"]],
+  ["keys", ["Settings", "Help"]],
   ["zzz", []],
 ];
 

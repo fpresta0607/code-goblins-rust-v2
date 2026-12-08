@@ -14,9 +14,15 @@ export function WorkingLine({ phase, activity }: { phase: WorkingPhase; activity
   const { word, note } = workingLineText(phase);
   return (
     <div role="status" className="flex min-h-control-md items-center gap-3">
-      <WorkingGoblin activity={activity ?? goblinActivity(phase.kind)} />
-      <span className={`text-sm ${WORD_CLASSES[phase.kind]}`}>{word}</span>
-      {note && <span className="text-xs text-muted">{note}</span>}
+      <WorkingGoblin activity={activity ?? goblinActivity(phase.kind)} label={note ? `${word}, ${note}` : word} />
+      <span aria-hidden="true" className={`text-sm ${WORD_CLASSES[phase.kind]}`}>
+        {word}
+      </span>
+      {note && (
+        <span aria-hidden="true" className="text-xs text-muted">
+          {note}
+        </span>
+      )}
     </div>
   );
 }

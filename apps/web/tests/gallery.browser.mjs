@@ -202,8 +202,8 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: update available"), "button", ["Update Codex", "Sign in Gemini CLI"], label);
   await assertShown(state("Settings: agent registry"), ["Quill", "1.2.0"], label);
   await assertNamed(state("Settings: agent registry"), "button", ["Install Quill"], label);
-  await assertShown(state("Settings: agent states"), ["0.4.1, checking", "1.2.0, per use, failed, no reply to its probe"], label);
-  await assertNamed(state("Settings: agent states"), "img", ["ready", "checking", "failed"], label);
+  await assertShown(state("Settings: agent states"), ["0.4.1, installed", "1.2.0, per use, failed, no reply to its probe"], label);
+  await assertNamed(state("Settings: agent states"), "img", ["ready", "failed"], label);
   assert.equal(await state("Settings: key missing").getByLabel("ElevenLabs key").getAttribute("type"), "password", `${label}: a key is typed into a password field`);
 
   await assertShown(state("Settings: no variables"), ["No variables yet", "Kept in your keychain, handed to an agent when its session starts, never written to chats, logs or the repository."], label);

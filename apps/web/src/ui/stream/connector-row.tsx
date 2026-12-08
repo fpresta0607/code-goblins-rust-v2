@@ -1,5 +1,6 @@
+import type { ReactNode } from "react";
 import { ProviderLogo } from "../provider-logo";
-import { actionRowClasses } from "./action-row";
+import { ACTION_ROW_CLASSES, actionRowClasses } from "./action-row";
 
 type ConnectorRowProps = {
   provider: string;
@@ -7,10 +8,12 @@ type ConnectorRowProps = {
   tool: string;
   duration?: string;
   isFailed?: boolean;
+  isOpen?: boolean;
+  children?: ReactNode;
   onOpen?: () => void;
 };
 
-export function ConnectorRow({ provider, name, tool, duration, isFailed = false, onOpen }: ConnectorRowProps) {
+export function ConnectorRow({ provider, name, tool, duration, isFailed = false, isOpen, children, onOpen }: ConnectorRowProps) {
   const row = (
     <>
       <ProviderLogo provider={provider} />
@@ -25,10 +28,13 @@ export function ConnectorRow({ provider, name, tool, duration, isFailed = false,
     </>
   );
   // A row with nothing behind it is not a control.
-  if (!onOpen) return <div className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left">{row}</div>;
+  if (!onOpen) return <div className={ACTION_ROW_CLASSES}>{row}</div>;
   return (
-    <button type="button" onClick={onOpen} className={actionRowClasses(false)}>
-      {row}
-    </button>
+    <div className="grid grid-cols-1 gap-1">
+      <button type="button" aria-expanded={isOpen} onClick={onOpen} className={actionRowClasses(isOpen ?? false)}>
+        {row}
+      </button>
+      {isOpen && children && <div className="ml-6 grid grid-cols-1 gap-1">{children}</div>}
+    </div>
   );
 }

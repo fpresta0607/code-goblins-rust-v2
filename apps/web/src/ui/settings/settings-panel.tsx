@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PanelBody } from "../panel-body";
 import { StateLine } from "../state-line";
 import { AccountsSection } from "./accounts-section";
@@ -21,11 +22,12 @@ type SettingsPanelProps = {
   actions: SettingsActions;
   /** The time the figures are read at. */
   now: number;
+  children?: ReactNode;
 };
 
 /** The body of the Settings tile: one list, from the app and its updates down to what it holds on disk.
     While everything is loading, or after everything failed, the list is one line and not the same line nine times. */
-export function SettingsPanel({ data, view, failures, actions, now }: SettingsPanelProps) {
+export function SettingsPanel({ data, view, failures, actions, now, children }: SettingsPanelProps) {
   const agents = data.agents.status === "ready" ? data.agents.data : [];
   const updates = data.updates.status === "ready" ? data.updates.data.updates : [];
   const opening = OPENING_SECTIONS.map((section) => data[section]);
@@ -34,6 +36,7 @@ export function SettingsPanel({ data, view, failures, actions, now }: SettingsPa
     return (
       <PanelBody>
         <StateLine kind="loading" />
+        {children}
       </PanelBody>
     );
   }
@@ -41,6 +44,7 @@ export function SettingsPanel({ data, view, failures, actions, now }: SettingsPa
     return (
       <PanelBody>
         <StateLine kind="error" text={failed[0]} onRetry={() => OPENING_SECTIONS.forEach(actions.onRetry)} />
+        {children}
       </PanelBody>
     );
   }
@@ -102,6 +106,7 @@ export function SettingsPanel({ data, view, failures, actions, now }: SettingsPa
         onClear={actions.onClearStorage}
         onRetry={() => actions.onRetry("storage")}
       />
+      {children}
     </PanelBody>
   );
 }

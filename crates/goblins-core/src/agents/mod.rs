@@ -1,0 +1,1007 @@
+//! Agents installed from the ACP registry.
+//!
+//! Each version of an agent lives in its own folder under the private state
+//! directory, `agents/<id>/<version>/`, and the catalog profile names the
+//! absolute program inside it. An install record is written before anything
+//! is fetched and says `installed` only once the files are in place; nothing
+//! runs an agent's files before that. An interrupted or failed install stays
+//! visible as failed and is repeated only when the owner asks again.
+//!
+//! An installed agent is probed before it gets work: `initialize`, then a
+//! session setup with no prompt. What it reported is kept per version, and
+//! `ready` is only ever the finding of a probe that passed.
+
+mod failure;
+mod install;
+mod observe;
+mod overview;
+mod probe;
+mod sign_in;
+mod update;
+pub use failure::{AgentFailure, FailureCategory};
+pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
+pub use install::{Fetch, FetchFuture, HttpsFetch};
+pub use observe::AgentEvent;
+pub use overview::{
+    AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,
+    SelectedOptions,
+};
+pub use probe::{
+    AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
+};
+pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
+pub use update::{PendingUpdate, UpdateOutcome, UpdateRecord};
+
+use crate::{
+    controller::private_dir,
+    harness::{ChatService, HarnessError},
+    integrations::{
+        AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
+        host_platform, parse_registry, seeded_agents,
+    },
+    session::{SessionError, SessionService},
+    state::{StateError, StateStore, now_ms},
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicI64},
+    time::{Duration, Instant},
+};
+use thiserror::Error;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+pub const REGISTRY_URL: &str =
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+const MODULE_VERSION: i64 = 1;
+const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(15);
+const REGISTRY_RETRY: Duration = Duration::from_secs(60);
+
+pub type Result<T> = std::result::Result<T, AgentError>;
+
+#[derive(Debug, Error)]
+pub enum AgentError {
+    #[error("invalid agent request: {0}")]
+    Invalid(String),
+    #[error("agent does not exist: {0}")]
+    NotFound(String),
+    #[error("agent request conflicts with its current state: {0}")]
+    Conflict(String),
+    #[error("not supported yet: {0}")]
+    Unsupported(String),
+    #[error("agent install failed: {0}")]
+    Install(String),
+    /// The recorded failure of an earlier operation, in its own words.
+    #[error("{0}")]
+    Failed(String),
+    #[error("unsupported agent schema {0}")]
+    UnsupportedSchema(i64),
+    #[error(transparent)]
+    Integration(#[from] IntegrationError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error(transparent)]
+    Harness(#[from] HarnessError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+impl AgentError {
+    /// How an operation's failure is kept, so a repeat of the same operation
+    /// ID is answered with the same error and nothing is done twice.
+    fn recorded(&self) -> (&'static str, String) {
+        match self {
+            Self::Invalid(message) => ("invalid", message.clone()),
+            Self::NotFound(message) => ("not_found", message.clone()),
+            Self::Conflict(message) => ("conflict", message.clone()),
+            Self::Unsupported(message) => ("unsupported", message.clone()),
+            Self::Install(message) => ("install", message.clone()),
+            other => ("failed", failure::plain(&other.to_string())),
+        }
+    }
+
+    fn replay(kind: &str, message: String) -> Self {
+        match kind {
+            "invalid" => Self::Invalid(message),
+            "not_found" => Self::NotFound(message),
+            "conflict" => Self::Conflict(message),
+            "unsupported" => Self::Unsupported(message),
+            "install" => Self::Install(message),
+            _ => Self::Failed(message),
+        }
+    }
+}
+
+/// Where the engine gets agents from, and how long it lets a step run.
+#[derive(Clone)]
+pub struct AgentConfig {
+    /// The npm program, or its name on PATH. Looked up when an install runs.
+    pub npm: PathBuf,
+    pub registry_url: String,
+    pub fetch: Arc<dyn Fetch>,
+    /// How long a fetched registry is reused before it is fetched again.
+    pub registry_max_age: Duration,
+    pub install_timeout: Duration,
+    /// How long an agent may take to answer one step of a probe.
+    pub probe_timeout: Duration,
+    /// How long an agent's own sign-in may take before it is given up on.
+    pub sign_in_timeout: Duration,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            npm: PathBuf::from("npm"),
+            registry_url: REGISTRY_URL.into(),
+            fetch: Arc::new(HttpsFetch),
+            registry_max_age: Duration::from_secs(15 * 60),
+            install_timeout: Duration::from_secs(600),
+            probe_timeout: Duration::from_secs(15),
+            sign_in_timeout: Duration::from_secs(110),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    NotInstalled,
+    Installed,
+    NeedsSignIn,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallState {
+    Installing,
+    Installed,
+    Failed,
+}
+
+/// One version of one agent on disk, from the first intent to its outcome.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallRecord {
+    pub agent_id: String,
+    pub name: String,
+    pub version: String,
+    pub state: InstallState,
+    /// `npx` or `binary`.
+    pub distribution: String,
+    /// The package or the archive address the registry named.
+    pub source: String,
+    /// `live` or `starter`: where the registry entry came from.
+    pub registry: String,
+    /// The SHA-256 the archive was checked against, when the registry gave one.
+    pub checksum: Option<String>,
+    pub directory: PathBuf,
+    /// The absolute program, present once the install has finished.
+    pub program: Option<PathBuf>,
+    pub arguments: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub error: Option<String>,
+    pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    /// What this version said about itself the last time it answered a probe.
+    #[serde(default)]
+    pub report: Option<AgentReport>,
+    /// When this version was last probed, whatever the outcome.
+    #[serde(default)]
+    pub probed_at_ms: Option<i64>,
+}
+
+/// What the owner sees for one agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStatus {
+    pub id: String,
+    pub name: String,
+    pub state: AgentState,
+    /// The version the catalog profile runs.
+    pub version: Option<String>,
+    /// Why the agent is failed or needs a sign-in.
+    pub reason: Option<AgentFailure>,
+    /// The login terminal that is open for this agent, if one is.
+    #[serde(default)]
+    pub sign_in: Option<PendingSignIn>,
+    /// The version that ran before the last update. Its folder is kept.
+    #[serde(default)]
+    pub previous_version: Option<String>,
+    /// A probed newer version waiting for a moment with no turn in flight.
+    #[serde(default)]
+    pub pending_update: Option<PendingUpdate>,
+    /// What the last update did.
+    #[serde(default)]
+    pub update: Option<UpdateRecord>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone)]
+struct RegistryView {
+    agents: Vec<AgentManifest>,
+    /// `live`, or `starter` when the registry could not be fetched.
+    source: &'static str,
+}
+
+pub struct AgentService {
+    store: StateStore,
+    sessions: Arc<SessionService>,
+    chats: Arc<ChatService>,
+    catalog: Arc<IntegrationService>,
+    directory: PathBuf,
+    config: AgentConfig,
+    /// One install, update, probe or sign-in at a time.
+    mutations: Mutex<()>,
+    registry: Mutex<Option<(Instant, RegistryView)>>,
+    /// The finish time of the newest failed turn the controller has looked at.
+    turns_seen_until: AtomicI64,
+}
+
+fn safe_id(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value.as_bytes()[0].is_ascii_alphanumeric()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    {
+        return Err(AgentError::Invalid(
+            "agent IDs are 1-64 letters, digits, underscores or hyphens".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A version is a folder name, so it must be one plain path component.
+fn safe_version(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value.as_bytes()[0].is_ascii_alphanumeric()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
+    {
+        return Err(AgentError::Invalid(
+            "the registry version cannot name an install folder".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl AgentService {
+    pub async fn open(
+        sessions: Arc<SessionService>,
+        chats: Arc<ChatService>,
+        catalog: Arc<IntegrationService>,
+        config: AgentConfig,
+    ) -> Result<Arc<Self>> {
+        let store = sessions.store.clone();
+        let directory = sessions.state_dir.join("agents");
+        private_dir(&directory)?;
+        let directory = directory.canonicalize()?;
+        let version = store
+            .call(|connection, _| {
+                let tx = connection.transaction()?;
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS agent_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);
+                     INSERT INTO agent_schema(singleton,version) SELECT 1,1 WHERE NOT EXISTS(SELECT 1 FROM agent_schema);",
+                )?;
+                let version: i64 =
+                    tx.query_row("SELECT version FROM agent_schema WHERE singleton=1", [], |row| {
+                        row.get(0)
+                    })?;
+                if version == MODULE_VERSION {
+                    // One controller owns a state directory, so an operation
+                    // still marked running here belongs to a process that is
+                    // gone. What it did is not known, and it is not resumed.
+                    tx.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS agent_installs(agent_id TEXT NOT NULL,version TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,version));
+                         CREATE TABLE IF NOT EXISTS agent_status(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));
+                         CREATE TABLE IF NOT EXISTS agent_operations(operation_id TEXT PRIMARY KEY NOT NULL,agent_id TEXT NOT NULL,kind TEXT NOT NULL,request TEXT NOT NULL CHECK(json_valid(request)),state TEXT NOT NULL CHECK(state IN ('running','succeeded','failed','uncertain')),outcome TEXT NOT NULL CHECK(json_valid(outcome)),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
+                         UPDATE agent_operations SET state='uncertain' WHERE state='running';
+                         CREATE TABLE IF NOT EXISTS agent_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,version TEXT,kind TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
+                         CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
+                         CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
+                    )?;
+                }
+                tx.commit()?;
+                Ok(version)
+            })
+            .await?;
+        if version != MODULE_VERSION {
+            return Err(AgentError::UnsupportedSchema(version));
+        }
+        let service = Self {
+            store,
+            sessions,
+            chats,
+            catalog,
+            directory,
+            config,
+            mutations: Mutex::new(()),
+            registry: Mutex::new(None),
+            turns_seen_until: AtomicI64::new(0),
+        };
+        let seen = service.journaled_turns_until().await?;
+        service
+            .turns_seen_until
+            .store(seen, std::sync::atomic::Ordering::Release);
+        service.fail_interrupted_installs().await?;
+        service.publish().await?;
+        Ok(Arc::new(service))
+    }
+
+    /// Every agent an install was ever started for, by ID.
+    async fn statuses(&self) -> Result<Vec<AgentStatus>> {
+        Ok(self
+            .store
+            .call(|connection, _| {
+                let mut statement =
+                    connection.prepare("SELECT record FROM agent_status ORDER BY agent_id")?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows.iter()
+                    .map(|row| Ok(serde_json::from_str(row)?))
+                    .collect()
+            })
+            .await?)
+    }
+
+    /// Tell routing what the probes found. An agent with a working version is
+    /// listed; it is ready only when its last probe passed.
+    async fn publish(&self) -> Result<()> {
+        let readiness = self
+            .statuses()
+            .await?
+            .into_iter()
+            .filter(|status| status.version.is_some())
+            .map(|status| {
+                let words = status
+                    .reason
+                    .as_ref()
+                    .map(|reason| format!(": {}", reason.message))
+                    .unwrap_or_default();
+                let reason = match status.state {
+                    AgentState::Ready => String::new(),
+                    AgentState::NeedsSignIn => format!("the agent needs a sign-in{words}"),
+                    AgentState::Failed => format!("the agent failed its last check{words}"),
+                    AgentState::Installed | AgentState::NotInstalled => {
+                        "the agent has not passed a probe yet".into()
+                    }
+                };
+                (
+                    status.id,
+                    AgentReadiness {
+                        ready: status.state == AgentState::Ready,
+                        reason,
+                    },
+                )
+            })
+            .collect();
+        self.catalog.set_agent_readiness(readiness);
+        Ok(())
+    }
+
+    /// Probe the active version on demand: `initialize` and a session setup,
+    /// with no prompt. The result replaces the agent's state.
+    pub async fn probe(&self, agent_id: &str) -> Result<AgentStatus> {
+        safe_id(agent_id)?;
+        let _guard = self.mutations.lock().await;
+        self.probe_locked(agent_id).await
+    }
+
+    async fn probe_locked(&self, agent_id: &str) -> Result<AgentStatus> {
+        let (status, record) = self.active(agent_id).await?;
+        let outcome = self.negotiate(&record, None).await?;
+        self.apply(status, record, outcome).await
+    }
+
+    /// An agent's status and the install record of the version it runs.
+    async fn active(&self, agent_id: &str) -> Result<(AgentStatus, InstallRecord)> {
+        let status = self.status(agent_id).await?;
+        let version = status
+            .version
+            .clone()
+            .ok_or_else(|| AgentError::Conflict(format!("{agent_id} has no installed version")))?;
+        let record = self
+            .install_record(agent_id, &version)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(format!("{agent_id} {version}")))?;
+        Ok((status, record))
+    }
+
+    /// Run the installed program of one version. Only a record that says
+    /// `installed` names a program, so nothing else can be started here.
+    async fn negotiate(
+        &self,
+        record: &InstallRecord,
+        authenticate: Option<(&str, Duration)>,
+    ) -> Result<probe::Negotiation> {
+        let Some(program) = record
+            .program
+            .as_ref()
+            .filter(|_| record.state == InstallState::Installed)
+        else {
+            return Ok(probe::Negotiation::failed(
+                FailureCategory::NotInstalled,
+                "this version is not installed",
+            ));
+        };
+        let cwd = self.directory.join(&record.agent_id).join("probe");
+        private_dir(&cwd)?;
+        Ok(probe::negotiate(
+            &probe::Launch {
+                program,
+                arguments: &record.arguments,
+                environment: &record.environment,
+                cwd: &cwd,
+            },
+            self.config.probe_timeout,
+            authenticate,
+        )
+        .await)
+    }
+
+    /// Keep what a probe found about one version: its report, when it was
+    /// probed, and one typed event when it failed.
+    async fn keep_probe(
+        &self,
+        mut record: InstallRecord,
+        outcome: &probe::Negotiation,
+    ) -> Result<()> {
+        if outcome.report.is_some() {
+            record.report = outcome.report.clone();
+        }
+        record.probed_at_ms = Some(now_ms());
+        self.save_install(&record, "probe", json!({"state": outcome.state}))
+            .await?;
+        if let Some(failure) = &outcome.failure {
+            self.journal_failure(&record.agent_id, &record.version, failure, None)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Keep what a probe found: the report on the version, the state on the agent.
+    async fn apply(
+        &self,
+        mut status: AgentStatus,
+        record: InstallRecord,
+        outcome: probe::Negotiation,
+    ) -> Result<AgentStatus> {
+        self.keep_probe(record, &outcome).await?;
+        status.state = outcome.state;
+        status.reason = outcome.failure;
+        status.updated_at_ms = now_ms();
+        self.save_status(&status).await?;
+        Ok(status)
+    }
+
+    /// An install that was still running when the controller stopped did not
+    /// finish. It is shown as failed; only the owner's next request repeats it.
+    async fn fail_interrupted_installs(&self) -> Result<()> {
+        let interrupted: Vec<InstallRecord> = self
+            .store
+            .call(|connection, _| {
+                let mut statement = connection.prepare(
+                    "SELECT record FROM agent_installs WHERE json_extract(record,'$.state')='installing'",
+                )?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows.iter()
+                    .map(|row| Ok(serde_json::from_str(row)?))
+                    .collect()
+            })
+            .await?;
+        for mut record in interrupted {
+            let home = self.directory.join(&record.agent_id);
+            for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(".staging-") {
+                    std::fs::remove_dir_all(entry.path())?;
+                }
+            }
+            self.fail_install(
+                &mut record,
+                "the install was interrupted before it finished and was not repeated",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The live registry, or the starter data when it cannot be fetched. A
+    /// fetched copy is reused for a while, and a failure is retried sooner.
+    async fn registry(&self) -> Result<RegistryView> {
+        let mut cached = self.registry.lock().await;
+        if let Some((fetched, view)) = &*cached {
+            let fresh = if view.source == "live" {
+                self.config.registry_max_age
+            } else {
+                self.config.registry_max_age.min(REGISTRY_RETRY)
+            };
+            if fetched.elapsed() < fresh {
+                return Ok(view.clone());
+            }
+        }
+        let file = self.directory.join(format!(".registry-{}", Uuid::new_v4()));
+        let fetched = tokio::time::timeout(
+            REGISTRY_TIMEOUT,
+            self.config
+                .fetch
+                .fetch(&self.config.registry_url, &file, MAX_REGISTRY),
+        )
+        .await;
+        let live = match fetched {
+            Ok(Ok(())) => std::fs::read(&file)
+                .ok()
+                .and_then(|bytes| parse_registry(&bytes).ok()),
+            _ => None,
+        };
+        let _ = std::fs::remove_file(&file);
+        let view = match live {
+            Some(agents) => RegistryView {
+                agents,
+                source: "live",
+            },
+            None => RegistryView {
+                agents: seeded_agents()?,
+                source: "starter",
+            },
+        };
+        *cached = Some((Instant::now(), view.clone()));
+        Ok(view)
+    }
+
+    /// Install the version the registry offers into its own folder and put the
+    /// agent in the catalog. Asking again for a version that is already
+    /// installed fetches nothing.
+    ///
+    /// The operation ID is the owner's one request. Repeating it returns what
+    /// that request did and never installs a second time.
+    pub async fn install(&self, agent_id: &str, operation_id: &str) -> Result<AgentStatus> {
+        safe_id(agent_id)?;
+        let _guard = self.mutations.lock().await;
+        if let Some(recorded) = self
+            .begin(operation_id, agent_id, "install", json!({}))
+            .await?
+        {
+            recorded?;
+            return self.status(agent_id).await;
+        }
+        let result = self.install_locked(agent_id).await;
+        self.finish(operation_id, result.as_ref().map(|_| Value::Null))
+            .await?;
+        result
+    }
+
+    /// Record an owner operation before it has any effect. A known ID returns
+    /// the outcome recorded for it: its value, its error, or a refusal when a
+    /// restart cut it off and what it did is not known.
+    async fn begin(
+        &self,
+        operation_id: &str,
+        agent_id: &str,
+        kind: &'static str,
+        request: Value,
+    ) -> Result<Option<Result<Value>>> {
+        if operation_id.is_empty()
+            || operation_id.len() > 96
+            || !operation_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        {
+            return Err(AgentError::Invalid(
+                "operation IDs are 1-96 letters, digits, hyphens, underscores or dots".into(),
+            ));
+        }
+        let operation_id = operation_id.to_owned();
+        let asked = (agent_id.to_owned(), kind.to_owned(), request.to_string());
+        // Whether the stored request is this one, its state and its outcome.
+        let known: Option<(bool, String, String)> = self
+            .store
+            .call(move |connection, clock| {
+                let tx = connection.transaction()?;
+                let known: Option<((String, String, String), String, String)> = tx
+                    .query_row(
+                        "SELECT agent_id,kind,request,state,outcome FROM agent_operations WHERE operation_id=?1",
+                        [&operation_id],
+                        |row| {
+                            Ok((
+                                (row.get(0)?, row.get(1)?, row.get(2)?),
+                                row.get(3)?,
+                                row.get(4)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                if known.is_none() {
+                    tx.execute(
+                        "INSERT INTO agent_operations(operation_id,agent_id,kind,request,state,outcome,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,'running','null',?5,?5)",
+                        params![operation_id, asked.0, asked.1, asked.2, clock.now_ms()],
+                    )?;
+                    tx.commit()?;
+                }
+                Ok(known.map(|(recorded, state, outcome)| (recorded == asked, state, outcome)))
+            })
+            .await?;
+        let Some((same, state, outcome)) = known else {
+            return Ok(None);
+        };
+        if !same {
+            return Err(AgentError::Conflict(
+                "this operation ID already describes a different request".into(),
+            ));
+        }
+        let outcome: Value = serde_json::from_str(&outcome)?;
+        Ok(Some(match state.as_str() {
+            "succeeded" => Ok(outcome),
+            "failed" => Err(AgentError::replay(
+                outcome["kind"].as_str().unwrap_or_default(),
+                outcome["message"].as_str().unwrap_or_default().to_owned(),
+            )),
+            _ => Err(AgentError::Conflict(
+                "this operation was cut off and its outcome is uncertain; check the agent, then ask again with a new operation ID".into(),
+            )),
+        }))
+    }
+
+    async fn finish(
+        &self,
+        operation_id: &str,
+        result: std::result::Result<Value, &AgentError>,
+    ) -> Result<()> {
+        let operation_id = operation_id.to_owned();
+        let (state, outcome) = match result {
+            Ok(value) => ("succeeded", value),
+            Err(error) => {
+                let (kind, message) = error.recorded();
+                ("failed", json!({"kind": kind, "message": message}))
+            }
+        };
+        let outcome = outcome.to_string();
+        Ok(self
+            .store
+            .call(move |connection, clock| {
+                connection.execute(
+                    "UPDATE agent_operations SET state=?2,outcome=?3,updated_at_ms=?4 WHERE operation_id=?1",
+                    params![operation_id, state, outcome, clock.now_ms()],
+                )?;
+                Ok(())
+            })
+            .await?)
+    }
+
+    async fn install_locked(&self, agent_id: &str) -> Result<AgentStatus> {
+        let registry = self.registry().await?;
+        let agent = registry
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+            .ok_or_else(|| AgentError::NotFound(agent_id.into()))?;
+        if let Some(status) = self.load_status(agent_id).await?
+            && let Some(active) = &status.version
+        {
+            if *active != agent.version {
+                return Err(AgentError::Conflict(format!(
+                    "{agent_id} is installed at {active}; update it to move to {}",
+                    agent.version
+                )));
+            }
+            // Installed and already probed: there is nothing left to do.
+            if status.state != AgentState::Installed {
+                return Ok(status);
+            }
+            return self.probe_locked(agent_id).await;
+        }
+        let record = self.install_version(agent, registry.source).await?;
+        self.activate(&record).await?;
+        // A newly installed agent is probed before it can be given work.
+        self.probe_locked(agent_id).await
+    }
+
+    async fn install_version(
+        &self,
+        agent: &AgentManifest,
+        registry: &'static str,
+    ) -> Result<InstallRecord> {
+        safe_version(&agent.version)?;
+        let plan = install::plan(agent, &host_platform())?;
+        // The catalog must be able to hold the profile before anything is fetched.
+        harness_profile(
+            &agent.id,
+            &agent.name,
+            &self.directory,
+            plan.arguments(),
+            plan.environment(),
+        )?;
+        let home = self.directory.join(&agent.id);
+        let directory = home.join(&agent.version);
+        if let Some(existing) = self.install_record(&agent.id, &agent.version).await?
+            && existing.state == InstallState::Installed
+            && existing.program.as_ref().is_some_and(|path| path.is_file())
+        {
+            return Ok(existing);
+        }
+        private_dir(&home)?;
+        let mut record = InstallRecord {
+            agent_id: agent.id.clone(),
+            name: agent.name.clone(),
+            version: agent.version.clone(),
+            state: InstallState::Installing,
+            distribution: plan.distribution().into(),
+            source: plan.source().into(),
+            registry: registry.into(),
+            checksum: None,
+            directory: directory.clone(),
+            program: None,
+            arguments: plan.arguments().to_vec(),
+            environment: plan.environment().clone(),
+            error: None,
+            started_at_ms: now_ms(),
+            finished_at_ms: None,
+            report: None,
+            probed_at_ms: None,
+        };
+        self.save_install(&record, "install.started", json!({"registry": registry}))
+            .await?;
+        let staging = home.join(format!(".staging-{}", Uuid::new_v4()));
+        private_dir(&staging)?;
+        let fetched = match tokio::time::timeout(
+            self.config.install_timeout,
+            install::fetch(&self.config, &plan, &agent.version, &staging),
+        )
+        .await
+        {
+            Ok(fetched) => fetched,
+            Err(_) => Err(AgentError::Install(
+                "the install ran out of time and was stopped".into(),
+            )),
+        };
+        let placed = fetched.and_then(|fetched| {
+            // A folder left here was never recorded as installed, or its program is gone.
+            if directory.exists() {
+                std::fs::remove_dir_all(&directory)?;
+            }
+            std::fs::rename(&staging, &directory)?;
+            let program = directory.join(&fetched.program);
+            let resolved = crate::controller::executable_path(&program, &directory)
+                .map_err(|_| AgentError::Install("the installed program cannot be run".into()))?;
+            if !resolved.starts_with(&directory) {
+                return Err(AgentError::Install(
+                    "the installed program points outside its install folder".into(),
+                ));
+            }
+            Ok((program, fetched.checksum))
+        });
+        match placed {
+            Ok((program, checksum)) => {
+                record.state = InstallState::Installed;
+                record.program = Some(program);
+                record.checksum = checksum;
+                record.finished_at_ms = Some(now_ms());
+                self.save_install(&record, "install.finished", json!({}))
+                    .await?;
+                Ok(record)
+            }
+            Err(error) => {
+                for leftover in [&staging, &directory] {
+                    if leftover.exists() {
+                        std::fs::remove_dir_all(leftover)?;
+                    }
+                }
+                let message = match &error {
+                    AgentError::Install(message) => message.clone(),
+                    other => failure::plain(&other.to_string()),
+                };
+                self.fail_install(&mut record, &message).await?;
+                Err(AgentError::Install(message))
+            }
+        }
+    }
+
+    /// Record a failed install. An agent with no working version is shown as
+    /// failed with the reason; one that still runs another version keeps it.
+    async fn fail_install(&self, record: &mut InstallRecord, message: &str) -> Result<()> {
+        record.state = InstallState::Failed;
+        record.program = None;
+        record.error = Some(message.to_owned());
+        record.finished_at_ms = Some(now_ms());
+        self.save_install(record, "install.failed", json!({"error": message}))
+            .await?;
+        let active = self
+            .load_status(&record.agent_id)
+            .await?
+            .and_then(|status| status.version);
+        if active.is_none() {
+            self.save_status(&AgentStatus {
+                id: record.agent_id.clone(),
+                name: record.name.clone(),
+                state: AgentState::Failed,
+                version: None,
+                reason: Some(AgentFailure::new(FailureCategory::InstallFailed, message)),
+                sign_in: None,
+                previous_version: None,
+                pending_update: None,
+                update: None,
+                updated_at_ms: now_ms(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Make the catalog profile run a finished install.
+    async fn point_catalog_at(&self, record: &InstallRecord) -> Result<()> {
+        let program = record
+            .program
+            .as_ref()
+            .filter(|_| record.state == InstallState::Installed)
+            .ok_or_else(|| AgentError::Conflict("the install has not finished".into()))?;
+        let (profile, environment) = harness_profile(
+            &record.agent_id,
+            &record.name,
+            program,
+            &record.arguments,
+            &record.environment,
+        )?;
+        self.catalog.merge_agent(profile, environment).await?;
+        Ok(())
+    }
+
+    /// Point the catalog at an agent's first finished install.
+    async fn activate(&self, record: &InstallRecord) -> Result<AgentStatus> {
+        self.point_catalog_at(record).await?;
+        let status = AgentStatus {
+            id: record.agent_id.clone(),
+            name: record.name.clone(),
+            state: AgentState::Installed,
+            version: Some(record.version.clone()),
+            reason: None,
+            sign_in: None,
+            previous_version: None,
+            pending_update: None,
+            update: None,
+            updated_at_ms: now_ms(),
+        };
+        self.save_status(&status).await?;
+        Ok(status)
+    }
+
+    /// The version folder a program belongs to, when it is one this service
+    /// installed. A contained turn needs the whole folder, not one file of it.
+    pub fn install_folder(&self, program: &Path) -> Option<PathBuf> {
+        let mut inside = program.strip_prefix(&self.directory).ok()?.components();
+        let (agent, version) = (inside.next()?, inside.next()?);
+        inside.next()?;
+        Some(self.directory.join(agent).join(version))
+    }
+
+    pub async fn status(&self, agent_id: &str) -> Result<AgentStatus> {
+        safe_id(agent_id)?;
+        self.load_status(agent_id)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(agent_id.into()))
+    }
+
+    pub async fn install_record(
+        &self,
+        agent_id: &str,
+        version: &str,
+    ) -> Result<Option<InstallRecord>> {
+        let (agent_id, version) = (agent_id.to_owned(), version.to_owned());
+        Ok(self
+            .store
+            .call(move |connection, _| {
+                let record: Option<String> = connection
+                    .query_row(
+                        "SELECT record FROM agent_installs WHERE agent_id=?1 AND version=?2",
+                        params![agent_id, version],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                record
+                    .map(|record| Ok(serde_json::from_str(&record)?))
+                    .transpose()
+            })
+            .await?)
+    }
+
+    /// Every version of an agent that an install was started for, oldest first.
+    pub async fn installs(&self, agent_id: &str) -> Result<Vec<InstallRecord>> {
+        safe_id(agent_id)?;
+        let agent_id = agent_id.to_owned();
+        Ok(self
+            .store
+            .call(move |connection, _| {
+                let mut statement = connection.prepare(
+                    "SELECT record FROM agent_installs WHERE agent_id=?1
+                     ORDER BY json_extract(record,'$.started_at_ms'),version",
+                )?;
+                let rows = statement
+                    .query_map([agent_id], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows.iter()
+                    .map(|row| Ok(serde_json::from_str(row)?))
+                    .collect()
+            })
+            .await?)
+    }
+
+    async fn save_install(&self, record: &InstallRecord, event: &str, data: Value) -> Result<()> {
+        let encoded = serde_json::to_string(record)?;
+        let (agent_id, version) = (record.agent_id.clone(), record.version.clone());
+        let (event, data) = (event.to_owned(), data.to_string());
+        Ok(self
+            .store
+            .call(move |connection, clock| {
+                let tx = connection.transaction()?;
+                tx.execute(
+                    "INSERT INTO agent_installs(agent_id,version,record) VALUES(?1,?2,?3)
+                     ON CONFLICT(agent_id,version) DO UPDATE SET record=excluded.record",
+                    params![agent_id, version, encoded],
+                )?;
+                tx.execute(
+                    "INSERT INTO agent_events(agent_id,version,kind,data,created_at_ms) VALUES(?1,?2,?3,?4,?5)",
+                    params![agent_id, version, event, data, clock.now_ms()],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?)
+    }
+
+    async fn load_status(&self, agent_id: &str) -> Result<Option<AgentStatus>> {
+        let agent_id = agent_id.to_owned();
+        Ok(self
+            .store
+            .call(move |connection, _| {
+                let record: Option<String> = connection
+                    .query_row(
+                        "SELECT record FROM agent_status WHERE agent_id=?1",
+                        [agent_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                record
+                    .map(|record| Ok(serde_json::from_str(&record)?))
+                    .transpose()
+            })
+            .await?)
+    }
+
+    async fn save_status(&self, status: &AgentStatus) -> Result<()> {
+        let encoded = serde_json::to_string(status)?;
+        let (agent_id, version) = (status.id.clone(), status.version.clone());
+        let data = json!({"state": status.state}).to_string();
+        self.store
+            .call(move |connection, clock| {
+                let tx = connection.transaction()?;
+                tx.execute(
+                    "INSERT INTO agent_status(agent_id,record) VALUES(?1,?2)
+                     ON CONFLICT(agent_id) DO UPDATE SET record=excluded.record",
+                    params![agent_id, encoded],
+                )?;
+                tx.execute(
+                    "INSERT INTO agent_events(agent_id,version,kind,data,created_at_ms) VALUES(?1,?2,'agent.state',?3,?4)",
+                    params![agent_id, version, data, clock.now_ms()],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.publish().await
+    }
+}
