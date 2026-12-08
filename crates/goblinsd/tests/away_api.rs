@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    away::{DecisionRequest, OwnerCard, Subject},
+    away::{DecisionRequest, Subject},
     controller::write_json,
     resources::ResourcePolicy,
     session::SessionService,
@@ -135,30 +135,26 @@ impl Fixture {
     async fn ceo_decides(&self) -> i64 {
         self.application
             .away
-            .decide(
-                DecisionRequest {
-                    id: "schema".into(),
-                    question: "Which schema?".into(),
-                    options: vec!["v1".into(), "v2".into()],
-                    decided: "v2".into(),
-                    evidence: "v2 keeps the old readers working.".into(),
-                    deletes_data: false,
-                    subject: Subject::Choice,
-                },
-                OwnerCard {
-                    project_id: "project".into(),
-                    question_id: "away-schema".into(),
-                    request_id: "away-schema".into(),
-                },
-            )
+            .decide(DecisionRequest {
+                id: "schema".into(),
+                question: "Which schema?".into(),
+                options: vec!["v1".into(), "v2".into()],
+                decided: "v2".into(),
+                evidence: "v2 keeps the old readers working.".into(),
+                deletes_data: false,
+                subject: Subject::Choice,
+            })
             .await
             .unwrap()
             .seq
     }
 
+    fn sql(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.path().join("state/state.sqlite3")).unwrap()
+    }
+
     fn corrupt_the_switch(&self) {
-        rusqlite::Connection::open(self.root.path().join("state/state.sqlite3"))
-            .unwrap()
+        self.sql()
             .execute(
                 "UPDATE away_switch_v1 SET stored='{\"state\":' WHERE singleton=1",
                 [],
@@ -183,19 +179,17 @@ impl Fixture {
     }
 }
 
-fn from(surface: &str) -> Option<Value> {
-    Some(json!({ "from": surface }))
-}
-
 #[tokio::test]
 async fn the_owner_switches_away_reads_its_report_and_changes_a_decision() {
     let f = Fixture::new().await;
 
     let before = f.ok("GET", "/v2/away", None).await;
-    let on = f.ok("POST", "/v2/away/on", from("app")).await;
+    let on = f
+        .ok("POST", "/v2/away/on", Some(json!({"from":"terminal"})))
+        .await;
     let seq = f.ceo_decides().await;
     let while_on = f.ok("GET", "/v2/away", None).await;
-    let off = f.ok("POST", "/v2/away/off", from("app")).await;
+    let off = f.ok("POST", "/v2/away/off", None).await;
     let report = f.ok("GET", "/v2/away/report", None).await;
     let stretch = on["away"]["stretch"]["id"].as_str().unwrap();
     let named = f
@@ -218,7 +212,7 @@ async fn the_owner_switches_away_reads_its_report_and_changes_a_decision() {
     assert_eq!(on["away"]["state"], "on");
     assert_eq!(
         on["away"]["stretch"]["turned_on_by"],
-        json!({"by":"owner","from":"app"})
+        json!({"by":"owner_api"})
     );
     assert_eq!(while_on["records"][0]["seq"], seq);
     assert_eq!(off["away"], json!({"state":"off"}));
@@ -236,8 +230,8 @@ async fn every_away_route_refuses_a_request_without_the_owner_token() {
     let f = Fixture::new().await;
     for (method, path, body) in [
         ("GET", "/v2/away", None),
-        ("POST", "/v2/away/on", from("app")),
-        ("POST", "/v2/away/off", from("app")),
+        ("POST", "/v2/away/on", None),
+        ("POST", "/v2/away/off", None),
         ("GET", "/v2/away/report", None),
         (
             "POST",
@@ -262,7 +256,6 @@ async fn away_routes_say_what_is_wrong_and_only_the_owners_off_resets_an_unreada
     let f = Fixture::new().await;
 
     let (no_report, missing) = f.call("GET", "/v2/away/report", None).await;
-    let (bad_surface, _) = f.call("POST", "/v2/away/on", from("phone")).await;
     let (no_decision, unknown) = f
         .call(
             "POST",
@@ -277,16 +270,15 @@ async fn away_routes_say_what_is_wrong_and_only_the_owners_off_resets_an_unreada
             Some(json!({"text":" "})),
         )
         .await;
-    f.ok("POST", "/v2/away/on", from("terminal")).await;
+    f.ok("POST", "/v2/away/on", None).await;
     f.corrupt_the_switch();
     let unreadable = f.ok("GET", "/v2/away", None).await;
-    let (turned_on, refused) = f.call("POST", "/v2/away/on", from("app")).await;
-    let reset = f.ok("POST", "/v2/away/off", from("terminal")).await;
+    let (turned_on, refused) = f.call("POST", "/v2/away/on", None).await;
+    let reset = f.ok("POST", "/v2/away/off", None).await;
     let report = f.ok("GET", "/v2/away/report", None).await;
 
     assert_eq!(no_report, StatusCode::NOT_FOUND, "{missing}");
     assert_eq!(missing["error"], "no return report is saved");
-    assert_eq!(bad_surface, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(no_decision, StatusCode::NOT_FOUND, "{unknown}");
     assert_eq!(empty_change, StatusCode::BAD_REQUEST);
     assert_eq!(unreadable["switch"]["state"], "unreadable");
@@ -321,14 +313,14 @@ async fn the_cli_in_the_owners_terminal_switches_away_and_reads_the_report() {
     assert!(on.0, "{}", on.2);
     assert_eq!(
         on.1["away"]["stretch"]["turned_on_by"],
-        json!({"by":"owner","from":"terminal"})
+        json!({"by":"owner_api"})
     );
     assert!(off.0, "{}", off.2);
     assert_eq!(off.1["away"], json!({"state":"off"}));
     assert!(report.0, "{}", report.2);
     assert_eq!(
-        report.1["report"]["ending"]["turned_off_by"]["from"],
-        "terminal"
+        report.1["report"]["ending"]["turned_off_by"],
+        json!({"by":"owner_api"})
     );
     assert_eq!(report.1["report"]["decided_for_owner"][0]["seq"], seq);
     assert_eq!(named.1, report.1);
@@ -361,4 +353,95 @@ async fn the_cli_reports_a_refusal_and_exits_with_an_error() {
     assert!(on.2.contains("409"), "{}", on.2);
     assert!(status.0, "{}", status.2);
     assert_eq!(status.1["switch"]["state"], "unreadable");
+}
+
+#[tokio::test]
+async fn a_failing_part_of_the_controller_tick_never_stops_the_others() {
+    let f = Fixture::new().await;
+    f.ok("POST", "/v2/away/on", None).await;
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER stop_before_the_report BEFORE INSERT ON away_reports_v1
+             BEGIN SELECT RAISE(ABORT,'the report cannot be written'); END;",
+        )
+        .unwrap();
+    let (stopped, _) = f.call("POST", "/v2/away/off", None).await;
+    let wake_cursors_before = f
+        .sql()
+        .query_row("SELECT count(*) FROM ceo_wake_v1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+
+    let failed = f.application.tick().await;
+    let wake_cursors_after = f
+        .sql()
+        .query_row("SELECT count(*) FROM ceo_wake_v1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    f.sql()
+        .execute_batch("DROP TRIGGER stop_before_the_report;")
+        .unwrap();
+    let recovered = f.application.tick().await;
+
+    assert_eq!(stopped, StatusCode::INTERNAL_SERVER_ERROR);
+    let failed = failed.unwrap_err().to_string();
+    assert!(failed.starts_with("away: "), "{failed}");
+    assert!(failed.contains("the report cannot be written"), "{failed}");
+    assert_eq!((wake_cursors_before, wake_cursors_after), (0, 1));
+    assert!(recovered.is_ok(), "{recovered:?}");
+    assert_eq!(
+        f.ok("GET", "/v2/away", None).await["switch"],
+        json!({"state":"off"})
+    );
+}
+
+#[tokio::test]
+async fn the_owners_own_steps_are_refused_while_away_is_on_or_unreadable() {
+    let f = Fixture::new().await;
+    let steps = [
+        ("/v2/tasks/missing/cleanup", None),
+        ("/v2/projects/missing/worktrees/missing/remove", None),
+        ("/v2/projects/missing/repository-index/clear", None),
+        ("/v2/projects/missing/speech/missing/delete", None),
+        (
+            "/v2/mobile/pairing",
+            Some(json!({"label":"phone","project_ids":[]})),
+        ),
+    ];
+    let mut while_off = Vec::new();
+    for (path, body) in &steps {
+        while_off.push(f.call("POST", path, body.clone()).await);
+    }
+    f.ok("POST", "/v2/away/on", None).await;
+    let mut while_on = Vec::new();
+    for (path, body) in &steps {
+        while_on.push(f.call("POST", path, body.clone()).await);
+    }
+    f.corrupt_the_switch();
+    let mut while_unreadable = Vec::new();
+    for (path, body) in &steps {
+        while_unreadable.push(f.call("POST", path, body.clone()).await);
+    }
+
+    for (status, value) in while_off {
+        assert!(
+            !value["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("the owner's alone"),
+            "{status}: {value}"
+        );
+    }
+    for (status, value) in while_on.into_iter().chain(while_unreadable) {
+        assert_eq!(status, StatusCode::CONFLICT, "{value}");
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap()
+                .contains("the owner's alone"),
+            "{value}"
+        );
+    }
 }
