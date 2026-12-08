@@ -1,0 +1,7 @@
+{
+  "name": "goblins-desktop-tools",
+  "private": true,
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

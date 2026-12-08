@@ -189,7 +189,7 @@ pub enum AgentCommand {
         operation_id: Option<String>,
     },
     /// Install the version the registry now offers beside the running one and
-    /// probe it. It takes over unless its probe fails; the running version is kept.
+    /// probe it. It takes over once it passes and no turn is active.
     Update {
         id: String,
         #[arg(long)]

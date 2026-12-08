@@ -16,6 +16,19 @@ PROCESS_CREATION = re.compile(r"\bCommand::new\(")
 ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
 TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
+SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
+KEYRING_TEST_PACKAGES = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin")
+WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
+CREDENTIAL_SHAPE = re.compile("|".join([
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+    r"\bgh[pousr]_[A-Za-z0-9]{36,}",
+    r"\bgithub_pat_[A-Za-z0-9_]{22,}",
+    r"\bsk-(?:ant-|or-v1-|proj-)?[A-Za-z0-9_-]{32,}",
+    r"\bAIza[0-9A-Za-z_-]{35}",
+    r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+]))
 
 RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
 RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
@@ -216,6 +229,12 @@ def em_dashes(texts):
             if EM_DASH in text and Path(path).name not in LOCK_FILES}
 
 
+def credential_shapes(texts: dict[str, str]) -> dict[str, int]:
+    counts = {path: len(CREDENTIAL_SHAPE.findall(text)) for path, text in texts.items()
+              if Path(path).name not in LOCK_FILES}
+    return {path: count for path, count in counts.items() if count}
+
+
 def markdown_files(paths):
     return {path for path in paths if path.lower().endswith(".md")}
 
@@ -237,6 +256,13 @@ def comment_counts(texts):
     counts = {path: comment_lines(path, text) for path, text in texts.items()
               if Path(path).suffix in COMMENT_SCANNERS}
     return {path: count for path, count in counts.items() if count}
+
+
+def jobs_missing_test_packages(workflow: str) -> list[str]:
+    jobs = WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n")
+    return [name for name, body in jobs
+            if any(script in body for script in SOURCE_CHECK_SCRIPTS)
+            and not all(package in body for package in KEYRING_TEST_PACKAGES)]
 
 
 def ratchet_problems(rule, recorded, found, advice):
@@ -265,6 +291,23 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{path}: em_dash allows 0 and found {count}. Replace each U+2014 with a plain hyphen, or write it as an escape in code."
             for path, count in sorted(em_dashes(tracked_text()).items())
         ])
+
+    def test_credential_shape_matching(self):
+        token = ".".join(["eyJ" + "a" * 12, "b" * 12, "c" * 12])
+        texts = {
+            "token.rs": f'let signed = "{token}";',
+            "cloud.py": "key = '" + "AKIA" + "A" * 16 + "'",
+            "pieces.rs": 'let signed = ["eyJ' + "a" * 12 + '", "' + "b" * 12 + '"].join(".");',
+            "style.css": ".task-state-needs_attention_from_the_owner_right_now {}",
+            "x/package-lock.json": token,
+        }
+        self.assertEqual(credential_shapes(texts), {"token.rs": 1, "cloud.py": 1})
+
+    def test_no_tracked_text_file_holds_a_credential_shaped_literal(self):
+        self.assert_no_problems([
+            f"{path}: holds text shaped like a credential, {count} times. Build a made-up test value at run time from pieces, "
+            "so that no secret scanner reports it and a real one cannot hide among made-up ones."
+            for path, count in sorted(credential_shapes(tracked_text()).items())])
 
     def test_markdown_matching_takes_only_markdown_paths(self):
         paths = ["docs/a.md", "NOTES.MD", "docs/a.mdx", "a.md.txt", "md/readme.txt"]
@@ -350,6 +393,24 @@ class RepositoryRuleTests(unittest.TestCase):
     def test_code_comments_do_not_grow(self):
         self.assert_no_problems(ratchet_problems("comment_lines", RECORD["comment_lines"], comment_counts(tracked_text()),
             "Do not add comments to code; express the constraint as a name, a type, a test or a static rule, or raise the record only with the owner's approval."))
+
+    def test_source_check_job_matching(self):
+        install = "      - run: sudo apt-get install -y " + " ".join(KEYRING_TEST_PACKAGES) + "\n"
+        check = "      - run: sh scripts/check.sh\n"
+        package = "      - run: sh scripts/package-dev.sh /out\n"
+        workflow = ("on:\n  push:\n    paths: ['scripts/check.sh']\njobs:\n"
+                    "  ready:\n    steps:\n" + install + "\n" + check
+                    + "  bare:\n    steps:\n" + check
+                    + "  short:\n    steps:\n" + install.replace(" gnome-keyring", "") + package
+                    + "  other:\n    steps:\n      - run: cargo build\n")
+        self.assertEqual(jobs_missing_test_packages(workflow), ["bare", "short"])
+
+    def test_every_job_that_runs_the_source_checks_installs_their_packages(self):
+        self.assert_no_problems([
+            f"{path}: the job {job} runs the source checks without installing {' '.join(KEYRING_TEST_PACKAGES)}, "
+            "which the keyring tests need. Add the install step before the checks."
+            for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
+            for job in jobs_missing_test_packages(text)])
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}

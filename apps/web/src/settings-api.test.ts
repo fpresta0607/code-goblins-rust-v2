@@ -208,6 +208,8 @@ const REFUSED_QUEST_CHECKS: readonly { name: string; report: unknown }[] = [
   { name: "a commit that is not a commit hash", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: "main" }] }]) },
   { name: "a check result the screen does not know", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, result: "skipped" }] }]) },
   { name: "a checking tier the screen does not know", report: { ...questFixtures.QUEST_CHECKS, tier: "light" } },
+  { name: "a stage of a kind the engine does not run", report: stagesOf([{ ...PLAN_STAGE, kind: "deploy" }]) },
+  { name: "a stage that does not name its kind", report: stagesOf([{ ...PLAN_STAGE, kind: undefined }]) },
 ];
 
 for (const { name, report } of REFUSED_QUEST_CHECKS) {

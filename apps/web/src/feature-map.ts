@@ -43,7 +43,9 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | TileContent["kind"]
+  | "quest-project"
   | "quest-stage-map"
+  | "quest-stage"
   | "quest-check-evidence"
   | "quest-rules"
   | "terminal-screen"
@@ -127,7 +129,14 @@ export const FEATURES = {
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
   quests: { name: "Quests", mark: "quests", state: "quests", reach: everywhere(searchFor("quests", press("Quests Stages, checks, rules", { within: "launcher" }))) },
+  "quest-project": { name: "Project group", mark: "quest-project", state: "quests", reach: everywhere(OPEN_QUESTS) },
   "quest-stage-map": { name: "Stage map", mark: "quest-stage-map", state: "quests", reach: everywhere(OPEN_QUEST) },
+  "quest-stage": {
+    name: "Stage",
+    mark: "quest-stage",
+    state: "quests",
+    reach: everywhere([...OPEN_QUEST, press("Build", { isNamePrefix: true, within: "quest-stage-map" })]),
+  },
   "quest-check-evidence": {
     name: "Check evidence",
     mark: "quest-check-evidence",

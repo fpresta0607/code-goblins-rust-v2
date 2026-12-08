@@ -1,7 +1,8 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 
 type TextButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "className" | "children"> & {
   children: ReactNode;
+  ref?: Ref<HTMLButtonElement>;
 };
 
 export function TextButton({ children, ...buttonProps }: TextButtonProps) {

@@ -3,7 +3,7 @@
 //! agent runs as a short-lived child of the controller, bounded in time.
 
 use super::{
-    AgentState,
+    AgentState, Finding,
     failure::{self, AgentFailure, FailureCategory},
 };
 use crate::{child_process, environment::ResolvedEnvironment};
@@ -119,8 +119,7 @@ pub(super) struct Launch<'a> {
 }
 
 pub(super) struct Negotiation {
-    pub state: AgentState,
-    pub failure: Option<AgentFailure>,
+    pub finding: Finding,
     /// Present once the agent answered `initialize`.
     pub report: Option<AgentReport>,
     /// The advertised terminal sign-in methods with the values they set.
@@ -131,10 +130,24 @@ pub(super) struct Negotiation {
 impl Negotiation {
     pub(super) fn failed(category: FailureCategory, message: &str) -> Self {
         Self {
-            state: AgentState::Failed,
-            failure: Some(AgentFailure::new(category, message)),
+            finding: Finding::Failed(AgentFailure::new(category, message)),
             report: None,
             terminal_methods: Vec::new(),
+        }
+    }
+
+    pub(super) fn state(&self) -> AgentState {
+        match self.finding {
+            Finding::Passed => AgentState::Ready,
+            Finding::RefusedForSignIn(_) => AgentState::NeedsSignIn,
+            Finding::Failed(_) => AgentState::Failed,
+        }
+    }
+
+    pub(super) fn failure(&self) -> Option<&AgentFailure> {
+        match &self.finding {
+            Finding::Passed => None,
+            Finding::RefusedForSignIn(failure) | Finding::Failed(failure) => Some(failure),
         }
     }
 }
@@ -462,33 +475,28 @@ pub(super) async fn negotiate(
             ..Exchange::default()
         },
     };
-    let (state, failure) = match (exchange.stopped, exchange.needs_sign_in) {
-        (Some(Stopped::Exited), _) => (AgentState::Failed, Some(crashed())),
-        (Some(Stopped::TimedOut(name)), _) => (
-            AgentState::Failed,
-            Some(AgentFailure::new(
-                FailureCategory::TimedOut,
-                &format!(
-                    "the agent did not answer {name} within {} seconds",
-                    limit.as_secs_f32()
-                ),
-            )),
-        ),
+    let finding = match (exchange.stopped, exchange.needs_sign_in) {
+        (Some(Stopped::Exited), _) => Finding::Failed(crashed()),
+        (Some(Stopped::TimedOut(name)), _) => Finding::Failed(AgentFailure::new(
+            FailureCategory::TimedOut,
+            &format!(
+                "the agent did not answer {name} within {} seconds",
+                limit.as_secs_f32()
+            ),
+        )),
         (Some(Stopped::Agent(error)), _) => {
             let failure = from_agent(&error);
-            let state = if failure.category == FailureCategory::NotSignedIn {
-                AgentState::NeedsSignIn
+            if failure.category == FailureCategory::NotSignedIn {
+                Finding::RefusedForSignIn(failure)
             } else {
-                AgentState::Failed
-            };
-            (state, Some(failure))
+                Finding::Failed(failure)
+            }
         }
-        (None, Some(error)) => (AgentState::NeedsSignIn, Some(from_agent(&error))),
-        (None, None) => (AgentState::Ready, None),
+        (None, Some(error)) => Finding::RefusedForSignIn(from_agent(&error)),
+        (None, None) => Finding::Passed,
     };
     Negotiation {
-        state,
-        failure,
+        finding,
         report: exchange
             .report
             .and_then(|report| scrubbed(report, launch.owner)),

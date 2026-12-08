@@ -25,7 +25,7 @@ export function PhoneHome({ session, slash, ceoState, blocker, connectionError, 
   return (
     <>
       <PhoneTopBar name="Goblins" />
-      <div data-feature="home" className={joinClasses("grid min-h-0 flex-1 grid-cols-1 content-center justify-items-center gap-4 overflow-auto p-4", mode === "away" ? "wall-away-phone" : "wall-home-phone")}>
+      <div data-feature="home" className={joinClasses("grid min-h-0 flex-1 grid-cols-1 content-center-safe justify-items-center gap-4 overflow-auto px-4 pt-4 dock-safe", mode === "away" ? "wall-away-phone" : "wall-home-phone")}>
         <Goblin persona="ceo" state={ceoState} size="lg" isLive />
         <PixelHeading as="h1" size="xl" className="text-center">
           {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}

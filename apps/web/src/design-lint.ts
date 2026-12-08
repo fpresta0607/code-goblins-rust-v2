@@ -3,8 +3,8 @@ import { join, relative, sep } from "node:path";
 
 export type Violation = { file: string; line: number; rule: string; message: string };
 
-// The radio dot is the only circle in DESIGN.md.
-const ROUNDED_FULL_ALLOWED_FILES: readonly string[] = ["radio-option.tsx"];
+// The portrait frame and the radio dot are the only circles in DESIGN.md.
+const ROUNDED_FULL_ALLOWED_FILES: readonly string[] = ["radio-option.tsx", "ui/goblin.tsx"];
 const MIN_FONT_SIZE = 12;
 const MIN_PIXEL_FONT_SIZE = 18;
 

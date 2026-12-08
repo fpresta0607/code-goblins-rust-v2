@@ -1,0 +1,482 @@
+name: Check what a Windows installer contains
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      artifact:
+        type: string
+        required: true
+      file:
+        type: string
+        required: true
+      sha256:
+        type: string
+        required: true
+      signed:
+        type: boolean
+        required: true
+      msi-version:
+        type: string
+        required: true
+      program-sha256:
+        type: string
+        required: true
+      archive:
+        type: string
+        required: true
+      archive-sha256:
+        type: string
+        required: true
+      manifest-sha256:
+        type: string
+        required: true
+      signature-sha256:
+        type: string
+        required: true
+      license-sha256:
+        type: string
+        required: true
+      install-script-sha256:
+        type: string
+        required: true
+      manifest-script-sha256:
+        type: string
+        required: true
+      release-key-sha256:
+        type: string
+        required: true
+      herdr-sha256:
+        type: string
+        required: true
+    outputs:
+      sha256:
+        value: ${{ jobs.content.outputs.sha256 }}
+
+permissions: {}
+
+env:
+  WIX_PUBLISHER: WiX Toolset (.NET Foundation)
+  WIX_VERSION: 3.14.1.8722
+
+jobs:
+  content:
+    name: Check ${{ inputs.file }} holds exactly the expected tables and files
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.files.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      REF: ${{ inputs.ref }}
+      FILE: ${{ inputs.file }}
+      INSTALLER_SHA256: ${{ inputs.sha256 }}
+      SIGNED: ${{ inputs.signed }}
+      MSI_VERSION: ${{ inputs.msi-version }}
+      PROGRAM_SHA256: ${{ inputs.program-sha256 }}
+      ARCHIVE: ${{ inputs.archive }}
+      ARCHIVE_SHA256: ${{ inputs.archive-sha256 }}
+      MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      SIGNATURE_SHA256: ${{ inputs.signature-sha256 }}
+      LICENSE_SHA256: ${{ inputs.license-sha256 }}
+      INSTALL_SCRIPT_SHA256: ${{ inputs.install-script-sha256 }}
+      MANIFEST_SCRIPT_SHA256: ${{ inputs.manifest-script-sha256 }}
+      RELEASE_KEY_SHA256: ${{ inputs.release-key-sha256 }}
+      HERDR_SHA256: ${{ inputs.herdr-sha256 }}
+    steps:
+      - name: Check every handed-over value has the form it must have
+        run: |
+          $hashes = 'INSTALLER_SHA256', 'PROGRAM_SHA256', 'ARCHIVE_SHA256', 'MANIFEST_SHA256', 'SIGNATURE_SHA256', 'LICENSE_SHA256', 'INSTALL_SCRIPT_SHA256', 'MANIFEST_SCRIPT_SHA256', 'RELEASE_KEY_SHA256', 'HERDR_SHA256'
+          foreach ($name in $hashes) {
+            if ([Environment]::GetEnvironmentVariable($name) -cnotmatch '\A[0-9a-f]{64}\z') { throw "$name is not a SHA-256." }
+          }
+          if ($env:REF -cnotmatch '\A[0-9a-f]{40}\z') { throw 'REF is not a commit.' }
+          if ($env:MSI_VERSION -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\z') { throw 'MSI_VERSION is not an MSI product version.' }
+          if ($env:ARCHIVE -cnotmatch '\Acode-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz\z') { throw 'ARCHIVE is not an engine archive name.' }
+          if ($env:FILE -cnotmatch '\ACode-Goblins_[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?_x64\.msi\z') { throw 'FILE is not an installer name.' }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          path: expected
+          sparse-checkout: |
+            apps/desktop/src-tauri/windows-installer-content.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.artifact }}
+          path: installer
+      - name: Hash the MSI this check inspects and require it to be the one handed over
+        run: |
+          $files = @(Get-ChildItem -LiteralPath installer -Recurse -File)
+          if ($files.Count -ne 1 -or $files[0].Name -cne $env:FILE) { throw "The artifact must hold only $env:FILE." }
+          $inspected = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($inspected -cne $env:INSTALLER_SHA256) { throw "$env:FILE has SHA-256 $inspected, not the handed-over $env:INSTALLER_SHA256." }
+          "INSPECTED_SHA256=$inspected" >> $env:GITHUB_ENV
+      - name: Write every MSI table and summary property as canonical rows, account for every stream and storage, and require them to equal the expected content exactly
+        run: |
+          $msi = (Resolve-Path -LiteralPath "installer/$env:FILE").Path
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+
+          public static class CompoundFile
+          {
+              [ComImport, Guid("0000000d-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+              private interface IEnumSTATSTG
+              {
+                  [PreserveSig] int Next(uint count, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] System.Runtime.InteropServices.ComTypes.STATSTG[] elements, out uint fetched);
+              }
+
+              [ComImport, Guid("0000000b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+              private interface IStorage
+              {
+                  void CreateStream();
+                  void OpenStream();
+                  void CreateStorage();
+                  void OpenStorage();
+                  void CopyTo();
+                  void MoveElementTo();
+                  void Commit();
+                  void Revert();
+                  void EnumElements(uint reserved1, IntPtr reserved2, uint reserved3, out IEnumSTATSTG enumerator);
+              }
+
+              [DllImport("ole32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+              private static extern void StgOpenStorage(string name, IntPtr priority, uint mode, IntPtr exclude, uint reserved, out IStorage storage);
+
+              public static List<KeyValuePair<string, int>> Elements(string path)
+              {
+                  IStorage storage;
+                  StgOpenStorage(path, IntPtr.Zero, 0x20, IntPtr.Zero, 0, out storage);
+                  try
+                  {
+                      IEnumSTATSTG enumerator;
+                      storage.EnumElements(0, IntPtr.Zero, 0, out enumerator);
+                      var elements = new List<KeyValuePair<string, int>>();
+                      var element = new System.Runtime.InteropServices.ComTypes.STATSTG[1];
+                      uint fetched;
+                      while (true)
+                      {
+                          int result = enumerator.Next(1, element, out fetched);
+                          if (result == 1 && fetched == 0)
+                          {
+                              break;
+                          }
+                          if (result != 0 || fetched != 1)
+                          {
+                              throw new InvalidOperationException(string.Format("Listing the MSI's streams and storages stopped with result 0x{0:x8} after {1} elements.", result, elements.Count));
+                          }
+                          elements.Add(new KeyValuePair<string, int>(element[0].pwcsName, element[0].type));
+                      }
+                      Marshal.ReleaseComObject(enumerator);
+                      return elements;
+                  }
+                  finally
+                  {
+                      Marshal.ReleaseComObject(storage);
+                  }
+              }
+          }
+          '@
+          $elements = [CompoundFile]::Elements($msi)
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          function Invoke-ComMethod($target, [string]$name, [object[]]$arguments) {
+            $target.GetType().InvokeMember($name, [Reflection.BindingFlags]::InvokeMethod, $null, $target, $arguments)
+          }
+          function Get-ComProperty($target, [string]$name, [object[]]$arguments) {
+            $target.GetType().InvokeMember($name, [Reflection.BindingFlags]::GetProperty, $null, $target, $arguments)
+          }
+          $database = Invoke-ComMethod $installer 'OpenDatabase' @($msi, 0)
+          function Read-Table([string]$table) {
+            $view = Invoke-ComMethod $database 'OpenView' @("SELECT * FROM ``$table``")
+            [void](Invoke-ComMethod $view 'Execute' @())
+            $names = Get-ComProperty $view 'ColumnInfo' @(0)
+            $types = Get-ComProperty $view 'ColumnInfo' @(1)
+            $count = Get-ComProperty $names 'FieldCount' @()
+            $columns = @(foreach ($index in 1..$count) {
+              [pscustomobject]@{ Name = Get-ComProperty $names 'StringData' @($index); Type = Get-ComProperty $types 'StringData' @($index) }
+            })
+            $rows = [Collections.Generic.List[object]]::new()
+            while ($null -ne ($record = Invoke-ComMethod $view 'Fetch' @())) {
+              $values = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+              foreach ($index in 1..$count) {
+                $column = $columns[$index - 1]
+                $values[$column.Name] = if ($column.Type -match '\A[vV]') { $null } else { Get-ComProperty $record 'StringData' @($index) }
+              }
+              $rows.Add($values)
+            }
+            [void](Invoke-ComMethod $view 'Close' @())
+            [pscustomobject]@{ Columns = $columns; Rows = $rows }
+          }
+          function Get-LongName([string]$value) { ($value -split '\|')[-1] }
+          $random = '\AI[0-9a-f]{32}\z'
+          $guid = '\A\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}\z'
+          $tables = @((Read-Table '_Tables').Rows | ForEach-Object { $_['Name'] }) | Sort-Object -CaseSensitive
+          foreach ($table in $tables) {
+            if ($table -cnotmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') { throw 'The MSI holds a table whose name is not an MSI identifier.' }
+          }
+          $content = [ordered]@{}
+          foreach ($table in $tables) { $content[$table] = Read-Table $table }
+          $exported = Join-Path $env:RUNNER_TEMP 'msi-streams'
+          $streams = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+          foreach ($table in $tables) {
+            if (-not ($content[$table].Columns | Where-Object { $_.Type -match '\A[vV]' })) { continue }
+            if ($table -cnotin @('Binary', 'Icon')) { throw "The $table table holds a stream; only Binary and Icon may." }
+            New-Item -ItemType Directory -Path $exported -Force | Out-Null
+            [void](Invoke-ComMethod $database 'Export' @([string]$table, [string]$exported, "$table.idt"))
+            foreach ($row in $content[$table].Rows) {
+              $key = $row[$content[$table].Columns[0].Name]
+              $stream = Join-Path $exported "$table\$key.ibd"
+              if (-not (Test-Path -LiteralPath $stream)) { throw "The $table stream $key could not be read." }
+              $streams["$table/$key"] = (Get-FileHash -LiteralPath $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+          $wixLibrary = Join-Path $exported 'Binary\WixUIWixca.ibd'
+          if (Test-Path -LiteralPath $wixLibrary) {
+            $copy = Join-Path $exported 'WixUIWixca.dll'
+            Copy-Item -LiteralPath $wixLibrary -Destination $copy
+            $signature = Get-AuthenticodeSignature -FilePath $copy
+            $publisher = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            $wixVersion = (Get-Item -LiteralPath $copy).VersionInfo.FileVersion
+            Write-Host "WixUIWixca: SHA-256 $($streams['Binary/WixUIWixca']), signature $($signature.Status) by '$publisher', version $wixVersion."
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate -or $publisher -cne $env:WIX_PUBLISHER -or $wixVersion -cne $env:WIX_VERSION) {
+              throw "WixUIWixca is not WiX $env:WIX_VERSION signed by '$env:WIX_PUBLISHER' with a timestamp."
+            }
+          }
+          $parents = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+          $folders = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+          foreach ($row in $content['Directory'].Rows) {
+            $parents[$row['Directory']] = $row['Directory_Parent']
+            $folders[$row['Directory']] = Get-LongName ($row['DefaultDir'] -split ':')[0]
+          }
+          function Get-InstallPath([string]$directory) {
+            $parts = [Collections.Generic.List[string]]::new()
+            $current = $directory
+            while ($current -cne 'INSTALLDIR') {
+              if (-not $parents.ContainsKey($current) -or $parts.Count -gt 16) { throw "The directory $directory is not inside the application folder." }
+              $parts.Insert(0, $folders[$current])
+              $current = $parents[$current]
+            }
+            $parts -join '/'
+          }
+          $aliases = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+          foreach ($directory in $parents.Keys) {
+            if ($directory -cmatch $random) { $aliases[$directory] = "{dir:$(Get-InstallPath $directory)}" }
+          }
+          $componentDirectories = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+          foreach ($row in $content['Component'].Rows) { $componentDirectories[$row['Component']] = $row['Directory_'] }
+          $programKey = $null
+          foreach ($row in $content['File'].Rows) {
+            $name = Get-LongName $row['FileName']
+            if ($name -ceq 'goblins-desktop.exe') { $programKey = $row['File'] }
+            $component = $row['Component_']
+            if ($component -cnotmatch $random) { continue }
+            if ($row['File'] -cne "PathFile_$component") { throw "The file $($row['File']) does not belong to its own component." }
+            if ($name -ceq $env:ARCHIVE) { $name = '{archive-name}' }
+            $aliases[$component] = "{file:$(Get-InstallPath $componentDirectories[$component])/$name}"
+          }
+          $launch = @($content['CustomAction'].Rows | Where-Object { $_['Action'] -ceq 'LaunchApplication' })
+          if (-not $programKey -or $launch.Count -ne 1 -or $launch[0]['Source'] -cne $programKey) { throw 'The launch action does not start the program file.' }
+          function Format-Value([string]$table, [string]$column, $row, $value) {
+            if ($null -eq $value) { return "sha256:$($streams["$table/$($row[$content[$table].Columns[0].Name])"])" }
+            $rule = "$table.$column"
+            if ($rule -ceq 'Property.Value' -and $row['Property'] -ceq 'ProductCode') {
+              if ($value -cnotmatch $guid) { throw "ProductCode $value is not a GUID." }
+              return '{guid}'
+            }
+            if ($rule -ceq 'Property.Value' -and $row['Property'] -ceq 'ProductVersion') {
+              if ($value -cne $env:MSI_VERSION) { throw "ProductVersion is $value, not $env:MSI_VERSION." }
+              return '{version}'
+            }
+            if ($rule -ceq 'Component.ComponentId' -and $row['Component'] -cmatch $random) {
+              if ($value -cnotmatch $guid) { throw "ComponentId $value is not a GUID." }
+              return '{guid}'
+            }
+            if ($rule -ceq 'File.FileSize') {
+              if ($value -cnotmatch '\A[0-9]+\z') { throw "FileSize $value is not a size." }
+              return '{size}'
+            }
+            if ($rule -ceq 'File.Version' -and $value -cmatch '\A[0-9]+(\.[0-9]+){1,3}\z') { return '{file-version}' }
+            if ($rule -ceq 'File.FileName' -and (Get-LongName $value) -ceq $env:ARCHIVE) { return '{archive-name}' }
+            if ($rule -ceq 'File.FileName' -and $row['Component_'] -cmatch $random -and $value.Contains('|')) {
+              $short, $long = $value -split '\|', 2
+              if ($short -cnotmatch '\A[A-Za-z0-9_.!~-]{1,12}\z') { throw "The short name $short of $long is malformed." }
+              return "{short}|$long"
+            }
+            if ($rule -ceq 'File.Sequence' -and $row['Component_'] -cmatch $random) {
+              if ($value -cnotmatch '\A[0-9]+\z') { throw "File sequence $value is not a number." }
+              return '{sequence}'
+            }
+            if ($rule -cmatch '\AMsiFileHash\.HashPart[1-4]\z') {
+              if ($value -cnotmatch '\A-?[0-9]+\z') { throw "$column $value is not a hash part." }
+              return '{hash}'
+            }
+            if (($rule -cin @('Upgrade.VersionMin', 'Upgrade.VersionMax')) -and $value -ceq $env:MSI_VERSION) { return '{version}' }
+            [regex]::Replace($value, 'I[0-9a-f]{32}', {
+              param($match)
+              if (-not $aliases.ContainsKey($match.Value)) { throw "The identifier $($match.Value) belongs to nothing the MSI installs." }
+              $aliases[$match.Value]
+            })
+          }
+          function ConvertTo-Canonical([string]$value) {
+            $builder = [Text.StringBuilder]::new()
+            foreach ($character in $value.ToCharArray()) {
+              $code = [int]$character
+              if ($code -eq 92) { [void]$builder.Append('\\') }
+              elseif ($code -eq 9) { [void]$builder.Append('\t') }
+              elseif ($code -eq 10) { [void]$builder.Append('\n') }
+              elseif ($code -eq 13) { [void]$builder.Append('\r') }
+              elseif ($code -lt 32 -or $code -gt 126) { [void]$builder.Append(('\u{0:x4}' -f $code)) }
+              else { [void]$builder.Append($character) }
+            }
+            $builder.ToString()
+          }
+          $lines = [Collections.Generic.List[string]]::new()
+          foreach ($table in $tables) {
+            if ($content[$table].Rows.Count -eq 0) {
+              $lines.Add($table)
+              continue
+            }
+            foreach ($row in $content[$table].Rows) {
+              $fields = foreach ($column in $content[$table].Columns) {
+                "$($column.Name)=$(ConvertTo-Canonical (Format-Value $table $column.Name $row $row[$column.Name]))"
+              }
+              $lines.Add((@($table) + $fields) -join "`t")
+            }
+          }
+          $summary = Get-ComProperty $database 'SummaryInformation' @(0)
+          $summaryNames = 'Codepage', 'Title', 'Subject', 'Author', 'Keywords', 'Comments', 'Template', 'LastSavedBy', 'RevisionNumber', 'EditTime', 'LastPrinted', 'CreateTime', 'LastSaveTime', 'PageCount', 'WordCount', 'CharacterCount', 'Thumbnail', 'AppName', 'Security'
+          $present = 0
+          foreach ($id in 1..19) {
+            $value = Get-ComProperty $summary 'Property' @($id)
+            if ($null -eq $value) { continue }
+            $present++
+            $name = $summaryNames[$id - 1]
+            $text = if ($name -ceq 'RevisionNumber') {
+              if ($value -cnotmatch $guid) { throw "The package code $value is not a GUID." }
+              '{guid}'
+            } elseif ($name -cin @('LastPrinted', 'CreateTime', 'LastSaveTime')) {
+              if ($value -isnot [DateTime]) { throw "The summary property $name is not a time." }
+              '{time}'
+            } else { [string]$value }
+            $lines.Add("$(ConvertTo-Canonical "$([char]5)SummaryInformation")`tProperty=$name`tValue=$(ConvertTo-Canonical $text)")
+          }
+          if ($present -ne (Get-ComProperty $summary 'PropertyCount' @())) { throw 'The summary information holds a property an MSI does not define.' }
+          $alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._'
+          function ConvertTo-StreamName([string]$name, [bool]$isTable) {
+            $builder = [Text.StringBuilder]::new()
+            if ($isTable) { [void]$builder.Append([char]0x4840) }
+            $index = 0
+            while ($index -lt $name.Length) {
+              $first = $alphabet.IndexOf($name[$index])
+              $second = if ($index + 1 -lt $name.Length) { $alphabet.IndexOf($name[$index + 1]) } else { -1 }
+              if ($first -lt 0) { [void]$builder.Append($name[$index]); $index += 1 }
+              elseif ($second -lt 0) { [void]$builder.Append([char](0x4800 + $first)); $index += 1 }
+              else { [void]$builder.Append([char](0x3800 + $first + ($second -shl 6))); $index += 2 }
+            }
+            $builder.ToString()
+          }
+          function ConvertFrom-StreamName([string]$name) {
+            -join @(foreach ($character in $name.ToCharArray()) {
+              $code = [int]$character
+              if ($code -eq 0x4840) { '!' }
+              elseif ($code -ge 0x4800 -and $code -lt 0x4840) { $alphabet[$code - 0x4800] }
+              elseif ($code -ge 0x3800 -and $code -lt 0x4800) { "$($alphabet[($code - 0x3800) -band 63])$($alphabet[($code - 0x3800) -shr 6])" }
+              else { ConvertTo-Canonical ([string]$character) }
+            })
+          }
+          $required = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $optional = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($system in '_Tables', '_Columns', '_StringPool', '_StringData') { [void]$required.Add((ConvertTo-StreamName $system $true)) }
+          foreach ($table in $tables) { [void]$optional.Add((ConvertTo-StreamName $table $true)) }
+          foreach ($table in 'Binary', 'Icon') {
+            foreach ($row in $content[$table].Rows) { [void]$required.Add((ConvertTo-StreamName "$table.$($row['Name'])" $false)) }
+          }
+          foreach ($row in $content['Media'].Rows) {
+            if ($row['Cabinet'] -cmatch '\A#') { [void]$required.Add((ConvertTo-StreamName $row['Cabinet'].Substring(1) $false)) }
+          }
+          [void]$required.Add("$([char]5)SummaryInformation")
+          if ($env:SIGNED -ceq 'true') {
+            [void]$required.Add("$([char]5)DigitalSignature")
+            [void]$optional.Add("$([char]5)MsiDigitalSignatureEx")
+          }
+          $unaccounted = [Collections.Generic.List[string]]::new()
+          foreach ($element in $elements) {
+            $name = ConvertFrom-StreamName $element.Key
+            Write-Host "The MSI holds $name, element type $($element.Value)."
+            if ($element.Value -ne 2) { $unaccounted.Add("The MSI holds the storage $name, which nothing accounts for.") }
+            elseif (-not $required.Remove($element.Key) -and -not $optional.Remove($element.Key)) { $unaccounted.Add("The MSI holds the stream $name, which nothing accounts for.") }
+          }
+          foreach ($missing in $required) { $unaccounted.Add("The MSI lacks the stream $(ConvertFrom-StreamName $missing).") }
+          foreach ($problem in $unaccounted) { Write-Host "::error::$problem" }
+          $actual = $lines.ToArray()
+          [Array]::Sort($actual, [StringComparer]::Ordinal)
+          $dump = Join-Path $env:RUNNER_TEMP 'installer-tables'
+          New-Item -ItemType Directory -Path $dump -Force | Out-Null
+          [IO.File]::WriteAllText((Join-Path $dump 'windows-installer-content.txt'), (($actual -join "`n") + "`n"))
+          $expected = @(Get-Content -LiteralPath 'expected/apps/desktop/src-tauri/windows-installer-content.txt' | Where-Object { $_ -ne '' })
+          $expectedSorted = [string[]]$expected
+          [Array]::Sort($expectedSorted, [StringComparer]::Ordinal)
+          $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($line in $expectedSorted) { [void]$allowed.Add(($line -split "`t")[0]) }
+          foreach ($table in $tables) {
+            if (-not $allowed.Contains($table)) { Write-Host "::error::The MSI holds the $table table, which the expected content does not allow." }
+          }
+          if (($actual -join "`n") -cne ($expectedSorted -join "`n")) {
+            foreach ($difference in Compare-Object -ReferenceObject $expectedSorted -DifferenceObject $actual -CaseSensitive) {
+              $side = if ($difference.SideIndicator -eq '=>') { 'unexpected' } else { 'missing' }
+              Write-Host "$side`t$($difference.InputObject)"
+            }
+            throw 'The MSI tables and summary differ from apps/desktop/src-tauri/windows-installer-content.txt; the canonical rows are in the installer-tables artifact.'
+          }
+          if ($unaccounted.Count -ne 0) { throw 'The MSI streams and storages are not exactly the ones its tables, summary and signature account for.' }
+      - name: Keep the canonical MSI tables for review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.artifact }}-tables
+          path: ${{ runner.temp }}/installer-tables/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Unpack the MSI files without running any custom action, check each against the expected list and hand over the inspected hash
+        id: files
+        run: |
+          $msi = (Resolve-Path -LiteralPath "installer/$env:FILE").Path
+          $contents = Join-Path $env:RUNNER_TEMP 'msi-contents'
+          $extract = Start-Process -FilePath msiexec.exe -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$contents`"" -Wait -PassThru
+          if ($extract.ExitCode -ne 0) { throw "Unpacking the MSI failed with exit code $($extract.ExitCode)." }
+          $programs = @(Get-ChildItem -LiteralPath $contents -Recurse -Filter goblins-desktop.exe -File)
+          if ($programs.Count -ne 1) { throw "Expected one program inside the MSI, found $($programs.Count)." }
+          $base = $programs[0].DirectoryName
+          $expected = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+          $expected['goblins-desktop.exe'] = $env:PROGRAM_SHA256
+          $expected['runtime/LICENSE'] = $env:LICENSE_SHA256
+          $expected["runtime/engine/$env:ARCHIVE"] = $env:ARCHIVE_SHA256
+          $expected['runtime/engine/manifest.json'] = $env:MANIFEST_SHA256
+          $expected['runtime/engine/manifest.sig'] = $env:SIGNATURE_SHA256
+          $expected['runtime/engine/release-key.pem'] = $env:RELEASE_KEY_SHA256
+          $expected['runtime/engine/install-development.py'] = $env:INSTALL_SCRIPT_SHA256
+          $expected['runtime/engine/release-manifest.py'] = $env:MANIFEST_SCRIPT_SHA256
+          $expected['runtime/engine/herdr-core-linux-x86_64.tar.gz'] = $env:HERDR_SHA256
+          $found = 0
+          foreach ($file in Get-ChildItem -LiteralPath $contents -Recurse -File) {
+            if ($file.DirectoryName -eq $contents -and $file.Extension -eq '.msi') { continue }
+            if (-not $file.FullName.StartsWith($base + [IO.Path]::DirectorySeparatorChar)) { throw "The MSI installs $($file.FullName) outside the application folder." }
+            $relative = [IO.Path]::GetRelativePath($base, $file.FullName).Replace('\', '/')
+            if (-not $expected.ContainsKey($relative)) { throw "The MSI installs $relative, which is not on the expected list." }
+            $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne $expected[$relative]) { throw "$relative has SHA-256 $actual, not the expected $($expected[$relative])." }
+            $found++
+          }
+          if ($found -ne $expected.Count) { throw "The MSI installs $found of the $($expected.Count) expected files." }
+          $again = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($again -cne $env:INSPECTED_SHA256) { throw 'The MSI changed while it was being checked.' }
+          "sha256=$env:INSPECTED_SHA256" >> $env:GITHUB_OUTPUT

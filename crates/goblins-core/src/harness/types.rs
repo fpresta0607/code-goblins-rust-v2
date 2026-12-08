@@ -318,12 +318,20 @@ pub struct TurnRecord {
 
 /// A finished turn that failed for a stated reason, with the program it ran.
 #[derive(Debug, Clone)]
-pub struct TurnFailure {
+pub struct FinishedTurn {
     pub chat_id: String,
     pub turn_id: String,
     pub executable: PathBuf,
-    pub failure: crate::agents::AgentFailure,
+    pub completed: bool,
+    pub failure: Option<crate::agents::AgentFailure>,
     pub finished_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TurnRow {
+    pub chat_id: String,
+    pub record: TurnRecord,
+    pub program: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

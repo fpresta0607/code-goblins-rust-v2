@@ -37,6 +37,8 @@ struct StoredTurn {
     cancel_operation: Option<String>,
     #[serde(default)]
     usage: Option<ChatUsage>,
+    #[serde(default)]
+    program: Option<PathBuf>,
 }
 
 /// One owner next to SessionService. This coordinator persists conversation
@@ -309,10 +311,31 @@ impl ChatService {
         if !turns.is_empty() && resume_id.is_none() {
             return Err(HarnessError::Conflict("the previous turn has no confirmed provider session; create a new chat instead of guessing".into()));
         }
+        let mut executable = chat.spec.executable.clone();
+        let mut environment = chat.spec.environment.clone();
+        let mut options = chat.spec.options.clone();
+        if let Some(current) = self
+            .current_program(&chat, turns.last(), resume_id.is_some())
+            .await?
+        {
+            executable = current.executable;
+            options.acp_arguments = current.arguments;
+            for (name, value) in &current.replaced_environment {
+                if environment.set.get(name) == Some(value) {
+                    environment.set.remove(name);
+                }
+            }
+            environment.set.extend(current.environment);
+            for path in &mut options.sandbox.runtime_readonly_paths {
+                if *path == current.replaced_folder {
+                    path.clone_from(&current.folder);
+                }
+            }
+        }
         let delivered = match (chat.spec.kind, self.environment.get()) {
-            (HarnessKind::Acp, Some(environment)) => {
-                environment
-                    .session_delivery(&chat.spec.executable, &chat.spec.cwd)
+            (HarnessKind::Acp, Some(delivery)) => {
+                delivery
+                    .session_delivery(&executable, &chat.spec.cwd)
                     .await?
             }
             _ => Delivery::default(),
@@ -325,7 +348,7 @@ impl ChatService {
             interactive: false,
             turn_id: request.id.clone(),
             kind: chat.spec.kind,
-            executable: chat.spec.executable.clone(),
+            executable,
             cwd: chat.spec.cwd.clone(),
             text: request.text.clone(),
             model: chat.spec.model.clone(),
@@ -334,9 +357,9 @@ impl ChatService {
                 .directory
                 .join(&chat.instance_id)
                 .join("pi-state/session.jsonl"),
-            environment: chat.spec.environment.clone(),
+            environment,
             delivered,
-            options: chat.spec.options.clone(),
+            options,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");
@@ -373,6 +396,7 @@ impl ChatService {
             },
             cancel_operation: None,
             usage: None,
+            program: Some(descriptor.executable.clone()),
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -512,6 +536,7 @@ impl ChatService {
             },
             cancel_operation: None,
             usage: None,
+            program: Some(descriptor.executable.clone()),
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -768,40 +793,42 @@ impl ChatService {
         Ok(turn.record)
     }
 
-    /// The programs of conversations with a turn queued, running or being
-    /// cancelled, so nothing is switched under a turn in flight.
-    pub async fn active_executables(&self) -> Result<Vec<PathBuf>> {
-        let programs: Vec<String> = self
-            .store
-            .call(|db, _| {
-                let mut statement = db.prepare(
-                    "SELECT DISTINCT json_extract(c.stored,'$.spec.executable')
-                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                     WHERE json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling')",
-                )?;
-                let rows = statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                Ok(rows)
-            })
-            .await?;
-        Ok(programs.into_iter().map(PathBuf::from).collect())
+    async fn current_program(
+        &self,
+        chat: &StoredChat,
+        last: Option<&StoredTurn>,
+        resuming: bool,
+    ) -> Result<Option<crate::agents::CurrentProgram>> {
+        let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
+            return Ok(None);
+        };
+        if chat.spec.kind != HarnessKind::Acp || !chat.spec.executable.starts_with(&agents) {
+            return Ok(None);
+        }
+        let last_ran = last
+            .and_then(|turn| turn.program.as_deref())
+            .unwrap_or(&chat.spec.executable);
+        Ok(crate::agents::current_program(
+            &self.store,
+            &agents,
+            &chat.spec.executable,
+            last_ran,
+            resuming,
+        )
+        .await?)
     }
 
-    /// Finished turns that failed for a stated reason at or after a time,
-    /// oldest first, so the agent service can reflect them on the agent.
-    pub async fn turn_failures(&self, since_ms: i64) -> Result<Vec<TurnFailure>> {
+    async fn turn_rows(&self, condition: &'static str, since_ms: i64) -> Result<Vec<TurnRow>> {
         let rows: Vec<(String, String, String)> = self
             .store
             .call(move |db, _| {
-                let mut statement = db.prepare(
-                    "SELECT t.chat_id,t.stored,json_extract(c.stored,'$.spec.executable')
+                let mut statement = db.prepare(&format!(
+                    "SELECT t.chat_id,t.stored,COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable'))
                      FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                     WHERE json_extract(t.stored,'$.record.failure') IS NOT NULL
-                     AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
+                     WHERE {condition} AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
                      ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.ordinal
-                     LIMIT 256",
-                )?;
+                     LIMIT 256"
+                ))?;
                 let rows = statement
                     .query_map([since_ms], |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -810,20 +837,69 @@ impl ChatService {
                 Ok(rows)
             })
             .await?;
-        let mut failures = Vec::new();
-        for (chat_id, stored, executable) in rows {
-            let turn: StoredTurn = serde_json::from_str(&stored)?;
-            if let Some(failure) = turn.record.failure {
-                failures.push(TurnFailure {
+        rows.into_iter()
+            .map(|(chat_id, stored, program)| {
+                let turn: StoredTurn = serde_json::from_str(&stored)?;
+                Ok(TurnRow {
                     chat_id,
-                    turn_id: turn.record.id,
-                    executable: executable.into(),
-                    failure,
-                    finished_at_ms: turn.record.updated_at_ms,
-                });
-            }
-        }
-        Ok(failures)
+                    record: turn.record,
+                    program: program.into(),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn when_quiet<T, E, F, Fut>(&self, home: &Path, then: F) -> std::result::Result<T, E>
+    where
+        F: FnOnce(Vec<String>) -> Fut,
+        Fut: Future<Output = std::result::Result<T, E>>,
+        E: From<HarnessError>,
+    {
+        let _guard = self.operations.lock().await;
+        let active = self
+            .turn_rows(
+                "json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling','uncertain')",
+                i64::MIN,
+            )
+            .await?
+            .into_iter()
+            .filter(|row| row.program.starts_with(home))
+            .map(|row| {
+                let state = serde_json::to_value(row.record.state)
+                    .ok()
+                    .and_then(|state| state.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let owner = if row.record.state == TurnState::Uncertain {
+                    "; reconcile or cancel it"
+                } else {
+                    ""
+                };
+                format!(
+                    "turn {} of chat {} is {state}{owner}",
+                    row.record.id, row.chat_id
+                )
+            })
+            .collect();
+        then(active).await
+    }
+
+    pub async fn finished_turns(&self, since_ms: i64) -> Result<Vec<FinishedTurn>> {
+        Ok(self
+            .turn_rows(
+                "(json_extract(t.stored,'$.record.failure') IS NOT NULL OR json_extract(t.stored,'$.record.state')='completed')",
+                since_ms,
+            )
+            .await?
+            .into_iter()
+            .map(|row| FinishedTurn {
+                chat_id: row.chat_id,
+                turn_id: row.record.id,
+                executable: row.program,
+                completed: row.record.state == TurnState::Completed,
+                failure: row.record.failure,
+                finished_at_ms: row.record.updated_at_ms,
+            })
+            .collect())
     }
 
     pub async fn tick(&self) -> Result<()> {

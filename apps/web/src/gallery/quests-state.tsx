@@ -1,28 +1,25 @@
 import { useState } from "react";
-import type { ProjectRules, QuestDetailView, QuestRowView } from "../ui/quests/quest-types";
+import type { QuestDetailView, QuestGroupView } from "../ui/quests/quest-types";
 import { QuestsPanel } from "../ui/quests/quests-panel";
-import type { Loadable } from "../ui/loadable";
 import { noop } from "./fixtures";
 import { StateTile } from "./state-tile";
 
 type QuestsStateProps = {
   detail: string;
-  quests: readonly QuestRowView[];
+  groups: readonly QuestGroupView[];
   openQuest?: QuestDetailView;
-  rules: Loadable<readonly ProjectRules[]>;
   failure?: string;
   initialCheckId?: string;
 };
 
-export function QuestsState({ detail, quests, openQuest, rules, failure, initialCheckId }: QuestsStateProps) {
-  const [openQuestId, setOpenQuestId] = useState<string | null>(openQuest ? quests[0].id : null);
+export function QuestsState({ detail, groups, openQuest, failure, initialCheckId }: QuestsStateProps) {
+  const [openQuestId, setOpenQuestId] = useState<string | null>(openQuest ? (groups[0]?.quests[0]?.id ?? null) : null);
   return (
     <StateTile isBare icon="task" name="Quests" detail={detail}>
       <QuestsPanel
-        quests={quests}
+        groups={groups}
         openQuestId={openQuestId}
         openQuest={openQuest ?? null}
-        rules={rules}
         failure={failure}
         initialCheckId={initialCheckId}
         onToggleQuest={(id) => setOpenQuestId(id === openQuestId ? null : id)}

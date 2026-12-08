@@ -66,7 +66,7 @@ export function CeoColumn({ chat, session, slash, blocker, connectionError, focu
                 </Keycap>
               </div>
             )}
-            <Tour />
+            <Tour onClose={() => dockRef.current?.querySelector("textarea")?.focus()} />
           </>
         }
       />

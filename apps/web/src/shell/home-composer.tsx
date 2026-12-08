@@ -45,7 +45,7 @@ export function HomeComposer({ session, slash, blocker, connectionError, focusRe
         />
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>
-      <Tour />
+      <Tour onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
     </>
   );
 }
