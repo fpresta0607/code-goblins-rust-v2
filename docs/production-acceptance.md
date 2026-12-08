@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 52 of them are required for v2.0 and 27 are deferred until after the release.
+The December 6 list had 79 gates; 53 of them are required for v2.0 and 26 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -253,8 +253,13 @@ Alerts use the dialogue frame, and What's New shows a release's changes one card
 ### F. Worktree safety
 
 - [x] F05 Preservation of dirty and unmerged work.
+- [ ] F06 Shared package caches with isolated dependency environments.
 
 Acceptance: recover dirty work without overwriting user changes, and refuse cleanup of unlanded work.
+Nothing is stored twice that can be stored once: every worktree of a project shares one build cache and one package store per tool, an agent is installed once per version for every project, and the browser a connector drives is installed once.
+A new worktree links its dependencies from the shared store where the tool supports it, and its own dependency folder stays private to it.
+Settings shows what Goblins holds on disk by kind: worktrees, build caches, package stores, agents, logs and archived history.
+Regenerable data is kept under a limit the owner can change and is cleared oldest first when the limit is reached, before the disk is full; work that has not landed is never cleared this way.
 
 - Evidence F05 | PASS | a2baa64aeb051095e373de7d1a7461829f7716e7 | Ubuntu 24.04.4 WSL2 and separate IONOS Linux x86_64 worker | Rust 1.95.0, Herdr Core 0.1.23 and real Git with the owner CLI | Reject cleanup of dirty bytes and a clean detached unmerged commit, verify the source remains unchanged, then remove the integrated worktree and retry safely | Disposable repositories on both machines, with remote transfer and disconnect recovery separate | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/40>
 
@@ -354,7 +359,6 @@ Distributed execution:
 - F02 Remote host capacity and resource monitoring.
 - F03 Authenticated worker dispatch with fenced leases.
 - F04 Git worktree transfer and exact revision synchronization.
-- F06 Shared package caches with isolated dependency environments.
 - F07 Credential grants scoped to project and machine.
 - F08 Cloud handoff and return through GitHub.
 - F09 Subscription-backed cloud execution where supported.
