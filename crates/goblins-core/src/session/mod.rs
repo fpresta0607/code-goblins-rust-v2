@@ -246,6 +246,9 @@ impl SessionService {
         for observed in store::unsettled(&self.store).await? {
             // Keep one scheduler but release operation ownership between
             // sessions. A queued control need not wait for the whole fleet.
+            if !observed.record.reservation_held {
+                continue;
+            }
             let _guard = self.operations.lock().await;
             let mut value = store::get(&self.store, &observed.record.id).await?;
             if !value.record.reservation_held {
@@ -265,7 +268,13 @@ impl SessionService {
                 }
             }
         }
-        for observed in store::unsettled(&self.store).await? {
+        let unsettled = store::unsettled(&self.store).await?;
+        let mut active = reservations(&unsettled);
+        let mut snapshots: BTreeMap<PathBuf, resources::ResourceSnapshot> = BTreeMap::new();
+        for observed in unsettled {
+            if observed.record.launch_state != "queued" {
+                continue;
+            }
             let _guard = self.operations.lock().await;
             let mut value = store::get(&self.store, &observed.record.id).await?;
             if value.record.launch_state != "queued" {
@@ -282,8 +291,14 @@ impl SessionService {
                 }
                 continue;
             }
-            let active = reservations(&store::unsettled(&self.store).await?);
-            let snapshot = self.monitor.lock().await.snapshot(&value.request.cwd);
+            let snapshot = match snapshots.get(&value.request.cwd) {
+                Some(snapshot) => snapshot.clone(),
+                None => {
+                    let snapshot = self.monitor.lock().await.snapshot(&value.request.cwd);
+                    snapshots.insert(value.request.cwd.clone(), snapshot.clone());
+                    snapshot
+                }
+            };
             let admission = resources::admit(
                 &snapshot,
                 &self.policy,
@@ -338,6 +353,7 @@ impl SessionService {
             if !store::claim_launch(&self.store, &value).await? {
                 continue;
             }
+            active.push(value.request.resources.clone());
             match self.herdr.run(&run).await {
                 Ok(snapshot) => self.apply_terminal(&mut value, &snapshot.terminal).await?,
                 Err(error) => {

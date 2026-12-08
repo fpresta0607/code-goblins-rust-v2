@@ -1081,3 +1081,38 @@ async fn remote_and_local_writers_share_admission_through_recovery() {
     assert!(second_lease.fence > lease.fence);
     assert_eq!(fixture.requests("terminal.run").len(), 1);
 }
+
+const STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_TICK: u64 = 64;
+
+async fn steps_of_a_quiet_tick_with_queued_sessions(queued: usize) -> u64 {
+    let fixture = Fixture::new(json!({}));
+    let service = fixture.service().await;
+    service.start(fixture.request("running")).await.unwrap();
+    service.tick().await.unwrap();
+    for number in 0..queued {
+        service
+            .start(fixture.request(&format!("queued-{number}")))
+            .await
+            .unwrap();
+    }
+    service.tick().await.unwrap();
+    assert_eq!(
+        service.status("queued-0").await.unwrap().launch_state,
+        "queued"
+    );
+    let before = service.store.steps();
+    service.tick().await.unwrap();
+    service.store.steps() - before
+}
+
+#[tokio::test]
+async fn an_admission_pass_reads_the_queue_once_so_its_work_grows_linearly() {
+    let four = steps_of_a_quiet_tick_with_queued_sessions(4).await;
+    let eight = steps_of_a_quiet_tick_with_queued_sessions(8).await;
+    let sixteen = steps_of_a_quiet_tick_with_queued_sessions(16).await;
+
+    assert!(
+        sixteen - eight <= 2 * (eight - four) + STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_TICK,
+        "SQLite steps of a tick with 4, 8 and 16 queued sessions: {four}, {eight}, {sixteen}"
+    );
+}
