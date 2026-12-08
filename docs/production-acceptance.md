@@ -75,7 +75,7 @@ Acceptance: negotiate capabilities for each pinned adapter, account and version.
 ## C. Chat and generative UI
 
 - [ ] C01 AG-UI streaming protocol and durable event reconciliation.
-- [ ] C02 A2UI component catalog using Goblins styling.
+- [x] C02 A2UI component catalog using Goblins styling.
 - [ ] C03 Interactive charts, architecture diagrams and drawings.
 - [ ] C04 Tool-call cards, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
@@ -87,24 +87,31 @@ Acceptance: negotiate capabilities for each pinned adapter, account and version.
 
 Acceptance: run real native and ACP turns, verify ordered events with stable identities and reconnect deduplication, validate A2UI schemas and inert partial/invalid output; verify native annotation targets, atomically recorded decisions and delivery to the originating scoped agent; bind user choices to explicit drafts or exact permission decisions. Upload with project isolation, quotas, content identity, traversal/link protections and supported harness-specific image transport. Preserve composer state on refresh, mode switching and two clients; conflicts must not lose text or auto-send. Dictation is local by default, cancel and clear cannot restore late words, phone tap and desktop push-to-talk work. Execute shell only from explicit controls under scoped resources and permissions.
 
+- Evidence C02 | PASS | bdf1b8c3241f675b979afd1bf664718dfa6eeb6f | Windows 11 x86_64 | Node 24.13.0, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build Home, render the basic and Goblins catalogs, verify the QuestPanel font and foreground and capture it in view, then reject untrusted operations and invalid stream frames | Scripted controller and provider messages, bounded catalog rendering | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/38>
+
 ## D. Memory and shared context
 
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
 - [ ] D02 Warm/cold retrieval with exact source provenance.
-- [ ] D03 Redis 8 HNSW vector index and shared cache.
-- [ ] D04 Local embedding provider with configurable model.
+- [x] D03 Redis 8 HNSW vector index and shared cache.
+- [x] D04 Local embedding provider with configurable model.
 - [ ] D05 Project, revision and embedding-model isolation.
-- [ ] D06 Hybrid keyword and semantic retrieval.
+- [x] D06 Hybrid keyword and semantic retrieval.
 - [ ] D07 Context budgets, stow and compaction recovery.
-- [ ] D08 Cache expiration, eviction and SQLite fallback.
+- [x] D08 Cache expiration, eviction and SQLite fallback.
 - [ ] D09 Memory health, hit rates and latency diagnostics.
 
 Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes, project boundaries, retention/expiry and pinned authority. Verify semantic recall and latency against a labeled corpus, with no external calls by default. Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation. Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation. Require live Redis 8 and multi-client latency/throughput qualification separately from inert cache fixtures. Return only current authorized durable records; no cache-controlled approvals or writer leases. Test single-machine operation without Redis.
 
+- Evidence D03 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, two independent loopback clients | Scoped HNSW ranking across 40 searches in concurrent pairs with measured latency and throughput, plus shared SQLite-backed snapshot reads | Deterministic vectors and a small corpus, with sustained production load and model recall still requiring separate evidence | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+- Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
+- Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
+- Evidence D08 | PASS | 288e1646db8dcb399c740fa36a7682b84d074836 | Ubuntu 24.04 x86_64 | Redis 8.12.0, Rust 1.95.0, isolated local cache | Redis expiration, memory-pressure eviction, socket loss and a three-second pause preserve SQLite authority and the cache serves the latest revision after recovery | Single controller and an isolated Redis instance | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
+
 ## E. Desktop UI and development tools
 
 - [ ] E01 Tauri native shell and system tray.
-- [ ] E02 Independent draggable, resizable and maximizable tiles.
+- [x] E02 Independent draggable, resizable and maximizable tiles.
 - [ ] E03 Mobbin-informed component and layout review.
 - [ ] E04 Code editor, syntax highlighting and LSP diagnostics.
 - [ ] E05 Editable Git diffs and inline review.
@@ -117,13 +124,15 @@ Acceptance: migrate a copied V1 home losslessly; preserve original ruling bytes,
 
 Acceptance: reopen desktop after closing every window while work continues; distinguish UI restart, controller restart and engine stop. Independent project layouts and draft restoration; test keyboard, touch, focus, overflow, loading/error/stale states, contrast and reduced motion. Human and agent use the same authorized browser profile; test profile isolation, take-control/hand-back, console/network evidence, artifact rendering and annotations against immutable content hashes. Edits must be revision-bound, invalidate verification and respect project permissions. Use genuine captured application screens, not generated mockups. Controls for unavailable backends must be disabled or explain the boundary.
 
+- Evidence E02 | PASS | 6e9de5a0b1f308717ab102c3f08319db9e768434 | Ubuntu 24.04 x86_64 | Built React Home, FlexLayout 0.11.2, pinned Playwright Chromium | Drag an independent tile into another tabset, resize a splitter, maximize and restore the tabset, and verify the draft across project switches and the tile count after a reload | Browser fixture with a simulated controller | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47938651915/job/147046118866>
+
 ## F. Distributed execution and storage
 
-- [ ] F01 Trusted machine pairing and host identity verification.
-- [ ] F02 Remote host capacity and resource monitoring.
+- [x] F01 Trusted machine pairing and host identity verification.
+- [x] F02 Remote host capacity and resource monitoring.
 - [ ] F03 Authenticated worker dispatch with fenced leases.
 - [ ] F04 Git worktree transfer and exact revision synchronization.
-- [ ] F05 Preservation of dirty and unmerged work.
+- [x] F05 Preservation of dirty and unmerged work.
 - [ ] F06 Shared package caches with isolated dependency environments.
 - [ ] F07 Credential grants scoped to project and machine.
 - [ ] F08 Cloud handoff and return through GitHub.
@@ -132,19 +141,26 @@ Acceptance: reopen desktop after closing every window while work continues; dist
 
 Acceptance: private pairing with pinned host identity, signed/authenticated messages, revocation and scoped grants; remote and local writers share one ownership contract. Disconnect a worker during a write, verify uncertain ownership remains held, reconcile or resume exactly once. Recover dirty work without overwriting user changes. Verify exact source and gate receipts at every handoff. Preserve V1 shared-cache and per-worktree environment rules; no implicit production env copy. For cloud paths, obtain separate approval for independent spend and enforce lifetime, capacity and cost caps. Use supported subscription interfaces only.
 
+- Evidence F01 | PASS | 6b3fee922467f0f66ceaa537e5ba9c7d6285175e | Ubuntu 24.04.4 WSL2 controller and separate IONOS Linux x86_64 worker | Rust 1.95.0 and private Tailscale HTTPS with an unprivileged worker identity | Reject a wrong signing key, redeem once with the pinned Ed25519 key, refuse replay and an ungranted project, and refuse a signed heartbeat after revocation | Isolated project grants and one worker, with remote process dispatch covered separately | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
+- Evidence F02 | PASS | 6b3fee922467f0f66ceaa537e5ba9c7d6285175e | Ubuntu 24.04.4 WSL2 controller and separate IONOS Linux x86_64 worker | Rust 1.95.0, Herdr Core 0.1.23 and live worker measurements over private HTTPS | Sign and persist measured memory, disk and CPU capacity, reject oversized demand and stale telemetry, then admit a fresh reservation and test local writer exclusion | The probe reserved a worker lease through the Rust ledger, and the local process ran through Herdr | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
+- Evidence F05 | PASS | a2baa64aeb051095e373de7d1a7461829f7716e7 | Ubuntu 24.04.4 WSL2 and separate IONOS Linux x86_64 worker | Rust 1.95.0, Herdr Core 0.1.23 and real Git with the owner CLI | Reject cleanup of dirty bytes and a clean detached unmerged commit, verify the source remains unchanged, then remove the integrated worktree and retry safely | Disposable repositories on both machines, with remote transfer and disconnect recovery separate | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/40>
+
 ## G. CI, review and delivery
 
 - [ ] G01 V1 no-mistakes delivery policy.
-- [ ] G02 Local heavy-test admission queue.
+- [x] G02 Local heavy-test admission queue.
 - [ ] G03 Affected-project check selection and local CI runner.
 - [ ] G04 Independent review and bounded repair.
-- [ ] G05 Evidence-based test and gate receipts.
+- [x] G05 Evidence-based test and gate receipts.
 - [ ] G06 Merge trains and explicit delivery authority.
 - [ ] G07 Shared local project services with resource accounting.
 - [ ] G08 Crawler and website reconstruction workflow.
 - [ ] G09 Safe cleanup, disk management and retained unlanded work.
 
 Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization. Prove a queued gate is progress, not a stalled task. Preserve independent test execution, environment digests, and evidence that checks apply to the delivered content. Reuse V1 Crawlee with pinned sources, permission and rate controls; use the native annotated Command Center for visual feedback. Refuse destructive cleanup of unlanded work.
+
+- Evidence G02 | PASS | 620102de8e682ee442b528a274fbbb8d159409f0 | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23, two isolated Git projects and one controller concurrency slot | Start a real verification command, wait for the scheduler to report zero slots for a second project and verify that the queued command starts only after capacity is released | Local equipment with slot-based admission and bounded test commands | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47941593353/job/147056374620>
+- Evidence G05 | PASS | f85c511412866b1068c11bf0b91ef8c0555f5a5a | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23 executable and an isolated Git repository | Execute real verification commands and confirm the passing receipt binds the command, Git HEAD, worktree fingerprint and supplied environment digest, then verify that an edit during a successful command prevents a passing receipt | Local controller and Git operations with synthetic inputs | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47940578515/job/147052724605>
 
 ## H. Mobile, installation and release
 
@@ -178,6 +194,12 @@ Acceptance: install on a clean supported platform; connect a real account and pr
 
 For every checked item, record an evidence link with the exact source commit, test method, platform, result, limitations, and, when required, actual adapter/host/provider versions. A documented, owner-accepted scope change must explicitly update this checklist; do not redefine missing work as done. Source qualification is necessary but never sufficient for the release tag. Do not ship a production tag while required gates are open.
 
+Record each passing result on one Markdown list line using `- Evidence GATE_ID | PASS | FULL_COMMIT_SHA | PLATFORM | CONFIGURATION | TEST_METHOD | LIMITATIONS | <HTTPS_EVIDENCE_URL>`.
+Include the applicable adapter, host, and provider versions in the configuration field.
+If a gate needs multiple results, add a separate line for each result using the same gate ID.
+The preflight checks that each checked gate has a passing evidence record with the required fields.
+Review the linked results against the full gate before checking its box.
+
 
 ### Release sequencing clarification (December 7, 2026)
 Prioritize Redis 8 semantic retrieval, full ACP and AG-UI/A2UI integration, guided CEO startup, settings/help, and platform installers/publication. Authenticated multi-machine execution is the final phase. Do not present that deferred capability as supported. Preserve all other applicable acceptance gates and publish only from a qualified revision.
@@ -187,3 +209,7 @@ Prioritize Redis 8 semantic retrieval, full ACP and AG-UI/A2UI integration, guid
 Owner clarification: the final signed native installer must include the game-first Goblins workshop (fighting-game-inspired character roster, original art, quest dialogue, tactile controls, distinct artifact composition and deliberate motion), not a generic AI card theme. See the [canonical Workshop design contract](design-system/README.md). Functional and visual qualification are both required. No gate is closed merely because the component is implemented.
 
 Native continuity PR [#33](https://github.com/fpresta0607/code-goblins-rust-v2/pull/33), head `41852de24468603a0946922055e6d2d891c82618`, reported successful [source](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47908631884), [release](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47908631957) and [native desktop](https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47908631912) qualification. Merged into the development integration branch at `a430edd5a2aafe6127547c0c39e47d6c358e9db6`, not main or a production release. The checks do not establish full snapshot restore/uninstall, real provider or physical-device qualification, production signing or complete 79-item acceptance. Re-run the integrated source, package and native matrix after merging the visual changes.
+
+### Publisher checkpoint
+
+The [production publisher and SIQstack download cutover](production-publisher.md) records the existing V1 Windows signing identity, separate platform trust requirements, and exact website migration route. The read-only checklist preflight detects missing, duplicate and open gate IDs; it is not signing authority. No acceptance gate is closed by this change.

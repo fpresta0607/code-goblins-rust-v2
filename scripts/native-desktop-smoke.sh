@@ -15,13 +15,14 @@ printf '%s\n' '{"host_memory_reserve_bytes":0,"host_memory_reserve_percent":0,"m
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; fi
+  kill "$wm" 2>/dev/null || true
+  wait "$wm" 2>/dev/null || true
   endpoint="$(printf '%s\0%s' "$GOBLINS_STATE_DIR" "$session" | sha256sum | cut -c1-32)"
   socket="/tmp/goblins-hc-$(id -u)/$endpoint.sock"
   if [ -S "$socket" ]; then
-    HC_SOCKET="$socket" XDG_STATE_HOME="$GOBLINS_STATE_DIR/herdr" timeout 15 "$GOBLINS_TEST_HERDR" --session "$session" server stop || true
+    HC_SOCKET="$socket" XDG_STATE_HOME="$GOBLINS_STATE_DIR/herdr" timeout 15 "$GOBLINS_TEST_HERDR" server stop
+    test ! -S "$socket"
   fi
-  kill "$wm" 2>/dev/null || true
-  wait "$wm" 2>/dev/null || true
 }
 trap cleanup EXIT
 launch_shell() {

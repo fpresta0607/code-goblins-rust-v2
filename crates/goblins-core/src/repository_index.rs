@@ -14,7 +14,7 @@ const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 256;
 const MAX_TREE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_HITS: usize = 20;
+pub(crate) const MAX_HITS: usize = 20;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RepositorySnapshot {

@@ -42,3 +42,14 @@ test("custom catalog cannot be activated by an agent without local registration"
   assert.throws(() => loadA2ui(jsonl(custom, text), false));
   assert.throws(() => loadA2ui(jsonl(start, components({id:"root", component:"QuestPanel",title:"Quest",child:"body"})), false));
 });
+
+test("nested data collections are bounded before A2UI schema validation", () => {
+  const items = Array.from({ length: 96 }, (_, index) => `Item ${index + 1}`);
+  const parsed = loadA2ui(jsonl(start, text, data("/list", { items })), true);
+  parsed.dispose();
+
+  assert.throws(
+    () => loadA2ui(jsonl(start, text, data("/list", { items: [...items, "Item 97"] })), true),
+    /A2UI collection exceeds the limit/,
+  );
+});
