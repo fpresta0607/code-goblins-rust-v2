@@ -366,6 +366,7 @@ An agent can have three things to update: the adapter the registry lists, the pr
 The checker shows each with its installed and offered version, and never reports an agent as current because only its adapter is.
 Goblins installs a starter agent's program into its own versioned folder beside the adapter, so either can be updated, probed and rolled back alone; a program the owner installed himself is shown with its version and updated through that program's own update command, recorded as data per agent.
 After any of the three changes the same probe runs, and a session that the agent refuses for want of sign-in is reported as needing sign-in, not as a failed update.
+When the newer version asks for a fresh sign-in while the running version works, the running version keeps working, the owner gets a sign-in step card for the newer one, and the switch happens only once that sign-in has succeeded.
 Shared skills keep working across an agent update without being copied or reinstalled.
 
 ## After 2.0
