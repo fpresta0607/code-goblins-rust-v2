@@ -8,7 +8,14 @@ V1 [v0.5.22](https://github.com/fpresta0607/code-goblins/releases/tag/v0.5.22) r
 
 For V2 use the same established Azure signing account/profile if the owner confirms authorization and current validity. The V1 workflow's configuration names are AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (environment secrets), and SIGNING_ENDPOINT, SIGNING_ACCOUNT, SIGNING_PROFILE, SIGNING_PUBLISHER (environment variables). These are names only. Do not copy secret values to source, logs, agent context, or chat. Configure a V2-specific federated identity subject scoped to the protected release environment; V1 repository trust does not automatically authorize V2. Require owner approval and restrict deployment refs. Reject missing or partial signing configuration; V2 production has no unsigned fallback.
 
-The present Tauri executable relies on Unix APIs and a Linux/macOS Herdr runtime. Do not sign or advertise it as a native Windows executable. A Windows installer/bootstrapper must first be implemented and qualified on real Windows/WSL2, verify the downloaded guest runtime against an independently trusted release key, preserve existing work/state, explain WSL2 prerequisites, and keep the owner API loopback-only. Only then sign the finished Windows installer and any distributed PE/PowerShell files using the isolated V1 signing pattern. Do not reuse V1's binaries as a V2 installer or overwrite V1's release assets. Preserve V1 until migration and rollback are rehearsed.
+The Windows shell is a native program that starts the Linux engine inside WSL2; it does not run the engine itself.
+The release workflow builds that program unsigned, signs it, and bundles it into a standard MSI, not an NSIS installer.
+The MSI carries the engine archive, its signed manifest and signature, the release public key and the pinned Herdr Core.
+`check-windows-installer-content.yml` compares every MSI table, file and stream with `apps/desktop/src-tauri/windows-installer-content.txt`, both before signing and again on the signed file.
+Each signing job (`sign-windows-file.yml`) takes no checkout, downloads one artifact, requires its SHA-256 to match the previous job's, and installs only a signing client pinned by version and SHA-512.
+A final job requires a valid timestamped signature by the configured publisher.
+No signed installer has been qualified on real Windows with WSL2, so none is advertised or published.
+Do not reuse V1's binaries as a V2 installer or overwrite V1's release assets. Preserve V1 until migration and rollback are rehearsed.
 
 ## Other platforms
 
