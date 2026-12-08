@@ -104,16 +104,29 @@ const PATHS = {
     "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17ZM12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z",
   "issue-closed":
     "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17ZM8.5 12.2l2.4 2.4 4.6-4.7",
+  attach:
+    "M20.5 11.5 12 20a5.5 5.5 0 0 1-7.8-7.8l8.6-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8",
+  spark: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18",
+  commit: "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM3 12h5.5M15.5 12H21",
+  image:
+    "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM9 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM4 17l5-4 4 3 3-2 4 3",
+  inbox: "M4 13h4l1.5 3h5L16 13h4M5.5 5h13L20 13v6H4v-6Z",
+  globe:
+    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18",
+  gauge: "M4 17a8 8 0 1 1 16 0M12 17l4-6",
+  diff: "M12 4v7M8.5 7.5h7M8.5 18h7",
+  alert: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v6M12 16.5v.5",
+  repo: "M6 3v12M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM18 9a9 9 0 0 1-9 9",
 } as const;
 
 export type IconName = keyof typeof PATHS;
 
 // An icon draws only its name, so a redraw of the control around it passes
 // it by (tests/render-budget.spec.ts).
-export const Icon = memo(function Icon({ name }: { name: IconName }) {
+export const Icon = memo(function Icon({ name, className }: { name: IconName; className?: string }) {
   return (
     <svg
-      className="icon"
+      className={className ? `icon ${className}` : "icon"}
       viewBox="0 0 24 24"
       aria-hidden="true"
       focusable="false"

@@ -1,0 +1,10 @@
+import type { ReactNode } from "react";
+import { joinClasses } from "../join-classes";
+
+export function Stream({ children, isDense = false }: { children: ReactNode; isDense?: boolean }) {
+  return (
+    <div className={joinClasses("grid min-h-0 content-start overflow-auto", isDense ? "gap-3 p-4 text-sm" : "gap-4 p-6 text-md leading-relaxed")}>
+      {children}
+    </div>
+  );
+}

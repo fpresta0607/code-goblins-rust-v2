@@ -1,0 +1,46 @@
+import type { ReactNode } from "react";
+import { Goblin } from "./goblin";
+import type { GoblinState } from "./goblin-art";
+import { joinClasses } from "./join-classes";
+import { StateMark } from "./state-mark";
+
+type CrewRowProps = {
+  persona: string;
+  state: GoblinState;
+  title: string;
+  detail: ReactNode;
+  isOpen?: boolean;
+  isLive?: boolean;
+  isCollapsed?: boolean;
+  onSelect?: () => void;
+};
+
+export function CrewRow({ persona, state, title, detail, isOpen = false, isLive = false, isCollapsed = false, onSelect }: CrewRowProps) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={isOpen ? "true" : undefined}
+      aria-label={isCollapsed ? title : undefined}
+      title={isCollapsed ? title : undefined}
+      className={joinClasses(
+        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        isOpen && "bg-tint",
+        isCollapsed && "justify-center px-0 py-1",
+      )}
+    >
+      <Goblin persona={persona} state={state} size="md" isLive={isLive} />
+      {!isCollapsed && (
+        <>
+          <span className="min-w-0">
+            <span className="block leading-snug font-semibold">{title}</span>
+            <span className="flex items-center gap-1 text-xs whitespace-nowrap text-muted">{detail}</span>
+          </span>
+          <span className="ml-auto grid place-items-center pl-1">
+            <StateMark state={state} />
+          </span>
+        </>
+      )}
+    </button>
+  );
+}

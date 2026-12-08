@@ -1,0 +1,20 @@
+import { workingLineText, type WorkingPhase } from "../working-phase";
+import { WorkingGoblin } from "./working-goblin";
+
+const WORD_CLASSES = {
+  working: "text-muted",
+  compacting: "text-compacting",
+  retrying: "text-waiting",
+  stopping: "text-muted",
+} as const;
+
+export function WorkingLine({ phase }: { phase: WorkingPhase }) {
+  const { word, note } = workingLineText(phase);
+  return (
+    <div role="status" className="flex min-h-control-md items-center gap-3">
+      <WorkingGoblin />
+      <span className={`text-sm ${WORD_CLASSES[phase.kind]}`}>{word}</span>
+      {note && <span className="text-xs text-muted">{note}</span>}
+    </div>
+  );
+}

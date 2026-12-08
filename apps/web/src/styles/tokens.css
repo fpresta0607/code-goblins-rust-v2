@@ -68,6 +68,10 @@
   --color-danger: var(--coral-400);
   --color-added: color-mix(in srgb, var(--jade-300) 16%, transparent);
   --color-removed: color-mix(in srgb, var(--coral-400) 18%, transparent);
+  --color-compacting: var(--lavender-300);
+  --color-sprite-skin: var(--jade-400);
+  --color-sprite-visor: var(--night-975);
+  --color-sprite-eye: var(--jade-300);
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
   --composer-hero-edge: var(--gradient-brand);
   --wall-tile: linear-gradient(165deg, var(--night-800), color-mix(in srgb, var(--night-800) 80%, var(--lavender-500)));
@@ -94,7 +98,18 @@
   --portrait-lg: 96px;
   --portrait-hero: 144px;
   --keycap-edge: 4px;
+  --keycap-press: 2px;
   --frame-step: 4px;
+  --composer-width: 720px;
+  --composer-input-height: 56px;
+  --chat-min-width: 320px;
+  --chat-tiled-min-width: 300px;
+  --scene-art-width: 1100px;
+  --measure: 68ch;
+  --shot-width: 300px;
+  --bars-width: 360px;
+  --scene-height: 720px;
+  --scene-height-tall: 1000px;
 }
 
 [data-theme="light"] {
@@ -116,6 +131,7 @@
   --color-danger: var(--coral-700);
   --color-added: color-mix(in srgb, var(--jade-400) 18%, transparent);
   --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
+  --color-compacting: var(--lavender-500);
   --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;

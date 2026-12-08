@@ -1,0 +1,151 @@
+import { useState } from "react";
+import { ActionRow } from "../ui/stream/action-row";
+import { BarList } from "../ui/stream/bar-list";
+import { DiffCounts } from "../ui/stream/diff-counts";
+import { FoldLine } from "../ui/stream/fold-line";
+import { ConnectorRow } from "../ui/stream/connector-row";
+import { HelperRow } from "../ui/stream/helper-row";
+import { Picture } from "../ui/stream/picture";
+import { PlanCard } from "../ui/stream/plan-card";
+import { Receipt } from "../ui/stream/receipt";
+import { WorkingGoblin } from "../ui/stream/working-goblin";
+import { WorkingLine } from "../ui/stream/working-line";
+import { ShellBlock } from "../ui/stream/shell-block";
+import { StatGroup } from "../ui/stream/stat-group";
+import { UserMessage } from "../ui/stream/user-message";
+import { noop } from "./fixtures";
+import { GalleryGroup } from "./gallery-group";
+import { GallerySection } from "./gallery-section";
+import { PageSample } from "./page-sample";
+
+export function StreamSection() {
+  const [isRunOpen, setIsRunOpen] = useState(true);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  return (
+    <GallerySection id="stream" title="Stream">
+      <GalleryGroup title="Message">
+        <UserMessage>Fix the failing login tests on atlas.</UserMessage>
+      </GalleryGroup>
+
+      <GalleryGroup title="Action rows">
+        <div className="grid max-w-composer gap-1">
+          <ActionRow icon="file" verb="Read" target="src/auth/session.rs" onToggle={noop} />
+          <ActionRow
+            icon="edit"
+            verb="Edit"
+            target="src/auth/session.rs"
+            note={<DiffCounts added={9} removed={2} />}
+            isOpen={isEditOpen}
+            onToggle={() => setIsEditOpen((current) => !current)}
+          >
+            <ShellBlock command="git diff src/auth/session.rs" lines={[{ text: "1 file changed" }]} />
+          </ActionRow>
+          <ActionRow
+            icon="terminal"
+            verb="Run"
+            target="cargo test login"
+            note="3.4s"
+            isOpen={isRunOpen}
+            onToggle={() => setIsRunOpen((current) => !current)}
+          >
+            <ShellBlock
+              command="cargo test login"
+              lines={[
+                { text: "running 14 tests" },
+                { text: "test login::renews_expired_session ...", result: "ok" },
+                { text: "test login::keeps_old_order ...", result: "FAILED", isFailure: true },
+              ]}
+              hiddenLineCount={38}
+              onShowRest={noop}
+            />
+          </ActionRow>
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Connectors and helpers">
+        <div className="grid max-w-composer gap-1">
+          <ConnectorRow provider="supabase" name="Supabase" tool="List projects" duration="0.4s" onOpen={noop} />
+          <ConnectorRow provider="vercel" name="Vercel" tool="Get deployment" duration="1.2s" onOpen={noop} />
+          <ConnectorRow provider="context7" name="Context7" tool="Query docs" duration="2.0s" onOpen={noop} />
+          <ConnectorRow provider="github" name="GitHub" tool="Search issues" duration="0.8s" onOpen={noop} />
+          <HelperRow persona="general" state="working" name="Scout" task="Find tests that assume the old order" onOpen={noop} />
+          <HelperRow persona="tester" state="done" name="Fig" task="Run the full suite" onOpen={noop} />
+          <HelperRow persona="debugger" state="failed" name="Bug" task="Reproduce the failure" onOpen={noop} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Working goblin">
+        <div className="grid gap-1">
+          <WorkingLine phase={{ kind: "working", word: "Brewing" }} />
+          <WorkingLine phase={{ kind: "compacting" }} />
+          <WorkingLine phase={{ kind: "retrying", attempt: 2, limit: 5, reason: "rate limited" }} />
+          <WorkingLine phase={{ kind: "stopping" }} />
+          <div className="flex items-center gap-4">
+            <WorkingGoblin isLarge label="Working" />
+            <WorkingGoblin isLarge isStill label="Still" />
+          </div>
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Plan">
+        <PlanCard
+          title="Plan"
+          steps={[
+            { label: "Reproduce the failure", status: "done" },
+            { label: "Move the refresh ahead of expiry", status: "done" },
+            { label: "Fix the stale test", status: "done" },
+            { label: "Run the full suite", status: "current" },
+            { label: "Hand the patch to Moss", status: "pending" },
+          ]}
+        />
+      </GalleryGroup>
+
+      <GalleryGroup title="Receipt">
+        <div className="max-w-composer">
+          <Receipt
+            title="quest complete"
+            lines={[
+              { label: "checkout review", value: "212 passed", isGood: true },
+              { label: "reviewed by", value: "Moss" },
+              { label: "merged into", value: "main" },
+            ]}
+          />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Fold lines">
+        <div className="flex flex-wrap items-center gap-6">
+          <FoldLine hasMark label="3 actions" onClick={noop} />
+          <FoldLine icon="spark" label="Thought 6s" onClick={noop} />
+          <FoldLine label="38 more lines" onClick={noop} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Numbers and bars">
+        <div className="grid gap-4">
+          <StatGroup
+            stats={[
+              { value: "14", label: "tests passed", tone: "working" },
+              { value: "1", label: "needs you", tone: "waiting" },
+              { value: "2", label: "failed", tone: "danger" },
+              { value: "3", label: "files changed" },
+            ]}
+          />
+          <BarList
+            label="Suite time in seconds: before 41, after 12"
+            bars={[
+              { label: "before", value: "41s", ratio: 1, isMuted: true },
+              { label: "after", value: "12s", ratio: 0.29 },
+            ]}
+          />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Picture">
+        <Picture caption="login-after.png" onOpen={noop}>
+          <PageSample />
+        </Picture>
+      </GalleryGroup>
+    </GallerySection>
+  );
+}

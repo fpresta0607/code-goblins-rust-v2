@@ -1,0 +1,38 @@
+import { animationKey, playsLoop, portraitKey, type GoblinState } from "./goblin-art";
+import { joinClasses } from "./join-classes";
+
+const PORTRAITS = import.meta.glob<string>("../assets/roster/portraits/*.png", { eager: true, query: "?url", import: "default" });
+const ANIMATIONS = import.meta.glob<string>("../assets/roster/animations/*/*.webp", { eager: true, query: "?url", import: "default" });
+
+export type GoblinSize = "sm" | "md" | "lg" | "hero";
+
+const SIZE_CLASSES: Record<GoblinSize, string> = {
+  sm: "size-portrait-sm",
+  md: "size-portrait-md",
+  lg: "size-portrait-lg",
+  hero: "size-portrait-hero",
+};
+
+type GoblinProps = {
+  persona: string;
+  state: GoblinState;
+  size: GoblinSize;
+  isLive?: boolean;
+  className?: string;
+};
+
+export function Goblin({ persona, state, size, isLive = false, className }: GoblinProps) {
+  const portrait = PORTRAITS[portraitKey(persona)];
+  const shouldPlay = playsLoop(state, isLive);
+  return (
+    <picture className="contents">
+      {shouldPlay && <source media="(prefers-reduced-motion: reduce)" srcSet={portrait} />}
+      <img
+        src={shouldPlay ? ANIMATIONS[animationKey(persona, state)] : portrait}
+        alt=""
+        draggable={false}
+        className={joinClasses("block flex-none object-contain", SIZE_CLASSES[size], className)}
+      />
+    </picture>
+  );
+}

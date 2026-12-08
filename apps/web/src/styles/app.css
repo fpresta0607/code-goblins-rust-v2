@@ -45,6 +45,10 @@
   --color-danger: var(--color-danger);
   --color-added: var(--color-added);
   --color-removed: var(--color-removed);
+  --color-compacting: var(--color-compacting);
+  --color-sprite-skin: var(--color-sprite-skin);
+  --color-sprite-visor: var(--color-sprite-visor);
+  --color-sprite-eye: var(--color-sprite-eye);
 
   --color-background: var(--color-canvas);
   --color-foreground: var(--color-text);
@@ -79,9 +83,183 @@
   --spacing-4: var(--space-4);
   --spacing-6: var(--space-6);
   --spacing-8: var(--space-8);
+  --spacing-control-md: var(--control-md);
+  --spacing-control-lg: var(--control-lg);
+  --spacing-touch: var(--touch-target);
+  --spacing-icon-md: var(--icon-md);
+  --spacing-icon-lg: var(--icon-lg);
+  --spacing-portrait-sm: var(--portrait-sm);
+  --spacing-portrait-md: var(--portrait-md);
+  --spacing-portrait-lg: var(--portrait-lg);
+  --spacing-portrait-hero: var(--portrait-hero);
+  --spacing-sidebar: var(--sidebar-width);
+  --spacing-sidebar-collapsed: var(--sidebar-collapsed);
+  --spacing-tile-title: var(--tile-title-height);
+  --spacing-tile: var(--tile-min-width);
+  --spacing-composer: var(--composer-width);
+  --spacing-composer-input: var(--composer-input-height);
+  --spacing-measure: var(--measure);
+  --spacing-shot: var(--shot-width);
+  --spacing-bars: var(--bars-width);
+  --spacing-scene: var(--scene-height);
+  --spacing-scene-tall: var(--scene-height-tall);
+  --spacing-press: var(--keycap-press);
+  --default-transition-duration: var(--dur-fast);
+
+  --background-image-brand: var(--gradient-brand);
+}
+
+@utility sprite {
+  --px: var(--sprite-cell);
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: repeat(11, var(--px));
+  grid-auto-rows: var(--px);
+  &[data-large] {
+    --px: calc(2 * var(--sprite-cell));
+  }
+}
+
+@utility sprite-eyes {
+  position: absolute;
+  top: calc(5 * var(--px));
+  left: calc(4 * var(--px));
+  display: grid;
+  grid-template-columns: repeat(3, var(--px));
+  grid-auto-rows: var(--px);
+}
+
+@utility pip {
+  width: var(--space-1);
+  height: var(--space-1);
+  background: var(--color-working);
+  animation: pip 0.9s steps(1) infinite;
+  &:nth-child(2) {
+    animation-delay: 0.3s;
+  }
+  &:nth-child(3) {
+    animation-delay: 0.6s;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes pip {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@utility dialogue-frame {
+  --step: var(--frame-step);
+  padding: 2px;
+  background: var(--color-edge);
+  clip-path: polygon(
+    0 calc(2 * var(--step)),
+    var(--step) calc(2 * var(--step)),
+    var(--step) var(--step),
+    calc(2 * var(--step)) var(--step),
+    calc(2 * var(--step)) 0,
+    calc(100% - 2 * var(--step)) 0,
+    calc(100% - 2 * var(--step)) var(--step),
+    calc(100% - var(--step)) var(--step),
+    calc(100% - var(--step)) calc(2 * var(--step)),
+    100% calc(2 * var(--step)),
+    100% calc(100% - 2 * var(--step)),
+    calc(100% - var(--step)) calc(100% - 2 * var(--step)),
+    calc(100% - var(--step)) calc(100% - var(--step)),
+    calc(100% - 2 * var(--step)) calc(100% - var(--step)),
+    calc(100% - 2 * var(--step)) 100%,
+    calc(2 * var(--step)) 100%,
+    calc(2 * var(--step)) calc(100% - var(--step)),
+    var(--step) calc(100% - var(--step)),
+    var(--step) calc(100% - 2 * var(--step)),
+    0 calc(100% - 2 * var(--step))
+  );
+}
+
+@utility dialogue-inner {
+  background: var(--color-surface);
+  clip-path: inherit;
+}
+
+@utility wall-tile {
+  background: var(--wall-tile);
+}
+
+@utility composer-hero {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    var(--composer-hero-edge) border-box;
+  box-shadow: var(--composer-hero-glow);
+}
+
+@utility wall-home {
+  background:
+    linear-gradient(var(--color-sunk) 18%, transparent 44%),
+    url("../assets/roster/backgrounds/workshop-regular.webp") center bottom / max(100%, var(--scene-art-width)) auto no-repeat,
+    var(--color-sunk);
+  [data-theme="light"] & {
+    background: none;
+  }
+}
+
+@utility wall-chat {
+  background:
+    linear-gradient(var(--color-canvas) 30%, color-mix(in srgb, var(--color-canvas) 55%, transparent)),
+    url("../assets/roster/backgrounds/workshop-working.webp") right bottom / auto 100% no-repeat;
+  [data-theme="light"] & {
+    background: none;
+  }
+}
+
+@utility grid-app {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+@utility grid-app-collapsed {
+  grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr);
+}
+
+@utility grid-work {
+  grid-template-columns: minmax(var(--chat-min-width), 5fr) minmax(0, 7fr);
+}
+
+@utility grid-tile {
+  grid-template: var(--tile-title-height) minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+
+@utility grid-bars {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+@utility grid-chat {
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 @layer components {
+  .ui {
+    line-height: 1.5;
+  }
+
+  .ui .icon {
+    width: var(--icon-md);
+    height: var(--icon-md);
+    stroke-width: 1.75;
+  }
+
+  .ui .font-mono {
+    font-variant-ligatures: none;
+  }
+
+  .ui :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
   .ui,
   .ui *,
   .ui *::before,
@@ -108,6 +286,7 @@
   }
 
   .ui button {
+    justify-content: flex-start;
     margin: 0;
     padding: 0;
     border: 0;
@@ -120,6 +299,11 @@
   .ui input,
   .ui select,
   .ui textarea {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
     font: inherit;
     color: inherit;
   }
