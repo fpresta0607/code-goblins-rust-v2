@@ -130,7 +130,7 @@ Acceptance: reopen desktop after closing every window while work continues; dist
 - [x] F02 Remote host capacity and resource monitoring.
 - [ ] F03 Authenticated worker dispatch with fenced leases.
 - [ ] F04 Git worktree transfer and exact revision synchronization.
-- [ ] F05 Preservation of dirty and unmerged work.
+- [x] F05 Preservation of dirty and unmerged work.
 - [ ] F06 Shared package caches with isolated dependency environments.
 - [ ] F07 Credential grants scoped to project and machine.
 - [ ] F08 Cloud handoff and return through GitHub.
@@ -141,6 +141,7 @@ Acceptance: private pairing with pinned host identity, signed/authenticated mess
 
 - Evidence F01 | PASS | 6b3fee922467f0f66ceaa537e5ba9c7d6285175e | Ubuntu 24.04.4 WSL2 controller and separate IONOS Linux x86_64 worker | Rust 1.95.0 and private Tailscale HTTPS with an unprivileged worker identity | Reject a wrong signing key, redeem once with the pinned Ed25519 key, refuse replay and an ungranted project, and refuse a signed heartbeat after revocation | Isolated project grants and one worker, with remote process dispatch covered separately | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
 - Evidence F02 | PASS | 6b3fee922467f0f66ceaa537e5ba9c7d6285175e | Ubuntu 24.04.4 WSL2 controller and separate IONOS Linux x86_64 worker | Rust 1.95.0, Herdr Core 0.1.23 and live worker measurements over private HTTPS | Sign and persist measured memory, disk and CPU capacity, reject oversized demand and stale telemetry, then admit a fresh reservation and test local writer exclusion | The probe reserved a worker lease through the Rust ledger, and the local process ran through Herdr | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
+- Evidence F05 | PASS | a2baa64aeb051095e373de7d1a7461829f7716e7 | Ubuntu 24.04.4 WSL2 and separate IONOS Linux x86_64 worker | Rust 1.95.0, Herdr Core 0.1.23 and real Git with the owner CLI | Reject cleanup of dirty bytes and a clean detached unmerged commit, verify the source remains unchanged, then remove the integrated worktree and retry safely | Disposable repositories on both machines, with remote transfer and disconnect recovery separate | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/40>
 
 ## G. CI, review and delivery
 
