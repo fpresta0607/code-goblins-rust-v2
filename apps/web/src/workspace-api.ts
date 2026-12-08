@@ -5,6 +5,7 @@ import {
   type ResourceRequest,
   type Session,
 } from "./client";
+import { consumeJournalSse } from "./agui-observation";
 
 export interface SshProfile {
   id: string; label: string; hostname: string; username: string; port: number;
@@ -728,6 +729,19 @@ export function createWorkspaceClient(token: string) {
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
     queueAction: async (chat: string, id: string, action: QueueAction) =>
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue/${segment(id)}`, action), "message"),
+    observeTurn: async (chat: string, turn: string, after: number, signal: AbortSignal,
+      publish: (rows: ChatEvent[]) => void) => {
+      if (!token) throw new Error("Open Home from the running Goblins controller.");
+      const response = await fetch(`/v2/chats/${segment(chat)}/turns/${segment(turn)}/agui?journal_after=${after}`, {
+        signal, cache: "no-store", redirect: "error",
+        headers: {"X-Goblins-Token": token, Accept: "text/event-stream"},
+      });
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error("AG-UI observation unavailable.");
+      }
+      await consumeJournalSse(response.body, chat, turn, after, signal, publish);
+    },
     turnEvents: async (
       chat: string,
       turn: string,

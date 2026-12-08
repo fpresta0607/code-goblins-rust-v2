@@ -543,7 +543,7 @@ await page.route(`${origin}/**`, async (route) => {
         .takeovers.find((item) => item.operation_id === parts[5]);
       takeover.state = "cancelled";
       value = { takeover };
-    } else if (parts[2] === "chats" && parts.at(-1) === "events") {
+    } else if (parts[2] === "chats" && ["events","agui"].includes(parts.at(-1))) {
       const all = [
         {
           seq: 1,
@@ -570,6 +570,16 @@ await page.route(`${origin}/**`, async (route) => {
           created_at_ms: 0,
         },
       ];
+      if (parts.at(-1)==="agui") {
+        const after=Number(url.searchParams.get("journal_after"));
+        const frames=[
+          {type:"RUN_STARTED",threadId:parts[3],runId:parts[5]},
+          {type:"CUSTOM",name:"goblins.journal_ready",value:{version:1,threadId:parts[3],runId:parts[5],after}},
+          {type:"CUSTOM",name:"goblins.journal_page",value:{threadId:parts[3],runId:parts[5],rows:all.filter(event=>event.seq>after).slice(0,1)}},
+        ].filter(frame=>frame.name!=="goblins.journal_page"||frame.value.rows.length);
+        await route.fulfill({contentType:"text/event-stream",body:frames.map(frame=>"data: "+JSON.stringify(frame)+"\n\n").join("")});
+        return;
+      }
       value = {
         events: all.filter(
           (event) => event.seq > Number(url.searchParams.get("after_seq")),

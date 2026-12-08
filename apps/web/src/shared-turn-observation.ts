@@ -5,22 +5,25 @@ type Stage = { state: string; updated_at_ms: number };
 export type TurnSnapshot<T> = { events: readonly T[]; error: string };
 type Reader<T> = (cursor: number, signal: AbortSignal) => Promise<T[]>;
 type Listener<T> = (snapshot: TurnSnapshot<T>) => void;
+type StreamReader<T> = (cursor: number, signal: AbortSignal, publish: (rows: T[]) => void) => Promise<void>;
+const activeStage = (stage: string) => ["queued", "running", "cancelling"].includes(stage);
 type Entry<T> = {
   turnId: string; stage: Stage; reader: Reader<T>; controller: AbortController;
   cursor: number; snapshot: TurnSnapshot<T>; listeners: Set<Listener<T>>;
   timer?: ReturnType<typeof setTimeout>; reading: boolean;
+  stream?: StreamReader<T>; attemptedStream: boolean;
 };
 
 /** One observation per controller-client/chat/turn, with no persistent
  * unbounded cache. The last unsubscriber cancels only reads, never a job. */
 export class TurnObservationPool<T extends Row> {
   private entries = new Map<string, Entry<T>>();
-  subscribe(key: string, turnId: string, stage: Stage, reader: Reader<T>, listener: Listener<T>): () => void {
+  subscribe(key: string, turnId: string, stage: Stage, reader: Reader<T>, listener: Listener<T>, stream?: StreamReader<T>): () => void {
     let entry = this.entries.get(key);
     const created = !entry;
     if (!entry) {
       entry = {turnId, stage, reader, controller:new AbortController(), cursor:0,
-        snapshot:{events:[],error:""}, listeners:new Set(), reading:false};
+        snapshot:{events:[],error:""}, listeners:new Set(), reading:false, stream, attemptedStream:false};
       this.entries.set(key,entry);
     }
     if (entry.turnId !== turnId) throw new Error("Turn observation identity mismatch");
@@ -43,6 +46,7 @@ export class TurnObservationPool<T extends Row> {
     const entry = this.entries.get(key);
     if (!entry || stage.updated_at_ms < entry.stage.updated_at_ms) return;
     const changed = stage.state !== entry.stage.state;
+    if (!activeStage(entry.stage.state) && activeStage(stage.state)) entry.attemptedStream = false;
     entry.stage = stage;
     if (changed && !entry.reading) {
       clearTimeout(entry.timer);
@@ -60,7 +64,34 @@ export class TurnObservationPool<T extends Row> {
     if (entry.reading || entry.controller.signal.aborted || !entry.listeners.size) return;
     entry.reading = true;
     entry.timer = undefined;
-    void this.drain(entry);
+    if (entry.stream && activeStage(entry.stage.state) && !entry.attemptedStream) {
+      entry.attemptedStream = true;
+      void this.drainStream(entry, entry.stream);
+    } else void this.drain(entry);
+  }
+
+  private async drainStream(entry: Entry<T>, stream: StreamReader<T>) {
+    try {
+      await stream(entry.cursor, entry.controller.signal, rows => {
+        if (entry.controller.signal.aborted || !rows.length) return;
+        let cursor = entry.cursor;
+        for (const row of rows) {
+          if (row.turn_id !== entry.turnId || !Number.isSafeInteger(row.seq) || row.seq !== cursor + 1)
+            throw new Error("AG-UI journal sequence mismatch.");
+          cursor++;
+        }
+        entry.cursor = cursor;
+        this.publish(entry,{events:[...entry.snapshot.events,...rows],error:""});
+      });
+    } catch {
+      // Compatibility and disconnect fallback: never replay a prompt.
+      // The existing authenticated journal reader resumes at the last
+      // committed sequence. Its own error handling reports lost authority.
+    } finally {
+      entry.reading = false;
+      if (!entry.controller.signal.aborted && entry.listeners.size)
+        entry.timer = setTimeout(() => this.read(entry),0);
+    }
   }
 
   private async drain(entry: Entry<T>) {

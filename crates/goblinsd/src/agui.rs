@@ -2,7 +2,7 @@
 use crate::control::{ApiResult, Control};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::sse::{Event, KeepAlive, Sse},
 };
 use goblins_core::harness::{ChatEvent, HarnessError, TurnRecord, TurnRequest, TurnState};
@@ -238,6 +238,7 @@ struct StreamState {
     controller: Control,
     projection: Projection,
     pending: VecDeque<Value>,
+    journal_after: Option<u64>,
     done: bool,
 }
 
@@ -268,6 +269,9 @@ impl StreamState {
                 &mut self.pending,
             );
         }
+        if let Some(after) = self.journal_after {
+            append_journal_pages(&p.thread, &p.run, after, &rows, &mut self.pending)?;
+        }
         if let Some(snapshot) = p.state_snapshot(turn.state) {
             self.pending.push_back(snapshot);
         }
@@ -295,9 +299,52 @@ fn observation_unavailable() -> Value {
     json!({"type":"CUSTOM","name":"goblins.observation_unavailable","value":{"message":"Reconnect after reconciling controller state."}})
 }
 
+// Opt-in extension for the native Modern Chat renderer. Standard AG-UI
+// clients continue receiving the same text/state/lifecycle events. The
+// extension transports only the already-scoped and redacted journal rows;
+// no tool execution, new run, or permission operation is implied.
+#[derive(Deserialize)]
+pub(crate) struct ObserveQuery {
+    journal_after: Option<u64>,
+}
+
+fn append_journal_pages(
+    thread: &str,
+    run: &str,
+    after: u64,
+    rows: &[ChatEvent],
+    pending: &mut VecDeque<Value>,
+) -> anyhow::Result<()> {
+    let mut page = Vec::new();
+    let mut bytes = 0usize;
+    for row in rows.iter().filter(|row| row.seq > after) {
+        let size = serde_json::to_vec(row)?.len();
+        if !page.is_empty() && (page.len() >= 32 || bytes.saturating_add(size) > 512 * 1024) {
+            pending.push_back(journal_page(thread, run, &page));
+            page.clear();
+            bytes = 0;
+        }
+        page.push(row);
+        bytes = bytes.saturating_add(size);
+    }
+    if !page.is_empty() {
+        pending.push_back(journal_page(thread, run, &page));
+    }
+    Ok(())
+}
+
+fn journal_page(thread: &str, run: &str, rows: &[&ChatEvent]) -> Value {
+    json!({
+        "type": "CUSTOM",
+        "name": "goblins.journal_page",
+        "value": {"threadId": thread, "runId": run, "rows": rows}
+    })
+}
+
 pub(crate) async fn observe(
     State(controller): State<Control>,
     Path((thread, run)): Path<(String, String)>,
+    Query(query): Query<ObserveQuery>,
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
     let turn = controller
         .app
@@ -308,7 +355,7 @@ pub(crate) async fn observe(
         .into_iter()
         .find(|turn| turn.id == run)
         .ok_or_else(|| anyhow::anyhow!("turn not found"))?;
-    Ok(stream(controller, thread, turn))
+    Ok(stream(controller, thread, turn, query.journal_after))
 }
 
 pub(crate) async fn run(
@@ -317,20 +364,30 @@ pub(crate) async fn run(
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
     let (thread, request) = input.into_turn()?;
     let turn = controller.app.chats.turn(&thread, request).await?;
-    Ok(stream(controller, thread, turn))
+    Ok(stream(controller, thread, turn, None))
 }
 
 fn stream(
     controller: Control,
     thread: String,
     turn: TurnRecord,
+    journal_after: Option<u64>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let projection = Projection::new(thread, &turn);
-    let pending = VecDeque::from([projection.started(), projection.messages()]);
+    let mut pending = VecDeque::from([projection.started()]);
+    if let Some(after) = journal_after {
+        pending.push_back(json!({
+            "type":"CUSTOM",
+            "name":"goblins.journal_ready",
+            "value":{"version":1,"threadId":projection.thread,"runId":projection.run,"after":after}
+        }));
+    }
+    pending.push_back(projection.messages());
     let state = StreamState {
         controller,
         projection,
         pending,
+        journal_after,
         done: false,
     };
     let stream = futures_util::stream::unfold(state, |mut state| async move {
@@ -467,6 +524,25 @@ mod tests {
             snapshot["snapshot"]["telemetry"]["acpConfigOptions"]["data"]["options"][0]["selected"],
             "two"
         );
+    }
+
+    #[test]
+    fn journal_extension_filters_resume_cursor_and_bounds_pages() {
+        let rows = (1..=70)
+            .map(|seq| row(seq, "text_delta", "x"))
+            .collect::<Vec<_>>();
+        let mut pending = VecDeque::new();
+        append_journal_pages("chat", "turn", 5, &rows, &mut pending).unwrap();
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0]["name"], "goblins.journal_page");
+        assert_eq!(pending[0]["value"]["threadId"], "chat");
+        assert_eq!(pending[0]["value"]["runId"], "turn");
+        assert_eq!(pending[0]["value"]["rows"][0]["seq"], 6);
+        assert_eq!(pending[0]["value"]["rows"].as_array().unwrap().len(), 32);
+        assert_eq!(pending[2]["value"]["rows"][0]["seq"], 70);
+        let mut pending = VecDeque::new();
+        append_journal_pages("chat", "turn", 70, &rows, &mut pending).unwrap();
+        assert!(pending.is_empty());
     }
 
     #[test]
