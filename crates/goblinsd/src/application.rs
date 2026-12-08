@@ -39,6 +39,7 @@ pub struct Application {
     pub portfolio: goblins_core::portfolio::Portfolio,
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
     pub ceo_wake: goblins_core::ceo_wake::CeoWake,
+    pub away: goblins_core::away::Away,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
     pub mobile_origin: std::sync::OnceLock<String>,
@@ -328,6 +329,7 @@ impl Application {
         );
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
+        let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
@@ -336,6 +338,7 @@ impl Application {
             portfolio,
             portfolio_queue,
             ceo_wake,
+            away,
             questions,
             mobile,
             mobile_origin: std::sync::OnceLock::new(),
@@ -492,6 +495,7 @@ impl Application {
                     .await?;
             }
         }
+        self.away.tick().await?;
         self.ceo_wake
             .tick(&self.chats, self.portfolio.ceo().await?.as_ref())
             .await
