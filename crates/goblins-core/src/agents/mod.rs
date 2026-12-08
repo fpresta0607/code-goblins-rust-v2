@@ -6,17 +6,25 @@
 //! is fetched and says `installed` only once the files are in place; nothing
 //! runs an agent's files before that. An interrupted or failed install stays
 //! visible as failed and is repeated only when the owner asks again.
+//!
+//! An installed agent is probed before it gets work: `initialize`, then a
+//! session setup with no prompt. What it reported is kept per version, and
+//! `ready` is only ever the finding of a probe that passed.
 
 mod failure;
 mod install;
+mod probe;
 pub use failure::{AgentFailure, FailureCategory};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
+pub use probe::{
+    AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
+};
 
 use crate::{
     controller::private_dir,
     integrations::{
-        AgentManifest, IntegrationError, IntegrationService, harness_profile, host_platform,
-        parse_registry, seeded_agents,
+        AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
+        host_platform, parse_registry, seeded_agents,
     },
     state::{StateError, StateStore, now_ms},
 };
@@ -106,6 +114,8 @@ pub struct AgentConfig {
     pub registry_url: String,
     pub fetch: Arc<dyn Fetch>,
     pub install_timeout: Duration,
+    /// How long an agent may take to answer one step of a probe.
+    pub probe_timeout: Duration,
 }
 
 impl Default for AgentConfig {
@@ -115,6 +125,7 @@ impl Default for AgentConfig {
             registry_url: REGISTRY_URL.into(),
             fetch: Arc::new(HttpsFetch),
             install_timeout: Duration::from_secs(600),
+            probe_timeout: Duration::from_secs(15),
         }
     }
 }
@@ -160,6 +171,12 @@ pub struct InstallRecord {
     pub error: Option<String>,
     pub started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
+    /// What this version said about itself the last time it answered a probe.
+    #[serde(default)]
+    pub report: Option<AgentReport>,
+    /// When this version was last probed, whatever the outcome.
+    #[serde(default)]
+    pub probed_at_ms: Option<i64>,
 }
 
 /// What the owner sees for one agent.
@@ -274,7 +291,137 @@ impl AgentService {
             registry: Mutex::new(None),
         };
         service.fail_interrupted_installs().await?;
+        service.publish().await?;
         Ok(Arc::new(service))
+    }
+
+    /// Tell routing what the probes found. An agent with a working version is
+    /// listed; it is ready only when its last probe passed.
+    async fn publish(&self) -> Result<()> {
+        let statuses: Vec<AgentStatus> = self
+            .store
+            .call(|connection, _| {
+                let mut statement = connection.prepare("SELECT record FROM agent_status")?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                rows.iter()
+                    .map(|row| Ok(serde_json::from_str(row)?))
+                    .collect()
+            })
+            .await?;
+        let readiness = statuses
+            .into_iter()
+            .filter(|status| status.version.is_some())
+            .map(|status| {
+                let words = status
+                    .reason
+                    .as_ref()
+                    .map(|reason| format!(": {}", reason.message))
+                    .unwrap_or_default();
+                let reason = match status.state {
+                    AgentState::Ready => String::new(),
+                    AgentState::NeedsSignIn => format!("the agent needs a sign-in{words}"),
+                    AgentState::Failed => format!("the agent failed its last check{words}"),
+                    AgentState::Installed | AgentState::NotInstalled => {
+                        "the agent has not passed a probe yet".into()
+                    }
+                };
+                (
+                    status.id,
+                    AgentReadiness {
+                        ready: status.state == AgentState::Ready,
+                        reason,
+                    },
+                )
+            })
+            .collect();
+        self.catalog.set_agent_readiness(readiness);
+        Ok(())
+    }
+
+    /// Probe the active version on demand: `initialize` and a session setup,
+    /// with no prompt. The result replaces the agent's state.
+    pub async fn probe(&self, agent_id: &str) -> Result<AgentStatus> {
+        safe_id(agent_id)?;
+        let _guard = self.mutations.lock().await;
+        self.probe_locked(agent_id).await
+    }
+
+    async fn probe_locked(&self, agent_id: &str) -> Result<AgentStatus> {
+        let (status, record) = self.active(agent_id).await?;
+        let outcome = self.negotiate(&record, None).await?;
+        self.apply(status, record, outcome).await
+    }
+
+    /// An agent's status and the install record of the version it runs.
+    async fn active(&self, agent_id: &str) -> Result<(AgentStatus, InstallRecord)> {
+        let status = self.status(agent_id).await?;
+        let version = status
+            .version
+            .clone()
+            .ok_or_else(|| AgentError::Conflict(format!("{agent_id} has no installed version")))?;
+        let record = self
+            .install_record(agent_id, &version)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(format!("{agent_id} {version}")))?;
+        Ok((status, record))
+    }
+
+    /// Run the installed program of one version. Only a record that says
+    /// `installed` names a program, so nothing else can be started here.
+    async fn negotiate(
+        &self,
+        record: &InstallRecord,
+        authenticate: Option<(&str, Duration)>,
+    ) -> Result<probe::Negotiation> {
+        let Some(program) = record
+            .program
+            .as_ref()
+            .filter(|_| record.state == InstallState::Installed)
+        else {
+            return Ok(probe::Negotiation::failed(
+                FailureCategory::NotInstalled,
+                "this version is not installed",
+            ));
+        };
+        let cwd = self.directory.join(&record.agent_id).join("probe");
+        private_dir(&cwd)?;
+        Ok(probe::negotiate(
+            &probe::Launch {
+                program,
+                arguments: &record.arguments,
+                environment: &record.environment,
+                cwd: &cwd,
+            },
+            self.config.probe_timeout,
+            authenticate,
+        )
+        .await)
+    }
+
+    /// Keep what a probe found: the report on the version, the state on the agent.
+    async fn apply(
+        &self,
+        mut status: AgentStatus,
+        mut record: InstallRecord,
+        outcome: probe::Negotiation,
+    ) -> Result<AgentStatus> {
+        if outcome.report.is_some() {
+            record.report = outcome.report;
+        }
+        record.probed_at_ms = Some(now_ms());
+        self.save_install(
+            &record,
+            "probe",
+            json!({"state": outcome.state, "failure": outcome.failure}),
+        )
+        .await?;
+        status.state = outcome.state;
+        status.reason = outcome.failure;
+        status.updated_at_ms = now_ms();
+        self.save_status(&status).await?;
+        Ok(status)
     }
 
     /// An install that was still running when the controller stopped did not
@@ -482,16 +629,22 @@ impl AgentService {
         if let Some(status) = self.load_status(agent_id).await?
             && let Some(active) = &status.version
         {
-            if *active == agent.version {
+            if *active != agent.version {
+                return Err(AgentError::Conflict(format!(
+                    "{agent_id} is installed at {active}; update it to move to {}",
+                    agent.version
+                )));
+            }
+            // Installed and already probed: there is nothing left to do.
+            if status.state != AgentState::Installed {
                 return Ok(status);
             }
-            return Err(AgentError::Conflict(format!(
-                "{agent_id} is installed at {active}; update it to move to {}",
-                agent.version
-            )));
+            return self.probe_locked(agent_id).await;
         }
         let record = self.install_version(agent, registry.source).await?;
-        self.activate(&record).await
+        self.activate(&record).await?;
+        // A newly installed agent is probed before it can be given work.
+        self.probe_locked(agent_id).await
     }
 
     async fn install_version(
@@ -534,6 +687,8 @@ impl AgentService {
             error: None,
             started_at_ms: now_ms(),
             finished_at_ms: None,
+            report: None,
+            probed_at_ms: None,
         };
         self.save_install(&record, "install.started", json!({"registry": registry}))
             .await?;
@@ -743,8 +898,7 @@ impl AgentService {
         let encoded = serde_json::to_string(status)?;
         let (agent_id, version) = (status.id.clone(), status.version.clone());
         let data = json!({"state": status.state, "reason": status.reason}).to_string();
-        Ok(self
-            .store
+        self.store
             .call(move |connection, clock| {
                 let tx = connection.transaction()?;
                 tx.execute(
@@ -759,6 +913,7 @@ impl AgentService {
                 tx.commit()?;
                 Ok(())
             })
-            .await?)
+            .await?;
+        self.publish().await
     }
 }

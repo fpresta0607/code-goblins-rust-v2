@@ -33,6 +33,7 @@ const MODULE_VERSION: u32 = 1;
 pub struct IntegrationService {
     store: StateStore,
     runtime: RwLock<RuntimeSupport>,
+    agents: RwLock<BTreeMap<String, AgentReadiness>>,
 }
 
 impl IntegrationService {
@@ -66,7 +67,36 @@ impl IntegrationService {
         Ok(Arc::new(Self {
             store,
             runtime: RwLock::new(RuntimeSupport::default()),
+            agents: RwLock::new(BTreeMap::new()),
         }))
+    }
+
+    /// What the agent service's probes established, by profile ID. Like the
+    /// runtime support this is server wiring: no request can declare an agent
+    /// ready.
+    pub fn set_agent_readiness(&self, agents: BTreeMap<String, AgentReadiness>) {
+        *self
+            .agents
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = agents;
+    }
+
+    fn snapshot(&self, revision: u64, document: CatalogDocument) -> CatalogSnapshot {
+        CatalogSnapshot {
+            schema_version: MODULE_VERSION,
+            revision,
+            document,
+            runtime: self
+                .runtime
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+            agents: self
+                .agents
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+        }
     }
 
     /// Registration is trusted server wiring. There is deliberately no runtime
@@ -95,16 +125,7 @@ impl IntegrationService {
                 Ok((revision, document))
             })
             .await?;
-        Ok(CatalogSnapshot {
-            schema_version: MODULE_VERSION,
-            revision,
-            document,
-            runtime: self
-                .runtime
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-        })
+        Ok(self.snapshot(revision, document))
     }
 
     /// The exported representation is the same reference-only public catalog.
@@ -137,16 +158,7 @@ impl IntegrationService {
             return Err(IntegrationError::Conflict);
         }
         // Return this mutation's exact document/revision, not a later writer's.
-        Ok(CatalogSnapshot {
-            schema_version: MODULE_VERSION,
-            revision: expected_revision + 1,
-            document,
-            runtime: self
-                .runtime
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-        })
+        Ok(self.snapshot(expected_revision + 1, document))
     }
 
     /// Put an installed agent's profile in the catalog, new or existing. What

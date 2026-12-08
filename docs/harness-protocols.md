@@ -103,6 +103,19 @@ An ACP program is never looked up on PATH: a profile without an absolute program
 An agent whose program is missing is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
 A routing decision that cannot select an ACP profile marks it so and does not touch its program.
 
+An installed agent is probed before it gets work: after an install, and on demand with `POST /v2/agents/{id}/probe` or `goblinsd agent probe <id>`.
+A probe starts the installed program, sends `initialize` and sets a session up; it never sends a prompt, so it uses no provider allowance.
+Each step is given fifteen seconds, and the agent runs as a short-lived child of the controller, not as a Herdr session.
+The engine keeps, per agent and version, what the agent reported: the protocol version, its name and version, its capabilities, its sign-in methods and, when the session setup returned them, its model, mode and effort options.
+A sign-in method is kept with its ID, name, type and arguments; a variable it sets is kept by name only.
+An agent is `installed` until its first probe, then `ready`, `needs_sign_in` or `failed` with the reason.
+`ready` is only ever the result of a probe that passed: `initialize` answered with ACP version 1 and the session was created.
+`needs_sign_in` means the agent refused the session with the protocol's authentication-required error, and the reason is the agent's own words.
+`failed` covers an agent that exited, did not answer in time, or returned another error.
+Routing gives work to an installed registry agent only while it is `ready`; any other state blocks the profile with the reason, even when a request names it.
+A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
+The auth profile kinds and their declared readiness are unchanged for every other profile.
+
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
 `loadSession`. Replayed history from loading does not become output of the new

@@ -3,6 +3,7 @@
 //! stated. The words are bounded and credential-looking text is removed.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const MAX_MESSAGE: usize = 480;
 
@@ -37,6 +38,35 @@ impl AgentFailure {
             at_ms: crate::state::now_ms(),
         }
     }
+}
+
+const AUTH_REQUIRED: i32 = -32000;
+
+/// What an agent's JSON-RPC error says, in its own words: the message, and
+/// the detail it attached when that adds something.
+fn words(message: &str, data: Option<&Value>) -> String {
+    let detail = match data {
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(Value::Object(fields)) => ["details", "detail", "message", "error", "reason"]
+            .iter()
+            .find_map(|name| fields.get(*name).and_then(Value::as_str)),
+        _ => None,
+    };
+    match detail.filter(|detail| !detail.trim().is_empty() && *detail != message) {
+        Some(detail) if message.trim().is_empty() => detail.to_owned(),
+        Some(detail) => format!("{message}: {detail}"),
+        None => message.to_owned(),
+    }
+}
+
+/// Read an error an agent returned over ACP.
+pub(crate) fn from_agent(code: i32, message: &str, data: Option<&Value>) -> AgentFailure {
+    let category = if code == AUTH_REQUIRED {
+        FailureCategory::NotSignedIn
+    } else {
+        FailureCategory::Other
+    };
+    AgentFailure::new(category, &words(message, data))
 }
 
 fn secret_name(name: &str) -> bool {

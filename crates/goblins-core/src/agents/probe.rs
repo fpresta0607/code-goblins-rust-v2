@@ -1,0 +1,468 @@
+//! Asking an installed agent what it is: ACP `initialize`, then a session
+//! setup. No prompt is ever sent, so a probe uses no provider allowance. The
+//! agent runs as a short-lived child of the controller, bounded in time.
+
+use super::{
+    AgentState,
+    failure::{self, AgentFailure, FailureCategory},
+};
+use agent_client_protocol::{
+    Agent, ByteStreams, Client, Error,
+    schema::ProtocolVersion,
+    v1::{
+        ConnectionTo,
+        schema::{
+            AuthCapabilities, AuthMethod, AuthenticateRequest, ClientCapabilities,
+            InitializeRequest, InitializeResponse, NewSessionRequest,
+        },
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, Command},
+    sync::Mutex,
+};
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+const AUTH_REQUIRED: i32 = -32000;
+const INTERNAL_ERROR: i32 = -32603;
+const MAX_REPLIES: u64 = 4 * 1024 * 1024;
+const KEPT_OUTPUT: usize = 4 * 1024;
+const EXIT_NOTICE: Duration = Duration::from_millis(300);
+const EXIT_GRACE: Duration = Duration::from_secs(3);
+const MAX_METHODS: usize = 16;
+const MAX_ARGUMENTS: usize = 32;
+
+/// What an agent said about itself the last time it answered `initialize`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub protocol_version: u16,
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+    pub capabilities: ReportedCapabilities,
+    pub sign_in_methods: Vec<SignInMethod>,
+    /// Models, modes and effort levels, when a session setup returned them.
+    pub config_options: Option<Vec<ConfigOption>>,
+    pub reported_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReportedCapabilities {
+    pub load_session: bool,
+    pub prompt_image: bool,
+    pub prompt_audio: bool,
+    pub prompt_embedded_context: bool,
+    pub mcp_http: bool,
+    pub mcp_sse: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInKind {
+    /// The agent signs in itself when `authenticate` is called.
+    Agent,
+    /// The agent's own login program runs in a terminal.
+    Terminal,
+}
+
+/// A sign-in method as advertised. A variable is kept by name only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignInMethod {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub kind: SignInKind,
+    pub arguments: Vec<String>,
+    pub environment_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigOption {
+    /// `model`, `mode` or `thought_level`.
+    pub category: String,
+    pub selected: String,
+    pub selected_name: String,
+    pub choices: Vec<ConfigChoice>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+}
+
+pub(super) struct Launch<'a> {
+    pub program: &'a Path,
+    pub arguments: &'a [String],
+    pub environment: &'a BTreeMap<String, String>,
+    pub cwd: &'a Path,
+}
+
+pub(super) struct Negotiation {
+    pub state: AgentState,
+    pub failure: Option<AgentFailure>,
+    /// Present once the agent answered `initialize`.
+    pub report: Option<AgentReport>,
+}
+
+impl Negotiation {
+    pub(super) fn failed(category: FailureCategory, message: &str) -> Self {
+        Self {
+            state: AgentState::Failed,
+            failure: Some(AgentFailure::new(category, message)),
+            report: None,
+        }
+    }
+}
+
+enum Stopped {
+    TimedOut(&'static str),
+    Agent(Error),
+    /// The process was gone when the step failed.
+    Exited,
+}
+
+#[derive(Default)]
+struct Exchange {
+    report: Option<AgentReport>,
+    stopped: Option<Stopped>,
+    needs_sign_in: Option<Error>,
+}
+
+fn bounded(text: &str, limit: usize) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
+}
+
+fn variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.as_bytes()[0].is_ascii_digit()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn report(init: &InitializeResponse) -> AgentReport {
+    let wire = serde_json::to_value(init).unwrap_or_default();
+    let supported = |path: &str| wire.pointer(path).and_then(Value::as_bool) == Some(true);
+    let sign_in_methods = init
+        .auth_methods
+        .iter()
+        .take(MAX_METHODS)
+        .map(|method| {
+            let (kind, arguments, mut environment_names) = match method {
+                AuthMethod::Terminal(terminal) => (
+                    SignInKind::Terminal,
+                    terminal
+                        .args
+                        .iter()
+                        .take(MAX_ARGUMENTS)
+                        .map(|argument| bounded(argument, 256))
+                        .collect(),
+                    terminal
+                        .env
+                        .keys()
+                        .filter(|name| variable_name(name))
+                        .take(MAX_ARGUMENTS)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
+                _ => (SignInKind::Agent, Vec::new(), Vec::new()),
+            };
+            environment_names.sort();
+            SignInMethod {
+                id: bounded(&method.id().0, 128),
+                name: bounded(method.name(), 160),
+                description: method.description().map(failure::plain),
+                kind,
+                arguments,
+                environment_names,
+            }
+        })
+        .collect();
+    AgentReport {
+        protocol_version: 1,
+        agent_name: init
+            .agent_info
+            .as_ref()
+            .map(|info| bounded(&info.name, 128)),
+        agent_version: init
+            .agent_info
+            .as_ref()
+            .map(|info| bounded(&info.version, 64)),
+        capabilities: ReportedCapabilities {
+            load_session: supported("/agentCapabilities/loadSession"),
+            prompt_image: supported("/agentCapabilities/promptCapabilities/image"),
+            prompt_audio: supported("/agentCapabilities/promptCapabilities/audio"),
+            prompt_embedded_context: supported(
+                "/agentCapabilities/promptCapabilities/embeddedContext",
+            ),
+            mcp_http: supported("/agentCapabilities/mcpCapabilities/http"),
+            mcp_sse: supported("/agentCapabilities/mcpCapabilities/sse"),
+        },
+        sign_in_methods,
+        config_options: None,
+        reported_at_ms: crate::state::now_ms(),
+    }
+}
+
+/// The agent process is gone, as far as a short wait can tell.
+async fn exited(child: &Mutex<Child>) -> bool {
+    let mut child = child.lock().await;
+    matches!(
+        tokio::time::timeout(EXIT_NOTICE, child.wait()).await,
+        Ok(Ok(_))
+    )
+}
+
+async fn step<T>(
+    name: &'static str,
+    limit: Duration,
+    child: &Mutex<Child>,
+    request: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Stopped> {
+    match tokio::time::timeout(limit, request).await {
+        Err(_) => Err(Stopped::TimedOut(name)),
+        Ok(Ok(value)) => Ok(value),
+        // An internal error is also what a closed transport looks like.
+        Ok(Err(error)) if i32::from(error.code) == INTERNAL_ERROR && exited(child).await => {
+            Err(Stopped::Exited)
+        }
+        Ok(Err(error)) => Err(Stopped::Agent(error)),
+    }
+}
+
+async fn converse(
+    connection: &ConnectionTo<Agent>,
+    child: &Mutex<Child>,
+    cwd: PathBuf,
+    limit: Duration,
+    authenticate: Option<(String, Duration)>,
+) -> Exchange {
+    let mut exchange = Exchange::default();
+    // The terminal capability is advertised because sign-in implements it:
+    // the method's program is started in a Herdr terminal for the owner.
+    let capabilities = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true));
+    let init = match step(
+        "initialize",
+        limit,
+        child,
+        connection
+            .send_request(
+                InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities),
+            )
+            .block_task(),
+    )
+    .await
+    {
+        Ok(init) => init,
+        Err(stopped) => {
+            exchange.stopped = Some(stopped);
+            return exchange;
+        }
+    };
+    if init.protocol_version != ProtocolVersion::V1 {
+        exchange.stopped = Some(Stopped::Agent(
+            Error::invalid_params().data("the agent did not agree to ACP version 1"),
+        ));
+        return exchange;
+    }
+    exchange.report = Some(report(&init));
+    if let Some((method, limit)) = authenticate
+        && let Err(stopped) = step(
+            "authenticate",
+            limit,
+            child,
+            connection
+                .send_request(AuthenticateRequest::new(method))
+                .block_task(),
+        )
+        .await
+    {
+        exchange.stopped = Some(stopped);
+        return exchange;
+    }
+    match step(
+        "session/new",
+        limit,
+        child,
+        connection
+            .send_request(NewSessionRequest::new(cwd))
+            .block_task(),
+    )
+    .await
+    {
+        Ok(session) => {
+            let options = session
+                .config_options
+                .and_then(|options| serde_json::to_value(options).ok());
+            if let (Some(report), Some(Value::Array(options))) = (&mut exchange.report, options) {
+                let snapshot = crate::harness::acp_config_snapshot(&options, "probe");
+                report.config_options = serde_json::from_value(snapshot["options"].clone()).ok();
+            }
+        }
+        Err(Stopped::Agent(error)) if i32::from(error.code) == AUTH_REQUIRED => {
+            exchange.needs_sign_in = Some(error);
+        }
+        Err(stopped) => exchange.stopped = Some(stopped),
+    }
+    exchange
+}
+
+/// Keeps the tail of what the agent printed, for the reason a crash is shown with.
+async fn tail(mut stderr: tokio::process::ChildStderr) -> String {
+    let mut kept = Vec::new();
+    let mut buffer = [0_u8; 2048];
+    while let Ok(read) = stderr.read(&mut buffer).await {
+        if read == 0 {
+            break;
+        }
+        kept.extend_from_slice(&buffer[..read]);
+        if kept.len() > KEPT_OUTPUT {
+            kept.drain(..kept.len() - KEPT_OUTPUT);
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// Start the agent, ask it what it is, optionally sign in through one of its
+/// own methods, and set a session up. `limit` bounds each protocol step.
+pub(super) async fn negotiate(
+    launch: &Launch<'_>,
+    limit: Duration,
+    authenticate: Option<(&str, Duration)>,
+) -> Negotiation {
+    let mut command = Command::new(launch.program);
+    command
+        .args(launch.arguments)
+        .envs(launch.environment)
+        .current_dir(launch.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("HC_TERMINAL_ID")
+        .env_remove("HC_SOCKET")
+        .env_remove("HC_SESSION")
+        .env_remove("GOBLINS_TOKEN");
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Negotiation::failed(
+                FailureCategory::NotInstalled,
+                "the installed program is missing; install the agent again",
+            );
+        }
+        Err(error) => {
+            return Negotiation::failed(
+                FailureCategory::Crashed,
+                &format!("the agent could not be started: {error}"),
+            );
+        }
+    };
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Negotiation::failed(
+            FailureCategory::Crashed,
+            "the agent's streams are unavailable",
+        );
+    };
+    let printed = tokio::spawn(tail(stderr));
+    let child = Arc::new(Mutex::new(child));
+    let transport = ByteStreams::new(stdin.compat_write(), stdout.take(MAX_REPLIES).compat());
+    let cwd = launch.cwd.to_owned();
+    let authenticate = authenticate.map(|(method, limit)| (method.to_owned(), limit));
+    let observed = child.clone();
+    let exchange = Client
+        .v1()
+        .name("goblins")
+        .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
+            Ok(converse(&connection, &observed, cwd, limit, authenticate).await)
+        })
+        .await;
+    // The connection is closed. A conforming agent exits when its input ends.
+    let status = {
+        let mut child = child.lock().await;
+        match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+            Ok(status) => status.ok(),
+            Err(_) => {
+                let _ = child.kill().await;
+                None
+            }
+        }
+    };
+    let printed = tokio::time::timeout(EXIT_NOTICE, printed)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let crashed = || {
+        let words = if printed.trim().is_empty() {
+            match status.and_then(|status| status.code()) {
+                Some(code) => format!("the agent exited with status {code} before it answered"),
+                None => "the agent stopped before it answered".into(),
+            }
+        } else {
+            printed.clone()
+        };
+        AgentFailure::new(FailureCategory::Crashed, &words)
+    };
+    let exchange = match exchange {
+        Ok(exchange) => exchange,
+        Err(_) => Exchange {
+            stopped: Some(Stopped::Exited),
+            ..Exchange::default()
+        },
+    };
+    let (state, failure) = match (exchange.stopped, exchange.needs_sign_in) {
+        (Some(Stopped::Exited), _) => (AgentState::Failed, Some(crashed())),
+        (Some(Stopped::TimedOut(name)), _) => (
+            AgentState::Failed,
+            Some(AgentFailure::new(
+                FailureCategory::TimedOut,
+                &format!(
+                    "the agent did not answer {name} within {} seconds",
+                    limit.as_secs_f32()
+                ),
+            )),
+        ),
+        (Some(Stopped::Agent(error)), _) => {
+            let failure =
+                failure::from_agent(i32::from(error.code), &error.message, error.data.as_ref());
+            let state = if failure.category == FailureCategory::NotSignedIn {
+                AgentState::NeedsSignIn
+            } else {
+                AgentState::Failed
+            };
+            (state, Some(failure))
+        }
+        (None, Some(error)) => (
+            AgentState::NeedsSignIn,
+            Some(failure::from_agent(
+                i32::from(error.code),
+                &error.message,
+                error.data.as_ref(),
+            )),
+        ),
+        (None, None) => (AgentState::Ready, None),
+    };
+    Negotiation {
+        state,
+        failure,
+        report: exchange.report,
+    }
+}

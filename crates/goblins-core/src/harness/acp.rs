@@ -1029,7 +1029,7 @@ fn config_text(value: &Value) -> Option<&str> {
         .filter(|text| !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control))
 }
 
-fn config_snapshot(options: &[Value], source: &str) -> Value {
+pub(crate) fn config_snapshot(options: &[Value], source: &str) -> Value {
     const MAX_CHOICES: usize = 24;
     let mut projected = Vec::new();
     for category in ["model", "mode", "thought_level"] {

@@ -101,6 +101,8 @@ An ACP agent from the registry needs no catalog edit: `goblins agent install <id
 Each version goes into `agents/<id>/<version>/` under the state directory, and the profile names the absolute program in that folder.
 An agent published as an `npx` package needs npm on PATH to install; one published as a binary needs `tar` or `unzip`.
 `goblins agent status <id>` shows the agent's state and every version an install was started for.
+A newly installed agent is probed, and it gets work only while its last probe passed; its readiness is never declared by hand.
+`goblins agent probe <id>` asks the installed agent what it is again, without sending a prompt.
 
 For example, save the following as `route.json`:
 

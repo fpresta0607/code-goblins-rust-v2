@@ -454,7 +454,13 @@ fn candidate(
     // name is never looked up, so no program on PATH can stand in for one.
     let acp_uninstalled =
         profile.protocol == HarnessProtocol::Acp && !profile.executable.is_absolute();
-    let executable = if acp_unselected || acp_uninstalled {
+    // An agent installed from the registry gets work only after a probe of it
+    // passed. Its readiness is the probe's finding, never a declaration.
+    let acp_not_ready = snapshot
+        .agents
+        .get(&profile.id)
+        .filter(|agent| profile.protocol == HarnessProtocol::Acp && !agent.ready);
+    let executable = if acp_unselected || acp_uninstalled || acp_not_ready.is_some() {
         None
     } else {
         executable_path(&profile.executable, cwd)
@@ -472,6 +478,12 @@ fn candidate(
             &mut reasons,
             RouteReasonCode::ExecutableMissing,
             "this ACP agent has no installed program; install it from the registry",
+        );
+    } else if let Some(agent) = acp_not_ready {
+        block(
+            &mut reasons,
+            RouteReasonCode::AgentNotReady,
+            agent.reason.clone(),
         );
     } else if executable.is_none() {
         block(

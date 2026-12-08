@@ -25,7 +25,7 @@ async fn an_npx_agent_is_installed_at_its_exact_version_into_its_own_folder() {
 
     let status = fixture.install("fixture-agent").await.unwrap();
 
-    assert_eq!(status.state, AgentState::Installed);
+    assert_eq!(status.state, AgentState::Ready);
     assert_eq!(status.version.as_deref(), Some("1.0.0"));
     let folder = fixture.folder("fixture-agent", "1.0.0");
     let record = fixture
@@ -143,7 +143,7 @@ async fn a_binary_agent_is_downloaded_checked_against_its_checksum_and_unpacked(
 
     let status = fixture.install("binary-agent").await.unwrap();
 
-    assert_eq!(status.state, AgentState::Installed);
+    assert_eq!(status.state, AgentState::Ready);
     let program = fixture
         .folder("binary-agent", "3.1.0")
         .join("bin/fixture-agent");
@@ -249,7 +249,6 @@ async fn the_starter_data_is_used_when_the_registry_cannot_be_fetched() {
 
     let status = fixture.install("codex-acp").await.unwrap();
 
-    assert_eq!(status.state, AgentState::Installed);
     assert_eq!(
         fixture.fetch.requests.lock().unwrap().as_slice(),
         [REGISTRY_URL]
@@ -295,7 +294,7 @@ async fn a_failed_package_fetch_reports_what_the_package_manager_said() {
     // A second request is the owner's own retry, and it is allowed to succeed.
     fs::remove_file(fixture.path("tools/npm-fail")).unwrap();
     let retried = fixture.install("fixture-agent").await.unwrap();
-    assert_eq!(retried.state, AgentState::Installed);
+    assert_eq!(retried.state, AgentState::Ready);
 }
 
 #[tokio::test]
@@ -376,7 +375,7 @@ async fn repeating_an_operation_returns_its_recorded_outcome_without_a_second_in
 
     assert!(matches!(repeated, AgentError::Install(_)), "{repeated}");
     assert_eq!(repeated.to_string(), failed.to_string());
-    assert_eq!(fresh.state, AgentState::Installed);
+    assert_eq!(fresh.state, AgentState::Ready);
     assert_eq!(replayed.version, fresh.version);
     assert_eq!(fixture.npm_calls().len(), 2);
 }

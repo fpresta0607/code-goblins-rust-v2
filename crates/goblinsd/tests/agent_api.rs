@@ -221,6 +221,40 @@ async fn one_request_installs_an_agent_from_the_registry_and_reports_it() {
 }
 
 #[tokio::test]
+async fn an_installed_agent_shows_what_a_probe_found_and_can_be_probed_again() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+    let (_, installed) = f.install("fixture-agent", "press-1").await;
+
+    let (status, probed) = f.call("POST", "/v2/agents/fixture-agent/probe", None).await;
+    let (_, shown) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+
+    assert_eq!(installed["agent"]["state"], "ready");
+    assert_eq!(status, StatusCode::OK, "{probed}");
+    assert_eq!(probed["agent"]["state"], "ready");
+    assert_eq!(probed["agent"]["reason"], Value::Null);
+    let report = &shown["installs"][0]["report"];
+    assert_eq!(report["protocol_version"], 1);
+    assert_eq!(report["sign_in_methods"][1]["kind"], "terminal");
+    assert_eq!(
+        report["sign_in_methods"][1]["environment_names"],
+        json!(["FAKE_LOGIN_HINT"])
+    );
+    assert_eq!(report["config_options"][0]["category"], "model");
+    assert!(!shown.to_string().contains("private-hint-value"));
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    assert_eq!(catalog["agents"]["fixture-agent"]["ready"], true);
+}
+
+#[tokio::test]
+async fn an_agent_that_was_never_installed_cannot_be_probed() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+
+    let (status, body) = f.call("POST", "/v2/agents/fixture-agent/probe", None).await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     let f = Fixture::new(json!([{
         "id": "python-agent", "name": "Python Agent", "version": "3.0.0",

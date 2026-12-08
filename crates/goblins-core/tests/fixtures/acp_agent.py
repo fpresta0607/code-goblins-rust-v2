@@ -28,6 +28,61 @@ def options():
                  'currentValue': effort, 'options': [{'group': 'levels', 'name': 'Levels', 'options': [
                      {'value': name, 'name': name} for name in ['medium', 'high']]}]}]
 
+if mode.startswith('agent-'):
+    # An installed agent as a probe or a sign-in sees it: it answers what it is
+    # asked until its input closes, and it is never sent a prompt.
+    import os
+    state = Path(os.environ.get('FAKE_AGENT_STATE', '.'))
+    state.mkdir(parents=True, exist_ok=True)
+    def note(name, value):
+        with (state / name).open('a') as log:
+            log.write(json.dumps(value) + '\n')
+    note('launches.jsonl', {'argv': sys.argv[1:], 'hint': os.environ.get('FAKE_LOGIN_HINT')})
+    if '--login' in sys.argv:
+        # The terminal sign-in method: the agent's own interactive login.
+        (state / 'signed-in').write_text('terminal')
+        sys.exit(0)
+    if mode == 'agent-crash':
+        print('fixture agent cannot start: its runtime is missing', file=sys.stderr)
+        sys.exit(3)
+    def fail(request, code, message, details=None):
+        error = {'code': code, 'message': message}
+        if details:
+            error['data'] = {'details': details}
+        send(id=request['id'], error=error)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request.get('method')
+        note('requests.jsonl', method)
+        if mode == 'agent-hang':
+            continue
+        if method == 'initialize':
+            capabilities = request['params'].get('clientCapabilities', {})
+            methods = [{'id': 'login', 'name': 'Sign in', 'description': 'Sign in with the fixture account'}]
+            if capabilities.get('auth', {}).get('terminal'):
+                methods.append({'id': 'terminal-login', 'name': 'Log in from the terminal', 'type': 'terminal',
+                                'args': ['--login'], 'env': {'FAKE_LOGIN_HINT': 'private-hint-value'}})
+            reply(request, protocolVersion=1,
+                  agentCapabilities={'loadSession': True, 'promptCapabilities': {'image': True}},
+                  agentInfo={'name': 'fixture-agent', 'version': '9.9.9'},
+                  authMethods=methods)
+        elif method == 'authenticate':
+            if request['params']['methodId'] != 'login':
+                fail(request, -32602, 'Invalid params')
+            elif mode == 'agent-auth-refused':
+                fail(request, -32000, 'Authentication required', 'The fixture account was refused')
+            else:
+                (state / 'signed-in').write_text('agent')
+                reply(request)
+        elif method == 'session/new':
+            if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
+                fail(request, -32000, 'Authentication required', 'Run the fixture login first')
+            else:
+                reply(request, sessionId='probe-session', configOptions=options())
+        else:
+            fail(request, -32601, 'Method not found')
+    sys.exit(0)
+
 reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''

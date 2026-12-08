@@ -5,16 +5,20 @@
 #![cfg(unix)]
 
 mod install;
+mod probe;
 
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
-    integrations::{HarnessProfile, IntegrationService, host_platform},
+    integrations::{
+        Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
+        IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
+    },
     state::StateStore,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -36,6 +40,25 @@ fn script(source: &str) -> String {
 /// A fresh owner request: each press of a button carries its own ID.
 fn operation() -> String {
     format!("op-{}", uuid::Uuid::new_v4())
+}
+
+/// The drivers the daemon registers, as far as an ACP agent needs them.
+fn acp_support() -> RuntimeSupport {
+    let mut support = RuntimeSupport::default();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: BTreeSet::from([
+            Capability::Coding,
+            Capability::Review,
+            Capability::StructuredChat,
+            Capability::Streaming,
+            Capability::Resume,
+            Capability::McpTools,
+        ]),
+    });
+    support.environment_profiles = true;
+    support
 }
 
 /// Serves named local files in place of the network, and remembers what was asked.
@@ -86,6 +109,7 @@ impl Fixture {
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let store = StateStore::open(state.join("state.sqlite3")).unwrap();
         let catalog = IntegrationService::open(store.clone()).await.unwrap();
+        catalog.set_runtime_support(acp_support()).unwrap();
         let fetch = Arc::new(LocalFetch::default());
         let mut config = AgentConfig {
             npm: tools.join("npm"),
@@ -148,6 +172,24 @@ impl Fixture {
     /// One owner request to install, under its own operation ID.
     async fn install(&self, id: &str) -> goblins_core::agents::Result<AgentStatus> {
         self.service.install(id, &operation()).await
+    }
+
+    /// A structured chat request for this fixture's directory.
+    fn route(&self, selection: RouteSelection) -> RouteRequest {
+        RouteRequest {
+            project_dir: self.root.path().to_owned(),
+            selection,
+            execution_target: ExecutionTarget::Auto,
+            required_capabilities: BTreeSet::from([Capability::StructuredChat]),
+            required_mcp_server_ids: Vec::new(),
+            browser_profile_id: None,
+        }
+    }
+
+    fn route_naming(&self, id: &str) -> RouteRequest {
+        self.route(RouteSelection::Explicit {
+            profile_id: id.into(),
+        })
     }
 
     fn npm_calls(&self) -> Vec<Vec<String>> {

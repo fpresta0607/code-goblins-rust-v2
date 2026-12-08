@@ -175,6 +175,8 @@ pub enum AgentCommand {
         #[arg(long)]
         operation_id: Option<String>,
     },
+    /// Ask the installed agent what it is: initialize and a session setup, no prompt.
+    Probe { id: String },
     /// Show one agent's state and every version installed for it.
     Status { id: String },
 }
@@ -473,6 +475,10 @@ pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
             let path = format!("/v2/agents/{}/install", safe_id(&id)?);
             let body = json!({"operation_id": operation(operation_id)});
             call_within(state, "POST", &path, Some(body), AGENT_STEP).await?
+        }
+        AgentCommand::Probe { id } => {
+            let path = format!("/v2/agents/{}/probe", safe_id(&id)?);
+            call(state, "POST", &path, None).await?
         }
         AgentCommand::Status { id } => {
             call(state, "GET", &format!("/v2/agents/{}", safe_id(&id)?), None).await?
