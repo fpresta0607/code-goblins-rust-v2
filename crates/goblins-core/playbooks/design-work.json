@@ -3,6 +3,20 @@
   "title": "Design work",
   "when_to_use": "A new or reworked screen, flow or component where the look and feel matter and the owner should approve a direction before the build.",
   "default_tier": "deep",
+  "rules": [
+    "The project's DESIGN.md and design tokens come first; the rules below apply wherever they are silent.",
+    "Structure follows the real products studied in research, not a template.",
+    "No decorative carets or dropdown arrows; a row that folds is clickable as a whole and shows its count.",
+    "No pills or badges; a state is one plain word.",
+    "No dot or bullet separators between pieces of metadata; one secondary line per row.",
+    "No truncated labels; write titles short and let them wrap.",
+    "No box inside a box; lists use spacing and dividers.",
+    "Labels are two words or fewer, with no helper or disclaimer text, and an empty state is one line.",
+    "Spacing comes from one scale, and every colour, size and font comes from tokens.",
+    "Use an icon where it is unambiguous and words where it is not.",
+    "No gradient washes, glows, all-caps eyebrow labels or emoji used as decoration.",
+    "Both themes, keyboard focus and reduced motion work before the work is called done."
+  ],
   "stages": [
     {
       "id": "research",
@@ -15,18 +29,27 @@
         {
           "id": "mobbin",
           "is_optional": true,
-          "fallback": "use references the owner supplies or public pages"
+          "fallback": "study the live sites of comparable products and free galleries, and tell the owner in one line that Mobbin would add more"
+        },
+        {
+          "id": "21st",
+          "is_optional": true,
+          "fallback": "study open component libraries such as shadcn/ui and Radix, and tell the owner in one line that 21st would add more"
         }
       ],
-      "instruction": "Project {project}. Gather real-world references for this design objective: {objective}\n\nCollect at least five references, say what makes each one work, and record the findings in the project notes. Do not change application code."
+      "instruction": "Project {project}. Gather real-world references for this design objective: {objective}\n\nStart from real products: open the live sites of at least five comparable products, say what makes each one work, and keep its address. A reference connector adds more when one is connected; the free sources are enough when none is. Record the findings in the project notes. Do not change application code."
     },
     {
       "id": "direction",
       "title": "Propose a direction as pictures",
       "role": "plan",
-      "depends_on": ["research"],
+      "depends_on": [
+        "research"
+      ],
       "task_class": "build",
-      "skills": ["frontend-design"],
+      "skills": [
+        "frontend-design"
+      ],
       "connectors": [],
       "instruction": "Project {project}. From the research notes, propose two or three distinct design directions for: {objective}\n\nShow each direction as pictures the owner can compare, with a short rationale and a recommendation. The owner approves one direction before any build starts. Do not change application code."
     },
@@ -34,9 +57,13 @@
       "id": "build",
       "title": "Build from tokens",
       "role": "implement",
-      "depends_on": ["direction"],
+      "depends_on": [
+        "direction"
+      ],
       "task_class": "build",
-      "skills": ["shadcn"],
+      "skills": [
+        "shadcn"
+      ],
       "connectors": [
         {
           "id": "context7",
@@ -60,17 +87,24 @@
       "id": "critique",
       "title": "Critique against DESIGN.md",
       "role": "review",
-      "depends_on": ["build"],
+      "depends_on": [
+        "build"
+      ],
       "task_class": "build",
-      "skills": ["web-design-guidelines", "design-loop"],
+      "skills": [
+        "web-design-guidelines",
+        "design-loop"
+      ],
       "connectors": [],
-      "instruction": "Project {project}. Critique the built work for: {objective}\n\nJudge it against the project's DESIGN.md in both the light and the dark theme, on a different model than the one that built it. Report concrete findings with the file and the rule they break. Do not edit the candidate."
+      "instruction": "Project {project}. Critique the built work for: {objective}\n\nJudge it against the project's DESIGN.md and each rule above in both the light and the dark theme, on a different model than the one that built it. Report concrete findings with the file and the rule they break. Do not edit the candidate."
     },
     {
       "id": "browser-test",
       "title": "Browser test with screenshots",
       "role": "verify",
-      "depends_on": ["critique"],
+      "depends_on": [
+        "critique"
+      ],
       "task_class": "build",
       "skills": [],
       "connectors": [],

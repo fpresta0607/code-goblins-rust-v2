@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 pub const MAX_OBJECTIVE_BYTES: usize = 4096;
 const MAX_TITLE_BYTES: usize = 128;
 const MAX_SKILLS: usize = 16;
+const MAX_RULES: usize = 24;
+const MAX_RULE_BYTES: usize = 512;
 /// Stages are scheduled one at a time; the project's own gate is chosen by the
 /// owner when reviewing the proposal.
 const DEFAULT_GATE_ARGV: [&str; 3] = ["git", "diff", "--check"];
@@ -63,6 +65,9 @@ pub struct Playbook {
     pub title: String,
     pub when_to_use: String,
     pub default_tier: CheckingTier,
+    /// Lead every stage's instruction, so each fresh session works under them.
+    #[serde(default)]
+    pub rules: Vec<String>,
     pub stages: Vec<Stage>,
 }
 
@@ -94,6 +99,7 @@ pub struct PlaybookSummary {
     pub title: String,
     pub when_to_use: String,
     pub default_tier: CheckingTier,
+    pub rules: Vec<String>,
     pub stages: Vec<StageSummary>,
 }
 
@@ -112,6 +118,7 @@ impl Playbook {
             title: self.title.clone(),
             when_to_use: self.when_to_use.clone(),
             default_tier: self.default_tier,
+            rules: self.rules.clone(),
             stages: self
                 .stages
                 .iter()
@@ -141,6 +148,16 @@ fn validate(playbook: &Playbook) -> Result<(), PlaybookError> {
         || is_blank_or_oversized(&playbook.when_to_use, 1024)
     {
         return Err(invalid("invalid ID, title or guidance"));
+    }
+    let rules: BTreeSet<_> = playbook.rules.iter().collect();
+    if playbook.rules.len() > MAX_RULES
+        || rules.len() != playbook.rules.len()
+        || playbook
+            .rules
+            .iter()
+            .any(|rule| is_blank_or_oversized(rule, MAX_RULE_BYTES))
+    {
+        return Err(invalid("rules are blank, repeated, too long or too many"));
     }
     if playbook.stages.is_empty() {
         return Err(PlaybookError::NoStages(id.clone()));
@@ -238,11 +255,21 @@ pub fn load_builtin() -> Result<Vec<Playbook>, PlaybookError> {
     load(&BUILTIN_DOCUMENTS)
 }
 
-fn task_instruction(stage: &Stage, project_id: &str, objective: &str) -> String {
-    let mut text = stage
-        .instruction
-        .replace("{project}", project_id)
-        .replace("{objective}", objective);
+fn task_instruction(rules: &[String], stage: &Stage, project_id: &str, objective: &str) -> String {
+    let mut text = String::new();
+    if !rules.is_empty() {
+        text.push_str("Rules that lead this work:\n");
+        for rule in rules {
+            text.push_str(&format!("- {rule}\n"));
+        }
+        text.push('\n');
+    }
+    text.push_str(
+        &stage
+            .instruction
+            .replace("{project}", project_id)
+            .replace("{objective}", objective),
+    );
     text.push_str(&format!(
         "\n\nRole: {}.",
         format!("{:?}", stage.role).to_lowercase()
@@ -286,7 +313,7 @@ pub fn instantiate(
             task: json!({
                 "project_id": project_id,
                 "title": stage.title,
-                "instruction": task_instruction(stage, project_id, objective),
+                "instruction": task_instruction(&playbook.rules, stage, project_id, objective),
                 "worker": {},
                 "reviewer": {},
                 "gate": {"argv": DEFAULT_GATE_ARGV},
@@ -424,13 +451,15 @@ mod tests {
                 .map(|c| (c.id.clone(), c.is_optional, c.fallback.clone()))
                 .collect()
         };
+        let research = connectors("research");
         assert_eq!(
-            connectors("research"),
-            [(
-                "mobbin".to_owned(),
-                true,
-                "use references the owner supplies or public pages".to_owned()
-            )]
+            research.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            ["mobbin", "21st"]
+        );
+        assert!(
+            research
+                .iter()
+                .all(|c| c.1 && c.2.contains("tell the owner in one line"))
         );
         let build = connectors("build");
         assert_eq!(
@@ -578,10 +607,75 @@ mod tests {
         let research = spec.nodes[0].task["instruction"].as_str().unwrap();
         assert!(research.contains("Role: plan."));
         assert!(research.contains(
-            "Connector mobbin (optional): if it is not available, use references the owner supplies or public pages."
+            "Connector mobbin (optional): if it is not available, study the live sites of comparable products and free galleries, and tell the owner in one line that Mobbin would add more."
         ));
         let build = spec.nodes[2].task["instruction"].as_str().unwrap();
         assert!(build.contains("build from the project's own components"));
+    }
+
+    #[test]
+    fn instantiate_leads_every_stage_with_the_playbook_rules() {
+        let design = builtin("design-work");
+        assert!(design.rules[0].contains("DESIGN.md"));
+
+        let spec = instantiate(&design, "p", "site", "Rework the page").unwrap();
+
+        for node in &spec.nodes {
+            let instruction = node.task["instruction"].as_str().unwrap();
+            assert!(
+                instruction.starts_with("Rules that lead this work:\n- "),
+                "{}",
+                node.id
+            );
+            for rule in &design.rules {
+                assert!(instruction.contains(rule.as_str()), "{}: {rule}", node.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_playbook_without_rules_adds_no_rules_heading() {
+        let bug = builtin("bug-fix");
+        assert!(bug.rules.is_empty());
+
+        let spec = instantiate(&bug, "p", "site", "Fix the crash").unwrap();
+
+        assert!(spec.nodes.iter().all(|node| {
+            !node.task["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("Rules that lead")
+        }));
+    }
+
+    #[test]
+    fn blank_repeated_or_oversized_rules_are_refused() {
+        let with_rules = |rules: Value| {
+            let mut playbook: Value =
+                serde_json::from_str(&document(vec![stage("a", &[])])).unwrap();
+            playbook["rules"] = rules;
+            playbook.to_string()
+        };
+        let too_long = "x".repeat(MAX_RULE_BYTES + 1);
+        let too_many: Vec<String> = (0..=MAX_RULES)
+            .map(|index| format!("rule {index}"))
+            .collect();
+        for rules in [
+            json!(["  "]),
+            json!(["same", "same"]),
+            json!([too_long]),
+            json!(too_many),
+        ] {
+            let error = parse(&with_rules(rules.clone())).unwrap_err();
+            assert!(
+                matches!(error, PlaybookError::Invalid { .. }),
+                "{rules}: {error}"
+            );
+        }
+        assert_eq!(
+            parse(&with_rules(json!(["Keep it plain."]))).unwrap().rules,
+            ["Keep it plain."]
+        );
     }
 
     #[test]
