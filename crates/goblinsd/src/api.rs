@@ -447,6 +447,15 @@ async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result
             node.task.is_object() && node.task.get("id").is_none(),
             "portfolio tasks must omit id"
         );
+        if let Some(held) = &node.follows {
+            let task = c.app.tasks.get(held).await?;
+            c.app.projects.get(&task.project_id).await?;
+            ensure!(
+                node.task["project_id"] == task.project_id,
+                "a follow-up must stay in the project of the task it continues"
+            );
+            continue;
+        }
         let mut template = node.task.clone();
         template["id"] = json!("portfolio-validation");
         let task: TaskRequest =

@@ -364,6 +364,7 @@ fn plan() -> PlanSpec {
             priority: 0,
             depends_on: Vec::new(),
             task: json!({"project_id":PROJECT,"title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+            follows: None,
         }],
     }
 }

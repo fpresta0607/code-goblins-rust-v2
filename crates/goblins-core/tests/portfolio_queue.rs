@@ -1,6 +1,7 @@
 use goblins_core::{
     portfolio_queue::{
-        NodeSpec, Phase, PlanSpec, PortfolioQueue, ProposalDecision, ProposalStatus, Repeat,
+        NodeSpec, Observed, Phase, PlanSpec, PortfolioQueue, ProposalDecision, ProposalStatus,
+        Repeat,
     },
     state::{Clock, StateStore},
     tasks::TaskState,
@@ -26,6 +27,13 @@ fn node(id: &str, project: &str, priority: i32, depends_on: &[&str]) -> NodeSpec
         priority,
         depends_on: depends_on.iter().map(|id| (*id).into()).collect(),
         task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+        follows: None,
+    }
+}
+fn seen(tasks: BTreeMap<String, TaskState>) -> Observed {
+    Observed {
+        tasks,
+        ..Default::default()
     }
 }
 fn spec() -> PlanSpec {
@@ -59,20 +67,20 @@ async fn three_projects_release_idle_capacity_and_unlock_dependencies() {
     let mut changed = spec();
     changed.max_active = 2;
     assert!(queue.submit(changed).await.is_err());
-    let first = queue.advance(BTreeMap::new()).await.unwrap().unwrap();
+    let first = queue.advance(Observed::default()).await.unwrap().unwrap();
     assert_eq!(first.task["project_id"], "alpha");
     let mut tasks = BTreeMap::from([(first.task_id.clone(), TaskState::Planning)]);
-    assert!(queue.advance(tasks.clone()).await.unwrap().is_none());
+    assert!(queue.advance(seen(tasks.clone())).await.unwrap().is_none());
     tasks.insert(first.task_id.clone(), TaskState::NeedsAttention);
-    let second = queue.advance(tasks.clone()).await.unwrap().unwrap();
+    let second = queue.advance(seen(tasks.clone())).await.unwrap().unwrap();
     assert_eq!(second.task["project_id"], "beta");
     tasks.insert(second.task_id.clone(), TaskState::Ready);
-    assert!(queue.advance(tasks.clone()).await.unwrap().is_none());
+    assert!(queue.advance(seen(tasks.clone())).await.unwrap().is_none());
     tasks.insert(first.task_id.clone(), TaskState::Ready);
-    let dependent = queue.advance(tasks.clone()).await.unwrap().unwrap();
+    let dependent = queue.advance(seen(tasks.clone())).await.unwrap().unwrap();
     assert_eq!(dependent.task["project_id"], "gamma");
     tasks.insert(dependent.task_id, TaskState::Ready);
-    assert!(queue.advance(tasks).await.unwrap().is_none());
+    assert!(queue.advance(seen(tasks)).await.unwrap().is_none());
     assert!(
         queue.list().await.unwrap()[0].runs[0]
             .completed_at_ms
@@ -90,17 +98,17 @@ async fn lost_claim_is_never_redispatched_and_late_task_is_reconciled() {
     let mut plan = spec();
     plan.nodes.truncate(1);
     queue.submit(plan).await.unwrap();
-    let claim = queue.advance(BTreeMap::new()).await.unwrap().unwrap();
+    let claim = queue.advance(Observed::default()).await.unwrap().unwrap();
     drop(queue);
     let queue = PortfolioQueue::open(StateStore::open(&db).unwrap())
         .await
         .unwrap();
-    assert!(queue.advance(BTreeMap::new()).await.unwrap().is_none());
+    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
     let plans = queue.list().await.unwrap();
     assert_eq!(plans[0].runs[0].nodes[0].phase, Phase::Uncertain);
     assert!(
         queue
-            .advance(BTreeMap::from([(claim.task_id, TaskState::Ready)]))
+            .advance(seen(BTreeMap::from([(claim.task_id, TaskState::Ready)])))
             .await
             .unwrap()
             .is_none()
@@ -128,19 +136,19 @@ async fn recurring_graph_waits_for_completion_and_never_catches_up() {
         interval_seconds: 60,
     });
     queue.submit(plan).await.unwrap();
-    assert!(queue.advance(BTreeMap::new()).await.unwrap().is_none());
+    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
     clock.0.store(10_000, Ordering::SeqCst);
-    let first = queue.advance(BTreeMap::new()).await.unwrap().unwrap();
+    let first = queue.advance(Observed::default()).await.unwrap().unwrap();
     let mut tasks = BTreeMap::from([(first.task_id.clone(), TaskState::Ready)]);
-    assert!(queue.advance(tasks.clone()).await.unwrap().is_none());
+    assert!(queue.advance(seen(tasks.clone())).await.unwrap().is_none());
     assert_eq!(queue.list().await.unwrap()[0].runs[1].due_at_ms, 70_000);
     clock.0.store(69_999, Ordering::SeqCst);
-    assert!(queue.advance(tasks.clone()).await.unwrap().is_none());
+    assert!(queue.advance(seen(tasks.clone())).await.unwrap().is_none());
     clock.0.store(100_000, Ordering::SeqCst);
-    let next = queue.advance(tasks.clone()).await.unwrap().unwrap();
+    let next = queue.advance(seen(tasks.clone())).await.unwrap().unwrap();
     assert_ne!(next.task_id, first.task_id);
     tasks.insert(next.task_id, TaskState::Ready);
-    assert!(queue.advance(tasks).await.unwrap().is_none());
+    assert!(queue.advance(seen(tasks)).await.unwrap().is_none());
     assert_eq!(queue.list().await.unwrap()[0].runs.len(), 2);
 }
 
@@ -159,11 +167,11 @@ async fn rejects_cycles_and_stops_future_tasks_at_deadline() {
     let mut plan = spec();
     plan.deadline_ms = Some(2_000);
     queue.submit(plan).await.unwrap();
-    let first = queue.advance(BTreeMap::new()).await.unwrap().unwrap();
+    let first = queue.advance(Observed::default()).await.unwrap().unwrap();
     clock.0.store(2_000, Ordering::SeqCst);
     assert!(
         queue
-            .advance(BTreeMap::from([(first.task_id, TaskState::Ready)]))
+            .advance(seen(BTreeMap::from([(first.task_id, TaskState::Ready)])))
             .await
             .unwrap()
             .is_none()
@@ -198,14 +206,20 @@ async fn ceo_proposal_is_immutable_and_does_not_authorize_dispatch() {
             .await
             .is_err()
     );
-    assert!(queue.advance(BTreeMap::new()).await.unwrap().is_none());
+    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
     assert!(queue.list().await.unwrap().is_empty());
     let restarted = PortfolioQueue::open(store).await.unwrap();
     assert_eq!(restarted.proposals().await.unwrap()[0].node_count, 3);
     let saved = restarted.proposal("proposal".into()).await.unwrap();
     assert_eq!(saved, proposal);
     restarted.submit(saved.spec).await.unwrap();
-    assert!(restarted.advance(BTreeMap::new()).await.unwrap().is_some());
+    assert!(
+        restarted
+            .advance(Observed::default())
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 async fn proposed(dir: &tempfile::TempDir) -> PortfolioQueue {
@@ -247,7 +261,7 @@ async fn approving_a_proposal_submits_exactly_the_stored_plan() {
         outcome.plan.unwrap().runs[0].nodes[0].task_id,
         plans[0].runs[0].nodes[0].task_id
     );
-    let dispatch = queue.advance(BTreeMap::new()).await.unwrap().unwrap();
+    let dispatch = queue.advance(Observed::default()).await.unwrap().unwrap();
     assert_eq!(dispatch.task["project_id"], "alpha");
 }
 
@@ -267,7 +281,7 @@ async fn declining_a_proposal_records_the_note_and_submits_nothing() {
     ));
     assert!(outcome.plan.is_none());
     assert!(queue.list().await.unwrap().is_empty());
-    assert!(queue.advance(BTreeMap::new()).await.unwrap().is_none());
+    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -435,4 +449,151 @@ async fn a_decline_note_must_be_short_nonblank_text() {
         queue.proposal("proposal".into()).await.unwrap().status,
         ProposalStatus::Pending
     );
+}
+
+fn follow_up_plan() -> PlanSpec {
+    PlanSpec {
+        id: "more-for-held".into(),
+        title: "Follow-up".into(),
+        max_active: 4,
+        not_before_ms: None,
+        deadline_ms: None,
+        repeat: None,
+        nodes: vec![NodeSpec {
+            id: "more".into(),
+            priority: 0,
+            depends_on: Vec::new(),
+            task: json!({"project_id":"alpha","title":"More","instruction":"Also cover the empty input."}),
+            follows: Some("held".into()),
+        }],
+    }
+}
+
+/// The held task in `state`, with `applied` as the follow-up claim it recorded.
+fn held(state: TaskState, applied: Option<&str>) -> Observed {
+    Observed {
+        tasks: BTreeMap::from([("held".to_owned(), state)]),
+        follow_ups: applied.into_iter().map(str::to_owned).collect(),
+    }
+}
+
+async fn only_node(queue: &PortfolioQueue) -> goblins_core::portfolio_queue::NodeRecord {
+    queue.list().await.unwrap()[0].runs[0].nodes[0].clone()
+}
+
+#[tokio::test]
+async fn a_follow_up_waits_for_ready_work_is_claimed_once_and_links_when_applied() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    queue.submit(follow_up_plan()).await.unwrap();
+
+    // Act
+    let while_running = queue
+        .advance(held(TaskState::Implementing, None))
+        .await
+        .unwrap();
+    let waiting = only_node(&queue).await;
+    let claim = queue
+        .advance(held(TaskState::Ready, None))
+        .await
+        .unwrap()
+        .unwrap();
+    let after_applied = queue
+        .advance(held(TaskState::Implementing, Some(&claim.task_id)))
+        .await
+        .unwrap();
+    let linked = only_node(&queue).await;
+
+    // Assert
+    assert!(while_running.is_none());
+    assert_eq!(waiting.phase, Phase::Pending);
+    assert_eq!(
+        waiting.reason.as_deref(),
+        Some("waiting for the held task to be ready for a follow-up")
+    );
+    assert_eq!(claim.follows.as_deref(), Some("held"));
+    assert_eq!(claim.task["instruction"], "Also cover the empty input.");
+    assert_ne!(claim.task_id, "held");
+    assert!(after_applied.is_none());
+    assert_eq!(linked.phase, Phase::Linked);
+    assert_eq!(linked.task_state, Some(TaskState::Implementing));
+    assert_eq!(linked.follows.as_deref(), Some("held"));
+}
+
+#[tokio::test]
+async fn a_claimed_follow_up_that_was_not_applied_is_uncertain_and_never_claimed_again() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    queue.submit(follow_up_plan()).await.unwrap();
+    queue
+        .advance(held(TaskState::Ready, None))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Act
+    let first = queue.advance(held(TaskState::Ready, None)).await.unwrap();
+    let second = queue.advance(held(TaskState::Ready, None)).await.unwrap();
+
+    // Assert
+    assert!(first.is_none() && second.is_none());
+    let node = only_node(&queue).await;
+    assert_eq!(node.phase, Phase::Uncertain);
+    assert!(
+        node.reason
+            .unwrap()
+            .contains("claimed follow-up not observed")
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_to_a_task_that_does_not_exist_is_stopped_with_a_reason() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    queue.submit(follow_up_plan()).await.unwrap();
+
+    // Act
+    let dispatch = queue.advance(Observed::default()).await.unwrap();
+
+    // Assert
+    assert!(dispatch.is_none());
+    let node = only_node(&queue).await;
+    assert_eq!(node.phase, Phase::Stopped);
+    assert!(node.reason.unwrap().contains("does not exist"));
+}
+
+#[tokio::test]
+async fn a_follow_up_node_must_be_a_bare_instruction_that_does_not_repeat() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    let mut with_launch_profile = follow_up_plan();
+    with_launch_profile.nodes[0].task["worker"] = json!({});
+    let mut without_instruction = follow_up_plan();
+    without_instruction.nodes[0].task = json!({"project_id":"alpha","title":"More","note":"x"});
+    let mut repeating = follow_up_plan();
+    repeating.repeat = Some(Repeat {
+        runs: 2,
+        interval_seconds: 60,
+    });
+
+    for plan in [with_launch_profile, without_instruction, repeating] {
+        // Act
+        let error = queue.submit(plan).await.unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("a follow-up names"), "{error}");
+    }
+    assert!(queue.list().await.unwrap().is_empty());
 }

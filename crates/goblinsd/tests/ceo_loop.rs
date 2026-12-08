@@ -762,6 +762,106 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
 }
 
 #[tokio::test]
+async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work() {
+    // Arrange: a started CEO and ready work from a plan the owner approved.
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let proposal = f.propose("ceo-plan").await;
+    let approved = f
+        .ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    let task_id = approved["plan"]["runs"][0]["nodes"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.handle_wake().await;
+    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
+        .await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Changed the fixture file.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    f.handle_wake().await;
+    let ready = f.application.tasks.get(&task_id).await.unwrap();
+    let implementing_chat = ready.steps[1].chat_id.clone().unwrap();
+    let chats_before = f.application.chats.list().await.unwrap().len();
+
+    // Act: the CEO proposes a follow-up, the owner approves it, and the
+    // controller hands it to the goblin through its real stages.
+    let (_, proposed) = f
+        .ceo_tool(
+            "goblins_propose_follow_up",
+            json!({"id":"more","task_id":task_id,"project_id":"project","instruction":"Also cover the empty input."}),
+        )
+        .await;
+    let before_approval = f.application.tasks.get(&task_id).await.unwrap();
+    f.ok(
+        "POST",
+        &format!(
+            "/v2/portfolio/proposals/{}/approve",
+            proposed["proposal_id"].as_str().unwrap()
+        ),
+        json!({}),
+    )
+    .await;
+    f.handle_wake().await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Covered the empty input.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    // Assert
+    assert_eq!(ready.state, TaskState::Ready);
+    assert_eq!(proposed["status"], "owner_review_required", "{proposed}");
+    assert_eq!(proposed["routes"][0]["chat_id"], implementing_chat.as_str());
+    assert_eq!(before_approval.steps.len(), ready.steps.len());
+    let task = f.application.tasks.get(&task_id).await.unwrap();
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    assert_eq!(task.follow_ups.len(), 1);
+    assert_eq!(
+        task.steps[4].chat_id.as_deref(),
+        Some(implementing_chat.as_str())
+    );
+    let chat = f
+        .application
+        .chats
+        .status(&implementing_chat)
+        .await
+        .unwrap();
+    assert_eq!(chat.turns.len(), 2);
+    assert!(chat.turns[1].text.contains("Also cover the empty input."));
+    // The only new conversation is the second independent review.
+    assert_eq!(
+        f.application.chats.list().await.unwrap().len(),
+        chats_before + 1
+    );
+    let plans = f.plans().await;
+    let follow_up = plans.iter().find(|plan| plan["id"] == "more").unwrap();
+    let node = &follow_up["runs"][0]["nodes"][0];
+    assert_eq!(node["follows"], task_id.as_str());
+    assert_eq!(node["phase"], "linked");
+    assert_eq!(node["task_state"], "ready");
+    assert_eq!(f.application.tasks.list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn the_controller_pass_does_not_advance_a_stored_workflow_graph() {
     let f = Fixture::new().await;
     let graph = json!({"id":"legacy-graph","spec":{"title":"Legacy graph","nodes":[

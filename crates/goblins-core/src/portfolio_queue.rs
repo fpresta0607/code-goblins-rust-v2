@@ -16,7 +16,7 @@ const MAX_PLANS: usize = 64;
 const MAX_PROPOSALS: usize = 64;
 const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const MAX_DECLINE_NOTE_BYTES: usize = 512;
-const MAX_NODES: usize = 32;
+pub(crate) const MAX_NODES: usize = 32;
 const MAX_RUNS: u32 = 16;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -44,7 +44,12 @@ pub struct NodeSpec {
     pub priority: i32,
     /// TaskRequest without its id. The application validates the typed request
     /// at submission and routes it again at dispatch using current policy.
+    /// A follow-up carries only `project_id`, `title` and `instruction`.
     pub task: Value,
+    /// An existing task this node is a follow-up to. No task is created: the
+    /// goblin that holds that work continues it in its own conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -67,7 +72,10 @@ pub enum Phase {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeRecord {
     pub id: String,
+    /// The task this node creates, or the claim a follow-up is applied under.
     pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
     pub project_id: String,
     pub title: String,
     pub priority: i32,
@@ -106,7 +114,18 @@ struct StoredPlan {
 pub struct Dispatch {
     pub plan_id: String,
     pub task_id: String,
+    /// The held task to continue under `task_id`, for a follow-up.
+    pub follows: Option<String>,
     pub task: Value,
+}
+
+/// What the task service holds for the work the queue tracks.
+#[derive(Debug, Default)]
+pub struct Observed {
+    /// Every tracked task that exists and every task still being driven.
+    pub tasks: BTreeMap<String, TaskState>,
+    /// Follow-up claims recorded as applied.
+    pub follow_ups: BTreeSet<String>,
 }
 
 /// A CEO-authored graph is a proposal only. Its immutable task templates do
@@ -218,6 +237,21 @@ fn validate(spec: &PlanSpec) -> Result<()> {
     }
     for node in &spec.nodes {
         validate_id(&node.id).map_err(|_| invalid("invalid node ID"))?;
+        if let Some(held) = &node.follows
+            && (validate_id(held).is_err()
+                || spec.repeat.is_some()
+                || node.task.as_object().is_none_or(|task| {
+                    task.len() != 3
+                        || task
+                            .get("instruction")
+                            .and_then(Value::as_str)
+                            .is_none_or(|text| text.trim().is_empty())
+                }))
+        {
+            return Err(invalid(
+                "a follow-up names one existing task, carries only project_id, title and instruction, and cannot repeat",
+            ));
+        }
         if !(-1000..=1000).contains(&node.priority)
             || node
                 .task
@@ -274,6 +308,7 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
             .map(|node| NodeRecord {
                 id: node.id.clone(),
                 task_id: format!("portfolio-{}", Uuid::new_v4().simple()),
+                follows: node.follows.clone(),
                 project_id: node.task["project_id"].as_str().unwrap().into(),
                 title: node.task["title"].as_str().unwrap().into(),
                 priority: node.priority,
@@ -538,6 +573,12 @@ impl PortfolioQueue {
             .await
     }
 
+    pub async fn has_proposal(&self, id: String) -> Result<bool> {
+        self.0
+            .call(move |db, _| Ok(load_proposal(db, &id)?.is_some()))
+            .await
+    }
+
     pub async fn proposal(&self, id: String) -> Result<PlanProposal> {
         self.0
             .call(move |db, _| {
@@ -588,7 +629,9 @@ impl PortfolioQueue {
     /// node across plans. Caller is the sole scheduler and must await dispatch
     /// before the next advance. The cap includes observed active manual tasks;
     /// direct manual admission and actual resource reservations remain separate.
-    pub async fn advance(&self, tasks: BTreeMap<String, TaskState>) -> Result<Option<Dispatch>> {
+    /// A follow-up is claimed only while the task it continues is ready.
+    pub async fn advance(&self, observed: Observed) -> Result<Option<Dispatch>> {
+        let Observed { tasks, follow_ups } = observed;
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
@@ -605,7 +648,14 @@ impl PortfolioQueue {
                                 node.phase,
                                 Phase::Dispatching | Phase::Linked | Phase::Uncertain
                             ) {
-                                if let Some(state) = tasks.get(&node.task_id) {
+                                let state = match &node.follows {
+                                    None => tasks.get(&node.task_id),
+                                    Some(held) => follow_ups
+                                        .contains(&node.task_id)
+                                        .then(|| tasks.get(held))
+                                        .flatten(),
+                                };
+                                if let Some(state) = state {
                                     node.phase = Phase::Linked;
                                     node.task_state = Some(*state);
                                     node.reason = None;
@@ -613,8 +663,12 @@ impl PortfolioQueue {
                                     node.phase = Phase::Uncertain;
                                     node.task_state = None;
                                     node.reason = Some(
-                                        "claimed task not observed; inspect before any new plan"
-                                            .into(),
+                                        if node.follows.is_some() {
+                                            "claimed follow-up not observed; inspect the task before proposing it again"
+                                        } else {
+                                            "claimed task not observed; inspect before any new plan"
+                                        }
+                                        .into(),
                                     );
                                 }
                             }
@@ -658,11 +712,17 @@ impl PortfolioQueue {
                         if node.phase != Phase::Pending {
                             continue;
                         }
-                        if tasks.contains_key(&node.task_id) {
+                        let held = node.follows.as_ref().map(|held| tasks.get(held));
+                        if tasks.contains_key(&node.task_id) || follow_ups.contains(&node.task_id)
+                        {
                             node.phase = Phase::Stopped;
                             node.reason = Some(
                                 "reserved task identifier already exists; refusing dispatch".into(),
                             );
+                        } else if held == Some(None) {
+                            node.phase = Phase::Stopped;
+                            node.reason =
+                                Some("the task to follow up does not exist; refusing dispatch".into());
                         } else if record.stopped {
                             node.phase = Phase::Stopped;
                             node.reason = Some("plan stopped or deadline reached".into());
@@ -670,6 +730,9 @@ impl PortfolioQueue {
                             node.reason = Some("scheduled for later".into());
                         } else if !node.depends_on.iter().all(|id| ready.contains(id)) {
                             node.reason = Some("waiting for recorded Ready dependencies".into());
+                        } else if held.is_some_and(|state| state != Some(&TaskState::Ready)) {
+                            node.reason =
+                                Some("waiting for the held task to be ready for a follow-up".into());
                         } else if active_count >= record.max_active {
                             node.reason = Some("portfolio active-task limit reached".into());
                         } else {
@@ -703,6 +766,7 @@ impl PortfolioQueue {
                     Dispatch {
                         plan_id: plan.spec.id.clone(),
                         task_id: node.task_id.clone(),
+                        follows: node.follows.clone(),
                         task,
                     }
                 });

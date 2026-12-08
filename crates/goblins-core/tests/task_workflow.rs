@@ -7,13 +7,15 @@ use goblins_core::{
     harness::{ChatCreateRequest, ChatService, HarnessKind, run_wrapper},
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
+    orchestration::Orchestration,
     portfolio::{CeoBinding, Portfolio},
+    portfolio_queue::PortfolioQueue,
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
     tasks::{
-        CleanupState, CreateTask, RepairBudget, ResumeTask, ReviewVerdict, TaskRecord, TaskService,
-        TaskState, TaskStepKind,
+        CleanupState, CreateTask, FollowUp, FollowUpRoute, RepairBudget, ResumeTask, ReviewVerdict,
+        TaskRecord, TaskService, TaskState, TaskStepKind,
     },
 };
 use rusqlite::{Connection, params};
@@ -253,11 +255,12 @@ impl Fixture {
                     continue;
                 }
                 let session_id = if let Some(chat) = &step.chat_id {
-                    self.chats
-                        .status(chat)
-                        .await
-                        .ok()
-                        .and_then(|chat| chat.turns.first().map(|turn| turn.session_id.clone()))
+                    self.chats.status(chat).await.ok().and_then(|chat| {
+                        chat.turns
+                            .iter()
+                            .find(|turn| Some(&turn.id) == step.turn_id.as_ref())
+                            .map(|turn| turn.session_id.clone())
+                    })
                 } else if let Some(gate) = &step.gate_id {
                     self.gates
                         .get(&task.worktree_project_id, gate)
@@ -315,18 +318,9 @@ impl Fixture {
         let chat_id = step.chat_id.as_ref().unwrap();
         let turn_id = step.turn_id.as_ref().unwrap();
         let chat = self.chats.status(chat_id).await.unwrap();
-        let turn = &chat.turns[0];
+        let turn = chat.turns.iter().find(|turn| &turn.id == turn_id).unwrap();
         let session = self.sessions.status(&turn.session_id).await.unwrap();
-        let raw: String = Connection::open(&self.database)
-            .unwrap()
-            .query_row(
-                "SELECT stored FROM harness_turns WHERE chat_id=?1 AND id=?2",
-                params![chat_id, turn_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let stored: Value = serde_json::from_str(&raw).unwrap();
-        let directory = PathBuf::from(stored["directory"].as_str().unwrap());
+        let directory = self.turn_directory(chat_id, turn_id);
         if let Some(message) = message {
             write_json(&directory.join("result.json"),&json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":format!("provider-{chat_id}"),"exit_code":0,"error":null})).unwrap();
             let event = json!({"seq":1,"turn_id":turn_id,"kind":"message","text":message,"data":{},"created_at_ms":0});
@@ -342,6 +336,40 @@ impl Fixture {
             self.chats.tick().await.unwrap();
             self.gates.tick().await.unwrap();
         }
+    }
+    fn turn_directory(&self, chat_id: &str, turn_id: &str) -> PathBuf {
+        let raw: String = Connection::open(&self.database)
+            .unwrap()
+            .query_row(
+                "SELECT stored FROM harness_turns WHERE chat_id=?1 AND id=?2",
+                params![chat_id, turn_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        PathBuf::from(stored["directory"].as_str().unwrap())
+    }
+    /// The running stage's agent reports how much of its context window it used.
+    async fn report_context(&self, kind: TaskStepKind, used: u64, size: u64) {
+        let task = self.wait_running(kind).await;
+        let step = task.steps.last().unwrap();
+        let turn_id = step.turn_id.as_deref().unwrap();
+        write_json(
+            &self
+                .turn_directory(step.chat_id.as_deref().unwrap(), turn_id)
+                .join("usage.json"),
+            &json!({"turn_id":turn_id,"used":used,"size":size,"reported_at_ms":1_700_000_000_000_i64}),
+        )
+        .unwrap();
+    }
+    /// A task that passed verification and independent review, with nothing landed.
+    async fn ready(&self) -> TaskRecord {
+        self.through_implementation().await;
+        self.finish_gate(0).await;
+        self.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
+        let task = self.active().await;
+        assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+        task
     }
     async fn finish_gate(&self, code: i32) {
         let task = self.wait_running(TaskStepKind::Verify).await;
@@ -1663,4 +1691,278 @@ async fn task_creation_from_an_up_to_date_checkout_has_no_note() {
     let task = fixture.tasks.create(fixture.request()).await.unwrap();
 
     assert!(task.last_error.is_none());
+}
+
+fn follow_up(id: &str, instruction: &str) -> FollowUp {
+    FollowUp {
+        id: id.into(),
+        project_id: "source".into(),
+        instruction: instruction.into(),
+    }
+}
+
+fn route_field(route: &FollowUpRoute, field: &str) -> String {
+    serde_json::to_value(route).unwrap()[field]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_follow_up_to_ready_work_continues_the_goblins_own_conversation_and_is_verified_again() {
+    // Arrange
+    let fixture = Fixture::new().await;
+    let ready = fixture.ready().await;
+    let implementing_chat = ready.steps[1].chat_id.clone().unwrap();
+
+    // Act
+    let continued = fixture
+        .tasks
+        .follow_up("task", follow_up("more", "Also cover the empty input."))
+        .await
+        .unwrap();
+    let repeated = fixture
+        .tasks
+        .follow_up("task", follow_up("more", "Also cover the empty input."))
+        .await
+        .unwrap();
+    let rebound = fixture
+        .tasks
+        .follow_up("task", follow_up("more", "Do something else."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Covered the empty input."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+
+    // Assert
+    assert_eq!(continued.state, TaskState::Implementing);
+    assert_eq!(continued.steps.len(), ready.steps.len() + 1);
+    assert_eq!(repeated.steps.len(), continued.steps.len());
+    assert!(rebound.is_err());
+    let step = continued.steps.last().unwrap();
+    assert_eq!(step.chat_id.as_deref(), Some(implementing_chat.as_str()));
+    let chat = fixture.chats.status(&implementing_chat).await.unwrap();
+    assert_eq!(chat.turns.len(), 2);
+    assert_eq!(Some(&chat.turns[1].id), step.turn_id.as_ref());
+    assert!(chat.turns[1].text.contains("Also cover the empty input."));
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    assert_eq!(task.follow_ups, ["more"]);
+    assert_eq!(task.worktree.unwrap().path, ready.worktree.unwrap().path);
+    let kinds: Vec<_> = task.steps.iter().map(|step| step.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            TaskStepKind::Plan,
+            TaskStepKind::Implement,
+            TaskStepKind::Verify,
+            TaskStepKind::Review,
+            TaskStepKind::Implement,
+            TaskStepKind::Verify,
+            TaskStepKind::Review,
+        ]
+    );
+    assert_eq!(task.steps[4].chat_id, task.steps[1].chat_id);
+    assert_ne!(task.steps[6].chat_id, task.steps[3].chat_id);
+}
+
+#[tokio::test]
+async fn a_follow_up_is_not_routed_across_projects_into_running_work_or_into_a_nearly_full_session()
+{
+    // Arrange: a goblin whose agent reports a nearly full context while it works.
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    fixture
+        .report_context(TaskStepKind::Implement, 170_000, 200_000)
+        .await;
+    let while_running = fixture
+        .tasks
+        .follow_up_route("task", "source")
+        .await
+        .unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    let before = fixture.active().await;
+
+    // Act
+    let other_project = fixture
+        .tasks
+        .follow_up_route("task", "elsewhere")
+        .await
+        .unwrap();
+    let nearly_full = fixture
+        .tasks
+        .follow_up_route("task", "source")
+        .await
+        .unwrap();
+    let applied = fixture
+        .tasks
+        .follow_up("task", follow_up("more", "Add one more case."))
+        .await;
+
+    // Assert
+    assert_eq!(before.state, TaskState::Ready);
+    assert_eq!(route_field(&while_running, "reason"), "in_progress");
+    assert_eq!(route_field(&other_project, "reason"), "other_project");
+    assert_eq!(route_field(&nearly_full, "reason"), "context_nearly_full");
+    assert!(route_field(&nearly_full, "detail").contains("85%"));
+    assert!(applied.unwrap_err().to_string().contains("85%"));
+    let after = fixture.active().await;
+    assert_eq!(after.state, TaskState::Ready);
+    assert_eq!(after.steps.len(), before.steps.len());
+    assert!(after.follow_ups.is_empty());
+}
+
+#[tokio::test]
+async fn landed_work_does_not_take_a_follow_up() {
+    // Arrange: ready work with the engine's own completed merge receipt.
+    let fixture = Fixture::new().await;
+    let ready = fixture.ready().await;
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO delivery_operations_v1 VALUES('merge',?1,'landing','digest',?2)",
+            params![
+                ready.worktree_project_id,
+                json!({"state":"merged"}).to_string()
+            ],
+        )
+        .unwrap();
+
+    // Act
+    let route = fixture
+        .tasks
+        .follow_up_route("task", "source")
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(route_field(&route, "reason"), "landed");
+}
+
+#[tokio::test]
+async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
+    // Arrange: an assigned CEO and ready work whose agent reported its context.
+    let fixture = Fixture::new().await;
+    let store = fixture.sessions.store.clone();
+    let mut ceo_chat = fixture.request().worker;
+    ceo_chat.id = "ceo".into();
+    fixture.chats.create(ceo_chat).await.unwrap();
+    Portfolio::open(store.clone())
+        .await
+        .unwrap()
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "ceo".into(),
+        })
+        .await
+        .unwrap();
+    fixture
+        .bridge
+        .attach_orchestration(Arc::new(Orchestration::open(store.clone()).await.unwrap()))
+        .unwrap();
+    let ceo = BridgeScope {
+        chat_id: "ceo".into(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    fixture
+        .report_context(TaskStepKind::Implement, 50_000, 200_000)
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    let task = fixture.active().await;
+    git(
+        &task.worktree.as_ref().unwrap().path,
+        &["switch", "--quiet", "-c", "goblin/fixture"],
+    );
+    let call = |name: &str, arguments: Value| {
+        fixture.bridge.call(
+            &ceo,
+            AgentToolCall {
+                name: name.into(),
+                arguments: arguments.as_object().unwrap().clone(),
+            },
+        )
+    };
+
+    // Act
+    let current = call("goblins_orchestration_current", json!({"portfolio":true}))
+        .await
+        .unwrap();
+    let routed = call(
+        "goblins_propose_follow_up",
+        json!({"id":"more","task_id":"task","project_id":"source","instruction":"Also cover the empty input."}),
+    )
+    .await
+    .unwrap();
+    let refused = call(
+        "goblins_propose_follow_up",
+        json!({"id":"elsewhere","task_id":"task","project_id":"another-project","instruction":"Port it."}),
+    )
+    .await
+    .unwrap();
+
+    // Assert
+    assert_eq!(task.state, TaskState::Ready);
+    let implementing_chat = task.steps[1].chat_id.as_deref().unwrap();
+    assert_eq!(current["work"].as_array().unwrap().len(), 1);
+    let work = &current["work"][0];
+    assert_eq!(work["task_id"], "task");
+    assert_eq!(work["project_id"], "source");
+    assert_eq!(work["title"], "Build a fixture feature");
+    assert_eq!(work["state"], "ready");
+    assert_eq!(work["branch"], "goblin/fixture");
+    assert_eq!(work["last_activity_at_ms"], task.updated_at_ms);
+    assert_eq!(work["session"]["chat_id"], implementing_chat);
+    assert_eq!(
+        work["session"]["context"],
+        json!({"used":50_000,"size":200_000,"percent":25,"reported_at_ms":1_700_000_000_000_i64})
+    );
+    assert_eq!(routed["status"], "owner_review_required");
+    assert_eq!(routed["dispatched"], false);
+    assert_eq!(routed["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(routed["routes"][0]["route"], "existing_session");
+    assert_eq!(routed["routes"][0]["task_id"], "task");
+    assert_eq!(routed["routes"][0]["chat_id"], implementing_chat);
+    assert_eq!(routed["routes"][0]["context"]["percent"], 25);
+    assert_eq!(refused["status"], "not_routed");
+    assert_eq!(refused["reason"], "other_project");
+    assert!(
+        refused["detail"]
+            .as_str()
+            .unwrap()
+            .contains("belongs to project source")
+    );
+    let proposals = PortfolioQueue::open(store)
+        .await
+        .unwrap()
+        .proposals()
+        .await
+        .unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(fixture.active().await.steps.len(), task.steps.len());
 }

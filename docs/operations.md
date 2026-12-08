@@ -215,6 +215,11 @@ Cleanup is an explicit action and waits for owned processes and uncertain operat
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
 
+A task that is `ready` and has not landed takes more work as a follow-up, through a portfolio plan node that names it in `follows`.
+The follow-up is one more turn in the conversation that last wrote in the task's worktree, so the agent keeps its context, and verification and an independent review in a new conversation run again before the task is `ready`.
+The task status lists the applied follow-ups in `follow_ups`, and a follow-up keeps the task's existing repair budget.
+See [Follow-ups to held work](portfolio-and-mobile.md#follow-ups-to-held-work).
+
 ## Verification and explicit publication
 
 For an existing project or a task worktree project, save `gate.json`:

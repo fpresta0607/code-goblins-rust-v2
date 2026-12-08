@@ -29,6 +29,24 @@ A stage's skills must be approved for the project before its task can be dispatc
 
 A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold is advisory scheduling admission, not a machine-wide hard limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A missing task after a durable claim is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
 
+## Follow-ups to held work
+
+A follow-up hands more work to the goblin that already holds a task, in that task's own worktree and conversation, so no new session starts.
+A plan node is a follow-up when it sets `follows` to an existing task ID; its `task` then carries only `project_id`, `title` and `instruction`.
+A follow-up node cannot repeat, and the plan that carries it is proposed, reviewed and approved like any other plan.
+The assigned CEO proposes a single follow-up with `goblins_propose_follow_up` and `{ "id": "stable-request-id", "task_id": "...", "project_id": "...", "instruction": "..." }`, where `project_id` is the project the request is about.
+The scheduler claims a follow-up only while the task it continues is `ready`, and until then the node says that it is waiting for the held task.
+The controller then adds one turn to the conversation that last wrote in the worktree, and the task runs verification and a new independent review before it is `ready` again.
+A follow-up is refused, and nothing is stored or changed, when the task belongs to another project, is still running, is not `ready`, has a completed merge receipt, has lost its worktree, has reached its stage limit, has no finished conversation with a confirmed provider session, has unsettled sessions, tool operations or approvals, or when its agent last reported a context window at least 80 percent full.
+The reply is `not_routed` with the reason and what to do instead, so the CEO starts a new session knowingly by proposing a new task.
+An agent that reports no context figures is treated as having room.
+For a task that is still running, the CEO sends the instruction with `goblins_task_message_send`; the worker reads it in its current implementing or repairing stage.
+A claimed follow-up that the task did not record is marked uncertain and is never claimed again.
+
+With `portfolio=true`, `goblins_orchestration_current` also returns `work`: every live task and the sixteen most recently finished ones, each with its project, title, state, branch, last activity time and the conversation a follow-up would continue, with the context figures its agent last reported.
+The branch is empty while the worktree is detached, which it is until the owner commits to a task branch.
+Fixture tests cover these rules; no live agent has received a follow-up.
+
 ## CEO and worker messages
 
 A writable task stage and the assigned CEO can exchange instructions and concise progress or blockers through their existing MCP bridges. `goblins_task_message_send` accepts a stable `id` and `text`. The CEO supplies `task_id`. The controller derives a worker's task from its current stage and worktree. `goblins_task_messages` replays the conversation after a cursor, and `goblins_task_message_ack` records receipt of an incoming sequence. The SQLite ledger survives controller restart and carries the conversation into repair stages. Keep secrets and raw output in their existing scoped stores.

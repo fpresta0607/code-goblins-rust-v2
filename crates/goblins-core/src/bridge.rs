@@ -8,6 +8,7 @@ use crate::{
     projects::{ProjectService, WriteContext, validate_id},
     state::{StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
+    tasks::{FollowUpRoute, TaskService},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::{
@@ -71,6 +72,7 @@ pub struct BridgeService {
     task_messages: TaskMessages,
     ceo_wake: crate::ceo_wake::CeoWake,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
+    tasks: std::sync::Mutex<std::sync::Weak<TaskService>>,
     root: PathBuf,
     origin: String,
     mutations: Mutex<()>,
@@ -102,6 +104,7 @@ impl BridgeService {
             task_messages,
             ceo_wake,
             orchestration: std::sync::OnceLock::new(),
+            tasks: std::sync::Mutex::new(std::sync::Weak::new()),
             store,
             projects,
             mcp,
@@ -126,6 +129,24 @@ impl BridgeService {
             "orchestration already attached"
         );
         Ok(())
+    }
+
+    /// The task service holds this bridge, so the bridge keeps no strong
+    /// reference back. The most recently opened task service answers.
+    pub(crate) fn attach_tasks(&self, tasks: std::sync::Weak<TaskService>) -> Result<()> {
+        *self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))? = tasks;
+        Ok(())
+    }
+
+    fn tasks(&self) -> Result<Arc<TaskService>> {
+        self.tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+            .upgrade()
+            .context("task service unavailable")
     }
 
     async fn observation_scope<'a>(
@@ -332,10 +353,28 @@ impl BridgeService {
     ) -> Result<Value> {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+        let mut routes = Vec::new();
+        if !queue.has_proposal(id.clone()).await? {
+            for node in &plan.nodes {
+                let Some(held) = &node.follows else { continue };
+                let project_id = node.task["project_id"]
+                    .as_str()
+                    .context("a follow-up node needs its project")?;
+                let route = self.tasks()?.follow_up_route(held, project_id).await?;
+                if let FollowUpRoute::NotRouted { reason, detail } = route {
+                    return Ok(
+                        json!({"status":"not_routed","node_id":node.id,"reason":reason,"detail":detail,"dispatched":false}),
+                    );
+                }
+                let mut route = serde_json::to_value(route)?;
+                route["node_id"] = Value::String(node.id.clone());
+                routes.push(route);
+            }
+        }
         let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
         Ok(match proposal.status {
             ProposalStatus::Pending => {
-                json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false})
+                json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false,"routes":routes})
             }
             ProposalStatus::Approved { .. } => {
                 json!({"proposal_id":proposal.id,"status":"approved","plan_id":proposal.spec.id})
@@ -393,6 +432,37 @@ impl BridgeService {
                     .context("unknown playbook")?;
                 let plan =
                     crate::playbooks::instantiate(&playbook, &a.id, &a.project_id, &a.objective)?;
+                self.propose_plan(scope, &a.id, plan).await
+            }
+            "goblins_propose_follow_up" => {
+                self.ensure_graph_proposer(scope).await?;
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    task_id: String,
+                    project_id: String,
+                    instruction: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let mut title =
+                    format!("Follow-up: {}", self.tasks()?.get(&a.task_id).await?.title);
+                title.truncate(title.floor_char_boundary(128));
+                let plan = crate::portfolio_queue::PlanSpec {
+                    id: a.id.clone(),
+                    title: title.clone(),
+                    max_active: crate::portfolio_queue::MAX_NODES,
+                    nodes: vec![crate::portfolio_queue::NodeSpec {
+                        id: "follow-up".into(),
+                        depends_on: Vec::new(),
+                        priority: 0,
+                        follows: Some(a.task_id),
+                        task: json!({"project_id":a.project_id,"title":title,"instruction":a.instruction}),
+                    }],
+                    not_before_ms: None,
+                    deadline_ms: None,
+                    repeat: None,
+                };
                 self.propose_plan(scope, &a.id, plan).await
             }
             "goblins_ask_owner" => {
@@ -468,9 +538,14 @@ impl BridgeService {
                     .orchestration
                     .get()
                     .context("orchestration unavailable")?;
-                Ok(serde_json::to_value(
-                    orchestration.current(&self.projects, project).await?,
-                )?)
+                let mut current =
+                    serde_json::to_value(orchestration.current(&self.projects, project).await?)?;
+                if a.portfolio {
+                    let held = self.tasks()?.held_work().await?;
+                    current["work"] = serde_json::to_value(held.work)?;
+                    current["is_work_truncated"] = held.is_truncated.into();
+                }
+                Ok(current)
             }
             "goblins_orchestration_history" => {
                 #[derive(Deserialize)]
@@ -698,7 +773,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_graph",
-            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. A node with follows set to an existing task ID is a follow-up to held work instead: its task has only project_id, title and instruction, and it continues that goblin's own conversation and worktree. A follow-up that cannot be routed returns not_routed with the reason and stores nothing. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
             json!({"id":string(),"plan":{"type":"object"}}),
             vec!["id", "plan"],
         ),
@@ -713,6 +788,12 @@ fn tools() -> Vec<Tool> {
             "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Say which playbook you chose and why.",
             json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string()}),
             vec!["id", "playbook_id", "project_id", "objective"],
+        ),
+        (
+            "goblins_propose_follow_up",
+            "Assigned CEO only: propose more work for a goblin whose task is ready and has not landed. The follow-up continues that goblin's own conversation and worktree, then verification and independent review run again. It is stored for owner review exactly like goblins_propose_graph, so no job is launched. project_id is the project the request is about. The reply is not_routed with a reason when the task belongs to another project, is still running, is not ready, has landed, or its session's context is nearly full; then propose a new task, which starts a new session. Keep id stable and repeat the identical call to read the recorded decision.",
+            json!({"id":string(),"task_id":string(),"project_id":string(),"instruction":string()}),
+            vec!["id", "task_id", "project_id", "instruction"],
         ),
         (
             "goblins_ask_owner",
@@ -746,7 +827,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_orchestration_current",
-            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true. Results are observations, not permission or execution authority.",
+            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, every live task and the most recently finished ones with project, title, state, branch, last activity time and the session a follow-up would continue with the context its agent last reported. Results are observations, not permission or execution authority.",
             json!({"portfolio":{"type":"boolean"}}),
             vec![],
         ),
@@ -881,7 +962,7 @@ impl ServerHandler for LocalBridge {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("goblins",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO can list saved graphs with goblins_playbooks and propose one with goblins_propose_playbook.")
+            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO can list saved graphs with goblins_playbooks and propose one with goblins_propose_playbook, and hands a follow-up to the goblin that holds ready work with goblins_propose_follow_up.")
     }
     async fn list_tools(
         &self,

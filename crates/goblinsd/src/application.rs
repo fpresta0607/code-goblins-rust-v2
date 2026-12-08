@@ -17,10 +17,11 @@ use goblins_core::{
         RuntimeSupport,
     },
     mcp::McpService,
+    portfolio_queue::Observed,
     projects::ProjectService,
     resources::ResourceRequest,
     session::SessionService,
-    tasks::{CreateTask, RepairBudget, TaskService, TaskStepKind},
+    tasks::{CreateTask, FollowUp, RepairBudget, TaskService, TaskStepKind},
 };
 use serde::Deserialize;
 use std::{
@@ -408,17 +409,43 @@ impl Application {
         self.chats.tick().await?;
         self.gates.tick().await?;
         self.tasks.tick().await?;
-        let observed = self
-            .tasks
-            .list()
-            .await?
-            .into_iter()
-            .map(|task| (task.id, task.state))
-            .collect();
+        let tasks = self.tasks.list().await?;
+        let observed = Observed {
+            follow_ups: tasks
+                .iter()
+                .flat_map(|task| task.follow_ups.iter().cloned())
+                .collect(),
+            tasks: tasks
+                .into_iter()
+                .map(|task| (task.id, task.state))
+                .collect(),
+        };
         if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
-            let result = match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                Ok(request) => self.create_task(request).await,
-                Err(error) => Err(error.into()),
+            let result = match dispatch.follows {
+                Some(held) => match (
+                    dispatch.task["project_id"].as_str(),
+                    dispatch.task["instruction"].as_str(),
+                ) {
+                    (Some(project_id), Some(instruction)) => {
+                        self.tasks
+                            .follow_up(
+                                &held,
+                                FollowUp {
+                                    id: dispatch.task_id.clone(),
+                                    project_id: project_id.into(),
+                                    instruction: instruction.into(),
+                                },
+                            )
+                            .await
+                    }
+                    _ => Err(anyhow::anyhow!(
+                        "follow-up node has no project or instruction"
+                    )),
+                },
+                None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                    Ok(request) => self.create_task(request).await,
+                    Err(error) => Err(error.into()),
+                },
             };
             if let Err(error) = result {
                 self.portfolio_queue
