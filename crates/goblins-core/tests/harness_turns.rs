@@ -1471,6 +1471,29 @@ async fn acp_journals_no_failure_for_a_turn_that_completed_or_was_cancelled() {
     }
 }
 
+#[tokio::test]
+async fn acp_says_so_when_a_turn_ends_without_an_answer() {
+    let (_root, path) = acp_fixture("banner", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+    let journal: Vec<Value> = events(&path)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    // The agent's own completion signal stands; what is missing is said beside it.
+    assert_eq!(receipt["state"], "completed");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["data"]["category"], "no_answer");
+    // What the agent sent before it had the prompt is not an answer to it.
+    assert!(journal.iter().all(|event| event["kind"] != "message"));
+    let kept: Value =
+        serde_json::from_slice(&fs::read(path.parent().unwrap().join("failure.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["category"], "no_answer");
+}
+
 const PI_RPC_FIXTURE: &str = r#"#!/usr/bin/python3
 import json, sys
 from pathlib import Path

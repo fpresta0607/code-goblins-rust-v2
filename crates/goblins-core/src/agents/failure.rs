@@ -15,6 +15,7 @@ pub enum FailureCategory {
     NotInstalled,
     Crashed,
     TimedOut,
+    NoAnswer,
     InstallFailed,
     Other,
 }
@@ -47,6 +48,7 @@ impl AgentFailure {
             FailureCategory::NotInstalled => "The agent's program is missing",
             FailureCategory::Crashed => "The agent stopped before it answered",
             FailureCategory::TimedOut => "The agent did not answer in time",
+            FailureCategory::NoAnswer => "The agent ended the turn without an answer",
             FailureCategory::InstallFailed => "The agent could not be installed",
             FailureCategory::Other => "The agent reported an error",
         };

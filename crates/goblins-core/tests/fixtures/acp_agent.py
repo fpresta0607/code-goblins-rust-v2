@@ -125,6 +125,8 @@ else:
         sys.exit(0)
     Path('mcp-servers.json').write_text(json.dumps(new['params']['mcpServers']))
     reply(new, sessionId='saved-acp', **initial)
+    if mode == 'banner':
+        update('saved-acp', 'fixture agent 1.0 ready')
 
 if mode == 'config-missing':
     assert sys.stdin.readline() == ''
@@ -151,6 +153,9 @@ assert prompt['params']['sessionId'] == 'saved-acp'
 assert prompt['params']['prompt'][0]['text'] == 'private prompt\nwith a second line'
 Path('submitted').write_text(mode)
 if mode == 'disconnect':
+    sys.exit(0)
+if mode == 'banner':
+    reply(prompt, stopReason='end_turn')
     sys.exit(0)
 if mode == 'limit':
     send(id=prompt['id'], error={'code': -32603, 'message': 'Internal error', 'data': {

@@ -48,6 +48,8 @@ const MAX_COMMANDS: usize = 512;
 struct AcpOutput {
     journal: Journal,
     final_text: Option<String>,
+    /// The agent said or did something after the prompt was sent.
+    answered: bool,
     directory: PathBuf,
 }
 
@@ -76,6 +78,7 @@ pub(super) async fn run(
     let output = Arc::new(Mutex::new(AcpOutput {
         journal,
         final_text: Some(String::new()),
+        answered: false,
         directory: directory.to_owned(),
     }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
@@ -212,8 +215,18 @@ pub(super) async fn run(
     {
         output.journal.emit("message", Some(text), json!({}))?;
     }
+    // The agent's completion signal stands. A turn in which it said and
+    // did nothing is still shown as one that brought no answer.
+    let explained = explained.map(|(failure, _)| failure).or_else(|| {
+        (state == TurnState::Completed && !output.answered).then(|| {
+            AgentFailure::new(
+                FailureCategory::NoAnswer,
+                "the agent sent no answer and reported no reason; if its provider refused the request, the agent did not say so",
+            )
+        })
+    });
     let journal = &mut output.journal;
-    if let Some((failure, _)) = explained {
+    if let Some(failure) = explained {
         // One typed event, and the same record beside the journal for the
         // controller to put on the turn.
         journal.emit(
@@ -459,6 +472,13 @@ async fn exchange(
                         )
                         .map_err(|_| Error::internal_error())?;
                 }
+            }
+            {
+                // What the agent sent while the session was set up is shown,
+                // and is not an answer to a prompt it had not yet received.
+                let mut output = output.lock().map_err(|_| Error::internal_error())?;
+                output.final_text = Some(String::new());
+                output.answered = false;
             }
             prompt_attempted.store(true, Ordering::Release);
             prompt_active.store(true, Ordering::Release);
@@ -820,6 +840,7 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                 && let Some(final_text) = &mut output.final_text
             {
                 let chunk = update["content"]["text"].as_str().unwrap_or_default();
+                output.answered |= !chunk.trim().is_empty();
                 if final_text.len() + chunk.len() <= MAX_FINAL_TEXT {
                     final_text.push_str(chunk);
                 } else {
@@ -857,6 +878,7 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                 // Text before tool work is live commentary. Review consumes
                 // only the response after the final tool boundary.
                 output.final_text = Some(String::new());
+                output.answered = true;
                 "tool_start"
             } else if matches!(update["status"].as_str(), Some("completed" | "failed")) {
                 "tool_end"
@@ -1306,6 +1328,7 @@ mod tests {
             Mutex::new(AcpOutput {
                 journal,
                 final_text: None,
+                answered: false,
                 directory: directory.to_owned(),
             }),
             request,
@@ -1497,6 +1520,7 @@ mod tests {
         AcpOutput {
             journal,
             final_text: None,
+            answered: false,
             directory: directory.to_owned(),
         }
     }
