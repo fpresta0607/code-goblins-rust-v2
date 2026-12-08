@@ -1,0 +1,52 @@
+import { z } from "zod";
+import { createRequester } from "./client.ts";
+import { connectorSchema } from "./settings-api.ts";
+
+const id = z.string().min(1);
+
+const connectorDetailSchema = connectorSchema.extend({
+  transport: z.object({ kind: z.enum(["stdio", "http"]) }),
+  approval_required: z.boolean().default(true),
+  auth_profile_id: id.nullish(),
+});
+export type ConnectorDetail = z.infer<typeof connectorDetailSchema>;
+
+const signInSchema = z.object({
+  id,
+  label: z.string().min(1),
+  readiness: z.enum(["unchecked", "declared_ready", "needs_login"]).default("unchecked"),
+});
+export type ConnectorSignIn = z.infer<typeof signInSchema>;
+
+const catalogSchema = z.object({
+  document: z.object({ mcp_servers: z.array(connectorDetailSchema), auth_profiles: z.array(signInSchema) }),
+});
+
+const callSchema = z.object({
+  operation_id: id,
+  project_id: id,
+  server_id: id,
+  tool: z.string().min(1),
+  state: z.enum(["awaiting_approval", "pending", "complete", "uncertain", "denied"]),
+  created_at_ms: z.number().int().nonnegative(),
+});
+export type ConnectorCall = z.infer<typeof callSchema>;
+
+function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error("The controller returned connectors this screen does not understand.");
+  return result.data;
+}
+
+export function createConnectionsClient(token: string) {
+  const request = createRequester(token);
+  return {
+    catalog: async (signal?: AbortSignal) => {
+      const { document } = checked(catalogSchema, await request("/catalog", undefined, signal));
+      return { connectors: document.mcp_servers, signIns: document.auth_profiles };
+    },
+    calls: async (projectId: string, signal?: AbortSignal) =>
+      checked(z.object({ operations: z.array(callSchema) }), await request(`/mcp/operations?project_id=${encodeURIComponent(projectId)}`, undefined, signal)).operations,
+  };
+}
+export type ConnectionsClient = ReturnType<typeof createConnectionsClient>;
