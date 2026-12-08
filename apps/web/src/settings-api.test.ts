@@ -20,6 +20,7 @@ import {
   projectSchema,
   providerKeySchema,
   questChecksSchema,
+  questPlanSchema,
   registryAgentSchema,
   storageReportSchema,
   updatesReportSchema,
@@ -64,6 +65,7 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(questChecksSchema, [questFixtures.QUEST_CHECKS]),
   ...each(gateReceiptSchema, [questFixtures.GATE_PASSED, questFixtures.GATE_FAILED, questFixtures.GATE_RUNNING]),
   ...each(projectRuleSchema, questFixtures.RULES),
+  ...each(questPlanSchema, [questFixtures.QUEST_PLAN]),
 ];
 
 test("every gallery fixture satisfies the contract unchanged", () => {
@@ -219,6 +221,32 @@ test("a check that has not run carries no commit and no evidence to the screen",
   assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [notRun] }])).stages[0].checks, [
     { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "engine" } },
   ]);
+});
+
+test("plan nodes are read from the portfolio with the reason each one waits, and nothing else", async () => {
+  const engine = {
+    plans: [
+      {
+        id: "plan-checkout",
+        title: "Checkout retry",
+        max_active: 1,
+        deadline_ms: null,
+        total_runs: 1,
+        stopped: false,
+        finished_at_ms: null,
+        runs: [{ number: 1, due_at_ms: 0, completed_at_ms: null, nodes: questFixtures.QUEST_PLAN.runs[0].nodes.map((node) => ({ ...node, priority: 0, depends_on: [], task_state: null })) }],
+      },
+    ],
+  };
+  await withResponses([{ body: engine }], async (calls) => {
+    assert.deepEqual(await createSettingsClient("token").questPlans(), [questFixtures.QUEST_PLAN]);
+    assert.equal(calls[0].path, "/v2/portfolio/plans");
+  });
+});
+
+test("a plan node in a phase the engine does not write is refused", () => {
+  const [node] = questFixtures.QUEST_PLAN.runs[0].nodes;
+  assert.equal(questPlanSchema.safeParse({ ...questFixtures.QUEST_PLAN, runs: [{ nodes: [{ ...node, phase: "sleeping" }] }] }).success, false);
 });
 
 test("a gate receipt with a status the engine does not write is refused", () => {

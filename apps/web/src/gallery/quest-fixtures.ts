@@ -1,4 +1,4 @@
-import type { GateReceipt, ProjectRule, QuestChecks } from "../settings-api";
+import type { GateReceipt, ProjectRule, QuestChecks, QuestPlan } from "../settings-api";
 
 export const QUEST_COMMIT = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
 const EARLIER_COMMIT = "9b1d3e7a2c4f6a8b0d2e4f6a8c0e2a4b6d8f0a2c";
@@ -121,6 +121,20 @@ export const GATE_RUNNING: GateReceipt = {
   verified_fingerprint: null,
   environment_digest: "local-default-v1",
   error: null,
+};
+
+export const QUEST_PLAN: QuestPlan = {
+  id: "plan-checkout",
+  runs: [
+    {
+      nodes: [
+        { id: "charge", task_id: "checkout-charge", project_id: "atlas", title: "Retry failed charges", phase: "linked", reason: null },
+        { id: "banner", task_id: "checkout-banner", project_id: "atlas", title: "Show the retry banner", phase: "pending", reason: "waiting for recorded Ready dependencies" },
+        { id: "receipt", task_id: "checkout-receipt", project_id: "atlas", title: "Email the receipt", phase: "pending", reason: null },
+        { id: "audit", task_id: "checkout-audit", project_id: "atlas", title: "Audit old charges", phase: "stopped", reason: "plan stopped or deadline reached" },
+      ],
+    },
+  ],
 };
 
 export const RULES: readonly ProjectRule[] = [

@@ -1,5 +1,5 @@
 import { roleForStage, ROLE_LABEL } from "../session-identity.ts";
-import type { CheckingTier, GateReceipt, QuestCheck, QuestChecks } from "../settings-api.ts";
+import type { CheckingTier, GateReceipt, QuestCheck, QuestChecks, QuestPlan } from "../settings-api.ts";
 import { RESULT_WORDS, type CheckResult } from "../ui/check-result.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
 import { ready, type Loadable } from "../ui/loadable.ts";
@@ -9,6 +9,7 @@ import type { Project, TaskRecord } from "../workspace-api";
 import { isQuestInPlay, personaForRole, questMember, type CrewMember, type CrewSources } from "./crew-model.ts";
 
 type Step = TaskRecord["steps"][number];
+type PlanNode = QuestPlan["runs"][number]["nodes"][number];
 type Checks = Loadable<readonly QuestCheckView[]>;
 
 const COMMIT_LENGTH = 7;
@@ -16,6 +17,7 @@ const GATE_CHECK_NAME = "Project checks";
 const ENGINE = "Engine";
 const STAGE_NAMES: Readonly<Record<string, string>> = { plan: "Plan", implement: "Build", verify: "Test", repair: "Repair", review: "Review" };
 const STEP_STATES: Readonly<Record<string, GoblinState>> = { running: "working", completed: "done", failed: "failed", uncertain: "waiting" };
+const WAITING_PHASES: readonly PlanNode["phase"][] = ["pending", "dispatching", "uncertain"];
 const TIER_NAMES: Readonly<Record<CheckingTier, string>> = { mechanical: "Mechanical", standard: "Standard", deep: "Deep", critical: "Critical" };
 const GATE_RESULTS: Readonly<Record<GateReceipt["status"], CheckResult>> = {
   dispatching: "not_run",
@@ -110,11 +112,33 @@ export function questDetail(
   return { title: task.title, tier: report ? `${TIER_NAMES[report.tier]} checking` : null, rows: stageLayers(stages) };
 }
 
-export function questList(sources: CrewSources): { task: TaskRecord; member: CrewMember }[] {
-  return sources.tasks
+export type QuestRow = { id: string; task: TaskRecord | null; member: CrewMember; waitingReason: string | null };
+
+function plannedMember(node: PlanNode, sources: CrewSources): CrewMember {
+  return {
+    id: `quest:${node.task_id}`,
+    chatId: null,
+    questId: node.task_id,
+    persona: personaForRole("neutral"),
+    state: "idle",
+    title: node.title,
+    roleName: ROLE_LABEL.neutral,
+    repository: sources.projects.find((project) => project.id === node.project_id)?.name ?? null,
+    harness: null,
+  };
+}
+
+export function questList(sources: CrewSources, plans: readonly QuestPlan[]): QuestRow[] {
+  const started = sources.tasks
     .filter(isQuestInPlay)
     .sort((a, b) => b.created_at_ms - a.created_at_ms || a.id.localeCompare(b.id))
-    .map((task) => ({ task, member: questMember(task, sources) }));
+    .map((task) => ({ id: task.id, task, member: questMember(task, sources), waitingReason: task.waiting_reason ?? null }));
+  const taskIds = new Set(sources.tasks.map((task) => task.id));
+  const planned = plans
+    .flatMap((plan) => plan.runs.at(-1)?.nodes ?? [])
+    .filter((node) => WAITING_PHASES.includes(node.phase) && !taskIds.has(node.task_id))
+    .map((node) => ({ id: node.task_id, task: null, member: plannedMember(node, sources), waitingReason: node.reason }));
+  return [...started, ...planned];
 }
 
 export function questProjects(tasks: readonly Pick<TaskRecord, "project_id">[], projects: readonly Project[]): { id: string; name: string }[] {

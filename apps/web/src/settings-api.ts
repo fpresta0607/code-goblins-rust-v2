@@ -367,6 +367,25 @@ export const gateReceiptSchema = z.object({
 });
 export type GateReceipt = z.infer<typeof gateReceiptSchema>;
 
+export const questPlanSchema = z.object({
+  id,
+  runs: z.array(
+    z.object({
+      nodes: z.array(
+        z.object({
+          id,
+          task_id: id,
+          project_id: id,
+          title: z.string().min(1),
+          phase: z.enum(["pending", "dispatching", "linked", "uncertain", "stopped"]),
+          reason: z.string().min(1).nullable(),
+        }),
+      ),
+    }),
+  ),
+});
+export type QuestPlan = z.infer<typeof questPlanSchema>;
+
 function parse<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
   const result = schema.safeParse(value);
   // The payload is left out of the message: it is not known to be free of secrets.
@@ -462,6 +481,7 @@ export function createSettingsClient(token: string) {
     questChecks: (taskId: string, signal?: AbortSignal) => read(questChecksSchema, `/tasks/${segment(taskId)}/checks`, signal),
     projectRules: async (projectId: string, signal?: AbortSignal) =>
       (await read(z.object({ rules: z.array(projectRuleSchema) }), `/projects/${segment(projectId)}/rules`, signal)).rules,
+    questPlans: async (signal?: AbortSignal) => (await read(z.object({ plans: z.array(questPlanSchema) }), "/portfolio/plans", signal)).plans,
     gateReceipt: async (projectId: string, gateId: string, signal?: AbortSignal) =>
       (await read(z.object({ gate: gateReceiptSchema }), `/projects/${segment(projectId)}/gates/${segment(gateId)}`, signal)).gate,
 

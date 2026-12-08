@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GATE_FAILED, GATE_PASSED, GATE_RUNNING, QUEST_CHECKS } from "../gallery/quest-fixtures.ts";
+import { GATE_FAILED, GATE_PASSED, GATE_RUNNING, QUEST_CHECKS, QUEST_PLAN } from "../gallery/quest-fixtures.ts";
 import type { GateReceipt, QuestChecks } from "../settings-api.ts";
 import type { Loadable } from "../ui/loadable.ts";
 import type { QuestStageView } from "../ui/quests/quest-types.ts";
@@ -232,20 +232,59 @@ test("a quest with no stages yet has an empty map", () => {
 const ATLAS: Project = { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 };
 const sources = (tasks: readonly TaskRecord[]): CrewSources => ({ chats: [], tasks, projects: [ATLAS], ceo: null, waitingChatIds: [], isFresh: true, nowMs: 0 });
 
-test("the quest list has one row per quest in play, newest first", () => {
+test("the quest list has one row per quest in play, newest first, then each planned quest still waiting to start", () => {
+  const earlierRun = { nodes: [{ id: "banner", task_id: "earlier-banner", project_id: "atlas", title: "Earlier banner", phase: "pending", reason: "scheduled for later" }] } as const;
   const quests = questList(
     sources([
       task("old", { created_at_ms: 1 }),
       task("new", { created_at_ms: 9, state: "implementing" }),
       task("gone", { created_at_ms: 5, state: "cancelled" }),
       task("cleaned", { created_at_ms: 6, cleanup: "removed" }),
+      task("checkout-charge", { title: "Retry failed charges", created_at_ms: 4 }),
     ]),
+    [{ ...QUEST_PLAN, runs: [earlierRun, ...QUEST_PLAN.runs] }],
   );
   assert.deepEqual(
-    quests.map(({ task: quest, member }) => [quest.id, member.title, member.repository, member.questId]),
+    quests.map(({ id, member, waitingReason }) => [id, member.title, member.repository, member.questId, waitingReason]),
     [
-      ["new", "new", "Atlas", "new"],
-      ["old", "old", "Atlas", "old"],
+      ["new", "new", "Atlas", "new", null],
+      ["checkout-charge", "Retry failed charges", "Atlas", "checkout-charge", null],
+      ["old", "old", "Atlas", "old", null],
+      ["checkout-banner", "Show the retry banner", "Atlas", "checkout-banner", "waiting for recorded Ready dependencies"],
+      ["checkout-receipt", "Email the receipt", "Atlas", "checkout-receipt", null],
+    ],
+  );
+});
+
+test("a planned quest has no goblin yet, so it shows the neutral goblin at rest", () => {
+  const planned = questList(sources([]), [QUEST_PLAN]).find((quest) => quest.id === "checkout-banner");
+  assert.deepEqual(planned?.member, {
+    id: "quest:checkout-banner",
+    chatId: null,
+    questId: "checkout-banner",
+    persona: "general",
+    state: "idle",
+    title: "Show the retry banner",
+    roleName: "Goblin",
+    repository: "Atlas",
+    harness: null,
+  });
+  assert.equal(planned?.task, null);
+});
+
+test("a quest that waits says what the engine reports it waits for, and a quest the engine gives no reason says none", () => {
+  const quests = questList(
+    sources([
+      task("queued", { created_at_ms: 2, waiting_reason: "waiting for a running task to finish: this machine runs 1 session at once" }),
+      task("uncertain", { created_at_ms: 1, state: "uncertain", waiting_reason: null }),
+    ]),
+    [],
+  );
+  assert.deepEqual(
+    quests.map(({ id, member, waitingReason }) => [id, member.state, waitingReason]),
+    [
+      ["queued", "working", "waiting for a running task to finish: this machine runs 1 session at once"],
+      ["uncertain", "waiting", null],
     ],
   );
 });
