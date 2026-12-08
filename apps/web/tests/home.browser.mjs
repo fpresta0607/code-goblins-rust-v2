@@ -1552,7 +1552,7 @@ try {
   await commandCenter.getByRole("button", {name: "Allow once · Run tests", exact:true}).click();
   await commandCenter.getByRole("heading", {name:"Agent permission request", exact:true}).waitFor({state:"hidden"});
   assert.deepEqual(permissionChoice, {option_index: 0});
-  await commandCenter.getByRole("img", { name: "Decision evidence" }).waitFor();
+  await commandCenter.getByRole("group", { name: "Decision evidence chart", exact: true }).waitFor();
   assert.equal(await commandCenter.getByText("Ready for inspection. Shipping remains explicit.", {exact:true}).count(), 0);
   await commandCenter.getByText("Annotate component", {exact:false}).last().click();
   await commandCenter.getByRole("button", {name:"Annotate Decision evidence / Checks", exact:true}).click();
@@ -1634,8 +1634,10 @@ try {
     localStorage.setItem("goblins.preferences.navigation.v1","closed");
     localStorage.setItem("goblins.preferences.ceo-on-start.v1","on");
   });
-  await page.setViewportSize({width:1440,height:900});
+  // Reload before widening: widening first would mount the old layout's terminals.
   await page.reload();
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator(".desktop-workspace").waitFor();
   const ceoHome=page.getByRole("region",{name:"Chat: CEO Home fixture",exact:true});
   await ceoHome.getByRole("heading",{name:"What should the Goblins work on today?",exact:true}).waitFor();
   const homeCrew=ceoHome.getByRole("region",{name:"Goblins at work",exact:true});
