@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 45 of them are required for v2.0 and 34 are deferred until after the release.
+The December 6 list had 79 gates; 46 of them are required for v2.0 and 33 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -135,6 +135,10 @@ Test single-machine operation without Redis.
 - [ ] E05 Editable Git diffs and inline review.
 - [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
 - [ ] E08 Native Command Center component annotations and agent feedback.
+  A plan review card takes notes on a phrase, a part of a diagram and a point on a picture, typed or dictated, and returns them to the goblin that asked.
+- [ ] E09 Image display and generated artifacts.
+  Pictures, charts, tables and files a goblin produces render in the stream and open in a tile, in both themes.
+  Image editing stays after 2.0.
 - [ ] E10 Original Goblin art, light and dark themes, and reduced-motion support.
 - [ ] E11 Onboarding, alerts, settings and What's New.
   Provide one settings surface with all supported configuration routes, system diagnostics and contextual help.
@@ -228,7 +232,7 @@ Memory:
 Development tools:
 - E04 Code editor, syntax highlighting and LSP diagnostics.
 - E06 Shared agent/human browser profiles.
-- E09 Image display, editing and generated artifacts.
+- E09 Image editing.
 
 Distributed execution:
 - F01 Trusted machine pairing and host identity verification.
@@ -258,6 +262,7 @@ Mobile and updates:
 
 These results are on commits in the release line and are kept for when the items are taken up.
 
+- Earlier result F01 and F02 | `6b3fee922467f0f66ceaa537e5ba9c7d6285175e` | Worker pairing and capacity admission, in the release line since the production candidate merge | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
 - Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 - Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 
@@ -268,7 +273,6 @@ Each must be repeated on a commit in the release line.
 
 - Earlier result D03 and D08 | `288e1646db8dcb399c740fa36a7682b84d074836` | Redis 8.12.0 HNSW ranking, expiry, eviction and SQLite fallback | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47935929792/job/147036593070>
 - Earlier result E02 | `6e9de5a0b1f308717ab102c3f08319db9e768434` | FlexLayout drag, resize and maximize in a browser fixture; the tile system is being replaced | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47938651915/job/147046118866>
-- Earlier result F01 and F02 | `6b3fee922467f0f66ceaa537e5ba9c7d6285175e` | Worker pairing and capacity admission on `feat/authenticated-worker-admission` | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
 
 ## V1 owned skills to preserve
 
