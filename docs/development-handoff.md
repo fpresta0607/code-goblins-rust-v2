@@ -21,17 +21,31 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 - A lean development build profile, and a test that catches lock file entries dropped by npm on Windows.
 - The working goblin drawn as stepped frames with a loop for each activity. The live stream does not pass the activity to it yet; that is two call sites, the `working` item in `apps/web/src/stream-items.ts` and `WorkingLine` in `apps/web/src/shell/stream-block-view.tsx`, both using `goblinActivity` from `apps/web/src/ui/working-phase.ts`.
 
-## Work in flight when this was written
+## Work in flight
 
-Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged, and backed up to GitHub under the `wip/` name shown.
+Status as of December 8 at 14:05 Central, written by the session that resumed this work on another account.
+That session restarted the three stopped workers on the owner's yes and started two more.
+Nothing below has been pushed to `feat/v2-integration` since `2382733`.
+
+Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged unless stated, and backed up to GitHub under the `wip/` name where one is shown.
 To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
-The three workers below were stopped by the owner mid-run on December 8.
-The last commit on each branch holds the unfinished edits saved at that moment and may not compile or pass, so read it before building on it.
-He then said yes to restarting them, and chose to continue on another account, so the next session resumes each one from its branch.
+A worker listed as running belongs to that session; if the session has ended, read the branch's last commits before building on it, because they may hold unfinished edits.
 
 - `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
+  Finished and merged locally as `39b85bb`, which passes the checks in the Linux clone and is not pushed.
+  A security review found nothing critical or high, and these findings are still open on this branch:
+  - Medium: `agents/failure.rs` (`redact_word`, `plain`) lets a secret in an agent's or npm's error text reach the append-only `agent_events` journal and the API, for example a sign-in link with a token in its query string, a `"api_key": "value"` pair, or a JWT.
+  - Medium: `agents/install.rs` does not pin what it installs: an archive without `sha256` is unpacked and run unchecked, and a package spec that is a web or git address is accepted in place of an exact version.
+  - Low: unpacking has no size limit and no guard against a symlink member; a manifest version named `probe` collides with the probe folder; readiness is keyed by profile id and not by the probed program; archive downloads follow redirects to any host; operation rows are written before the request is validated.
+  - The owner decided on December 8 that an update asking for a fresh sign-in keeps the working version running (acceptance document, section H); the code still switches at once and must change.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
+  Running; the load test is what remains.
 - `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
+  Running; it also passes the turn's activity to the working goblin.
+- `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
+  Running; it also fixes two review findings, environment values in the sign-in command line and child processes inheriting the engine's whole environment.
+- `worktree-agent-a0b1ebf01a26b23c5`: the release workflow that turns a tag into signed installers, a signed update manifest and a draft release.
+  Running; it cannot be proven until the owner has placed credentials and a pre-release tag is run.
 - The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
 
 ## Remaining work, in order
@@ -51,6 +65,10 @@ He then said yes to restarting them, and chose to continue on another account, s
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
 - A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
+  To bring an unpushed merge into the clone, pack it on Windows with `git bundle create <file> <clone HEAD>..feat/v2-integration` and fetch from that file in the clone; `C:\dev\code-goblins-v2` is a worktree whose `.git` file holds a Windows path that Linux git cannot follow.
+  `~/rust_checks.sh` exits 0 whatever the checks did, so read its `fmt exit`, `clippy exit` and `test exit` lines.
+- The two engine build folders are `~/goblins-target-a` and `~/goblins-target-b`; they do not depend on the worktree path, so a new worker reuses a warm one.
+- Quoting through `wsl.exe` from PowerShell breaks on embedded double quotes and parentheses; put the commands in a script file and run `wsl -e bash <script>`.
 - A new worktree starts from `main`, far behind this branch; fast-forward it to the integration tip first.
 - Run at most two engine build workers at once; disk is short and each build folder costs several gigabytes.
 - Never add a web dependency from Windows without checking `npm ci` on Linux; `apps/web/src/lockfile.test.ts` names what went missing.
@@ -74,7 +92,15 @@ He then said yes to restarting them, and chose to continue on another account, s
 ## Waiting on the owner
 
 - Signing and notarisation credentials go into the protected release environment by his hand, at release time.
+  The V2 repository has no environment, secrets or releases yet.
+  V1 signs through Azure Trusted Signing with OIDC in an environment named `release`: secrets `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, and variables `SIGNING_ACCOUNT`, `SIGNING_ENDPOINT`, `SIGNING_PROFILE` and `SIGNING_PUBLISHER`.
+  Apple needs a Developer ID certificate and a notarisation credential, and he generates the update signing key himself so that only its public half is shared.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
+  He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
+  It was not saved yet at 14:05.
+- Whether `feat/v2-integration` may be pushed after each checked merge without asking him each time; he was asked on December 8 and had not answered in words.
+- A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
+- A Mac for the clean install check, his or a friend's.
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.
