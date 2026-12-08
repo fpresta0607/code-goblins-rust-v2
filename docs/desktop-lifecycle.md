@@ -3,6 +3,7 @@
 Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, restart UI and quit.
 At launch it reaches the running engine or starts it without a menu choice, on every platform.
 The window shows one line per step, then Home, or the reason and the one action to take.
+On Windows that line sits in a short list of what the shell is preparing, under a block meter.
 On Windows it builds and hosts the engine inside WSL2, as described under [Windows: what the shell does today](#windows-what-the-shell-does-today).
 Its native packages and exact dependency lock require qualification; the remaining lifecycle and platform gates below are still open.
 
@@ -17,9 +18,19 @@ Install into a managed versioned application directory and keep private state, p
 ### Windows: what the shell does today
 
 The shell hosts the engine inside the owner's WSL 2 Ubuntu.
-It reads `wsl.exe --status` and `wsl.exe --list --verbose` and reports one of six states: WSL not installed, no readable answer, Ubuntu on WSL 1, no Ubuntu, Ubuntu stopped, or ready.
+It reads `wsl.exe --status` and `wsl.exe --list --verbose`, and when no Ubuntu exists also `wsl.exe --version` and whether the Windows services WSL 2 needs are present.
 It uses the default distribution when that is a WSL 2 Ubuntu, and otherwise the first WSL 2 Ubuntu listed.
-Inside Ubuntu it checks for Git, Python 3, Bubblewrap, Node.js with npx, and OpenSSL, and names what is missing.
+Inside Ubuntu it reads the default user, runs every engine command as that user or, when the default is root, as the first regular user, and checks for Git, Python 3, Bubblewrap, Node.js with npx, and OpenSSL.
+It prepares what the machine lacks itself, one step at a time, and never opens a terminal.
+When Windows lacks what WSL 2 needs, or WSL itself, the window offers one press, and the shell starts its own program once through the Windows consent prompt to run `wsl.exe --install --no-distribution` and nothing else.
+When no WSL 2 Ubuntu exists and WSL is older than 2.4.4, the same kind of press runs `wsl.exe --update` instead.
+The shell itself never runs elevated, and a declined prompt is shown with the same press again.
+When Windows needs a restart, the shell first records where it is in `windows-setup.json` in its local data folder and registers itself to start once after the next sign-in, then offers Restart.
+Without a WSL 2 Ubuntu it runs `wsl.exe --install Ubuntu --no-launch` as the signed-in user.
+In a distribution with no regular user it creates one as root, named after the Windows user and without a password, so Ubuntu's own first-run prompt finds it and asks nothing; `wsl -u root passwd <name>` sets a password.
+It installs the missing Ubuntu packages as root with `apt-get`.
+Every change is recorded before it starts and observed after it ends, and a change whose outcome is unknown is never repeated by itself: the window names it and offers the press.
+A WSL 1 Ubuntu is left as it is, and the window names the command that moves it to WSL 2.
 It installs the engine from the signed archive in the installer's `runtime/engine` folder into `~/.local/share/code-goblins-v2`, with the install and select steps of `scripts/install-development.py`.
 A version folder is never overwritten, and a new version is installed only while no engine is running.
 When an updated engine exits before it answers, the shell selects the previous version again with the installer's rollback and says so.
@@ -33,8 +44,8 @@ The Windows side therefore confirms that a Goblins controller answers at that ad
 Closing the window or quitting leaves the engine running while it has a running or queued job.
 With no job, the shell stops an engine that was started from its own install folder, so that WSL can release its memory.
 It stops that engine with SIGTERM, never signals a Herdr-owned terminal, and never stops an engine started any other way.
-The shell does not enable WSL, install Ubuntu or install missing Ubuntu packages; it shows the exact step to take.
-Not yet built or tested: the NSIS installer with the engine archive inside it, code signing, a machine without WSL, a stopped distribution, unlocking the Linux keyring, and update checks.
+The preparation is exercised only through its ports with recorded and published `wsl.exe` output; no machine without WSL or without Ubuntu has run it.
+Not yet built or tested: the signed Windows installer package (MSI) with the engine archive inside it, code signing, a run on a machine without WSL or without Ubuntu, the consent prompt and restart on a real machine, a stopped distribution, unlocking the Linux keyring, and update checks.
 The hand-run live checks are the ignored `live_` tests in `apps/desktop/src-tauri/src/engine_windows.rs`.
 
 ## First run and ongoing onboarding
