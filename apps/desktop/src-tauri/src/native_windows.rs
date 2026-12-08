@@ -4,9 +4,10 @@ use crate::{
 };
 use std::{
     env,
-    ffi::{OsStr, c_void},
+    ffi::{OsStr, OsString, c_void},
     iter,
-    os::windows::ffi::OsStrExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::PathBuf,
     ptr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -14,8 +15,8 @@ use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_CANCELLED, ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
-            STATUS_SUCCESS, WAIT_OBJECT_0,
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED,
+            ERROR_SERVICE_DOES_NOT_EXIST, GetLastError, HANDLE, STATUS_SUCCESS, WAIT_OBJECT_0,
         },
         System::{
             Com::{
@@ -26,8 +27,12 @@ use windows_sys::{
                 CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT,
                 SERVICE_QUERY_STATUS,
             },
-            SystemInformation::{GetTickCount64, OSVERSIONINFOW},
-            Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+            SystemInformation::{
+                GetSystemDirectoryW, GetSystemWindowsDirectoryW, GetTickCount64, OSVERSIONINFOW,
+            },
+            Threading::{
+                CreateMutexW, GetExitCodeProcess, INFINITE, ReleaseMutex, WaitForSingleObject,
+            },
         },
         UI::{
             Shell::{
@@ -43,9 +48,88 @@ const RUN_ONCE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 const RUN_ONCE_VALUE: &str = "CodeGoblinsSetup";
 const RUN_ONCE_COMMAND_LIMIT: usize = 260;
 const RUN_ONCE_READ_LIMIT: usize = 1024;
+const DIRECTORY_LIMIT: usize = 1024;
+const PREPARATION_MUTEX: &str = r"Local\CodeGoblinsWindowsPreparation";
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(iter::once(0)).collect()
+}
+
+fn directory(read: impl Fn(*mut u16, u32) -> u32) -> Option<PathBuf> {
+    let mut buffer = vec![0u16; DIRECTORY_LIMIT];
+    let length =
+        usize::try_from(read(buffer.as_mut_ptr(), u32::try_from(buffer.len()).ok()?)).ok()?;
+    (length > 0 && length < buffer.len())
+        .then(|| PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
+pub fn system_directory() -> Option<PathBuf> {
+    // SAFETY: the buffer is writable for the length passed with it.
+    directory(|buffer, length| unsafe { GetSystemDirectoryW(buffer, length) })
+}
+
+fn windows_directory() -> Option<PathBuf> {
+    // SAFETY: the buffer is writable for the length passed with it.
+    directory(|buffer, length| unsafe { GetSystemWindowsDirectoryW(buffer, length) })
+}
+
+pub fn system_program_path(name: &str) -> Option<PathBuf> {
+    Some(system_directory()?.join(name))
+}
+
+pub fn elevated_environment() -> Option<Vec<(&'static str, OsString)>> {
+    let windows = windows_directory()?;
+    let system = system_directory()?;
+    let drive = windows.components().next()?.as_os_str().to_os_string();
+    let temporary = windows.join("Temp").into_os_string();
+    let path = env::join_paths([&system, &windows]).ok()?;
+    Some(vec![
+        ("SystemRoot", windows.clone().into_os_string()),
+        ("windir", windows.into_os_string()),
+        ("SystemDrive", drive),
+        ("TEMP", temporary.clone()),
+        ("TMP", temporary),
+        ("PATH", path),
+    ])
+}
+
+pub struct Held(HANDLE);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: the mutex was created and is owned by this process, and is released and closed once.
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+pub enum Preparation {
+    Held(Held),
+    Busy,
+    Unavailable,
+}
+
+pub fn hold_preparation() -> Preparation {
+    let name = wide(PREPARATION_MUTEX);
+    // SAFETY: default security, an initial owner request and a NUL-terminated name.
+    let handle = unsafe { CreateMutexW(ptr::null(), 1, name.as_ptr()) };
+    // SAFETY: GetLastError reads this thread's last error, set by CreateMutexW.
+    let error = unsafe { GetLastError() };
+    if handle.is_null() {
+        return if error == ERROR_ACCESS_DENIED {
+            Preparation::Busy
+        } else {
+            Preparation::Unavailable
+        };
+    }
+    if error == ERROR_ALREADY_EXISTS {
+        // SAFETY: the handle was opened above, is not owned and is closed once.
+        unsafe { CloseHandle(handle) };
+        return Preparation::Busy;
+    }
+    Preparation::Held(Held(handle))
 }
 
 pub fn boot() -> Boot {
@@ -231,4 +315,53 @@ pub fn register_resume() -> bool {
         )
     };
     status == 0 && registered_resume() == Some(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn system_programs_and_the_elevated_environment_ignore_a_planted_system_root() {
+        let before = system_program_path("wsl.exe").expect("the system directory");
+        let planted = env::temp_dir().join("planted-system-root");
+        let original = env::var_os("SystemRoot");
+        // SAFETY: no other test in this crate reads or writes SystemRoot.
+        unsafe { env::set_var("SystemRoot", &planted) };
+        let during = system_program_path("wsl.exe");
+        let environment = elevated_environment();
+        // SAFETY: as above; this restores the value read before.
+        unsafe {
+            match original {
+                Some(value) => env::set_var("SystemRoot", value),
+                None => env::remove_var("SystemRoot"),
+            }
+        }
+        assert_eq!(during.as_ref(), Some(&before));
+        assert!(before.ends_with("wsl.exe") && !before.starts_with(&planted));
+        assert_eq!(before.parent(), system_directory().as_deref());
+        let environment = environment.expect("an elevated environment");
+        assert_eq!(
+            environment
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>(),
+            ["SystemRoot", "windir", "SystemDrive", "TEMP", "TMP", "PATH"]
+        );
+        assert!(
+            environment
+                .iter()
+                .all(|(_, value)| !Path::new(value).starts_with(&planted))
+        );
+    }
+
+    #[test]
+    fn a_second_preparation_is_refused_while_the_first_holds_it() {
+        let first = hold_preparation();
+        assert!(matches!(first, Preparation::Held(_)));
+        assert!(matches!(hold_preparation(), Preparation::Busy));
+        drop(first);
+        assert!(matches!(hold_preparation(), Preparation::Held(_)));
+    }
 }

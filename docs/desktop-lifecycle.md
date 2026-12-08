@@ -14,6 +14,7 @@ Tauri is the intended thin native shell. Goblins Rust remains the single control
 Deliver a signed, versioned platform package with one native entry point, built UI, compatible runtime artifacts, third-party notices, uninstall and recovery instructions. Linux packages need an explicit supported distribution/architecture/glibc matrix; Mac supports standalone use with qualified native capabilities or a managed Linux VM for Linux-only isolation; Windows provisions or reconnects to an explicitly approved WSL2 distribution. A mobile client pairs to the existing host; it does not install the Linux engine on the phone. Do not claim an installer for a platform that has not passed its clean-install tests.
 
 Install into a managed versioned application directory and keep private state, project worktrees, credentials and retained results separate. Keep the executable paths referenced by running wrappers/bridges available until their owners settle. Detect existing V1 and V2 installations and offer an explicit migration/import; do not replace either automatically. Dependency checks cover Herdr version/protocol, provider binaries, git, gh when requested, isolation capabilities, disk space, native/guest path mapping and network access. Install or update a third-party dependency only through a disclosed, verified, user-approved mechanism. Existing compatible installs should be reused.
+On Windows the first-run window lists by name everything it will turn on, install, create or add, and the owner's one press of Prepare under that list is this approval; it covers the listed items and nothing found later.
 
 ### Windows: what the shell does today
 
@@ -22,15 +23,20 @@ It reads `wsl.exe --status` and `wsl.exe --list --verbose`, and when no Ubuntu e
 It uses the default distribution when that is a WSL 2 Ubuntu, and otherwise the first WSL 2 Ubuntu listed.
 Inside Ubuntu it reads the default user, runs every engine command as that user or, when the default is root, as the first regular user, and checks for Git, Python 3, Bubblewrap, Node.js with npx, and OpenSSL.
 It prepares what the machine lacks itself, one step at a time, and never opens a terminal.
-When Windows lacks what WSL 2 needs, or WSL itself, the window offers one press, and the shell starts its own program once through the Windows consent prompt to run `wsl.exe --install --no-distribution` and nothing else.
-When no WSL 2 Ubuntu exists and WSL is older than 2.4.4, the same kind of press runs `wsl.exe --update` instead.
+Before it changes anything it lists every change with the names involved, and nothing on the machine changes until the owner presses Prepare once; something the list did not name waits for a new list and a new press.
+When Windows lacks what WSL 2 needs, or WSL itself, the shell starts its own program once through the Windows consent prompt to run `wsl.exe --install --no-distribution` and nothing else.
+When no WSL 2 Ubuntu exists and WSL is older than 2.4.4, that start runs `wsl.exe --update` instead.
+The elevated start finds `wsl.exe` through the system directory Windows reports, never through an environment variable, runs it with a cleared environment rebuilt from the Windows and system directories, and exits at once with its own code when another elevated start holds its named mutex.
 The shell itself never runs elevated, and a declined prompt is shown with the same press again.
-When Windows needs a restart, the shell first records where it is in `windows-setup.json` in its local data folder and registers itself to start once after the next sign-in, then offers Restart.
-Without a WSL 2 Ubuntu it runs `wsl.exe --install Ubuntu --no-launch` as the signed-in user.
-In a distribution with no regular user it creates one as root, named after the Windows user and without a password, so Ubuntu's own first-run prompt finds it and asks nothing; `wsl -u root passwd <name>` sets a password.
-It installs the missing Ubuntu packages as root with `apt-get`.
+When Windows needs a restart, the shell first records where it is in `windows-setup.json` in its local data folder and registers itself to start once after the next sign-in, then offers Restart as its own press.
+Without a WSL 2 Ubuntu it runs `wsl.exe --install Ubuntu-24.04 --no-launch` as the signed-in user, the release the release build and the recorded tests use.
+An existing Ubuntu is the owner's: the list names it, its regular user is used as it is, and only the missing packages are added.
+In a distribution with no regular user it creates one as root, named after the Windows user, or `goblin`, `goblin2` and so on when that name belongs to a system user or group.
+That user has no password and joins no extra group, because the engine needs none; `wsl -u root passwd <name>` sets a password, and Ubuntu's own first-run prompt finds the user and asks nothing.
+It adds the missing Ubuntu packages as root with `apt-get install --no-install-recommends`, with no input and keeping existing configuration files.
 Every change is recorded before it starts and observed after it ends, and a change whose outcome is unknown is never repeated by itself: the window names it and offers the press.
 A WSL 1 Ubuntu is left as it is, and the window names the command that moves it to WSL 2.
+The window is served by the shell itself without any script, and shows the default night theme, because the owner's theme is chosen in Home.
 It installs the engine from the signed archive in the installer's `runtime/engine` folder into `~/.local/share/code-goblins-v2`, with the install and select steps of `scripts/install-development.py`.
 A version folder is never overwritten, and a new version is installed only while no engine is running.
 When an updated engine exits before it answers, the shell selects the previous version again with the installer's rollback and says so.

@@ -13,39 +13,44 @@
 
 <div class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
-<ol class="steps">
-<li>
-<h2>Linux subsystem</h2>
-<p class="state step" id="step-wsl">Checking Windows Subsystem for Linux</p>
-<section class="state wait" id="setup-components">
-<h3>Windows needs its Linux subsystem prepared</h3>
+<section class="state wait" id="setup-plan">
+<h3>Before it starts, Code Goblins will</h3>
+<ol class="plan"></ol>
+<p>Nothing on this computer changes until you press Prepare.</p>
 <a class="action" href="retry">Prepare</a>
 </section>
-<p class="state step" id="setup-components-running">Preparing the Linux subsystem</p>
+
+<ol class="steps">
+<li>
+<h2>Linux support</h2>
+<p class="state step" id="step-wsl">Checking Linux support in Windows</p>
+<p class="state step" id="setup-components-running">Turning on Linux support in Windows</p>
 <section class="state problem" id="setup-components-failed">
-<h3>The Linux subsystem could not be prepared</h3>
+<h3>Linux support in Windows could not be turned on</h3>
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="setup-components-unknown">
-<h3>Windows may not have finished preparing the Linux subsystem</h3>
+<h3>Windows may not have finished turning on Linux support</h3>
 <a class="action" href="retry">Try again</a>
 </section>
-<section class="state wait" id="setup-update">
-<h3>Windows Subsystem for Linux needs an update</h3>
-<a class="action" href="retry">Update</a>
-</section>
-<p class="state step" id="setup-update-running">Updating Windows Subsystem for Linux</p>
+<p class="state step" id="setup-update-running">Updating Linux support in Windows</p>
 <section class="state problem" id="setup-update-failed">
-<h3>Windows Subsystem for Linux could not be updated</h3>
+<h3>Linux support in Windows could not be updated</h3>
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="setup-update-unknown">
-<h3>Windows Subsystem for Linux may not have finished updating</h3>
+<h3>Windows may not have finished updating Linux support</h3>
 <a class="action" href="retry">Try again</a>
 </section>
+<section class="state wait" id="setup-busy">
+<h3>Windows is still turning on Linux support</h3>
+<p>Another window of Code Goblins started it.</p>
+<a class="action" href="retry">Check again</a>
+</section>
 <section class="state wait" id="setup-declined">
-<h3>Windows did not get permission</h3>
-<a class="action" href="retry">Try again</a>
+<h3>Windows did not get your permission</h3>
+<p>Nothing was changed.</p>
+<a class="action" href="retry">Ask again</a>
 </section>
 <section class="state wait" id="setup-restart">
 <h3>Restart Windows to finish</h3>
@@ -63,19 +68,19 @@
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="wsl-unreadable">
-<h3>Windows Subsystem for Linux did not give a readable answer</h3>
+<h3>Linux support in Windows gave no readable answer</h3>
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="wsl-version-one">
-<h3>Ubuntu is on WSL 1 and the engine needs WSL 2</h3>
-<p>In PowerShell run <code>wsl --set-version Ubuntu 2</code>.</p>
+<h3>Ubuntu runs on the older WSL 1</h3>
+<p>Code Goblins needs WSL 2. In PowerShell run <code>wsl --set-version Ubuntu 2</code>.</p>
 <a class="action" href="retry">Try again</a>
 </section>
 </li>
 <li>
 <h2>Ubuntu</h2>
 <p class="state step" id="step-distribution">Starting Ubuntu</p>
-<p class="state step" id="setup-distribution-running">Installing Ubuntu</p>
+<p class="state step" id="setup-distribution-running">Installing Ubuntu 24.04 LTS</p>
 <section class="state problem" id="setup-distribution-failed">
 <h3>Ubuntu could not be installed</h3>
 <a class="action" href="retry">Try again</a>
@@ -103,15 +108,15 @@
 </section>
 </li>
 <li>
-<h2>Ubuntu tools</h2>
-<p class="state step" id="step-tools">Checking the tools in Ubuntu</p>
-<p class="state step" id="setup-packages-running">Installing the tools Ubuntu lacks</p>
+<h2>Programs</h2>
+<p class="state step" id="step-tools">Checking the programs Code Goblins needs</p>
+<p class="state step" id="setup-packages-running">Adding the programs Ubuntu lacks</p>
 <section class="state problem" id="setup-packages-failed">
-<h3>The tools Ubuntu lacks could not be installed</h3>
+<h3>The programs Ubuntu lacks could not be added</h3>
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="setup-packages-unknown">
-<h3>The tools Ubuntu lacks may not have finished installing</h3>
+<h3>The programs Ubuntu lacks may not have been added</h3>
 <a class="action" href="retry">Try again</a>
 </section>
 </li>
@@ -119,7 +124,7 @@
 <h2>Engine</h2>
 <p class="state step" id="step-engine">Looking for a running engine</p>
 <p class="state step" id="step-install">Installing the engine in Ubuntu</p>
-<p class="state step" id="step-herdr">Placing Herdr Core beside the engine</p>
+<p class="state step" id="step-herdr">Placing Herdr Core, which keeps terminals open, beside the engine</p>
 <p class="state step" id="step-start">Starting the engine</p>
 <p class="state step" id="step-wait">Waiting for the engine to answer</p>
 <section class="state problem" id="engine-files-missing">

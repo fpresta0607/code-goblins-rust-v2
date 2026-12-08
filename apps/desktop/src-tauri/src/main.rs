@@ -88,7 +88,7 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
                         eprintln!("desktop connection: {}", problem.anchor);
                         (
                             None,
-                            connection::offline_at(problem.anchor),
+                            connection::reloaded(connection::offline_at(problem.anchor)),
                             format!("Code Goblins | {}", problem.reason),
                         )
                     }
@@ -120,10 +120,65 @@ fn run_elevated_step_if_asked() {
     }
 }
 
+#[cfg(windows)]
+const WINDOWS_PAGE: &str = include_str!("../../offline/windows.html");
+#[cfg(windows)]
+const PAGE_ASSETS: [&str; 4] = [
+    "tokens.css",
+    "style.css",
+    "goblin-mark.svg",
+    "pixelify-sans.woff2",
+];
+#[cfg(windows)]
+const PAGE_POLICY: &str = "default-src 'self'; style-src 'self'; img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+#[cfg(windows)]
+fn serve_page(app: &AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode, header};
+    let name = path.trim_start_matches('/');
+    let response = Response::builder().header("Content-Security-Policy", PAGE_POLICY);
+    let served = if name.is_empty() || name == connection::PAGE {
+        let page = app.try_state::<Shell>().map_or_else(
+            || WINDOWS_PAGE.to_string(),
+            |shell| shell.engine.page(WINDOWS_PAGE),
+        );
+        response
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(page.into_bytes())
+    } else {
+        match PAGE_ASSETS
+            .contains(&name)
+            .then(|| app.asset_resolver().get(name.to_string()))
+            .flatten()
+        {
+            Some(asset) => response
+                .header(header::CONTENT_TYPE, asset.mime_type)
+                .body(asset.bytes),
+            None => response.status(StatusCode::NOT_FOUND).body(Vec::new()),
+        }
+    };
+    served.unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn start_page() -> WebviewUrl {
+    WebviewUrl::CustomProtocol(connection::offline())
+}
+
+#[cfg(not(windows))]
+fn start_page() -> WebviewUrl {
+    WebviewUrl::App(connection::PAGE.into())
+}
+
 fn main() {
     #[cfg(windows)]
     run_elevated_step_if_asked();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.register_uri_scheme_protocol(connection::SCHEME, |context, request| {
+        serve_page(context.app_handle(), request.uri().path())
+    });
+    builder
         .setup(|app| {
             let engine = engine::Engine::locate(
                 app.path().resource_dir()?,
@@ -158,26 +213,22 @@ fn main() {
                     .build(app);
             }
             let retry = app.handle().clone();
-            let window = WebviewWindowBuilder::new(
-                app,
-                "workshop",
-                WebviewUrl::App(connection::PAGE.into()),
-            )
-            .title("Code Goblins | Connecting")
-            .inner_size(1280.0, 860.0)
-            .min_inner_size(680.0, 480.0)
-            .on_navigation(move |url| {
-                if connection::is_retry(url) {
-                    refresh(&retry, true);
-                    return false;
-                }
-                navigation
-                    .lock()
-                    .ok()
-                    .is_some_and(|origin| connection::allowed_navigation(url, origin.as_ref()))
-            })
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .build()?;
+            let window = WebviewWindowBuilder::new(app, "workshop", start_page())
+                .title("Code Goblins | Connecting")
+                .inner_size(1280.0, 860.0)
+                .min_inner_size(680.0, 480.0)
+                .on_navigation(move |url| {
+                    if connection::is_retry(url) {
+                        refresh(&retry, true);
+                        return false;
+                    }
+                    navigation
+                        .lock()
+                        .ok()
+                        .is_some_and(|origin| connection::allowed_navigation(url, origin.as_ref()))
+                })
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .build()?;
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {
                 engine.set_owner(handle.0 as isize);

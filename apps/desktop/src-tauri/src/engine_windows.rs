@@ -15,6 +15,7 @@ use crate::{
     wsl::{self, Answers, EngineState, Layout, Outcome, Plan, Wsl},
 };
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::{self, Read, Write},
     net::SocketAddr,
@@ -58,6 +59,7 @@ pub struct Engine {
     layout: Layout,
     setup: Mutex<Setup>,
     owner: Mutex<Option<isize>>,
+    plan_lines: Mutex<Vec<String>>,
     /// The distribution and user of the engine this shell last reached.
     reached: Mutex<Option<Target>>,
     /// A shipped version that failed to start and was rolled back in this run.
@@ -66,10 +68,7 @@ pub struct Engine {
 
 /// A Windows program by its full path, so nothing else on the search path can stand in.
 fn system_program(name: &str) -> Option<Command> {
-    let path = PathBuf::from(env::var_os("SystemRoot")?)
-        .join("System32")
-        .join(name);
-    let mut command = Command::new(path);
+    let mut command = Command::new(native_windows::system_program_path(name)?);
     // A windowed application would otherwise flash a console for every call.
     command.creation_flags(CREATE_NO_WINDOW);
     Some(command)
@@ -174,7 +173,19 @@ pub fn prepare_windows(step: setup::Step) -> i32 {
         setup::Step::WindowsUpdate => &["--update"],
         _ => return setup::ELEVATED_REFUSED_EXIT,
     };
-    wsl::elevated_exit(&run(arguments, None, DOWNLOAD))
+    let _held = match native_windows::hold_preparation() {
+        native_windows::Preparation::Held(held) => held,
+        native_windows::Preparation::Busy => return setup::ELEVATED_BUSY_EXIT,
+        native_windows::Preparation::Unavailable => return setup::ELEVATED_FAILED_EXIT,
+    };
+    let Some(environment) = native_windows::elevated_environment() else {
+        return setup::ELEVATED_FAILED_EXIT;
+    };
+    let program = system_program("wsl.exe").map(|mut command| {
+        command.env_clear().envs(environment);
+        command
+    });
+    wsl::elevated_exit(&run_program(program, arguments, None, DOWNLOAD))
 }
 
 fn unavailable(detail: Option<String>) -> Problem {
@@ -207,9 +218,33 @@ fn load(record: &Path) -> Progress {
 #[derive(Default)]
 struct Seen {
     distribution: Option<String>,
+    taken: BTreeSet<String>,
+    missing: Option<Vec<&'static wsl::Tool>>,
     target: Option<Target>,
     probe: Option<wsl::Probe>,
+    proposal: Option<wsl::Proposal>,
     detail: Option<String>,
+}
+
+impl Seen {
+    fn proposal(&self) -> wsl::Proposal {
+        let windows_user = env::var("USERNAME").unwrap_or_default();
+        wsl::Proposal {
+            distribution: self
+                .distribution
+                .clone()
+                .unwrap_or_else(|| wsl::DISTRIBUTION.to_string()),
+            user: self.target.as_ref().map_or_else(
+                || wsl::linux_user_name(&windows_user, &self.taken),
+                |target| target.user.clone(),
+            ),
+            packages: self
+                .missing
+                .clone()
+                .unwrap_or_else(|| wsl::TOOLS.iter().collect()),
+            is_new_distribution: self.distribution.is_none(),
+        }
+    }
 }
 
 struct Host<'a> {
@@ -235,6 +270,8 @@ impl Host<'_> {
         let Some(account) = account else {
             return Linux::Unreachable;
         };
+        self.seen.taken = account.taken;
+        self.seen.missing = Some(account.missing);
         let Some(user) = account.user else {
             return Linux::NoUser;
         };
@@ -255,6 +292,7 @@ impl Host<'_> {
         } else {
             Linux::Lacking
         };
+        self.seen.missing = Some(probe.missing.clone());
         self.seen.target = Some(target);
         self.seen.probe = Some(probe);
         linux
@@ -284,11 +322,18 @@ impl Port for Host<'_> {
             }
             Wsl::Ready(distribution) => Subsystem::Ubuntu(self.inside(distribution)),
         };
-        Machine { boot, subsystem }
+        let proposal = self.seen.proposal();
+        let names = proposal.names();
+        self.seen.proposal = Some(proposal);
+        Machine {
+            boot,
+            subsystem,
+            names,
+        }
     }
 
     fn run(&mut self, step: setup::Step) -> Ended {
-        let missing = || Ended::Failed("Ubuntu was not found".to_string());
+        let unseen = || Ended::Failed("Ubuntu was not found".to_string());
         match step {
             setup::Step::WindowsComponents | setup::Step::WindowsUpdate => {
                 native_windows::elevate(self.engine.owner(), step)
@@ -304,28 +349,27 @@ impl Port for Host<'_> {
                 None,
                 DOWNLOAD,
             )),
-            setup::Step::LinuxUser => match &self.seen.distribution {
-                Some(distribution) => {
-                    let name = wsl::linux_user_name(&env::var("USERNAME").unwrap_or_default());
+            setup::Step::LinuxUser => match (&self.seen.distribution, &self.seen.proposal) {
+                (Some(distribution), Some(proposal)) => wsl::ended(in_setup(
+                    distribution,
+                    true,
+                    "user",
+                    &[("NAME", proposal.user.as_str())],
+                    ANSWER,
+                )),
+                _ => unseen(),
+            },
+            setup::Step::Packages => match (&self.seen.distribution, &self.seen.proposal) {
+                (Some(distribution), Some(proposal)) if !proposal.packages.is_empty() => {
                     wsl::ended(in_setup(
                         distribution,
                         true,
-                        "user",
-                        &[("NAME", name.as_str())],
-                        ANSWER,
+                        "packages",
+                        &[("PACKAGES", wsl::packages(&proposal.packages).as_str())],
+                        DOWNLOAD,
                     ))
                 }
-                None => missing(),
-            },
-            setup::Step::Packages => match (&self.seen.distribution, &self.seen.probe) {
-                (Some(distribution), Some(probe)) => wsl::ended(in_setup(
-                    distribution,
-                    true,
-                    "packages",
-                    &[("PACKAGES", wsl::packages(&probe.missing).as_str())],
-                    DOWNLOAD,
-                )),
-                _ => missing(),
+                _ => unseen(),
             },
         }
     }
@@ -359,9 +403,18 @@ impl Engine {
             layout: Layout::INSTALLED,
             setup: Mutex::new(Setup::resume(progress)),
             owner: Mutex::new(None),
+            plan_lines: Mutex::new(Vec::new()),
             reached: Mutex::new(None),
             rolled_back: Mutex::new(None),
         })
+    }
+
+    pub fn page(&self, template: &str) -> String {
+        let lines = self
+            .plan_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        wsl::page_with_plan(template, &lines)
     }
 
     pub fn set_owner(&self, window: isize) {
@@ -494,12 +547,18 @@ impl Engine {
         let Seen {
             target,
             probe,
+            missing,
+            proposal,
             detail,
             ..
         } = host.seen;
-        let missing = probe
-            .as_ref()
-            .map_or(Vec::new(), |probe| probe.missing.clone());
+        let missing = missing.unwrap_or_default();
+        if let (Phase::Waiting(Wait::Plan(plan)), Some(proposal)) = (&held.phase, &proposal) {
+            *self
+                .plan_lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = proposal.lines(plan);
+        }
         match (&held.phase, target, probe) {
             (Phase::Ready, Some(target), Some(probe)) => Ok(Prepared { target, probe }),
             (Phase::Waiting(wait), _, _) => Err(wsl::waiting(wait, &missing, detail.as_deref())),
@@ -648,6 +707,7 @@ mod live {
             layout: CHECK,
             setup: Mutex::new(Setup::resume(Progress::default())),
             owner: Mutex::new(None),
+            plan_lines: Mutex::new(Vec::new()),
             reached: Mutex::new(None),
             rolled_back: Mutex::new(None),
         }

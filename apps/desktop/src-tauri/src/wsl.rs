@@ -2,17 +2,77 @@
 //! process: `engine_windows` runs the commands and hands their output in, so
 //! every decision can be tested with recorded output.
 use crate::{
-    setup::{self, Ended, Subsystem, Wait},
+    setup::{self, Ended, Names, Subsystem, Wait},
     status::{Problem, Step},
 };
-use std::{collections::BTreeMap, net::SocketAddr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter,
+    net::SocketAddr,
+};
 
 /// Runs inside the distribution, see the file for the lines it answers with.
 const HOST_SCRIPT: &str = include_str!("wsl-host.sh");
 const SETUP_SCRIPT: &str = include_str!("wsl-setup.sh");
 const MARKER: &str = "goblins-host=1";
 
-pub const DISTRIBUTION: &str = "Ubuntu";
+pub const DISTRIBUTION: &str = "Ubuntu-24.04";
+pub const DISTRIBUTION_TITLE: &str = "Ubuntu 24.04 LTS";
+const WINDOWS_COMPONENTS: [&str; 2] = ["Windows Subsystem for Linux", "Virtual Machine Platform"];
+const RESERVED_LINUX_NAMES: [&str; 52] = [
+    "_apt",
+    "adm",
+    "admin",
+    "audio",
+    "backup",
+    "bin",
+    "cdrom",
+    "crontab",
+    "daemon",
+    "dialout",
+    "dip",
+    "disk",
+    "fax",
+    "floppy",
+    "games",
+    "gnats",
+    "input",
+    "irc",
+    "kmem",
+    "kvm",
+    "list",
+    "lp",
+    "lxd",
+    "mail",
+    "man",
+    "messagebus",
+    "netdev",
+    "news",
+    "nobody",
+    "nogroup",
+    "operator",
+    "plugdev",
+    "polkitd",
+    "proxy",
+    "render",
+    "root",
+    "sasl",
+    "sgx",
+    "shadow",
+    "src",
+    "staff",
+    "sudo",
+    "sync",
+    "sys",
+    "syslog",
+    "systemd-journal",
+    "tape",
+    "tty",
+    "users",
+    "utmp",
+    "uucp",
+    "video",
+];
 const MODERN_WSL: [u32; 3] = [2, 4, 4];
 const FIRST_WINDOWS_ELEVEN_BUILD: u32 = 22_000;
 const LINUX_USER_FALLBACK: &str = "goblin";
@@ -26,7 +86,7 @@ pub const HERDR_SHA256: &str = "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428
 
 pub const STEP_WSL: Step = Step {
     anchor: "step-wsl",
-    line: "Checking Windows Subsystem for Linux",
+    line: "Checking Linux support in Windows",
 };
 pub const STEP_DISTRIBUTION: Step = Step {
     anchor: "step-distribution",
@@ -38,7 +98,7 @@ pub const STEP_ACCOUNT: Step = Step {
 };
 pub const STEP_TOOLS: Step = Step {
     anchor: "step-tools",
-    line: "Checking the tools in Ubuntu",
+    line: "Checking the programs Code Goblins needs",
 };
 pub const STEP_INSTALL: Step = Step {
     anchor: "step-install",
@@ -46,7 +106,7 @@ pub const STEP_INSTALL: Step = Step {
 };
 pub const STEP_HERDR: Step = Step {
     anchor: "step-herdr",
-    line: "Placing Herdr Core beside the engine",
+    line: "Placing Herdr Core, which keeps terminals open, beside the engine",
 };
 pub const STEP_LOOPBACK: Step = Step {
     anchor: "step-loopback",
@@ -326,6 +386,8 @@ fn is_user_name(name: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Account {
     pub user: Option<String>,
+    pub taken: BTreeSet<String>,
+    pub missing: Vec<&'static Tool>,
 }
 
 pub fn account(answers: &Answers) -> Option<Account> {
@@ -333,13 +395,21 @@ pub fn account(answers: &Answers) -> Option<Account> {
     let user = answers.get("user")?;
     let interactive = answers.get("interactive")?;
     let candidate = if uid == 0 { interactive } else { user };
+    let taken = answers
+        .get("taken")?
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
     Some(Account {
         user: is_user_name(candidate).then(|| candidate.clone()),
+        taken,
+        missing: missing_tools(answers)?,
     })
 }
 
-pub fn linux_user_name(windows_user: &str) -> String {
-    let name: String = windows_user
+pub fn linux_user_name(windows_user: &str, taken: &BTreeSet<String>) -> String {
+    let derived: String = windows_user
         .to_ascii_lowercase()
         .chars()
         .map(|c| if c == ' ' { '_' } else { c })
@@ -347,11 +417,123 @@ pub fn linux_user_name(windows_user: &str) -> String {
         .skip_while(|c| !(c.is_ascii_lowercase() || *c == '_'))
         .take(LINUX_USER_LENGTH)
         .collect();
-    if is_user_name(&name) {
-        name
-    } else {
-        LINUX_USER_FALLBACK.to_string()
+    let is_free = |name: &String| {
+        is_user_name(name)
+            && !taken.contains(name)
+            && !RESERVED_LINUX_NAMES.contains(&name.as_str())
+    };
+    iter::once(derived)
+        .chain(iter::once(LINUX_USER_FALLBACK.to_string()))
+        .chain((2u32..).map(|number| format!("{LINUX_USER_FALLBACK}{number}")))
+        .find(is_free)
+        .unwrap_or_else(|| LINUX_USER_FALLBACK.to_string())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Proposal {
+    pub distribution: String,
+    pub user: String,
+    pub packages: Vec<&'static Tool>,
+    pub is_new_distribution: bool,
+}
+
+impl Proposal {
+    pub fn names(&self) -> Names {
+        let in_distribution = |item: &str| format!("{}/{item}", self.distribution);
+        BTreeMap::from([
+            (
+                setup::Step::WindowsComponents,
+                WINDOWS_COMPONENTS
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect(),
+            ),
+            (
+                setup::Step::WindowsUpdate,
+                BTreeSet::from([WINDOWS_COMPONENTS[0].to_string()]),
+            ),
+            (
+                setup::Step::Distribution,
+                BTreeSet::from([DISTRIBUTION.to_string()]),
+            ),
+            (
+                setup::Step::LinuxUser,
+                BTreeSet::from([in_distribution(&self.user)]),
+            ),
+            (
+                setup::Step::Packages,
+                self.packages
+                    .iter()
+                    .map(|tool| in_distribution(tool.package))
+                    .collect(),
+            ),
+        ])
     }
+
+    pub fn lines(&self, plan: &Names) -> Vec<String> {
+        let packages: Vec<&str> = self.packages.iter().map(|tool| tool.package).collect();
+        plan.keys()
+            .map(|step| match step {
+                setup::Step::WindowsComponents => format!(
+                    "Turn on Linux support in Windows: {}. Windows asks for your permission and may need one restart.",
+                    spoken(&WINDOWS_COMPONENTS)
+                ),
+                setup::Step::WindowsUpdate => format!(
+                    "Update Linux support in Windows: {}. Windows asks for your permission.",
+                    WINDOWS_COMPONENTS[0]
+                ),
+                setup::Step::Restart => "Restart Windows.".to_string(),
+                setup::Step::Distribution => format!(
+                    "Install {DISTRIBUTION_TITLE}, the Linux system Code Goblins works in, as {DISTRIBUTION}."
+                ),
+                setup::Step::LinuxUser => format!(
+                    "Create the Linux user {} in {}, with no password.",
+                    self.user, self.distribution
+                ),
+                setup::Step::Packages if self.is_new_distribution => format!(
+                    "Add to {} whichever of these programs it lacks: {}.",
+                    self.distribution,
+                    spoken(&packages)
+                ),
+                setup::Step::Packages => format!(
+                    "Add these programs to {}: {}.",
+                    self.distribution,
+                    spoken(&packages)
+                ),
+            })
+            .collect()
+    }
+}
+
+fn spoken(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn escaped(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '"' => "&quot;".to_string(),
+            '\'' => "&#39;".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+pub const PLAN_SLOT: &str = "<ol class=\"plan\"></ol>";
+
+pub fn page_with_plan(page: &str, lines: &[String]) -> String {
+    let items: String = lines
+        .iter()
+        .map(|line| format!("<li>{}</li>", escaped(line)))
+        .collect();
+    page.replacen(PLAN_SLOT, &format!("<ol class=\"plan\">{items}</ol>"), 1)
 }
 
 pub fn elevated_exit(outcome: &Outcome) -> i32 {
@@ -449,7 +631,7 @@ pub struct Probe {
     pub has_herdr: bool,
 }
 
-pub fn probe(answers: &Answers) -> Option<Probe> {
+fn missing_tools(answers: &Answers) -> Option<Vec<&'static Tool>> {
     let mut missing = Vec::new();
     for tool in &TOOLS {
         match answers.get(&format!("tool.{}", tool.command))?.as_str() {
@@ -458,6 +640,11 @@ pub fn probe(answers: &Answers) -> Option<Probe> {
             _ => return None,
         }
     }
+    Some(missing)
+}
+
+pub fn probe(answers: &Answers) -> Option<Probe> {
+    let missing = missing_tools(answers)?;
     let selected = match answers.get("selection")?.as_str() {
         "none" => None,
         record => serde_json::from_str::<serde_json::Value>(record)
@@ -607,29 +794,20 @@ pub fn plain_path(path: &str) -> &str {
 }
 
 fn named(missing: &[&Tool]) -> String {
-    missing
-        .iter()
-        .map(|tool| tool.name)
-        .collect::<Vec<_>>()
-        .join(", ")
+    spoken(&missing.iter().map(|tool| tool.name).collect::<Vec<_>>())
 }
 
 pub fn running(step: setup::Step) -> Step {
     let (anchor, line) = match step {
-        setup::Step::WindowsComponents => {
-            ("setup-components-running", "Preparing the Linux subsystem")
-        }
-        setup::Step::WindowsUpdate => (
-            "setup-update-running",
-            "Updating Windows Subsystem for Linux",
+        setup::Step::WindowsComponents => (
+            "setup-components-running",
+            "Turning on Linux support in Windows",
         ),
+        setup::Step::WindowsUpdate => ("setup-update-running", "Updating Linux support in Windows"),
         setup::Step::Restart => ("setup-restart-running", "Restarting Windows"),
-        setup::Step::Distribution => ("setup-distribution-running", "Installing Ubuntu"),
+        setup::Step::Distribution => ("setup-distribution-running", "Installing Ubuntu 24.04 LTS"),
         setup::Step::LinuxUser => ("setup-user-running", "Creating your Linux user"),
-        setup::Step::Packages => (
-            "setup-packages-running",
-            "Installing the tools Ubuntu lacks",
-        ),
+        setup::Step::Packages => ("setup-packages-running", "Adding the programs Ubuntu lacks"),
     };
     Step { anchor, line }
 }
@@ -638,18 +816,18 @@ fn did_not(step: setup::Step) -> (&'static str, &'static str) {
     match step {
         setup::Step::WindowsComponents => (
             "setup-components-failed",
-            "The Linux subsystem could not be prepared",
+            "Linux support in Windows could not be turned on",
         ),
         setup::Step::WindowsUpdate => (
             "setup-update-failed",
-            "Windows Subsystem for Linux could not be updated",
+            "Linux support in Windows could not be updated",
         ),
         setup::Step::Restart => ("setup-restart-failed", "Windows did not restart"),
         setup::Step::Distribution => ("setup-distribution-failed", "Ubuntu could not be installed"),
         setup::Step::LinuxUser => ("setup-user-failed", "Your Linux user could not be created"),
         setup::Step::Packages => (
             "setup-packages-failed",
-            "The tools Ubuntu lacks could not be installed",
+            "The programs Ubuntu lacks could not be added",
         ),
     }
 }
@@ -658,11 +836,11 @@ fn may_have(step: setup::Step) -> (&'static str, &'static str) {
     match step {
         setup::Step::WindowsComponents => (
             "setup-components-unknown",
-            "Windows may not have finished preparing the Linux subsystem",
+            "Windows may not have finished turning on Linux support",
         ),
         setup::Step::WindowsUpdate => (
             "setup-update-unknown",
-            "Windows Subsystem for Linux may not have finished updating",
+            "Windows may not have finished updating Linux support",
         ),
         setup::Step::Restart => ("setup-restart", "Restart Windows to finish"),
         setup::Step::Distribution => (
@@ -675,7 +853,7 @@ fn may_have(step: setup::Step) -> (&'static str, &'static str) {
         ),
         setup::Step::Packages => (
             "setup-packages-unknown",
-            "The tools Ubuntu lacks may not have finished installing",
+            "The programs Ubuntu lacks may not have been added",
         ),
     }
 }
@@ -683,31 +861,26 @@ fn may_have(step: setup::Step) -> (&'static str, &'static str) {
 fn still(step: setup::Step, missing: &[&Tool]) -> String {
     match step {
         setup::Step::WindowsComponents => {
-            "The Linux subsystem still does not start after the restart".to_string()
+            "Linux support in Windows still does not start after the restart".to_string()
         }
-        setup::Step::WindowsUpdate => {
-            "Windows Subsystem for Linux is still out of date".to_string()
-        }
+        setup::Step::WindowsUpdate => "Linux support in Windows is still out of date".to_string(),
         setup::Step::Restart => "Windows did not restart".to_string(),
         setup::Step::Distribution => "Ubuntu is still not installed".to_string(),
         setup::Step::LinuxUser => "Ubuntu still has no Linux user".to_string(),
-        setup::Step::Packages => format!("Ubuntu is still missing {}", named(missing)),
+        setup::Step::Packages => format!("Ubuntu still lacks {}", named(missing)),
     }
 }
 
 pub fn waiting(wait: &Wait, missing: &[&Tool], detail: Option<&str>) -> Problem {
     match wait {
-        Wait::Consent(setup::Step::WindowsUpdate) => Problem::new(
-            "setup-update",
-            "Windows Subsystem for Linux needs an update",
+        Wait::Plan(_) => Problem::new(
+            "setup-plan",
+            "Code Goblins needs your approval before it changes this computer",
         ),
-        Wait::Consent(_) => Problem::new(
-            "setup-components",
-            "Windows needs its Linux subsystem prepared",
-        ),
+        Wait::Busy(_) => Problem::new("setup-busy", "Windows is still turning on Linux support"),
         Wait::Declined(_) => Problem::new(
             "setup-declined",
-            "Windows did not get permission to prepare the Linux subsystem",
+            "Windows did not get permission to turn on Linux support",
         ),
         Wait::Failed { step, detail } => {
             let (anchor, reason) = did_not(*step);
@@ -724,7 +897,7 @@ pub fn waiting(wait: &Wait, missing: &[&Tool], detail: Option<&str>) -> Problem 
         }
         Wait::Restart { reopens: true } => Problem::new(
             "setup-restart",
-            "Restart Windows to finish preparing the Linux subsystem",
+            "Restart Windows to finish turning on Linux support",
         ),
         Wait::Restart { reopens: false } => Problem::new(
             "setup-restart-manual",
@@ -732,11 +905,11 @@ pub fn waiting(wait: &Wait, missing: &[&Tool], detail: Option<&str>) -> Problem 
         ),
         Wait::Blocked(setup::Blocked::Unreadable) => Problem::new(
             "wsl-unreadable",
-            "Windows Subsystem for Linux did not give a readable answer",
+            "Linux support in Windows gave no readable answer",
         ),
         Wait::Blocked(setup::Blocked::VersionOne) => Problem::new(
             "wsl-version-one",
-            "Ubuntu is on WSL 1 and the engine needs WSL 2",
+            "Ubuntu runs on the older WSL 1 and Code Goblins needs WSL 2",
         ),
         Wait::Blocked(setup::Blocked::Unreachable) => ubuntu_unavailable(detail),
     }
@@ -1138,6 +1311,8 @@ mod tests {
         }
     }
 
+    const ALL_PRESENT: &str = "tool.git=present\ntool.python3=present\ntool.bwrap=present\ntool.node=present\ntool.npx=present\ntool.openssl=present\n";
+
     #[test]
     fn the_account_names_the_default_user_or_the_first_interactive_one_under_root() {
         for (lines, expected) in [
@@ -1151,20 +1326,39 @@ mod tests {
             ("uid=1000\nuser=\ninteractive=\n", Some(None)),
             ("uid=1000\nuser=Bad Name\ninteractive=\n", Some(None)),
             ("uid=x\nuser=ada\ninteractive=ada\n", None),
-            ("uid=1000\nuser=ada\n", None),
         ] {
+            let found = account(&told(&format!("{lines}taken=root,sudo\n{ALL_PRESENT}")));
             assert_eq!(
-                account(&told(lines)),
-                expected.map(|user| Account {
-                    user: user.map(str::to_string)
-                }),
+                found.map(|account| account.user),
+                expected.map(|user| user.map(str::to_string)),
                 "{lines}"
             );
         }
+        let found = account(&told(&format!(
+            "uid=0\nuser=root\ninteractive=\ntaken=root,,games\n{}",
+            ALL_PRESENT.replace("tool.npx=present", "tool.npx=missing")
+        )))
+        .expect("complete account answer");
+        assert_eq!(
+            found.taken,
+            BTreeSet::from(["games".to_string(), "root".to_string()])
+        );
+        assert_eq!(found.missing, [&TOOLS[4]]);
+        assert_eq!(
+            account(&told(&format!(
+                "uid=1000\nuser=ada\ninteractive=ada\n{ALL_PRESENT}"
+            ))),
+            None
+        );
+        assert_eq!(
+            account(&told("uid=1000\nuser=ada\ninteractive=ada\ntaken=\n")),
+            None
+        );
     }
 
     #[test]
     fn the_linux_user_name_follows_the_windows_one_within_linux_rules() {
+        let none = BTreeSet::new();
         for (windows, linux) in [
             ("Franco", "franco"),
             ("Ada Lovelace", "ada_lovelace"),
@@ -1175,8 +1369,80 @@ mod tests {
             ("", "goblin"),
             (&"a".repeat(40)[..], &"a".repeat(32)[..]),
         ] {
-            assert_eq!(linux_user_name(windows), linux, "{windows}");
+            assert_eq!(linux_user_name(windows, &none), linux, "{windows}");
         }
+    }
+
+    #[test]
+    fn a_windows_name_taken_by_a_system_user_or_group_falls_back_to_goblin() {
+        let none = BTreeSet::new();
+        for windows in [
+            "root", "Admin", "bin", "games", "mail", "sync", "sudo", "adm",
+        ] {
+            assert_eq!(linux_user_name(windows, &none), "goblin", "{windows}");
+        }
+        let taken = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        assert_eq!(linux_user_name("Franco", &taken(&["franco"])), "goblin");
+        assert_eq!(linux_user_name("root", &taken(&["goblin"])), "goblin2");
+        assert_eq!(
+            linux_user_name("Goblin", &taken(&["goblin", "goblin2"])),
+            "goblin3"
+        );
+        assert_eq!(linux_user_name("ada", &taken(&["ada_lovelace"])), "ada");
+    }
+
+    #[test]
+    fn the_plan_names_what_each_step_changes_in_plain_words() {
+        let fresh = Proposal {
+            distribution: DISTRIBUTION.into(),
+            user: "ada".into(),
+            packages: TOOLS.iter().collect(),
+            is_new_distribution: true,
+        };
+        let plan: Names = fresh
+            .names()
+            .into_iter()
+            .filter(|(step, _)| setup::Subsystem::Missing.planned().contains(step))
+            .collect();
+        assert_eq!(
+            fresh.lines(&plan),
+            [
+                "Turn on Linux support in Windows: Windows Subsystem for Linux and Virtual Machine Platform. Windows asks for your permission and may need one restart.",
+                "Install Ubuntu 24.04 LTS, the Linux system Code Goblins works in, as Ubuntu-24.04.",
+                "Create the Linux user ada in Ubuntu-24.04, with no password.",
+                "Add to Ubuntu-24.04 whichever of these programs it lacks: git, python3, bubblewrap, nodejs, npm and openssl.",
+            ]
+        );
+        let his = Proposal {
+            distribution: "Ubuntu".into(),
+            user: "franco".into(),
+            packages: vec![&TOOLS[2], &TOOLS[3]],
+            is_new_distribution: false,
+        };
+        assert_eq!(
+            his.names()[&setup::Step::Packages],
+            BTreeSet::from(["Ubuntu/bubblewrap".to_string(), "Ubuntu/nodejs".to_string()])
+        );
+        let only_packages: Names = his
+            .names()
+            .into_iter()
+            .filter(|(step, _)| *step == setup::Step::Packages)
+            .collect();
+        assert_eq!(
+            his.lines(&only_packages),
+            ["Add these programs to Ubuntu: bubblewrap and nodejs."]
+        );
+    }
+
+    #[test]
+    fn the_plan_is_written_into_the_page_as_escaped_text() {
+        let page = format!("<main>{PLAN_SLOT}</main>");
+        assert_eq!(
+            page_with_plan(&page, &["Add <b>git</b> & \"npm\" to Bob's".to_string()]),
+            "<main><ol class=\"plan\"><li>Add &lt;b&gt;git&lt;/b&gt; &amp; &quot;npm&quot; to Bob&#39;s</li></ol></main>"
+        );
+        use crate::status::page::WINDOWS;
+        assert_eq!(WINDOWS.matches(PLAN_SLOT).count(), 1);
     }
 
     #[test]
@@ -1315,7 +1581,7 @@ mod tests {
             ),
             Problem::new(
                 "setup-packages-failed",
-                "Ubuntu is still missing Bubblewrap, Node.js"
+                "Ubuntu still lacks Bubblewrap and Node.js"
             )
         );
         assert_eq!(packages(&[&TOOLS[2], &TOOLS[3]]), "bubblewrap nodejs");
@@ -1566,9 +1832,7 @@ mod tests {
         for wait in setup::tests::reachable_waits() {
             let problem = waiting(&wait, &[&TOOLS[0]], Some("detail"));
             page::assert_offers_the_owner_a_way_on(WINDOWS, &problem);
-            if wait.consents_to().is_some() {
-                page::assert_has_press(WINDOWS, &problem);
-            }
+            page::assert_has_press(WINDOWS, &problem);
         }
     }
 }

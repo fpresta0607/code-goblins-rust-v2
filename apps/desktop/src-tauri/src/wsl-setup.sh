@@ -9,10 +9,26 @@ first_interactive() {
     sort -n | head -n 1 | cut -d' ' -f2
 }
 
+taken_names() {
+  { getent passwd; getent group; } | cut -d: -f1 | sort -u | tr '\n' ',' | sed 's/,$//'
+}
+
+is_taken() {
+  getent passwd "$1" >/dev/null || getent group "$1" >/dev/null
+}
+
 account() {
   printf 'uid=%s\n' "$(id -u)"
   printf 'user=%s\n' "$(id -un 2>/dev/null)"
   printf 'interactive=%s\n' "$(first_interactive)"
+  printf 'taken=%s\n' "$(taken_names)"
+  for name in git python3 bwrap node npx openssl; do
+    found=$(command -v "$name" 2>/dev/null) || found=
+    case "$found" in
+      '' | /mnt/*) echo "tool.$name=missing" ;;
+      *) echo "tool.$name=present" ;;
+    esac
+  done
 }
 
 create_user() {
@@ -21,20 +37,20 @@ create_user() {
     printf 'user=%s\n' "$existing"
     return
   fi
-  if getent passwd "$NAME" >/dev/null; then
+  if is_taken "$NAME"; then
     fail "the Linux user name $NAME is already taken"
   fi
-  message=$(useradd --create-home --shell /bin/bash --groups adm,cdrom,sudo,dip,plugdev "$NAME" 2>&1) ||
-    fail "$message"
+  message=$(useradd --create-home --shell /bin/bash "$NAME" 2>&1 </dev/null) || fail "$message"
   printf 'user=%s\n' "$NAME"
 }
 
 install_packages() {
   DEBIAN_FRONTEND=noninteractive
   export DEBIAN_FRONTEND
-  message=$(apt-get update 2>&1 >/dev/null) || fail "$(printf '%s' "$message" | tail -n 1)"
+  message=$(apt-get update 2>&1 >/dev/null </dev/null) || fail "$(printf '%s' "$message" | tail -n 1)"
   set -f
-  message=$(apt-get install -y $PACKAGES 2>&1 >/dev/null) || fail "$(printf '%s' "$message" | tail -n 1)"
+  message=$(apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold $PACKAGES 2>&1 >/dev/null </dev/null) ||
+    fail "$(printf '%s' "$message" | tail -n 1)"
   echo "installed=yes"
 }
 

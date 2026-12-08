@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const ELEVATED_FLAG: &str = "--prepare-windows";
-pub const ELEVATED_REFUSED_EXIT: i32 = 3;
 pub const ELEVATED_DONE_EXIT: i32 = 0;
 pub const ELEVATED_FAILED_EXIT: i32 = 1;
 pub const ELEVATED_UNKNOWN_EXIT: i32 = 2;
+pub const ELEVATED_REFUSED_EXIT: i32 = 3;
+pub const ELEVATED_BUSY_EXIT: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -32,10 +33,6 @@ impl Step {
         matches!(self, Self::WindowsComponents | Self::WindowsUpdate)
     }
 
-    pub fn needs_press(self) -> bool {
-        self.is_elevated() || self == Self::Restart
-    }
-
     pub fn elevated_argument(self) -> Option<&'static str> {
         match self {
             Self::WindowsComponents => Some("components"),
@@ -44,6 +41,8 @@ impl Step {
         }
     }
 }
+
+pub type Names = BTreeMap<Step, BTreeSet<String>>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Launch {
@@ -82,6 +81,7 @@ pub enum Ended {
     Failed(String),
     Unknown,
     Declined,
+    Busy,
 }
 
 pub fn ended_from_elevated_exit(code: u32) -> Ended {
@@ -93,6 +93,7 @@ pub fn ended_from_elevated_exit(code: u32) -> Ended {
         Ok(ELEVATED_REFUSED_EXIT) => {
             Ended::Failed("the elevated start did not recognize its step".to_string())
         }
+        Ok(ELEVATED_BUSY_EXIT) => Ended::Busy,
         _ => Ended::Unknown,
     }
 }
@@ -105,6 +106,7 @@ pub enum Attempt {
     Failed { detail: String },
     Unknown,
     Declined,
+    Busy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,6 +119,17 @@ pub struct Restart {
 pub struct Progress {
     pub attempts: BTreeMap<Step, Attempt>,
     pub restart: Option<Restart>,
+    #[serde(default)]
+    pub approved: Names,
+}
+
+impl Progress {
+    fn approves(&self, step: Step, names: &Names) -> bool {
+        let wanted = names.get(&step).cloned().unwrap_or_default();
+        self.approved
+            .get(&step)
+            .is_some_and(|approved| wanted.is_subset(approved))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -137,10 +150,46 @@ pub enum Subsystem {
     Ubuntu(Linux),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+impl Subsystem {
+    pub fn planned(self) -> &'static [Step] {
+        match self {
+            Self::Missing => &[
+                Step::WindowsComponents,
+                Step::Distribution,
+                Step::LinuxUser,
+                Step::Packages,
+            ],
+            Self::Outdated => &[
+                Step::WindowsUpdate,
+                Step::Distribution,
+                Step::LinuxUser,
+                Step::Packages,
+            ],
+            Self::NoDistribution => &[Step::Distribution, Step::LinuxUser, Step::Packages],
+            Self::Ubuntu(Linux::NoUser) => &[Step::LinuxUser, Step::Packages],
+            Self::Ubuntu(Linux::Lacking) => &[Step::Packages],
+            Self::Unreadable
+            | Self::VersionOne
+            | Self::Ubuntu(Linux::Unreachable | Linux::Ready) => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Machine {
     pub boot: Boot,
     pub subsystem: Subsystem,
+    pub names: Names,
+}
+
+impl Machine {
+    fn plan(&self) -> Names {
+        self.subsystem
+            .planned()
+            .iter()
+            .map(|step| (*step, self.names.get(step).cloned().unwrap_or_default()))
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -152,11 +201,12 @@ pub enum Blocked {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Wait {
-    Consent(Step),
+    Plan(Names),
     Declined(Step),
     Failed { step: Step, detail: String },
     Stalled(Step),
     Unknown(Step),
+    Busy(Step),
     Restart { reopens: bool },
     Blocked(Blocked),
 }
@@ -164,13 +214,13 @@ pub enum Wait {
 impl Wait {
     pub fn consents_to(&self) -> Option<Step> {
         match self {
-            Self::Consent(step)
-            | Self::Declined(step)
+            Self::Plan(plan) => plan.keys().next().copied(),
+            Self::Declined(step)
             | Self::Failed { step, .. }
             | Self::Stalled(step)
             | Self::Unknown(step) => Some(*step),
             Self::Restart { .. } => Some(Step::Restart),
-            Self::Blocked(_) => None,
+            Self::Busy(_) | Self::Blocked(_) => None,
         }
     }
 }
@@ -219,7 +269,7 @@ pub struct Setup {
 impl Setup {
     pub fn resume(mut progress: Progress) -> Self {
         for attempt in progress.attempts.values_mut() {
-            if *attempt == Attempt::Started {
+            if matches!(attempt, Attempt::Started | Attempt::Busy) {
                 *attempt = Attempt::Unknown;
             }
         }
@@ -238,15 +288,13 @@ enum Need {
 
 fn need(subsystem: Subsystem) -> Need {
     match subsystem {
-        Subsystem::Missing => Need::Step(Step::WindowsComponents),
-        Subsystem::Outdated => Need::Step(Step::WindowsUpdate),
-        Subsystem::NoDistribution => Need::Step(Step::Distribution),
         Subsystem::Unreadable => Need::Blocked(Blocked::Unreadable),
         Subsystem::VersionOne => Need::Blocked(Blocked::VersionOne),
         Subsystem::Ubuntu(Linux::Unreachable) => Need::Blocked(Blocked::Unreachable),
-        Subsystem::Ubuntu(Linux::NoUser) => Need::Step(Step::LinuxUser),
-        Subsystem::Ubuntu(Linux::Lacking) => Need::Step(Step::Packages),
-        Subsystem::Ubuntu(Linux::Ready) => Need::Nothing,
+        other => other
+            .planned()
+            .first()
+            .map_or(Need::Nothing, |step| Need::Step(*step)),
     }
 }
 
@@ -255,6 +303,7 @@ pub fn transition(setup: &Setup, event: Event) -> (Setup, Vec<Action>) {
     let actions = match (&setup.phase, event) {
         (Phase::Idle | Phase::Ready | Phase::Waiting(_), Event::Start)
         | (Phase::Idle | Phase::Ready, Event::Pressed) => observe(&mut next, None),
+        (Phase::Waiting(Wait::Plan(plan)), Event::Pressed) => approve(&mut next, plan),
         (Phase::Waiting(wait), Event::Pressed) => observe(&mut next, wait.consents_to()),
         (Phase::Observing { consent }, Event::Observed(machine)) => {
             decide(&mut next, machine, *consent)
@@ -271,6 +320,19 @@ pub fn transition(setup: &Setup, event: Event) -> (Setup, Vec<Action>) {
 fn observe(next: &mut Setup, consent: Option<Step>) -> Vec<Action> {
     next.phase = Phase::Observing { consent };
     vec![Action::Observe]
+}
+
+fn approve(next: &mut Setup, plan: &Names) -> Vec<Action> {
+    for (step, names) in plan {
+        next.progress
+            .approved
+            .entry(*step)
+            .or_default()
+            .extend(names.iter().cloned());
+    }
+    let mut actions = vec![Action::Record(next.progress.clone())];
+    actions.extend(observe(next, plan.keys().next().copied()));
+    actions
 }
 
 fn wait(next: &mut Setup, wait: Wait) -> Vec<Action> {
@@ -330,13 +392,14 @@ fn decide(next: &mut Setup, machine: Machine, consent: Option<Step>) -> Vec<Acti
         };
         return wait(next, shown);
     }
-    if consent == Some(step) {
-        return run(next, step, machine.boot);
-    }
+    let is_approved = next.progress.approves(step, &machine.names);
     match next.progress.attempts.get(&step).cloned() {
-        None if step.needs_press() => wait(next, Wait::Consent(step)),
-        None => run(next, step, machine.boot),
+        None if is_approved => run(next, step, machine.boot),
+        Some(_) if is_approved && consent == Some(step) => run(next, step, machine.boot),
+        None => wait(next, Wait::Plan(machine.plan())),
+        Some(_) if consent == Some(step) => wait(next, Wait::Plan(machine.plan())),
         Some(Attempt::Started | Attempt::Unknown) => wait(next, Wait::Unknown(step)),
+        Some(Attempt::Busy) => wait(next, Wait::Busy(step)),
         Some(Attempt::Declined) => wait(next, Wait::Declined(step)),
         Some(Attempt::Failed { detail }) => wait(next, Wait::Failed { step, detail }),
         Some(Attempt::Done { boot }) if step.is_elevated() && boot.is_same(machine.boot) => {
@@ -352,14 +415,18 @@ fn finish(next: &mut Setup, step: Step, boot: Boot, ended: Ended) -> Vec<Action>
         Ended::Failed(detail) => Attempt::Failed { detail },
         Ended::Unknown => Attempt::Unknown,
         Ended::Declined => Attempt::Declined,
+        Ended::Busy => Attempt::Busy,
     };
-    let is_declined = attempt == Attempt::Declined;
+    let shown = match attempt {
+        Attempt::Declined => Some(Wait::Declined(step)),
+        Attempt::Busy => Some(Wait::Busy(step)),
+        _ => None,
+    };
     next.progress.attempts.insert(step, attempt);
     let mut actions = vec![Action::Record(next.progress.clone())];
-    if is_declined {
-        actions.extend(wait(next, Wait::Declined(step)));
-    } else {
-        actions.extend(observe(next, None));
+    match shown {
+        Some(shown) => actions.extend(wait(next, shown)),
+        None => actions.extend(observe(next, None)),
     }
     actions
 }
@@ -416,12 +483,15 @@ pub fn drive(setup: Setup, event: Event, port: &mut impl Port) -> Setup {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::{
+        collections::{HashMap, HashSet, VecDeque},
+        sync::OnceLock,
+    };
 
     const FIRST_BOOT: Boot = Boot(1_000);
     const SECOND_BOOT: Boot = Boot(90_000);
     const EXPLORATION_DEPTH: usize = 10;
-    const EXPLORATION_LIMIT: usize = 400_000;
+    const EXPLORATION_LIMIT: usize = 600_000;
     const DETAIL: &str = "refused";
 
     const SUBSYSTEMS: [Subsystem; 9] = [
@@ -435,6 +505,28 @@ pub mod tests {
         Subsystem::Ubuntu(Linux::Lacking),
         Subsystem::Ubuntu(Linux::Ready),
     ];
+
+    fn named(packages: &[&str]) -> Names {
+        let set = |items: &[&str]| items.iter().map(|item| item.to_string()).collect();
+        BTreeMap::from([
+            (Step::WindowsComponents, set(&["Virtual Machine Platform"])),
+            (Step::WindowsUpdate, set(&["Windows Subsystem for Linux"])),
+            (Step::Distribution, set(&["Ubuntu-24.04"])),
+            (Step::LinuxUser, set(&["Ubuntu-24.04/ada"])),
+            (Step::Packages, set(packages)),
+        ])
+    }
+
+    fn usual() -> Names {
+        named(&["git"])
+    }
+
+    fn approving(steps: &[Step]) -> Names {
+        usual()
+            .into_iter()
+            .filter(|(step, _)| steps.contains(step))
+            .collect()
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     enum Awaiting {
@@ -457,20 +549,28 @@ pub mod tests {
     }
 
     fn machines() -> Vec<Machine> {
-        [FIRST_BOOT, SECOND_BOOT]
-            .into_iter()
-            .flat_map(|boot| {
-                SUBSYSTEMS
-                    .into_iter()
-                    .map(move |subsystem| Machine { boot, subsystem })
-            })
-            .collect()
+        let mut machines = Vec::new();
+        for boot in [FIRST_BOOT, SECOND_BOOT] {
+            for subsystem in SUBSYSTEMS {
+                machines.push(Machine {
+                    boot,
+                    subsystem,
+                    names: usual(),
+                });
+            }
+            machines.push(Machine {
+                boot,
+                subsystem: Subsystem::Ubuntu(Linux::Lacking),
+                names: named(&["git", "npm"]),
+            });
+        }
+        machines
     }
 
     fn endings(step: Step) -> Vec<Ended> {
         let mut endings = vec![Ended::Done, Ended::Failed(DETAIL.into()), Ended::Unknown];
         if step.is_elevated() {
-            endings.push(Ended::Declined);
+            endings.extend([Ended::Declined, Ended::Busy]);
         }
         endings
     }
@@ -493,6 +593,7 @@ pub mod tests {
             strays.push(Event::Observed(Machine {
                 boot: FIRST_BOOT,
                 subsystem: Subsystem::NoDistribution,
+                names: usual(),
             }));
         }
         if awaiting != Awaiting::Resume {
@@ -517,11 +618,15 @@ pub mod tests {
                 },
                 Attempt::Unknown,
                 Attempt::Declined,
+                Attempt::Busy,
             ] {
-                progresses.push(Progress {
-                    attempts: BTreeMap::from([(step, attempt)]),
-                    restart: None,
-                });
+                for approved in [Names::new(), approving(&[step])] {
+                    progresses.push(Progress {
+                        attempts: BTreeMap::from([(step, attempt.clone())]),
+                        restart: None,
+                        approved,
+                    });
+                }
             }
         }
         for reopens in [true, false] {
@@ -534,19 +639,35 @@ pub mod tests {
                     boot: FIRST_BOOT,
                     reopens,
                 }),
+                approved: approving(&[
+                    Step::WindowsComponents,
+                    Step::Distribution,
+                    Step::LinuxUser,
+                    Step::Packages,
+                ]),
             });
         }
         progresses.into_iter().map(Setup::resume).collect()
+    }
+
+    fn widened(before: &Names, plan: &Names) -> Names {
+        let mut after = before.clone();
+        for (step, names) in plan {
+            after
+                .entry(*step)
+                .or_default()
+                .extend(names.iter().cloned());
+        }
+        after
     }
 
     fn check_edge(before: &Setup, event: &Event, after: &Setup, actions: &[Action]) -> Awaiting {
         let next = awaiting(actions);
         for (index, action) in actions.iter().enumerate() {
             let Action::Run(step) = action else { continue };
-            assert!(
-                matches!(event, Event::Observed(_)),
-                "{step:?} ran without a fresh observation, after {event:?}"
-            );
+            let Event::Observed(machine) = event else {
+                panic!("{step:?} ran without a fresh observation, after {event:?}");
+            };
             assert!(
                 actions[..index].iter().any(|earlier| matches!(
                     earlier,
@@ -554,16 +675,40 @@ pub mod tests {
                 )),
                 "{step:?} ran before it was recorded as started: {actions:?}"
             );
-            let had_attempt = before.progress.attempts.contains_key(step);
-            if had_attempt || step.needs_press() {
+            if *step == Step::Restart {
+                assert_eq!(
+                    before.phase,
+                    Phase::Observing {
+                        consent: Some(Step::Restart)
+                    },
+                    "Windows restarted without its own press"
+                );
+            } else {
+                assert!(
+                    before.progress.approves(*step, &machine.names),
+                    "{step:?} changed the machine beyond what a press approved, from {before:?}"
+                );
+            }
+            if before.progress.attempts.contains_key(step) {
                 assert_eq!(
                     before.phase,
                     Phase::Observing {
                         consent: Some(*step)
                     },
-                    "{step:?} ran again or without the owner's press, from {before:?}"
+                    "{step:?} ran again without the owner's press, from {before:?}"
                 );
             }
+        }
+        if after.progress.approved != before.progress.approved && after.phase != Phase::Ready {
+            let Phase::Waiting(Wait::Plan(plan)) = &before.phase else {
+                panic!("approval changed outside a press on the plan: {event:?}");
+            };
+            assert_eq!(*event, Event::Pressed, "approval without a press");
+            assert_eq!(
+                after.progress.approved,
+                widened(&before.progress.approved, plan),
+                "the press approved more than the plan the window listed"
+            );
         }
         if let Phase::Observing { consent: Some(_) } = after.phase
             && after.phase != before.phase
@@ -591,18 +736,14 @@ pub mod tests {
         automatic: Vec<Vec<usize>>,
     }
 
-    fn explore() -> Explored {
-        let mut index: HashMap<Node, usize> = HashMap::new();
-        let mut explored = Explored {
-            nodes: Vec::new(),
-            automatic: Vec::new(),
-        };
-        let mut frontier = VecDeque::new();
-        let mut add = |node: Node,
-                       depth: usize,
-                       explored: &mut Explored,
-                       frontier: &mut VecDeque<(usize, usize)>| {
-            if let Some(known) = index.get(&node) {
+    struct Frontier {
+        index: HashMap<Node, usize>,
+        queue: VecDeque<(usize, usize)>,
+    }
+
+    impl Frontier {
+        fn add(&mut self, node: Node, depth: usize, explored: &mut Explored) -> usize {
+            if let Some(known) = self.index.get(&node) {
                 return *known;
             }
             let id = explored.nodes.len();
@@ -610,16 +751,27 @@ pub mod tests {
                 id < EXPLORATION_LIMIT,
                 "the explored state space passed {EXPLORATION_LIMIT}"
             );
-            index.insert(node.clone(), id);
+            self.index.insert(node.clone(), id);
             explored.nodes.push(node);
             explored.automatic.push(Vec::new());
-            frontier.push_back((id, depth));
+            self.queue.push_back((id, depth));
             id
+        }
+    }
+
+    fn explore() -> Explored {
+        let mut explored = Explored {
+            nodes: Vec::new(),
+            automatic: Vec::new(),
+        };
+        let mut frontier = Frontier {
+            index: HashMap::new(),
+            queue: VecDeque::new(),
         };
         for setup in initial_setups() {
-            add((setup, Awaiting::Nothing), 0, &mut explored, &mut frontier);
+            frontier.add((setup, Awaiting::Nothing), 0, &mut explored);
         }
-        while let Some((id, depth)) = frontier.pop_front() {
+        while let Some((id, depth)) = frontier.queue.pop_front() {
             if depth == EXPLORATION_DEPTH {
                 continue;
             }
@@ -637,7 +789,7 @@ pub mod tests {
             for event in answers(waiting_for) {
                 let (after, actions) = transition(&setup, event.clone());
                 let next = check_edge(&setup, &event, &after, &actions);
-                let child = add((after, next), depth + 1, &mut explored, &mut frontier);
+                let child = frontier.add((after, next), depth + 1, &mut explored);
                 if waiting_for != Awaiting::Nothing {
                     explored.automatic[id].push(child);
                 }
@@ -679,13 +831,18 @@ pub mod tests {
             .collect()
     }
 
+    fn explored() -> &'static Explored {
+        static EXPLORED: OnceLock<Explored> = OnceLock::new();
+        EXPLORED.get_or_init(explore)
+    }
+
     pub fn reachable_waits() -> HashSet<Wait> {
-        waits_in(&explore().nodes)
+        waits_in(&explored().nodes)
     }
 
     #[test]
     fn every_event_sequence_keeps_the_invariants_and_settles_where_the_owner_can_act() {
-        let explored = explore();
+        let explored = explored();
         assert!(
             explored.nodes.len() > 50_000,
             "explored only {} states",
@@ -705,9 +862,10 @@ pub mod tests {
         );
         let waits = waits_in(&explored.nodes);
         for step in [Step::WindowsComponents, Step::WindowsUpdate] {
-            assert!(waits.contains(&Wait::Consent(step)));
             assert!(waits.contains(&Wait::Declined(step)));
+            assert!(waits.contains(&Wait::Busy(step)));
         }
+        assert!(waits.contains(&Wait::Plan(approving(Subsystem::Missing.planned()))));
         assert!(waits.contains(&Wait::Restart { reopens: true }));
         assert!(waits.contains(&Wait::Restart { reopens: false }));
         for step in [Step::Distribution, Step::LinuxUser, Step::Packages] {
@@ -759,19 +917,51 @@ pub mod tests {
     }
 
     fn at(boot: Boot, subsystem: Subsystem) -> Machine {
-        Machine { boot, subsystem }
+        Machine {
+            boot,
+            subsystem,
+            names: usual(),
+        }
     }
 
     fn scripted(observations: &[Machine], endings: &[Ended]) -> Scripted {
         Scripted {
-            observations: observations.iter().copied().collect(),
+            observations: observations.iter().cloned().collect(),
             endings: endings.iter().cloned().collect(),
             ..Scripted::default()
         }
     }
 
+    fn waiting(wait: Wait) -> Phase {
+        Phase::Waiting(wait)
+    }
+
     #[test]
-    fn a_machine_without_wsl_is_prepared_across_one_restart() {
+    fn a_first_launch_lists_everything_and_changes_nothing_before_the_press() {
+        for subsystem in [
+            Subsystem::Missing,
+            Subsystem::Outdated,
+            Subsystem::NoDistribution,
+            Subsystem::Ubuntu(Linux::NoUser),
+            Subsystem::Ubuntu(Linux::Lacking),
+        ] {
+            let mut port = scripted(&[at(FIRST_BOOT, subsystem)], &[]);
+            let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
+            assert_eq!(
+                setup.phase,
+                waiting(Wait::Plan(approving(subsystem.planned()))),
+                "{subsystem:?}"
+            );
+            assert!(
+                port.ran.is_empty(),
+                "{subsystem:?} changed before the press"
+            );
+            assert!(port.recorded.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_machine_without_wsl_is_prepared_across_one_restart_with_one_press() {
         let mut port = scripted(
             &[
                 at(FIRST_BOOT, Subsystem::Missing),
@@ -781,17 +971,8 @@ pub mod tests {
             &[Ended::Done],
         );
         let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Consent(Step::WindowsComponents))
-        );
-        assert!(
-            port.ran.is_empty(),
-            "nothing changes before the owner's press"
-        );
-
         let setup = drive(setup, Event::Pressed, &mut port);
-        assert_eq!(setup.phase, Phase::Waiting(Wait::Restart { reopens: true }));
+        assert_eq!(setup.phase, waiting(Wait::Restart { reopens: true }));
         assert_eq!(port.ran, [Step::WindowsComponents]);
         let saved = port.recorded.last().expect("progress recorded").clone();
         assert_eq!(
@@ -822,6 +1003,32 @@ pub mod tests {
     }
 
     #[test]
+    fn something_the_press_did_not_list_waits_for_another_press() {
+        let mut port = scripted(
+            &[
+                at(FIRST_BOOT, Subsystem::NoDistribution),
+                at(FIRST_BOOT, Subsystem::NoDistribution),
+                Machine {
+                    boot: FIRST_BOOT,
+                    subsystem: Subsystem::Ubuntu(Linux::Lacking),
+                    names: named(&["git", "npm"]),
+                },
+            ],
+            &[Ended::Done],
+        );
+        let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
+        let setup = drive(setup, Event::Pressed, &mut port);
+        assert_eq!(port.ran, [Step::Distribution]);
+        assert_eq!(
+            setup.phase,
+            waiting(Wait::Plan(BTreeMap::from([(
+                Step::Packages,
+                BTreeSet::from(["git".to_string(), "npm".to_string()])
+            )])))
+        );
+    }
+
+    #[test]
     fn reopening_before_the_restart_asks_for_the_restart_again_and_runs_nothing() {
         let saved = Progress {
             attempts: BTreeMap::from([(
@@ -832,10 +1039,11 @@ pub mod tests {
                 boot: FIRST_BOOT,
                 reopens: true,
             }),
+            approved: approving(&[Step::WindowsComponents]),
         };
         let mut port = scripted(&[at(Boot(FIRST_BOOT.0 + 60), Subsystem::Missing)], &[]);
         let setup = drive(Setup::resume(saved), Event::Start, &mut port);
-        assert_eq!(setup.phase, Phase::Waiting(Wait::Restart { reopens: true }));
+        assert_eq!(setup.phase, waiting(Wait::Restart { reopens: true }));
         assert!(port.ran.is_empty());
     }
 
@@ -850,6 +1058,7 @@ pub mod tests {
                 boot: FIRST_BOOT,
                 reopens: false,
             }),
+            approved: approving(&[Step::WindowsComponents]),
         };
         let mut port = scripted(
             &[
@@ -862,17 +1071,11 @@ pub mod tests {
         let setup = drive(Setup::resume(saved), Event::Start, &mut port);
         let setup = drive(setup, Event::Pressed, &mut port);
         assert_eq!(port.ran, [Step::Restart]);
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Restart { reopens: false })
-        );
+        assert_eq!(setup.phase, waiting(Wait::Restart { reopens: false }));
 
         let mut later = scripted(&[at(SECOND_BOOT, Subsystem::Missing)], &[]);
         let setup = drive(Setup::resume(setup.progress), Event::Start, &mut later);
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Stalled(Step::WindowsComponents))
-        );
+        assert_eq!(setup.phase, waiting(Wait::Stalled(Step::WindowsComponents)));
         assert!(later.ran.is_empty());
     }
 
@@ -889,15 +1092,8 @@ pub mod tests {
             &[Ended::Declined, Ended::Done, Ended::Done],
         );
         let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Consent(Step::WindowsUpdate))
-        );
         let setup = drive(setup, Event::Pressed, &mut port);
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Declined(Step::WindowsUpdate))
-        );
+        assert_eq!(setup.phase, waiting(Wait::Declined(Step::WindowsUpdate)));
         let setup = drive(setup, Event::Pressed, &mut port);
         assert_eq!(setup.phase, Phase::Ready);
         assert_eq!(
@@ -907,10 +1103,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_second_elevated_start_reports_it_is_still_running_and_is_not_retried() {
+        let mut port = scripted(
+            &[
+                at(FIRST_BOOT, Subsystem::Missing),
+                at(FIRST_BOOT, Subsystem::Missing),
+                at(FIRST_BOOT, Subsystem::Missing),
+            ],
+            &[Ended::Busy],
+        );
+        let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
+        let setup = drive(setup, Event::Pressed, &mut port);
+        assert_eq!(setup.phase, waiting(Wait::Busy(Step::WindowsComponents)));
+        let setup = drive(setup, Event::Pressed, &mut port);
+        assert_eq!(setup.phase, waiting(Wait::Busy(Step::WindowsComponents)));
+        assert_eq!(port.ran, [Step::WindowsComponents]);
+    }
+
+    #[test]
     fn a_step_interrupted_by_a_crash_is_observed_and_never_repeated_by_itself() {
         let interrupted = Progress {
             attempts: BTreeMap::from([(Step::Distribution, Attempt::Started)]),
             restart: None,
+            approved: approving(&[Step::Distribution]),
         };
         let mut still_missing = scripted(&[at(FIRST_BOOT, Subsystem::NoDistribution)], &[]);
         let setup = drive(
@@ -918,10 +1133,7 @@ pub mod tests {
             Event::Start,
             &mut still_missing,
         );
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Unknown(Step::Distribution))
-        );
+        assert_eq!(setup.phase, waiting(Wait::Unknown(Step::Distribution)));
         assert!(still_missing.ran.is_empty());
 
         let mut it_happened = scripted(&[at(FIRST_BOOT, Subsystem::Ubuntu(Linux::Ready))], &[]);
@@ -936,11 +1148,13 @@ pub mod tests {
             &[
                 at(FIRST_BOOT, Subsystem::Ubuntu(Linux::Lacking)),
                 at(FIRST_BOOT, Subsystem::Ubuntu(Linux::Lacking)),
+                at(FIRST_BOOT, Subsystem::Ubuntu(Linux::Lacking)),
             ],
             &[Ended::Unknown],
         );
         let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
-        assert_eq!(setup.phase, Phase::Waiting(Wait::Unknown(Step::Packages)));
+        let setup = drive(setup, Event::Pressed, &mut port);
+        assert_eq!(setup.phase, waiting(Wait::Unknown(Step::Packages)));
         assert_eq!(port.ran, [Step::Packages]);
     }
 
@@ -950,11 +1164,13 @@ pub mod tests {
             &[
                 at(FIRST_BOOT, Subsystem::NoDistribution),
                 at(FIRST_BOOT, Subsystem::NoDistribution),
+                at(FIRST_BOOT, Subsystem::NoDistribution),
             ],
             &[],
         );
         port.is_record_refused = true;
         let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
+        let setup = drive(setup, Event::Pressed, &mut port);
         assert!(port.ran.is_empty());
         assert!(matches!(
             setup.phase,
@@ -976,20 +1192,9 @@ pub mod tests {
             &[Ended::Done],
         );
         port.is_resume_refused = true;
-        let setup = drive(
-            Setup::resume(Progress::default()),
-            Event::Pressed,
-            &mut port,
-        );
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Consent(Step::WindowsComponents))
-        );
+        let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
         let setup = drive(setup, Event::Pressed, &mut port);
-        assert_eq!(
-            setup.phase,
-            Phase::Waiting(Wait::Restart { reopens: false })
-        );
+        assert_eq!(setup.phase, waiting(Wait::Restart { reopens: false }));
     }
 
     #[test]
@@ -997,19 +1202,14 @@ pub mod tests {
         let mut port = scripted(
             &[
                 at(FIRST_BOOT, Subsystem::Missing),
+                at(FIRST_BOOT, Subsystem::Missing),
                 at(FIRST_BOOT, Subsystem::NoDistribution),
                 at(FIRST_BOOT, Subsystem::Ubuntu(Linux::Ready)),
             ],
             &[Ended::Done, Ended::Done],
         );
-        let setup = drive(
-            Setup {
-                phase: Phase::Waiting(Wait::Consent(Step::WindowsComponents)),
-                progress: Progress::default(),
-            },
-            Event::Pressed,
-            &mut port,
-        );
+        let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
+        let setup = drive(setup, Event::Pressed, &mut port);
         assert_eq!(setup.phase, Phase::Ready);
         assert_eq!(port.ran, [Step::WindowsComponents, Step::Distribution]);
     }
@@ -1031,6 +1231,7 @@ pub mod tests {
                 boot: FIRST_BOOT,
                 reopens: true,
             }),
+            approved: approving(&[Step::WindowsComponents, Step::Packages]),
         };
         let text = serde_json::to_string(&progress).expect("serializable");
         assert_eq!(serde_json::from_str::<Progress>(&text).ok(), Some(progress));
@@ -1069,6 +1270,7 @@ pub mod tests {
         assert!(matches!(ended_from_elevated_exit(1), Ended::Failed(_)));
         assert_eq!(ended_from_elevated_exit(2), Ended::Unknown);
         assert!(matches!(ended_from_elevated_exit(3), Ended::Failed(_)));
+        assert_eq!(ended_from_elevated_exit(4), Ended::Busy);
         assert_eq!(ended_from_elevated_exit(u32::MAX), Ended::Unknown);
         assert_eq!(ended_from_elevated_exit(0xC000_0005), Ended::Unknown);
     }
