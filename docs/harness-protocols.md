@@ -48,7 +48,11 @@ These flags require provider versions that implement them. An unsupported flag f
 
 ## Environment and Linux containment
 
-`inherit_core` preserves the existing Herdr account environment for the native Claude, Codex and Pi children. Agent, login, probe and package-manager children start from an empty environment plus a fixed base list and the variables the owner named, in either mode. `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
+`inherit_core` preserves the existing Herdr account environment for the native Claude, Codex and Pi children. Agent, login, probe and package-manager children start from an empty environment plus the fixed base list in `child_process.rs`, in either mode.
+The provider keys and variables the owner saved live in the secret store: the system keyring (Secret Service on Linux, Keychain on macOS) or, when none can be reached, an encrypted file in the controller's state.
+An agent started over ACP, and its sign-in terminal, receive the saved values only through that child's own environment, read from the store when it starts; nothing stores them in the session's command or descriptor.
+A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
+`allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
 
 Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables/generated configs, and explicitly selected runtime or credential paths. Whole-root and whole-home mounts are rejected. The controller's state directory is not mounted. Pi gets only its dedicated session storage directory.
 
@@ -124,7 +128,7 @@ Sign-in uses the methods the agent advertises: `POST /v2/agents/{id}/sign-in` wi
 Without a method the agent's only one is used; when it advertises several, the reply lists them and nothing is started.
 For a method of type `agent` the engine calls `authenticate`, waits up to 110 seconds, and then sets a session up, so the agent is `ready` only if that session was created.
 For a method of type `terminal` the engine queues the agent's own program as a Herdr terminal session, with the installed arguments followed by the method's, and returns the session ID for a terminal tile.
-The session runs `goblinsd internal-agent-login <descriptor>`, which reads a private descriptor file that holds references to the owner's secrets and not their values, deletes the file, and starts the login program.
+The session runs `goblinsd internal-agent-login <descriptor>`, which reads a private descriptor file that holds the secret store addresses of the owner's secrets and not their values, deletes the file, reads those values from the store and starts the login program from an empty environment plus the fixed base list.
 The method's variables are set over the distribution's in that descriptor, so they are not part of the session's stored command.
 The engine does not read, store or log what the owner types into that terminal.
 When the terminal ends, the controller probes the agent once and its state is whatever it then reports.
