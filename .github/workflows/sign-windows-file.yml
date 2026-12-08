@@ -1,0 +1,143 @@
+name: Sign a Windows file
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      file:
+        type: string
+        required: true
+      sha256:
+        type: string
+        required: true
+      signed-artifact:
+        type: string
+        required: true
+    outputs:
+      sha256:
+        value: ${{ jobs.sign.outputs.sha256 }}
+
+permissions: {}
+
+env:
+  ARTIFACT_SIGNING_CLIENT_URL: https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.128/microsoft.artifactsigning.client.1.0.128.nupkg
+  ARTIFACT_SIGNING_CLIENT_SHA512: 98f06a691f4fc2fa22f19dcf8556733e98607fbef91a312c453b9b0798cc9088dae0acb36e389b552a11b4d2320324785b8541c2b51091a724c05bc5df5cbf95
+
+jobs:
+  sign:
+    name: Sign ${{ inputs.file }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      id-token: write
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      FILE: ${{ inputs.file }}
+      EXPECTED_SHA256: ${{ inputs.sha256 }}
+    steps:
+      - name: Require the Windows signing identity
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+        run: |
+          $names = 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'SIGNING_ENDPOINT', 'SIGNING_ACCOUNT', 'SIGNING_PROFILE', 'SIGNING_PUBLISHER'
+          $missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::The release environment is missing $($missing -join ', '), so nothing is signed."
+            exit 1
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.artifact }}
+          path: unsigned
+      - name: Check the file is exactly the one the previous job handed over
+        run: |
+          $files = @(Get-ChildItem -LiteralPath unsigned -Recurse -File)
+          if ($files.Count -ne 1 -or $files[0].Name -ne $env:FILE) { throw "The artifact must hold only $env:FILE." }
+          $actual = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:EXPECTED_SHA256) { throw "$env:FILE has SHA-256 $actual, not the handed-over $env:EXPECTED_SHA256." }
+          New-Item -ItemType Directory -Path signed | Out-Null
+          Copy-Item -LiteralPath $files[0].FullName -Destination "signed/$env:FILE"
+      - name: Fetch the Artifact Signing client at its pinned version, check its SHA-512 and find SignTool
+        run: |
+          $client = Join-Path $env:RUNNER_TEMP 'artifact-signing-client'
+          Invoke-WebRequest -Uri $env:ARTIFACT_SIGNING_CLIENT_URL -OutFile "$client.zip"
+          $actual = (Get-FileHash -LiteralPath "$client.zip" -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actual -ne $env:ARTIFACT_SIGNING_CLIENT_SHA512) { throw "The Artifact Signing client has SHA-512 $actual, not the pinned $env:ARTIFACT_SIGNING_CLIENT_SHA512." }
+          Expand-Archive -LiteralPath "$client.zip" -DestinationPath $client
+          $library = Join-Path $client 'bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path -LiteralPath $library)) { throw 'The Artifact Signing client has no x64 signing library.' }
+          $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (-not $signtool -or [version]$signtool.Directory.Parent.Name -lt [version]'10.0.22621.0') {
+            throw 'This runner has no SignTool from Windows SDK 10.0.22621 or later.'
+          }
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          "SIGNING_LIBRARY=$library" >> $env:GITHUB_ENV
+      - name: Write the signing account metadata, admitting only the Azure CLI sign-in
+        env:
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+        run: |
+          $metadata = Join-Path $env:RUNNER_TEMP 'signing-metadata.json'
+          @{
+            Endpoint = $env:SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:SIGNING_ACCOUNT
+            CertificateProfileName = $env:SIGNING_PROFILE
+            ExcludeCredentials = @(
+              'EnvironmentCredential',
+              'WorkloadIdentityCredential',
+              'ManagedIdentityCredential',
+              'SharedTokenCacheCredential',
+              'VisualStudioCredential',
+              'VisualStudioCodeCredential',
+              'AzurePowerShellCredential',
+              'AzureDeveloperCliCredential',
+              'InteractiveBrowserCredential'
+            )
+          } | ConvertTo-Json | Set-Content -LiteralPath $metadata -Encoding utf8
+          "SIGNING_METADATA=$metadata" >> $env:GITHUB_ENV
+      - name: Sign in to Azure through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign with SignTool and the Artifact Signing client
+        run: |
+          & $env:SIGNTOOL sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /d 'Code Goblins' /du "https://github.com/$env:GITHUB_REPOSITORY" /dlib $env:SIGNING_LIBRARY /dmdf $env:SIGNING_METADATA "signed/$env:FILE"
+          if ($LASTEXITCODE -ne 0) { throw "SignTool failed with exit code $LASTEXITCODE." }
+      - name: Check the signature is valid, timestamped and from the publisher, and hand over the signed file's SHA-256
+        id: verify
+        env:
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+        run: |
+          $path = "signed/$env:FILE"
+          $signature = Get-AuthenticodeSignature -FilePath $path
+          if ($signature.Status -ne 'Valid') { throw "$env:FILE is not validly signed: $($signature.Status) $($signature.StatusMessage)" }
+          $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ($publisher -ne $env:SIGNING_PUBLISHER) { throw "$env:FILE is signed by '$publisher', not '$env:SIGNING_PUBLISHER'." }
+          if (-not $signature.TimeStamperCertificate) { throw "$env:FILE carries no timestamp, so its signature would lapse with the certificate." }
+          & $env:SIGNTOOL verify /pa /tw $path
+          if ($LASTEXITCODE -ne 0) { throw "SignTool rejects the signature on $env:FILE (exit code $LASTEXITCODE)." }
+          "sha256=$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Keep the signed file for the next job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.signed-artifact }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 7
