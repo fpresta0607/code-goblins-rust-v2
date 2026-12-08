@@ -3,7 +3,6 @@ import { FoldLine } from "./fold-line";
 export type ShellLine = { text: string; result?: string; isFailure?: boolean };
 
 type ShellBlockProps = {
-  /** Absent for output that no command line produced. */
   command?: string;
   lines: readonly ShellLine[];
   hiddenLineCount?: number;

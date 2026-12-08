@@ -9,7 +9,6 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
 const gib = 1024 ** 3;
-// What Settings, Usage and first run read from the typed contract and the engine at b3ae84d does not route.
 const UNSERVED_ROUTES = [
   /^\/v2\/updates(\/|$)/,
   /^\/v2\/agents(\/|$)/,
@@ -23,7 +22,6 @@ const UNSERVED_ROUTES = [
   /^\/v2\/chats\/[^/]+\/compact$/,
 ];
 
-/** Whether an address is one of those routes, so a test can tell an expected 404 from a real failure. */
 export function isUnservedRoute(address) {
   if (!URL.canParse(address)) return false;
   const { pathname } = new URL(address);
@@ -307,16 +305,12 @@ export function createFixtureController() {
     // unless isScriptingTurns says every journal comes from this map.
     turnEvents: new Map(),
     isScriptingTurns: false,
-    // Proposal summaries as the listing returns them, each with its state, and their plan specs by proposal ID.
     proposals: [],
     proposalSpecs: new Map(),
     plans: [],
-    // What the controller says about the wake it owes the CEO.
     wake: { pending_id: null, is_enqueued: false, last_error: null },
-    // The public agent registry listing, and the saved playbooks.
     registry: [],
     playbooks: [],
-    // Set to serve a route the engine does not serve yet: the update report, and the agent overview.
     updates: null,
     agents: null,
     install,
@@ -404,7 +398,6 @@ export function createFixtureController() {
           value = {decision: body, provider_execution_confirmed: false};
         }
         else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST") {
-          // The owner's one recorded answer: an identical repeat returns it, a different one is refused.
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "only a listed proposal can be answered");
           assert.ok(["approve", "decline"].includes(parts[5]));
@@ -965,7 +958,6 @@ export function createFixtureController() {
             });
           value = result;
         } else if (isUnservedRoute(url.href)) {
-          // Routes the typed contract proposes and the engine does not serve: it answers 404 with no body.
           await route.fulfill({ status: 404, body: "" });
           return;
         } else throw new Error(`Unexpected fixture API: ${method} ${url.pathname}`);

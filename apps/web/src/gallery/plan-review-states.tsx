@@ -27,7 +27,6 @@ function PlanReviewState({ detail, answer, isDeclining = false }: { detail: stri
   );
 }
 
-/** The plan review in a narrow tile, where the notes sit under the plan, in each state its answer can take. */
 export function PlanReviewStates() {
   return (
     <StateGrid title="Plan review: waiting, declining and answered">

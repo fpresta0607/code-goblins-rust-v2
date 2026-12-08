@@ -1,8 +1,6 @@
 export type DiffRow = { tone: "context" | "add" | "remove"; text: string } | { tone: "skip"; count: number };
 
-// Unchanged lines kept on each side of a change.
 export const DIFF_CONTEXT_LINES = 3;
-// Past this many cell comparisons the changed middle is shown as removed then added, not aligned.
 const MAX_ALIGN_CELLS = 400_000;
 
 type Line = { tone: "context" | "add" | "remove"; text: string };
@@ -14,7 +12,6 @@ function splitLines(text: string): string[] {
   return lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 }
 
-/** Aligns two runs of lines by their longest common subsequence. */
 function alignMiddle(before: readonly string[], after: readonly string[]): Line[] {
   if (before.length * after.length > MAX_ALIGN_CELLS) {
     return [...before.map((text): Line => ({ tone: "remove", text })), ...after.map((text): Line => ({ tone: "add", text }))];
@@ -46,7 +43,6 @@ function alignMiddle(before: readonly string[], after: readonly string[]): Line[
   return lines;
 }
 
-/** Keeps the changes with a few unchanged lines around them, and counts the unchanged runs it leaves out. */
 function foldUnchanged(lines: readonly Line[]): DiffRow[] {
   const isKept = lines.map(() => false);
   lines.forEach((line, index) => {
@@ -68,7 +64,6 @@ function foldUnchanged(lines: readonly Line[]): DiffRow[] {
   return rows;
 }
 
-/** An edit as the rows of a diff: what a file held before and after, line by line. A new file is all additions. */
 export function diffRows(oldText: string | null, newText: string): DiffRow[] {
   const before = splitLines(oldText ?? "");
   const after = splitLines(newText);

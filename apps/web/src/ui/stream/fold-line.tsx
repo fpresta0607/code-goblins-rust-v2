@@ -4,7 +4,6 @@ type FoldLineProps = {
   label: string;
   icon?: IconName;
   hasMark?: boolean;
-  /** Set on a line that opens and closes what is beneath it. */
   isOpen?: boolean;
   onClick: () => void;
 };

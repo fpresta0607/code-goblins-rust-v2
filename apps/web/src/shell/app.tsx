@@ -146,10 +146,8 @@ export function ShellApp() {
   };
 
   const blocker = homeBlocker(data, ceoChat !== undefined);
-  // What stands between the owner and the CEO: a lost connection first, then a wake the controller could not deliver.
   const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
-  // One alert at a time: a card that waits on the owner comes before an update.
   const alert = unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
   ) : (

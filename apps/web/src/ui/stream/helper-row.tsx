@@ -8,7 +8,6 @@ type HelperRowProps = {
   state: GoblinState;
   name: string;
   task: string;
-  /** Opens the helper's session. Absent where that session cannot be opened. */
   onOpen?: () => void;
 };
 
@@ -23,7 +22,6 @@ export function HelperRow({ persona, state, name, task, onOpen }: HelperRowProps
       </span>
     </>
   );
-  // A row with nothing behind it is not a control.
   if (!onOpen) return <div className={ACTION_ROW_CLASSES}>{row}</div>;
   return (
     <button type="button" onClick={onOpen} className={actionRowClasses(false)}>

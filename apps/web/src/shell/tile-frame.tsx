@@ -9,7 +9,6 @@ type TileFrameProps = {
   lead: ReactNode;
   name: string;
   detail?: ReactNode;
-  /** A reading that belongs to the tile's title line, such as a goblin's context gauge. The phone's top bar has no room for it. */
   meter?: ReactNode;
   action?: ReactNode;
   hasNewTile?: boolean;

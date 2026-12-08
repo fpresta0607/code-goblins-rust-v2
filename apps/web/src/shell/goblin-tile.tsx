@@ -30,7 +30,6 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
 
   const placeholder = `Message ${member.roleName}`;
   const onStop = session.canStop ? session.stop : undefined;
-  // The gauge is there once the goblin's agent has reported its context window.
   const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: member.roleName, persona: member.persona }, chat.usage);
   const field = isPhone ? (
     <div className="dock-safe px-3">

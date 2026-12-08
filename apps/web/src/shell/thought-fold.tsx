@@ -3,7 +3,6 @@ import { formatDuration, type StreamItem } from "../stream-items";
 import { FoldLine } from "../ui/stream/fold-line";
 import { StreamNote } from "./stream-note";
 
-/** A goblin's thinking as one line with how long it took. A click shows what it thought. */
 export function ThoughtFold({ thought }: { thought: Extract<StreamItem, { kind: "thought" }> }) {
   const [isOpen, setIsOpen] = useState(false);
   const label = thought.durationMs === undefined ? "Thought" : `Thought ${formatDuration(thought.durationMs)}`;

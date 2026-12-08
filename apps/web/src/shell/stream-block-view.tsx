@@ -67,7 +67,6 @@ export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBl
         </div>
       );
     case "helper":
-      // The journal names a helper and its state. No route serves the helper's own session, so the row opens nothing.
       return <HelperRow persona="general" state={block.state} name={block.name} task={block.task} />;
     case "permission":
       if (block.state !== "waiting") return <StreamNote icon="shield" text={`${SETTLED_PERMISSION_WORDS[block.state]}: ${block.title}`} />;

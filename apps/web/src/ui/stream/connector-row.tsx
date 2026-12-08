@@ -8,7 +8,6 @@ type ConnectorRowProps = {
   tool: string;
   duration?: string;
   isFailed?: boolean;
-  /** Set on a row that opens what the call returned beneath it. */
   isOpen?: boolean;
   children?: ReactNode;
   onOpen?: () => void;

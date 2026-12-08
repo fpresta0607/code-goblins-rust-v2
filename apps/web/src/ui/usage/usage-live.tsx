@@ -6,9 +6,7 @@ import { useUsage } from "./use-usage";
 
 type UsageLiveProps = {
   token: string;
-  /** Contexts read from each chat record. They are shown while the engine does not serve the contexts route. */
   chatContexts?: readonly GoblinContext[];
-  /** The goblin whose context is open. */
   openChatId?: string;
 };
 
@@ -16,7 +14,6 @@ type UsageLiveProps = {
 export function UsageLive({ token, chatContexts, openChatId }: UsageLiveProps) {
   const client = useMemo(() => createSettingsClient(token), [token]);
   const { usage, contexts, failure, now, onCompact, onRetryUsage, onRetryContexts } = useUsage(client);
-  // A chat record carries no way to compact, so that is offered only with the route that serves it.
   const fromChats = contexts.status === "unavailable" && chatContexts !== undefined ? chatContexts : null;
   return (
     <UsagePanel
