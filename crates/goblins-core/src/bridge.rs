@@ -285,6 +285,31 @@ impl BridgeService {
             .any(|approval| approval.call.project_id == project_id))
     }
 
+    /// Only the owner-bound CEO may propose cross-project work.
+    /// This grants no access to other projects' contents or tools.
+    async fn ensure_graph_proposer(&self, scope: &BridgeScope) -> Result<()> {
+        ensure!(!scope.read_only, "read-only bridge cannot propose graphs");
+        let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+        let ceo = portfolio.ceo().await?.context("no CEO is assigned")?;
+        ensure!(
+            ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id,
+            "only the assigned CEO can propose a portfolio graph"
+        );
+        Ok(())
+    }
+
+    async fn propose_plan(
+        &self,
+        scope: &BridgeScope,
+        request_id: &str,
+        plan: crate::portfolio_queue::PlanSpec,
+    ) -> Result<Value> {
+        let id = scoped_question_id(&scope.chat_id, request_id)?;
+        let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+        let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
+        Ok(json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}))
+    }
+
     pub async fn call(&self, scope: &BridgeScope, call: AgentToolCall) -> Result<Value> {
         // Unknown fields, especially `approved`, never become policy authority.
         let args = Value::Object(call.arguments);
@@ -299,16 +324,13 @@ impl BridgeService {
                 self.observation_scope(scope, true).await?;
                 crate::ceo_playbook::read(a.topic.as_deref())
             }
+            "goblins_playbooks" => {
+                empty(args)?;
+                self.observation_scope(scope, true).await?;
+                Ok(json!({"playbooks":crate::playbooks::builtin_summaries()?}))
+            }
             "goblins_propose_graph" => {
-                ensure!(!scope.read_only, "read-only bridge cannot propose graphs");
-                // Only the owner-bound CEO may propose cross-project work.
-                // This grants no access to other projects' contents or tools.
-                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
-                let ceo = portfolio.ceo().await?.context("no CEO is assigned")?;
-                ensure!(
-                    ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id,
-                    "only the assigned CEO can propose a portfolio graph"
-                );
+                self.ensure_graph_proposer(scope).await?;
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Args {
@@ -316,13 +338,26 @@ impl BridgeService {
                     plan: crate::portfolio_queue::PlanSpec,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                let id = scoped_question_id(&scope.chat_id, &a.id)?;
-                let queue =
-                    crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
-                let proposal = queue.propose(id, scope.chat_id.clone(), a.plan).await?;
-                Ok(
-                    json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}),
-                )
+                self.propose_plan(scope, &a.id, a.plan).await
+            }
+            "goblins_propose_playbook" => {
+                self.ensure_graph_proposer(scope).await?;
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    playbook_id: String,
+                    project_id: String,
+                    objective: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let playbook = crate::playbooks::load_builtin()?
+                    .into_iter()
+                    .find(|playbook| playbook.id == a.playbook_id)
+                    .context("unknown playbook")?;
+                let plan =
+                    crate::playbooks::instantiate(&playbook, &a.id, &a.project_id, &a.objective)?;
+                self.propose_plan(scope, &a.id, plan).await
             }
             "goblins_ask_owner" => {
                 ensure!(!scope.read_only, "read-only bridge cannot create questions");
@@ -611,6 +646,18 @@ fn tools() -> Vec<Tool> {
             vec!["id", "plan"],
         ),
         (
+            "goblins_playbooks",
+            "Assigned CEO only: list the saved graphs (playbooks) for kinds of work. Each has an id, title, when_to_use, default checking tier, and its stages with their roles and connectors; a connector marked is_optional has a free fallback. Prefer a playbook that fits the request over writing a new graph. Listing grants no authority.",
+            json!({}),
+            vec![],
+        ),
+        (
+            "goblins_propose_playbook",
+            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner reviews and explicitly authorizes the plan in Home. The id names the proposal and the plan; keep it stable. Say which playbook you chose and why.",
+            json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string()}),
+            vec!["id", "playbook_id", "project_id", "objective"],
+        ),
+        (
             "goblins_ask_owner",
             "Ask the owner only when a human decision is necessary and existing policy cannot resolve it. Never send routine progress, completed work or resolved errors as questions. Include a specific decision, evidence, tradeoffs and a recommendation. Prompt supports Markdown and bounded fenced goblin-ui visual blocks. Keep id stable across retries. A null answer is pending.",
             json!({"id":string(),"prompt":string(),"choices":{"type":"array","items":string()},"recommended":{"type":"integer","minimum":0}}),
@@ -759,7 +806,7 @@ impl ServerHandler for LocalBridge {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("goblins",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority.")
+            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO can list saved graphs with goblins_playbooks and propose one with goblins_propose_playbook.")
     }
     async fn list_tools(
         &self,

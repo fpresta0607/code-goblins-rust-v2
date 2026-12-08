@@ -261,6 +261,10 @@ fn task_instruction(stage: &Stage, project_id: &str, objective: &str) -> String 
     text
 }
 
+pub fn builtin_summaries() -> Result<Vec<PlaybookSummary>, PlaybookError> {
+    Ok(load_builtin()?.iter().map(Playbook::summary).collect())
+}
+
 pub fn instantiate(
     playbook: &Playbook,
     plan_id: &str,
@@ -341,7 +345,8 @@ mod tests {
 
     #[test]
     fn the_four_built_in_playbooks_load_with_their_stage_graphs() {
-        let expected: BTreeMap<&str, Vec<(&str, TaskStepKind, Vec<&str>)>> = BTreeMap::from([
+        type ExpectedStage<'a> = (&'a str, TaskStepKind, Vec<&'a str>);
+        let expected: BTreeMap<&str, Vec<ExpectedStage>> = BTreeMap::from([
             (
                 "design-work",
                 vec![
