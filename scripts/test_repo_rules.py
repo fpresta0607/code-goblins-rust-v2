@@ -16,6 +16,9 @@ PROCESS_CREATION = re.compile(r"\bCommand::new\(")
 ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
 TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
+SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
+KEYRING_TEST_PACKAGES = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin")
+WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
 
 RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
 RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
@@ -239,6 +242,13 @@ def comment_counts(texts):
     return {path: count for path, count in counts.items() if count}
 
 
+def jobs_missing_test_packages(workflow: str) -> list[str]:
+    jobs = WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n")
+    return [name for name, body in jobs
+            if any(script in body for script in SOURCE_CHECK_SCRIPTS)
+            and not all(package in body for package in KEYRING_TEST_PACKAGES)]
+
+
 def ratchet_problems(rule, recorded, found, advice):
     problems = []
     for path in sorted(recorded.keys() | found.keys()):
@@ -350,6 +360,24 @@ class RepositoryRuleTests(unittest.TestCase):
     def test_code_comments_do_not_grow(self):
         self.assert_no_problems(ratchet_problems("comment_lines", RECORD["comment_lines"], comment_counts(tracked_text()),
             "Do not add comments to code; express the constraint as a name, a type, a test or a static rule, or raise the record only with the owner's approval."))
+
+    def test_source_check_job_matching(self):
+        install = "      - run: sudo apt-get install -y " + " ".join(KEYRING_TEST_PACKAGES) + "\n"
+        check = "      - run: sh scripts/check.sh\n"
+        package = "      - run: sh scripts/package-dev.sh /out\n"
+        workflow = ("on:\n  push:\n    paths: ['scripts/check.sh']\njobs:\n"
+                    "  ready:\n    steps:\n" + install + "\n" + check
+                    + "  bare:\n    steps:\n" + check
+                    + "  short:\n    steps:\n" + install.replace(" gnome-keyring", "") + package
+                    + "  other:\n    steps:\n      - run: cargo build\n")
+        self.assertEqual(jobs_missing_test_packages(workflow), ["bare", "short"])
+
+    def test_every_job_that_runs_the_source_checks_installs_their_packages(self):
+        self.assert_no_problems([
+            f"{path}: the job {job} runs the source checks without installing {' '.join(KEYRING_TEST_PACKAGES)}, "
+            "which the keyring tests need. Add the install step before the checks."
+            for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
+            for job in jobs_missing_test_packages(text)])
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}
