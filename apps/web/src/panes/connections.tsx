@@ -222,7 +222,7 @@ function AcpDirectory({ onSelect }: { onSelect: (agent: AcpListing) => void }) {
 }
 
 export function ConnectionsPane({ view, project }: PaneProps) {
-  const { api, catalog, connected, refresh, notify } = useWorkspace();
+  const { api, catalog, connected, refresh, notify, openProject } = useWorkspace();
   const [state, patch] = useViewState(view.view_id, {
     category: "harnesses" as Category,
     selected: "",
@@ -384,6 +384,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
   return (
     <section className="pane connections-pane" aria-label="Connections">
       <Toolbar>
+        <button type="button" className="arcade-keycap" onClick={() => openProject(project.id, "quick-connect")}><Icon name="plug" /> Quick Connect</button>
         <div className="category-tabs" aria-label="Connection type">
           {categories.map((category) => (
             <button

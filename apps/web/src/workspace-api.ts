@@ -3,8 +3,21 @@ import {
   createRequester,
   object,
   type ResourceRequest,
+  type Session,
 } from "./client";
 
+export interface SshProfile {
+  id: string; label: string; hostname: string; username: string; port: number;
+}
+export interface SshHost {
+  profile: SshProfile; enabled: boolean;
+  attempts: {id: string; state: string; session_exists: boolean}[];
+}
+export interface WorkerHost {
+  id: string; enabled: boolean; max_jobs: number; project_ids: string[];
+  sample: {observed_at_ms: number; free_memory_mib: number; free_disk_mib: number; free_cpu_slots: number} | null;
+  sample_fresh: boolean; active_leases: number; uncertain_leases: number;
+}
 export interface Project {
   id: string;
   name: string;
@@ -438,6 +451,17 @@ export function createWorkspaceClient(token: string) {
   const request = createRequester(token);
   return {
     ...createClient(token),
+    sshHosts: async (project: string, signal?: AbortSignal) =>
+      list<SshHost>(await request(`/projects/${segment(project)}/quick-connect/ssh`, undefined, signal), "hosts"),
+    saveSshHost: async (project: string, profile: SshProfile) =>
+      list<SshHost>(await request(`/projects/${segment(project)}/quick-connect/ssh`, profile), "hosts"),
+    openSsh: async (project: string, host: string, operation_id: string) =>
+      record<Session>(await request(`/projects/${segment(project)}/quick-connect/ssh/${segment(host)}/open`, {operation_id}), "session"),
+    revokeSsh: (project: string, host: string) =>
+      request(`/projects/${segment(project)}/quick-connect/ssh/${segment(host)}/revoke`, {}),
+    workerHosts: async (project: string, signal?: AbortSignal) =>
+      list<WorkerHost>(await request(`/projects/${segment(project)}/quick-connect/workers`, undefined, signal), "workers"),
+    revokeWorker: (id: string) => request(`/quick-connect/workers/${segment(id)}/revoke`, {}),
     speechHistory: async (project: string, signal?: AbortSignal) =>
       object(await request(`/projects/${segment(project)}/speech`, undefined, signal)) as unknown as SpeechHistory,
     recognizeSpeech: async (project: string, wav: Blob, signal?: AbortSignal) => {

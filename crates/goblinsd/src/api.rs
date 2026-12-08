@@ -90,6 +90,23 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/projects", get(projects).post(register_project))
+        .route(
+            "/v2/projects/{id}/quick-connect/ssh",
+            get(ssh_hosts).post(register_ssh),
+        )
+        .route(
+            "/v2/projects/{id}/quick-connect/ssh/{host}/open",
+            post(open_ssh),
+        )
+        .route(
+            "/v2/projects/{id}/quick-connect/ssh/{host}/revoke",
+            post(revoke_ssh),
+        )
+        .route("/v2/projects/{id}/quick-connect/workers", get(worker_hosts))
+        .route(
+            "/v2/quick-connect/workers/{id}/revoke",
+            post(revoke_quick_connect_worker),
+        )
         .route("/v2/projects/{id}/files", get(files))
         .route("/v2/projects/{id}/file", get(file))
         .route("/v2/projects/{id}/image", get(project_image))
@@ -164,6 +181,60 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agent/tools/call", post(agent_tool))
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
+}
+
+async fn ssh_hosts(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"hosts":c.app.ssh.list(&id).await?})))
+}
+
+async fn register_ssh(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(profile): Json<goblins_core::integrations::ssh::SshProfile>,
+) -> ApiResult<Json<Value>> {
+    c.app.ssh.register(&id, profile).await?;
+    Ok(Json(json!({"hosts":c.app.ssh.list(&id).await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSsh {
+    operation_id: String,
+}
+
+async fn open_ssh(
+    State(c): State<Control>,
+    Path((id, host)): Path<(String, String)>,
+    Json(request): Json<OpenSsh>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"session":c.app.ssh.connect(&id,&host,request.operation_id).await?}),
+    ))
+}
+
+async fn revoke_ssh(
+    State(c): State<Control>,
+    Path((id, host)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    c.app.ssh.revoke(&id, &host).await?;
+    Ok(Json(
+        json!({"revoked":true,"running_sessions_changed":false}),
+    ))
+}
+
+async fn worker_hosts(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    Ok(Json(
+        json!({"workers":c.app.workers.inventory(id).await?,"transport_available":false}),
+    ))
+}
+
+async fn revoke_quick_connect_worker(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.workers.revoke(id).await?;
+    Ok(Json(json!({"revoked":true,"process_stop_confirmed":false})))
 }
 
 async fn speech_history(

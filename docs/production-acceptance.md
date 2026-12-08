@@ -213,3 +213,7 @@ Native continuity PR [#33](https://github.com/fpresta0607/code-goblins-rust-v2/p
 ### Publisher checkpoint
 
 The [production publisher and SIQstack download cutover](production-publisher.md) records the existing V1 Windows signing identity, separate platform trust requirements, and exact website migration route. The read-only checklist preflight detects missing, duplicate and open gate IDs; it is not signing authority. No acceptance gate is closed by this change.
+
+### Quick Connect and assisted setup candidate
+
+Branch: `feature/quick-connect-execution-contract`, based on the Arcade component candidate `88093d472797308952900d46378df459881bbae7`. Implementation receipts: SSH core `bfd0cf08cad61886c294bb68303c7cdb98034019`; owner API and worker ledger `aa6bae13bd2a453e8b44b885e81270c821e66cc5`; typed client `839b307a613963086138e391ab80eec2be2f0f73`; Quick Connect tiles `5beb7eb65ed33ccc2bf96e7061f4a52963cbb3bd`; platform help and CEO guide request `f58cd21bd046195b5651ad1b44997d6b480b5530`; browser fixture `ba243d82eacb81a7da7a1b1f664b405f30f63091`. These are implementation receipts, not passing test results. The fixture exercises the real React entry point with mocked API responses; it does not establish an SSH handshake, process restart or second host. Independent live tests, exact-commit CI, unified local/remote writer admission and authenticated worker transport remain required. E11/H06 are advanced by guided setup but not closed. No release signing or publication is authorized by this checkpoint.

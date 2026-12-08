@@ -293,6 +293,7 @@ const acpPermission = {
   expires_at_ms: Date.now() + 300000,
 };
 let permissionChoice;
+const sshProfiles = new Map();
 await page.route(`${origin}/**`, async (route) => {
   const request = route.request(),
     url = new URL(request.url()),
@@ -304,7 +305,45 @@ await page.route(`${origin}/**`, async (route) => {
     if (body) requests.push({ path: url.pathname, body });
     let value;
     const parts = url.pathname.split("/");
-    if (url.pathname === "/v2/acp/permissions") value = { permissions: permissionChoice === undefined ? [acpPermission] : [] };
+    if (parts[2] === "projects" && parts[4] === "quick-connect") {
+      const project = projects.find(p => p.id === parts[3]);
+      assert.ok(project, "Quick Connect must be project scoped");
+      if (parts[5] === "workers") {
+        assert.equal(method,"GET");
+        value={workers:[],transport_available:false};
+      } else {
+        assert.equal(parts[5],"ssh");
+        const hosts=sshProfiles.get(project.id) || [];
+        if (parts.length===6 && method==="GET") value={hosts};
+        else if(parts.length===6 && method==="POST") {
+          assert.deepEqual(Object.keys(body).sort(),["hostname","id","label","port","username"]);
+          assert.ok(!hosts.some(h=>h.profile.id===body.id));
+          hosts.push({profile:body,enabled:true,attempts:[]});
+          sshProfiles.set(project.id,hosts);
+          value={hosts};
+        } else {
+          const host=hosts.find(h=>h.profile.id===parts[6]);
+          assert.ok(host);
+          assert.equal(method,"POST");
+          if(parts[7]==="open") {
+            assert.match(body.operation_id,/^ssh-[0-9a-f-]{36}$/);
+            assert.equal(host.enabled,true);
+            let session=sessions.find(s=>s.id===body.operation_id);
+            if(!session) {
+              session={...sessions[0],id:body.operation_id,cwd:project.cwd,launch_state:"queued",address:null,reservation_held:false,terminal:null};
+              sessions.push(session);
+              host.attempts.unshift({id:session.id,state:"queued",session_exists:true});
+            }
+            value={session};
+          } else {
+            assert.equal(parts[7],"revoke");
+            host.enabled=false;
+            value={revoked:true,running_sessions_changed:false};
+          }
+        }
+      }
+    }
+    else if (url.pathname === "/v2/acp/permissions") value = { permissions: permissionChoice === undefined ? [acpPermission] : [] };
     else if (url.pathname === "/v2/chats/fixture-acp/turns/fixture-turn/permissions/" + acpPermission.id && method === "POST") {
       assert.deepEqual(body, {option_index: 0});
       permissionChoice = body;
@@ -854,6 +893,13 @@ try {
   await help.locator(".quest-ready").getByText("Connect to the engine", { exact: true }).waitFor();
   await help.getByText(/1 enabled login profile/).waitFor();
   await help.getByText(/2 active and 1 queued jobs/).waitFor();
+  await help.getByLabel("Execution environment",{exact:true}).selectOption("windows");
+  await help.getByText(/Confirm your distribution uses version 2/).waitFor();
+  await help.getByRole("combobox",{name:"Setup topic",exact:true}).selectOption("SSH host trust");
+  await expect(help.getByRole("textbox",{name:"Guide request",exact:true})).toHaveValue(/ssh host trust for Windows/);
+  await help.getByLabel("Execution environment",{exact:true}).selectOption("linux");
+  await help.getByText(/Redis is optional/).first().waitFor();
+  await expect(help.getByRole("textbox",{name:"Guide request",exact:true})).toHaveValue(/ssh host trust for Linux/);
   await shot("goblins-home-setup.png");
   await page.keyboard.press("Escape");
   await help.waitFor({ state: "hidden" });
@@ -1497,6 +1543,31 @@ try {
   assert.equal(await launcher.getByRole("button",{name:"Files",exact:true}).count(),0);
   await launcher.getByLabel("Search workspace tools").fill("");
   await shot("goblins-home-launcher.png");
+  // Exercise the actual tile picker and shared Terminal navigation at phone width.
+  const beforeQuick = requests.length;
+  await launcher.getByRole("button",{name:"Quick Connect",exact:true}).click();
+  const quick=page.getByRole("region",{name:"Quick Connect",exact:true});
+  await quick.getByText("No SSH hosts saved for this project.",{exact:true}).waitFor();
+  assert.equal(requests.length,beforeQuick,"opening Quick Connect is read-only");
+  await quick.getByLabel("Host name",{exact:true}).fill("Workshop Linux");
+  await quick.getByLabel("Hostname or IP",{exact:true}).fill("workshop.example");
+  await quick.getByLabel("SSH username",{exact:true}).fill("developer");
+  await quick.getByRole("button",{name:"Save SSH host",exact:true}).click();
+  const host=quick.locator("article.quick-host").filter({hasText:"Workshop Linux"});
+  await host.getByRole("button",{name:"Open Terminal",exact:true}).waitFor();
+  await shot("goblins-home-quick-connect.png");
+  await host.getByRole("button",{name:"Open Terminal",exact:true}).click();
+  const terminal=page.getByRole("region",{name:"Terminal",exact:true});
+  await terminal.waitFor();
+  const attempt=requests.filter(r=>r.path.includes("/quick-connect/ssh/")&&r.path.endsWith("/open")).at(-1);
+  assert.ok(attempt);
+  await expect(terminal.getByLabel("Terminal session",{exact:true})).toHaveValue(attempt.body.operation_id);
+  await addTile("Quick Connect");
+  await quick.getByText("Workshop Linux",{exact:true}).waitFor();
+  await quick.getByRole("button",{name:"Inspect terminal",exact:true}).waitFor();
+  await quick.getByRole("button",{name:"Code Goblins Host",exact:false}).click();
+  await quick.getByText(/Neither is available in this candidate/).waitFor();
+  await expect(quick.getByRole("button",{name:"Pair worker (not available)",exact:true})).toBeDisabled();
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();
