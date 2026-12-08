@@ -15,7 +15,7 @@ type Checks = Loadable<readonly QuestCheckView[]>;
 
 const COMMIT_LENGTH = 7;
 const GATE_CHECK_NAME = "Project checks";
-const ENGINE = "Engine";
+const ENGINE = "the engine";
 const STAGE_NAMES: Readonly<Record<string, string>> = { plan: "Plan", implement: "Build", verify: "Test", repair: "Repair", review: "Review" };
 const REACHED_STATES: readonly string[] = ["running", "completed", "failed", "uncertain"];
 const STEP_STATES: Readonly<Record<string, GoblinState>> = { running: "working", completed: "done", failed: "failed", uncertain: "waiting" };
@@ -41,18 +41,27 @@ function stageState(step: Step, sources: Pick<CrewSources, "isFresh" | "waitingC
 
 function goblinName(kinds: StageKinds, stepId: string): string {
   const kind = kinds.get(stepId);
-  return ROLE_LABEL[kind ? roleForStage(kind) : "neutral"];
+  const role = kind ? roleForStage(kind) : "neutral";
+  return role === "neutral" ? "a goblin" : `the ${ROLE_LABEL[role].toLowerCase()}`;
+}
+
+function byline(ranBy: string, commit: string | null): string {
+  return commit ? `Run by ${ranBy} on commit ${commit.slice(0, COMMIT_LENGTH)}` : `Run by ${ranBy}`;
+}
+
+function runOrder(checks: readonly QuestCheck[]): QuestCheck[] {
+  return [...checks.filter((check) => check.result !== "not_run"), ...checks.filter((check) => check.result === "not_run")];
 }
 
 function reportedCheck(check: QuestCheck, kinds: StageKinds): QuestCheckView {
+  const shown = { id: check.id, name: check.name, resultText: check.summary ?? RESULT_WORDS[check.result] };
   const ranBy = check.ran_by.kind === "engine" ? ENGINE : goblinName(kinds, check.ran_by.step_id);
-  const shown = { id: check.id, name: check.name, resultText: check.summary ?? RESULT_WORDS[check.result], ranBy };
-  if (check.result === "not_run") return { ...shown, result: check.result, commit: null, evidence: null };
+  if (check.result === "not_run") return { ...shown, result: check.result, byline: `To be run by ${ranBy}`, evidence: null };
   const { evidence } = check;
   return {
     ...shown,
     result: check.result,
-    commit: check.commit.slice(0, COMMIT_LENGTH),
+    byline: byline(ranBy, check.commit),
     evidence: {
       command: evidence.command?.join(" ") ?? null,
       output: evidence.output?.split("\n") ?? [],
@@ -64,18 +73,18 @@ function reportedCheck(check: QuestCheck, kinds: StageKinds): QuestCheckView {
 
 function gateCheck(receipt: GateReceipt): QuestCheckView {
   const result = GATE_RESULTS[receipt.status];
-  const shown = { id: receipt.id, name: GATE_CHECK_NAME, result, resultText: RESULT_WORDS[result], ranBy: ENGINE };
-  if (result === "not_run") return { ...shown, commit: null, evidence: null };
+  const shown = { id: receipt.id, name: GATE_CHECK_NAME, result, resultText: RESULT_WORDS[result] };
+  if (result === "not_run") return { ...shown, byline: `To be run by ${ENGINE}`, evidence: null };
   return {
     ...shown,
-    commit: receipt.head?.slice(0, COMMIT_LENGTH) ?? null,
+    byline: byline(ENGINE, receipt.head),
     evidence: {
       command: receipt.command.join(" "),
       output: receipt.error ? [receipt.error] : [],
       findings: [],
       facts: [
         { label: "Receipt", value: receipt.id },
-        ...(receipt.verified_fingerprint ? [{ label: "Tree", value: receipt.verified_fingerprint }] : []),
+        ...(receipt.verified_fingerprint ? [{ label: "Snapshot", value: receipt.verified_fingerprint }] : []),
         { label: "Environment", value: receipt.environment_digest },
       ],
     },
@@ -85,7 +94,7 @@ function gateCheck(receipt: GateReceipt): QuestCheckView {
 function stageChecks(step: Step, kinds: StageKinds, checks: Loadable<QuestChecks>, receipts: Loadable<readonly GateReceipt[]>): Checks {
   if (checks.status === "ready") {
     const reported = checks.data.stages.find((stage) => stage.step_id === step.id);
-    return ready(reported ? reported.checks.map((check) => reportedCheck(check, kinds)) : []);
+    return ready(reported ? runOrder(reported.checks).map((check) => reportedCheck(check, kinds)) : []);
   }
   if (checks.status !== "unavailable" || !step.gate_id) return checks;
   if (receipts.status !== "ready") return receipts;
@@ -122,7 +131,7 @@ export function questDetail(
       persona: personaForRole(roleForStage(stage.kind)),
       state: "idle" as const,
       isReached: false,
-      checks: ready(stage.checks.map((check) => reportedCheck(check, kinds))),
+      checks: ready(runOrder(stage.checks).map((check) => reportedCheck(check, kinds))),
     }));
   return { title: task.title, tier: report ? `${TIER_NAMES[report.tier]} checking` : null, rows: stageLayers([...started, ...planned]) };
 }

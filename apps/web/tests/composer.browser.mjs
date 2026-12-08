@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { chromium, expect } from "@playwright/test";
+import { DRAFT_STORAGE_KEY } from "../src/chat-drafts.ts";
+import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { inspectUi } from "./inspect-ui.mjs";
+
+const output = process.env.GOBLINS_SCREENSHOT_DIR;
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 844 };
+
+const fixture = createFixtureController();
+fixture.permissions = [];
+fixture.question.answer = { kind: "skip" };
+fixture.nextTurnState = "running";
+fixture.isScriptingTurns = true;
+
+const ownerTurn = (id, text, state = "completed") => ({ id, session_id: "api-cleanup", state, text, created_at_ms: 1, updated_at_ms: 1 });
+const ceoChat = {
+  id: "ceo-chat",
+  title: "Goblin CEO",
+  kind: "claude_code",
+  cwd: "/projects/atlas",
+  model: null,
+  created_at_ms: 1,
+  updated_at_ms: 2,
+  turns: [ownerTurn("ceo-1", "Fix the failing login tests on atlas."), ownerTurn("ceo-2", "Then run the whole suite\nand report back.")],
+  takeovers: [],
+};
+const pipTurn = ownerTurn("pip-turn", "Fix the failing login tests.", "running");
+const pipChat = {
+  id: "pip-chat",
+  title: "Implement login fix",
+  kind: "pi",
+  cwd: "/projects/atlas",
+  model: null,
+  created_at_ms: 3,
+  updated_at_ms: 4,
+  turns: [pipTurn],
+  takeovers: [],
+  live_steering: { turn_id: pipTurn.id, available: true, operations: [] },
+};
+fixture.chats.push(ceoChat, pipChat);
+fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
+fixture.tasks.push({
+  id: "login-quest",
+  project_id: "atlas",
+  title: "Login tests",
+  state: "implementing",
+  worktree: null,
+  worktree_project_id: "atlas-worktree",
+  steps: [{ id: "implement", kind: "implement", state: "running", chat_id: pipChat.id }],
+  repairs_used: 0,
+  repairs_by_signature: {},
+  freshness_restarts: 0,
+  cleanup: "retained",
+  created_at_ms: 3,
+  updated_at_ms: 4,
+});
+
+const errors = [];
+const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
+const page = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+page.on("pageerror", (error) => errors.push(error.message));
+page.on("console", (message) => {
+  const { url } = message.location();
+  if (message.type() === "error" && !isUnservedRoute(url) && !fixture.failedOnPurpose.has(url)) errors.push(message.text());
+});
+const fileReads = [];
+page.on("request", (request) => {
+  if (new URL(request.url()).pathname.endsWith("/files")) fileReads.push(request.url());
+});
+await fixture.install(page);
+
+const posts = (suffix) => fixture.requests.filter((request) => request.path.endsWith(suffix));
+const storedDrafts = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]"), DRAFT_STORAGE_KEY);
+const crew = page.getByRole("complementary", { name: "Crew" });
+const ceo = page.getByRole("region", { name: "CEO", exact: true });
+const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+const dockField = ceo.getByRole("textbox", { name: "Tell the CEO", exact: true });
+const pipTile = page.getByRole("region", { name: "Login tests", exact: true });
+const pipField = pipTile.getByRole("textbox", { name: "Message Builder", exact: true });
+const files = page.getByRole("listbox", { name: "Files", exact: true });
+
+const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+const review = async (name) => {
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
+      await page.setViewportSize(viewport);
+      await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
+        await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
+      });
+      const found = await page.evaluate(inspectUi);
+      for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${name} ${theme} ${label}: ${rule}`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${theme} ${label}: no sideways scroll`);
+      if (output) {
+        await mkdir(output, { recursive: true });
+        await page.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
+      }
+    }
+  }
+  await setTheme("night");
+  await page.setViewportSize(DESKTOP);
+  await expect(crew).toHaveCount(1);
+};
+
+try {
+  await page.goto(origin);
+  await heroField.waitFor();
+
+  await heroField.fill("Draft for later");
+  await page.reload();
+  await expect(heroField).toHaveValue("Draft for later");
+  await crew.getByRole("button", { name: /^Login tests/ }).click();
+  await pipField.fill("Pip's own draft");
+  await page.reload();
+  await expect(pipField).toHaveValue("Pip's own draft");
+  await expect(dockField).toHaveValue("Draft for later");
+  assert.deepEqual(await storedDrafts(), [["ceo-chat", "Draft for later"], ["pip-chat", "Pip's own draft"]]);
+  await pipField.fill("");
+  assert.deepEqual(await storedDrafts(), [["ceo-chat", "Draft for later"]], "a cleared draft leaves the device");
+  await dockField.press("Enter");
+  await ceo.getByText("Draft for later").waitFor();
+  await expect(dockField).toHaveValue("");
+  assert.deepEqual(await storedDrafts(), [], "a sent draft leaves the device");
+  await page.reload();
+  await expect(dockField).toHaveValue("");
+
+  const sentBeforeRecall = fixture.requests.length;
+  await dockField.press("ArrowUp");
+  await expect(dockField).toHaveValue("Draft for later");
+  await dockField.press("ArrowUp");
+  await expect(dockField).toHaveValue("Then run the whole suite\nand report back.");
+  await dockField.press("ArrowUp");
+  await expect(dockField).toHaveValue("Then run the whole suite\nand report back.");
+  await dockField.press("ArrowUp");
+  await expect(dockField).toHaveValue("Fix the failing login tests on atlas.");
+  await dockField.press("ArrowDown");
+  await expect(dockField).toHaveValue("Then run the whole suite\nand report back.");
+  await dockField.press("ArrowDown");
+  await expect(dockField).toHaveValue("Draft for later");
+  await dockField.press("ArrowDown");
+  await expect(dockField).toHaveValue("");
+  await dockField.fill("half typed");
+  await dockField.press("ArrowUp");
+  await expect(dockField).toHaveValue("Draft for later");
+  await dockField.press("ArrowDown");
+  await expect(dockField).toHaveValue("half typed");
+  await expect(pipField).toHaveValue("");
+  await pipField.press("ArrowUp");
+  await expect(pipField).toHaveValue("Fix the failing login tests.");
+  await pipField.press("ArrowDown");
+  await expect(pipField).toHaveValue("");
+  assert.equal(fixture.requests.length, sentBeforeRecall, "recalling a message sends nothing");
+  await dockField.fill("");
+  await dockField.press("ArrowUp");
+  await dockField.press("ArrowUp");
+  await expect(dockField).toHaveValue("Then run the whole suite\nand report back.");
+  await page.mouse.move(0, 0);
+  await review("history-recall");
+  await dockField.fill("");
+
+  const ceoTurn = ceoChat.turns.at(-1);
+  assert.equal(ceoTurn.state, "running");
+  await pipTile.getByRole("button", { name: "New tile", exact: true }).click();
+  const launcher = page.getByRole("region", { name: "New tile", exact: true });
+  await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("help");
+  await launcher.getByRole("button", { name: /^Help/ }).click();
+  await page.getByRole("region", { name: "Help", exact: true }).getByRole("button", { name: /^Start tour/ }).click();
+  const tour = ceo.getByRole("group", { name: "Tour", exact: true });
+  await tour.waitFor();
+  await dockField.focus();
+  await page.keyboard.press("Escape");
+  await expect(tour).toHaveCount(0);
+  assert.equal(posts("/cancel").length, 0, "Escape leaves the tour before it stops anything");
+  await page.keyboard.press("Escape");
+  await ceo.getByText("Stopped", { exact: true }).waitFor();
+  assert.equal(posts(`/chats/ceo-chat/turns/${ceoTurn.id}/cancel`).length, 1);
+  await page.keyboard.press("Escape");
+  assert.equal(posts("/cancel").length, 1, "Escape with nothing running stops nothing");
+
+  const sendNow = pipTile.getByRole("button", { name: "Send now", exact: true });
+  await pipField.fill("Also cover the expired case");
+  await sendNow.waitFor();
+  await expect(pipField).toHaveAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
+  await pipField.press("Control+Enter");
+  await expect(pipField).toHaveValue("");
+  const [steered] = posts("/chats/pip-chat/turns/pip-turn/steer").map((request) => request.body);
+  assert.equal(steered.text, "Also cover the expired case");
+  assert.equal(posts("/chats/pip-chat/queue").length, 0, "send now never takes the queue");
+  await pipTile.getByText("Sent now, not taken yet", { exact: true }).waitFor();
+  pipChat.live_steering.operations[0].state = "accepted";
+  pipChat.live_steering.available = true;
+  await pipTile.getByText("Taken into the turn", { exact: true }).waitFor();
+  await pipField.fill("And the refresh race");
+  await sendNow.waitFor();
+  await page.mouse.move(0, 0);
+  await review("send-now");
+  await pipField.press("Enter");
+  await pipTile.getByRole("button", { name: /^Queued/ }).waitFor();
+  assert.deepEqual(posts("/chats/pip-chat/queue").map((request) => request.body.text), ["And the refresh race"], "Enter still queues");
+  pipChat.live_steering.available = false;
+  await pipField.fill("Then stop");
+  await expect(sendNow).toHaveCount(0);
+  await expect(pipTile.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+  await pipField.press("Control+Enter");
+  await expect(pipField).toHaveValue("");
+  assert.equal(posts("/chats/pip-chat/queue").length, 2);
+  assert.equal(posts("/steer").length, 1, "without live steering the key sends through the queue");
+
+  await pipField.fill("Look at @ma");
+  await expect(files.getByRole("option")).toHaveText([/^main\.rs\s*src$/]);
+  await expect(pipField).toHaveAttribute("aria-expanded", "true");
+  await pipField.press("Enter");
+  await expect(pipField).toHaveValue("Look at @src/main.rs ");
+  await expect(files).toHaveCount(0);
+  await pipField.pressSequentially("and @");
+  await expect(files.getByRole("option")).toHaveCount(4);
+  await page.mouse.move(0, 0);
+  await review("mention-menu");
+  await pipField.press("Control+End");
+  await expect(files.getByRole("option")).toHaveCount(4);
+  await pipField.press("ArrowDown");
+  await expect(files.getByRole("option", { selected: true })).toContainText("diagram.png");
+  await pipField.press("Tab");
+  await expect(pipField).toHaveValue("Look at @src/main.rs and @diagram.png ");
+  await pipField.pressSequentially("@zzz");
+  await pipTile.getByText("No matching files", { exact: true }).waitFor();
+  await pipField.press("Escape");
+  await expect(pipTile.locator("[data-feature='mention-menu']")).toHaveCount(0);
+  assert.equal(posts("/cancel").length, 1, "Escape on the file list stops nothing");
+  assert.equal(posts("/chats/pip-chat/queue").length, 2, "choosing a file sends nothing");
+  assert.ok(fileReads.every((address) => new URL(address).pathname === "/v2/projects/atlas/files"), "files come from the conversation's project");
+
+  fixture.isServingFiles = false;
+  await pipField.fill("");
+  await pipField.fill("@");
+  await pipTile.getByText("Files are not reported yet", { exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await review("mention-unserved");
+  await pipField.fill("");
+
+  assert.deepEqual(errors, []);
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, send now through live steering, and file mentions, in both themes at desktop and phone width.");
+} catch (error) {
+  if (output) {
+    await mkdir(output, { recursive: true });
+    await page.screenshot({ path: path.join(output, "composer-failure.png") });
+  }
+  console.error(await page.locator("body").innerText());
+  throw error;
+} finally {
+  await browser.close();
+}

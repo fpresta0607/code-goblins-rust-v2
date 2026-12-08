@@ -21,8 +21,8 @@ export function ResultRow({ icon, title, detail, isActive = false, ...buttonProp
     >
       <Icon name={icon} className="mx-1 flex-none text-muted" />
       <span className="min-w-0">
-        <span className="block leading-snug font-semibold">{title}</span>
-        <span className="flex items-center gap-1 text-xs text-muted">{detail}</span>
+        <span className="block leading-snug font-semibold wrap-anywhere">{title}</span>
+        <span className="flex items-center gap-1 text-xs text-muted wrap-anywhere">{detail}</span>
       </span>
     </button>
   );

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GATE_FAILED, GATE_PASSED, GATE_RUNNING, QUEST_CHECKS, QUEST_PLAN } from "../gallery/quest-fixtures.ts";
-import type { GateReceipt, QuestChecks, QuestPlan } from "../settings-api.ts";
+import type { GateReceipt, QuestCheck, QuestChecks, QuestPlan } from "../settings-api.ts";
 import type { Loadable } from "../ui/loadable.ts";
 import type { QuestStageView } from "../ui/quests/quest-types.ts";
 import type { Chat, Project, TaskRecord } from "../workspace-api";
@@ -80,8 +80,7 @@ test("a failed check shows its result, who ran it, its commit and the evidence t
         name: "Acceptance tests",
         result: "failed",
         resultText: "1 of 4 failed",
-        ranBy: "Engine",
-        commit: "4f2a91c",
+        byline: "Run by the engine on commit 4f2a91c",
         evidence: {
           command: "npm run test:browser",
           output: ["login keeps the session after 30 minutes", "expected the dashboard, found the sign-in page"],
@@ -89,26 +88,46 @@ test("a failed check shows its result, who ran it, its commit and the evidence t
           facts: [{ label: "Receipt", value: "receipt-acceptance-tests" }],
         },
       },
-      { id: "product-test", name: "Product test", result: "not_run", resultText: "not run", ranBy: "Tester", commit: null, evidence: null },
+      { id: "product-test", name: "Product test", result: "not_run", resultText: "not run", byline: "To be run by the tester", evidence: null },
     ],
   });
 });
 
 const shownChecks = (id: string) => {
   const checks = stageOf(detail(ready(QUEST_CHECKS)).rows, id)?.checks;
-  return checks?.status === "ready" ? checks.data.map(({ name, ranBy, resultText, result }) => [name, ranBy, resultText, result]) : checks;
+  return checks?.status === "ready" ? checks.data.map(({ name, byline, resultText, result }) => [name, byline, resultText, result]) : checks;
 };
 
-test("a check a goblin ran is named for that goblin's role, and a check with no summary reads as its result", () => {
+test("a check says in plain words who ran it and on which commit, and a check with no summary reads as its result", () => {
   assert.deepEqual(shownChecks("review"), [
-    ["Review", "Reviewer", "approved", "passed"],
-    ["Security review", "Reviewer", "not run", "not_run"],
+    ["Review", "Run by the reviewer on commit 4f2a91c", "approved", "passed"],
+    ["Security review", "To be run by the reviewer", "not run", "not_run"],
   ]);
   assert.deepEqual(shownChecks("build"), [
-    ["Type check", "Engine", "passed", "passed"],
-    ["Unit tests", "Engine", "212 passed", "passed"],
-    ["Rules", "Engine", "6 hold", "passed"],
+    ["Type check", "Run by the engine on commit 4f2a91c", "passed", "passed"],
+    ["Unit tests", "Run by the engine on commit 4f2a91c", "212 passed", "passed"],
+    ["Rules", "Run by the engine on commit 4f2a91c", "6 hold", "passed"],
   ]);
+});
+
+test("a stage's checks run in order: the ones that ran as the engine lists them, then the ones still to run", () => {
+  const [plan] = QUEST_CHECKS.stages;
+  const passed: QuestCheck = { id: "ran", name: "Ran", result: "passed", ran_by: { kind: "engine" }, commit: "4f2a91c", evidence: { receipt_id: "receipt-ran", findings: [] } };
+  const reported: QuestCheck[] = [
+    { id: "first-waiting", name: "First waiting", result: "not_run", ran_by: { kind: "engine" } },
+    { ...passed, id: "ran-first" },
+    { id: "second-waiting", name: "Second waiting", result: "not_run", ran_by: { kind: "goblin", step_id: "review" } },
+    { ...passed, id: "ran-second", result: "failed" },
+  ];
+  const checks = stageOf(detail(ready({ ...QUEST_CHECKS, stages: [{ ...plan, checks: reported }] })).rows, "plan")?.checks;
+  assert.deepEqual(checks?.status === "ready" ? checks.data.map((check) => check.id) : checks, ["ran-first", "ran-second", "first-waiting", "second-waiting"]);
+});
+
+test("a check a goblin of an unknown stage ran is named plainly", () => {
+  const [plan] = QUEST_CHECKS.stages;
+  const reported: QuestCheck[] = [{ ...plan.checks[0], ran_by: { kind: "goblin", step_id: "nowhere" } }];
+  const checks = stageOf(detail(ready({ ...QUEST_CHECKS, stages: [{ ...plan, checks: reported }] })).rows, "plan")?.checks;
+  assert.deepEqual(checks?.status === "ready" ? checks.data.map((check) => check.byline) : checks, ["Run by a goblin on commit 9b1d3e7"]);
 });
 
 test("a stage the report gives no checks, or leaves out, has no checks", () => {
@@ -137,15 +156,14 @@ test("while the engine does not report checks, a stage says so and a gate it ran
         name: "Project checks",
         result: "passed",
         resultText: "passed",
-        ranBy: "Engine",
-        commit: "4f2a91c",
+        byline: "Run by the engine on commit 4f2a91c",
         evidence: {
           command: "cargo test",
           output: [],
           findings: [],
           facts: [
             { label: "Receipt", value: "verify-1" },
-            { label: "Tree", value: "sha256:9c1e44b2d07a" },
+            { label: "Snapshot", value: "sha256:9c1e44b2d07a" },
             { label: "Environment", value: "local-default-v1" },
           ],
         },
@@ -164,8 +182,7 @@ test("a gate that failed keeps its error as evidence", () => {
         name: "Project checks",
         result: "failed",
         resultText: "failed",
-        ranBy: "Engine",
-        commit: "9b1d3e7",
+        byline: "Run by the engine on commit 9b1d3e7",
         evidence: {
           command: "cargo test checkout",
           output: ["test checkout::retry_twice failed"],
@@ -184,7 +201,7 @@ test("a gate still running has not run its check", () => {
   const quest = task("Export speed", { steps: [{ id: "test", kind: "verify", state: "running", gate_id: "verify-3" }] });
   assert.deepEqual(stageOf(detail(UNAVAILABLE, ready([GATE_RUNNING]), quest).rows, "test")?.checks, {
     status: "ready",
-    data: [{ id: "verify-3", name: "Project checks", result: "not_run", resultText: "not run", ranBy: "Engine", commit: null, evidence: null }],
+    data: [{ id: "verify-3", name: "Project checks", result: "not_run", resultText: "not run", byline: "To be run by the engine", evidence: null }],
   });
 });
 
@@ -306,7 +323,7 @@ const conversation = (id: string, name: string | null): Chat => ({ id, name, tit
 
 const QUEST_ROW_NAMES: readonly { case: string; name: string | null; expected: readonly [string | null, string] }[] = [
   { case: "names its current goblin", name: "Moss", expected: ["Moss", "Moss"] },
-  { case: "shows the role when the session carries no name", name: null, expected: [null, "Reviewer"] },
+  { case: "shows the role of the stage it runs next when the session carries no name", name: null, expected: [null, "Tester"] },
 ];
 
 for (const { case: description, name, expected } of QUEST_ROW_NAMES) {

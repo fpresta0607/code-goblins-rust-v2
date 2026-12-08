@@ -42,7 +42,7 @@ function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | 
 export function ShellApp() {
   const [token] = useState(readInstanceToken);
   const [api] = useState(() => createWorkspaceClient(token));
-  const [drafts] = useState(createDraftStore);
+  const [drafts] = useState(() => createDraftStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const data = useShellData(api);
   const decisions = useDecisions(api, intents);

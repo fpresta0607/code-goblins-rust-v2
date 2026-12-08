@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes } from "react";
 import { joinClasses } from "./join-classes";
 
-export type KeyGlyph = "send" | "stop" | "confirm";
+export type KeyGlyph = "send" | "stop" | "now" | "confirm";
 
 type GlyphKeyProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "className" | "children" | "aria-label" | "title"> & {
   glyph: KeyGlyph;
@@ -12,6 +12,7 @@ type GlyphKeyProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "cla
 const GLYPHS: Record<KeyGlyph, string> = {
   send: "M3 0h2v1h1v1h1v1h1v1h-3v4h-2v-4h-3v-1h1v-1h1v-1h1z",
   stop: "M1 1h6v6h-6z",
+  now: "M4 0h2v1h-2zM3 1h2v1h-2zM2 2h2v1h-2zM2 3h4v1h-4zM4 4h2v1h-2zM3 5h2v1h-2zM2 6h2v1h-2zM2 7h1v1h-1z",
   confirm: "M7 1h1v2h-1zM6 2h1v2h-1zM5 3h1v2h-1zM4 4h1v2h-1zM0 3h1v2h-1zM1 4h1v2h-1zM2 5h2v2h-2z",
 };
 

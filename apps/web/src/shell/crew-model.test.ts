@@ -70,7 +70,7 @@ test("an unknown role uses the neutral goblin", () => {
   assert.equal(personaForRole("reviewer"), "reviewer");
 });
 
-test("a quest row is named for the quest and carries its latest goblin's name, role, repository and harness", () => {
+test("a quest row is named for the quest, opens its latest goblin by its name and wears the goblin of the stage it runs next", () => {
   const quest = task("Login tests", {
     steps: [
       { id: "plan", kind: "plan", state: "completed", chat_id: "planner" },
@@ -80,7 +80,7 @@ test("a quest row is named for the quest and carries its latest goblin's name, r
   });
   const crew = buildCrew(sources({ tasks: [quest], chats: [chat("planner", { name: "Iris" }), chat("pip", { name: "Pip", kind: "claude_code", turns: [turn("running")] })] }));
   assert.deepEqual(crew, [
-    { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "builder", state: "working", title: "Login tests", goblinName: "Pip", roleName: "Builder", repository: "Atlas", harness: "claude_code" },
+    { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "reviewer", state: "working", title: "Login tests", goblinName: "Pip", roleName: "Reviewer", repository: "Atlas", harness: "claude_code" },
   ]);
 });
 
@@ -96,6 +96,38 @@ for (const { case: description, name, shown, label } of NAMING_CASES) {
     const [member] = buildCrew(sources({ tasks: [quest], chats: [chat("moss", { name, turns: [turn("running")] })] }));
     assert.equal(nameOrRole(member), shown);
     assert.equal(crewLabel(member), label);
+  });
+}
+
+const NEXT_STAGE_CASES: readonly { name: string; steps: TaskRecord["steps"]; persona: string; roleName: string }[] = [
+  { name: "no stage yet", steps: [], persona: "general", roleName: "Goblin" },
+  { name: "a plan running", steps: [{ id: "plan", kind: "plan", state: "running", chat_id: "planner" }], persona: "planner", roleName: "Planner" },
+  {
+    name: "a build with no session yet",
+    steps: [
+      { id: "plan", kind: "plan", state: "completed", chat_id: "planner" },
+      { id: "build", kind: "implement", state: "pending" },
+    ],
+    persona: "builder",
+    roleName: "Builder",
+  },
+  {
+    name: "checks the engine runs itself",
+    steps: [
+      { id: "build", kind: "implement", state: "completed", chat_id: "pip" },
+      { id: "verify", kind: "verify", state: "queued", gate_id: "verify-1" },
+    ],
+    persona: "tester",
+    roleName: "Tester",
+  },
+  { name: "a repair", steps: [{ id: "repair", kind: "repair", state: "pending" }], persona: "builder", roleName: "Builder" },
+  { name: "a stage this build does not know", steps: [{ id: "deploy", kind: "deploy", state: "pending" }], persona: "general", roleName: "Goblin" },
+];
+
+for (const { name, steps, persona, roleName } of NEXT_STAGE_CASES) {
+  test(`a quest with ${name} wears the ${persona} portrait`, () => {
+    const member = buildCrew(sources({ tasks: [task("quest", { steps })], chats: [chat("planner"), chat("pip")] })).find((row) => row.questId === "quest");
+    assert.deepEqual([member?.persona, member?.roleName], [persona, roleName]);
   });
 }
 
@@ -158,6 +190,10 @@ test("a conversation reads as its quest when it is that quest's latest goblin, a
   const old = chat("planner", { updated_at_ms: 0, turns: [turn("completed")] });
   const subject = sources({ tasks: [quest], chats: [old, chat("pip")] });
   assert.equal(memberForChat("pip", subject)?.title, "Login tests");
+  assert.equal(memberForChat("pip", subject)?.persona, "builder");
+  const reviewNext = sources({ tasks: [{ ...quest, steps: [...quest.steps, { id: "review", kind: "review", state: "pending" }] }], chats: [old, chat("pip")] });
+  assert.equal(memberForChat("pip", reviewNext)?.persona, "builder", "a conversation keeps its own goblin while its quest moves on");
+  assert.equal(buildCrew(reviewNext)[0].persona, "reviewer");
   assert.equal(memberForChat("planner", subject)?.id, "goblin:planner");
   assert.equal(memberForChat("planner", subject)?.roleName, "Planner");
   assert.equal(memberForChat("gone", subject), null);

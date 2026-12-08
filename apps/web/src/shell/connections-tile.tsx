@@ -1,0 +1,39 @@
+import { useMemo } from "react";
+import { createConnectionsClient } from "../connections-api";
+import { Icon } from "../Icon";
+import type { ConnectorView } from "../ui/connections/connection-types";
+import { ConnectionsPanel } from "../ui/connections/connections-panel";
+import { ready, type Loadable } from "../ui/loadable";
+import { usePolled } from "../use-polled";
+import { connectorViews } from "./connections-model";
+import { useShell } from "./shell-context";
+import { TileFrame } from "./tile-frame";
+import { POLL_INTERVAL_MS } from "./use-shell-data";
+
+export function ConnectionsTile({ tileId, connectorId }: { tileId: string; connectorId: string | null }) {
+  const { token, projects, tiles, openCommandCenter } = useShell();
+  const client = useMemo(() => createConnectionsClient(token), [token]);
+  const data = usePolled(async (signal) => {
+    const [catalog, calls] = await Promise.all([client.catalog(signal), Promise.all(projects.map((project) => client.calls(project.id, signal)))]);
+    return { ...catalog, calls: calls.flat() };
+  }, POLL_INTERVAL_MS);
+
+  const connectors: Loadable<readonly ConnectorView[]> = data.value
+    ? ready(connectorViews(data.value.connectors, data.value.signIns, data.value.calls, projects, Date.now()))
+    : data.error
+      ? { status: "error", message: data.error }
+      : { status: "loading" };
+
+  return (
+    <TileFrame tileId={tileId} data-feature="connections" lead={<Icon name="plug" />} name="Connections">
+      <ConnectionsPanel
+        connectors={connectors}
+        openId={connectorId}
+        failure={data.value ? data.error : ""}
+        onToggle={(id) => tiles.open({ kind: "connections", connectorId: id === connectorId ? null : id }, tileId)}
+        onRetry={data.refresh}
+        onOpenWaiting={openCommandCenter}
+      />
+    </TileFrame>
+  );
+}

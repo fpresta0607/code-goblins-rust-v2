@@ -7,6 +7,8 @@ export type TileContent =
   | { kind: "help" }
   | { kind: "usage"; chatId: string | null }
   | { kind: "quests"; questId: string | null }
+  | { kind: "terminal"; sessionId: string | null }
+  | { kind: "connections"; connectorId: string | null }
   | { kind: "launcher"; anchorId: string | null; placement: SplitDirection };
 
 export type Tile = { id: string; content: TileContent };
@@ -113,6 +115,8 @@ function readContent(value: unknown): TileContent | null {
   if (value.kind === "command-center" || value.kind === "settings" || value.kind === "help") return { kind: value.kind };
   if (value.kind === "usage" && (value.chatId === null || typeof value.chatId === "string")) return { kind: "usage", chatId: value.chatId };
   if (value.kind === "quests" && (value.questId === null || typeof value.questId === "string")) return { kind: "quests", questId: value.questId };
+  if (value.kind === "terminal" && (value.sessionId === null || typeof value.sessionId === "string")) return { kind: "terminal", sessionId: value.sessionId };
+  if (value.kind === "connections" && (value.connectorId === null || typeof value.connectorId === "string")) return { kind: "connections", connectorId: value.connectorId };
   if (value.kind === "launcher" && isDirection(value.placement) && (value.anchorId === null || typeof value.anchorId === "string")) {
     return { kind: "launcher", anchorId: value.anchorId, placement: value.placement };
   }

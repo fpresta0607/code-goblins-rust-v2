@@ -88,7 +88,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Help's older line "Go away: the CEO decides and reports back" makes that claim already and is true only once Away mode merges.
   Whether the tour was offered is kept in local storage as `goblins-tour`, the way the mode and theme are kept.
 - At 15:15 the owner interrupted the session, which stopped the keys, CEO, release and feature map workers; he then said to continue, and each was resumed from its transcript with its uncommitted edits intact.
-- The agent install fix round merged locally as `5b7b3d8` (tip `4789af5`).
+- The agent install fix round is on the integration branch as the one commit `e99b70c`, taken from the branch tip `4789af5` as a tree.
   The worker reports every finding listed above fixed with a test except one, and the merged result passes the checks in the Linux clone with 544 tests.
   Two reviews of the round then found more, and a third round on the same branch is fixing them; they block a release, not a push.
   Life cycle, each traced: a failure journaled but not applied before a stop is never applied (`agents/observe.rs`); a login's `sign_in` marker is never cleared when the probe changes nothing else, which refuses every later sign-in (`agents/sign_in.rs`, `agents/mod.rs`); a second update before the first has worked replaces the proven fallback with an unproven version (`agents/life.rs`); a waiting candidate is switched on a probe from before a restart; and a probe or first turn that times out or gives no answer leaves the agent failed with nothing returning.
@@ -105,7 +105,10 @@ A worker listed as running belongs to that session; if the session has ended, re
   The Windows first launch that prepares WSL, Ubuntu and missing packages itself, as one explicit state machine behind ports (gate H06); it touches only the desktop crate and builds on Windows with `CARGO_TARGET_DIR` set to `C:\dev\.goblins-desktop-target`.
   Corrections to the lines of `docs/portfolio-and-mobile.md`, `docs/harness-protocols.md` and `docs/production-publisher.md` listed in this section as wrong.
   The terminal and connections tiles for the shell.
-  The Quests tile rework merged locally as `175a82e` after the owner asked for a roadmap and for the goblin styling to be fixed.
+  Composer parity for gates C06 and C09: drafts that survive a reload, Up and Down history recall, Escape to stop, the interrupt key and `@` file mentions.
+  A stable generated name for every goblin, assigned by the engine at session creation from a data file and shown in the crew row, the tile title and the Quests tile; on December 8 the owner looked at the sidebar, which shows the stage's role where the name belongs, and asked whether each goblin still has its own name with its task under the CEO.
+  The website page's downloads and truth pass, in the website repository's worktree, with nothing pushed or deployed.
+  The Quests tile rework merged as `ceab6a7` after the owner asked for a roadmap and for the goblin styling to be fixed.
   The stage map is a line that branches and joins, laid out by `apps/web/src/ui/stage-graph-layout.ts`, left to right when its own width fits the stages and top to bottom otherwise; quests are grouped under their project; and every portrait sits in one round frame, placed by per-portrait ear line and head center in `apps/web/src/ui/goblin-art.ts`.
   Its pictures are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
   The tour's review fixes merged as `4e90970`: its quest card now opens the Quests tile, and `apps/web/src/shell/preferences.ts` keeps the tour and tile area working when storage refuses.
@@ -183,7 +186,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Accepted and unchanged: Tauri 2.13.0's installer template looks up the install folder under the current user's registry while the installer runs elevated, so a process running as that user can point an upgrade at a folder it can write to.
   Removing that takes a newer Tauri that drops the lookup for per-machine installs, or our own copy of the template kept in step on every Tauri upgrade.
   Unproven until a credentialed pre-release run: Azure signing, the signed installer's stream check, Apple signing and notarisation, minisign with the update key, and the update path.
-  The sixth round (`a2be27b`, `f19ff1a`) fixed both and merged as `b2b2acf`; run `48178333893` passed the Windows content check on it.
+  The sixth round (`a2be27b`, `f19ff1a`) fixed both and merged as `0fcc288`; run `48178333893` passed the Windows content check on it.
   The website links a download as `releases/latest/download/<asset name>`, as V1's page does, which needs asset names that do not change between versions.
   The draft job uploads `Code-Goblins_<version>_x64.msi`, `Code-Goblins_<version>_aarch64.dmg` and `Code-Goblins_<version>_amd64.deb` with their signatures, the macOS update bundle, `latest.json` or `preview.json`, and `SHA256SUMS`.
   A seventh round adds byte-for-byte copies as `Code-Goblins_x64.msi`, `Code-Goblins_aarch64.dmg` and `Code-Goblins_amd64.deb`, listed in `SHA256SUMS`, so the website's links never change.
@@ -195,6 +198,12 @@ A worker listed as running belongs to that session; if the session has ended, re
   Statements that are not true until the work behind them lands: "signed installer" and "notarized app" (`InstallTabs.tsx:10,16`), "Updates take one press" (`InstallTabs.tsx:36`), Away mode (`GoblinsLanding.tsx:17`, `goblins.ts:94`), the live tiles (`GoblinsLanding.tsx:15`, `goblins.ts:91`), the installer setting up WSL2 (`InstallTabs.tsx:11`), and a download promised in `public/llms.txt:23`.
   V1 leftovers: the Work card reads `.siqstack/content.json:111-120`, which overrides `projects.ts`, and `ServicesBento.tsx:149` still describes V1.
   The branch tracked `origin/main`, so a plain push would have aimed at `main`; it now tracks `origin/feat/goblins-v2`.
+  A pass on December 8 left six local commits on that branch, `ab2396b` to `e51752e`, not pushed, with every check the site's CI runs passing.
+  `src/data/goblins.ts` now holds one record with the release state, the version and each installer's unchanging name and `releases/latest/download/` address; while the state is `pending` the page links no file.
+  Going live is one line, `state: 'released', version: 'v2.0.0'`, then `npm run goblins:check-release`, which fails unless the newest release is that tag, `SHA256SUMS` lists every installer and every address answers, then the deploy on the owner's word.
+  Every claim on the page was tied to a gate or to `DESIGN.md` or reworded, the V1 leftovers on the Work and Services cards describe V2, and `public/llms.txt` promises no download while pending.
+  The page still needs six captures from the real app in `docs/screenshots` at the release tag: `desktop-window.webp`, `hero.webp`, `goblin-tile.webp`, `command-center.webp`, `playbook.webp` and `away-recap.webp`.
+  For the owner to decide: the page says Windows 10 or 11 while only Windows 11 was tested; it says Ubuntu 24.04 on amd64 with no support matrix written; and its macOS step assumes the default disk image.
 
 ## Remaining work, in order
 
@@ -323,6 +332,43 @@ The owner must check himself: the project mapping (9 of the catalog's 22 project
 Not established: whether each catalog digest still matches its file, whether the Windows copy and the WSL archive are identical, and whether new tables require a higher `SCHEMA_VERSION`.
 The real V1 briefs and all ruling text stay out of the V2 repository.
 
+## Design for the usage, accounts, updates, storage and compaction routes
+
+Made from the code on December 8 by a read-only design pass, for gate E11 and the acceptance text on the turn record, prices, updates and disk; none of it is built.
+What exists: each turn has a state and timestamps, and `usage.json` holds context used, context size and the agent's own cost figure, copied onto each turn (`harness/acp.rs`, `harness/service.rs`); tokens by kind exist only in the older drivers; a provider's "limit reached until" is recorded with its retry time (`agents/failure.rs`); agents already update beside the old version and roll back; the engine measures only free disk space; no file carries a price; no model name is written in any crate, but `decision_model.rs` names one provider's address; ACP has no request that asks an agent to compact.
+
+- One settings table, `owner_settings_v1`, for the price ceiling, the storage limit, the automatic-update choice and the stall limit.
+- The turn record: `turn_ledger.rs` with `turn_records_v1` keyed by chat and turn, written once at the stall or the end: agent and version, account and model, first and last event, how it stopped, tokens by kind, context, cost with its source, tool calls and tool errors, and the stall mark.
+  A cost the engine does not know is empty, never zero; rows are kept 13 months; a bridge tool `goblins_usage` gives the CEO what the Usage tile shows.
+- Prices: `providers.json` gains price per million tokens, context size, open weights and tool support, refreshed daily with the seed as fallback; with no saved choice on a per-use key the engine picks the cheapest open-weight model with tools under the ceiling, among the models the agent itself reported.
+- The update checker, `updates.rs`: agents through the life cycle that exists; the app by reading the signed manifest every six hours, with apply answering 501 until the in-app updater exists; Herdr Core moves only with an app release because it is pinned; connectors and the browser have no rows because Goblins installed none.
+- Storage, `storage.rs`: a cached walk of `worktrees/`, `agents/` and `chats/`; only agent versions that are not current, previous or candidate are regenerable and are cleared oldest first over the limit; a worktree is never cleared this way.
+- Compaction: "Compact now" sends the agent's own advertised compaction command as an ordinary turn, and the route answers 501 where the agent advertises none.
+- The web contract in `apps/web/src/settings-api.ts` changes where the engine cannot honestly fill a field: several account and usage fields become optional, storage reports regenerable bytes per kind, updates gain a needs-sign-in state and an unchecked list, and models gain the ceiling.
+
+Steps, with new routes in a new `crates/goblinsd/src/usage_api.rs` so that none touches `api.rs` or `tasks.rs`: 1 settings table and storage; 2 the turn ledger, which conflicts with work on `harness/service.rs`; 3 the usage event from the prompt reply in `acp.rs`; 4 the usage, accounts, contexts and compact routes with `goblins_usage`; 5 the catalog, the models route, the ceiling and the default pick; 6 the update checker.
+One worker takes 2, 3 and 4, another 1, 5 and 6.
+Not established, because the pinned SDK's source is not on this disk: whether the prompt reply carries token counts, and whether the agent's cost figure is cumulative.
+
+## Design for one driver, shared rules and skills, lean prompts and uploads
+
+Made from the code on December 8 by a read-only design pass, for gates B03, A01, D07 and C05; none of it is built.
+What exists: `harness/wrapper.rs` is both the Herdr per-turn entry that ACP also uses and the older native driver, and `pi_rpc.rs` runs only for one option; only the older drivers give takeover, live steering, token counts by kind and a notice when the agent wrote to stderr.
+Each stage's prompt is built once from role, goal, stage data, every frozen skill body in full and tool hints; notes are joined and silently cut at 32 KiB with no cap on their number and no author; nothing writes or links a rules file or a skills folder anywhere; ACP sends one text block per prompt, and request bodies are capped at 2 MiB.
+
+- One driver: the contract allows deleting the older drivers only after Claude Code and Codex pass qualification over ACP.
+  Keep the Herdr entry, move `Journal` to its own file, delete the native driver, `pi_rpc.rs`, `steering.rs`, `mcp_config.rs`, takeover and the native options; takeover and "send now" are dropped and the documents say so; the ratchet test ends with no exemptions.
+  Chats stored with a native kind stop loading, so the owner chooses between archiving them and refusing to start.
+- Rules and skills: `<state>/shared/AGENTS.md` and `<state>/shared/skills/<name>/SKILL.md`, and in a project its `AGENTS.md` and `.agents/skills/`.
+  Where each agent reads them is data in `catalog/agent-context.json` by registry id; a contained turn binds them read-only at those places, nothing is copied and nothing sits under an agent's version folder, so an agent update cannot touch them.
+  Before the prompt the wrapper journals a `context_pack` event with digests of the rules, skills and notes and the ids of dropped notes, which is the proof a session received them.
+- The lean first prompt, under byte budgets in this order: role; owner rules; playbook rules and the goal; stage data; one line per open quest, at most 20; one line per skill, at most 32; notes up to 16 KiB, pinned first then newest, each whole or left out and listed by id as stowed; tool hints.
+  Notes gain an author and a pin and are capped at 64 per project; a `.goblins/notes/` folder at the base commit opts a project in; a `notes_dropped` event shows on the quest's card.
+- Uploads: `POST /v2/chats/{id}/attachments` with a raw body up to 20 MiB, kept under `<state>/attachments/<project>/<sha256>` within 256 MiB and 500 files per project; an image goes as an image block where the probe recorded image support and everything else as a resource link; a paste over 8 KiB becomes a file through the same route.
+
+Steps: 1 move the tests that use native fixtures onto the stand-in ACP agent; 2 a live qualification of Claude Code and Codex over ACP, which step 3 waits on; 3 delete the drivers; 4 notes and budgets; 5 the shared folder; 6 compaction recovery, provable only live; 7 the upload engine; 8 the composer.
+Not established: each agent's own rule and skill paths, and whether adapters read a file link outside the worktree.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
@@ -366,17 +412,39 @@ The real V1 briefs and all ruling text stay out of the V2 repository.
 ## Waiting on the owner
 
 - Signing and notarisation credentials go into the protected release environment by his hand, at release time.
-  The V2 repository has no environment, secrets or releases yet.
+  On December 8 he said "signing credentials I give full permission what do you need".
+  The V2 repository now has the environment `release`, made that day: he is its required reviewer, administrators cannot bypass it, and it deploys only from tags matching `v*`.
+  `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` were copied into it from V1's `release` environment, and `SIGNING_PUBLISHER` onto the repository; these four are settings, not secrets.
+  No secret is set yet, and none is set by an agent: a private key, a password or a certificate goes in by his hand, with commands that read a file or prompt him, so the value never passes through a chat or an agent's view.
+  Still his, in this order: a federated credential on the Entra app V1 signs with, for `repo:fpresta0607@82167077/code-goblins-rust-v2@1486469215:environment:release`; the three Azure ids as secrets; the engine key pair and the update key pair, generated by him, private halves into the environment and public halves into the repository variables; and the five Apple secrets with `APPLE_SIGNING_IDENTITY`.
+  He must keep the update key and its password in his password manager, because an installed app accepts updates only from that key.
+  The Azure CLI is not installed on this machine, so the federated credential is made in the Azure portal.
+  The subject carries numeric ids because this repository uses GitHub's immutable subject format: `gh api repos/fpresta0607/code-goblins-rust-v2/actions/oidc/customization/sub` answers `use_immutable_subject: true` with the prefix `repo:fpresta0607@82167077/code-goblins-rust-v2@1486469215`.
+  The owner id is 82167077 and the repository id is 1486469215; the portal's form asks for both.
+  The prefix is read from GitHub; the ending `:environment:release` follows the documented environment syntax and is proven only by the first credentialed run, whose error names the exact subject presented if it does not match.
+  An earlier version of this section gave the subject without the ids, which would have saved without error and failed at the token exchange.
+  Later on December 8 the release environment held the secret names `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `ENGINE_SIGNING_KEY`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, placed by him, and the repository held `ENGINE_SIGNING_PUBLIC_KEY` and `TAURI_UPDATER_PUBLIC_KEY`.
+  Both public keys were read back and are well formed: the engine key is an Ed25519 public key and the update key decodes to a minisign public key, each equal to the public file he generated.
+  His key files were in `C:\Users\fpres\goblins-release-keys`, to be saved in his password manager and then removed by him.
+  The five Apple secrets and `APPLE_SIGNING_IDENTITY` are not set: when given the Mac steps he said "i dont have a mac", after answering "Silicon" about his Mac earlier that day, so ask which it is before planning the Mac install check.
+  Without a Mac the certificate is made from Windows: an RSA 2048 key and a request with OpenSSL in WSL, the request uploaded at Apple's developer site for a Developer ID Application certificate, and the downloaded certificate joined with the key by `openssl pkcs12 -export -legacy`, whose older algorithms are the ones the Mac's `security import` reads.
+  That command chain was proven with a throwaway key and a stand-in certificate; the Mac runner importing the result is proven only by the first signing run.
+  On December 8, asked whether he already has an Apple Developer ID certificate, he answered "Yes", so the five Apple secrets and `APPLE_SIGNING_IDENTITY` are his to place and the release workflow keeps requiring them.
+  He was given the exact commands for every step that day; when he says they are in, check that each name is present with `gh api repos/fpresta0607/code-goblins-rust-v2/environments/release/secrets` and the variables routes, which show names and never values.
+  The release workflow accepts only a tag whose commit is on `main`, pre-release included, and requires `tauri.conf.json` to carry the tag's version, so the first signed build needs his word to merge to `main`, the version set to `2.0.0-1`, and his push of the tag `v2.0.0-1`.
   The release workflow reads these names, checked against the workflow files on December 8.
   Secrets in an environment named `release`: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
   Variables: `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE` and `APPLE_SIGNING_IDENTITY` in that environment, and `ENGINE_SIGNING_PUBLIC_KEY`, `TAURI_UPDATER_PUBLIC_KEY` and `SIGNING_PUBLISHER` on the repository.
   The environment needs him as required reviewer with administrator bypass off and deployments only from tags `v*`; each run asks for five approvals.
-  One-time steps: an Entra app with a federated credential for `repo:fpresta0607/code-goblins-rust-v2:environment:release` and the Certificate Profile Signer role; the Developer ID `.p12` export and an App Store Connect API key; the update key from `tauri signer generate` and an Ed25519 engine key; and the version in `tauri.conf.json` set to the first tag.
+  One-time steps: an Entra app with a federated credential for `repo:fpresta0607@82167077/code-goblins-rust-v2@1486469215:environment:release` and the Certificate Profile Signer role; the Developer ID `.p12` export and an App Store Connect API key; the update key from `tauri signer generate` and an Ed25519 engine key; and the version in `tauri.conf.json` set to the first tag.
   A tag ruleset on `refs/tags/v*` that restricts creation, update and deletion and blocks force pushes, with only the repository administrator able to bypass.
   A ruleset on `main` that requires a pull request with code owner review, dismisses stale approvals and blocks force pushes and deletion.
   He cannot approve his own pull requests, so agents need their own GitHub identity before that ruleset is turned on.
   V1 signs through Azure Trusted Signing with OIDC in an environment named `release`: secrets `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, and variables `SIGNING_ACCOUNT`, `SIGNING_ENDPOINT`, `SIGNING_PROFILE` and `SIGNING_PUBLISHER`.
   Apple needs a Developer ID certificate and a notarisation credential, and he generates the update signing key himself so that only its public half is shared.
+- On December 8 he said he marked GitGuardian incident `42894230` as a test credential; it was one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`.
+  The scanner's check on pull request 43 still read as failed on `7b6342f` minutes later; read it again after the next push.
+- His Mac has Apple silicon (he answered "Silicon" on December 8), so the Apple silicon build the release makes is the one he needs and no universal build is required for him.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.

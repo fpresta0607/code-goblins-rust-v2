@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { persistMode, readMode } from "../ui/composer-mode.ts";
 import { IDEAS } from "../ui/help/help-content.ts";
 import { listTiles, readTileLayout, serializeTileLayout } from "./tile-layout.ts";
-import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, TOUR_STORAGE_KEY, type IdeaTarget, type TourEvent, type TourState } from "./tour-model.ts";
+import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, TOUR_STORAGE_KEY, type IdeaTarget, type TourEvent, type TourState } from "./tour-model.ts";
 
 type Event = TourEvent | "reload";
 type Step = { tab: number; event: Event };
@@ -150,6 +150,13 @@ const STORED_CASES = [
 for (const { stored, state } of STORED_CASES) {
   test(`a stored ${JSON.stringify(stored)} reads as ${state.kind}`, () => {
     assert.deepEqual(readTour(storageHolding(stored)), state);
+  });
+}
+
+for (const state of ANY_STATE) {
+  const isShown = state.kind === "offered" || state.kind === "card";
+  test(`a ${state.kind} tour is ${isShown ? "shown, so Escape leaves it first" : "not shown"}`, () => {
+    assert.equal(isTourShown(state), isShown);
   });
 }
 

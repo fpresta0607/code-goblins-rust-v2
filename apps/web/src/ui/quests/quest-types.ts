@@ -16,8 +16,7 @@ export type QuestCheckView = {
   name: string;
   result: CheckResult;
   resultText: string;
-  ranBy: string;
-  commit: string | null;
+  byline: string;
   evidence: CheckEvidenceView | null;
 };
 

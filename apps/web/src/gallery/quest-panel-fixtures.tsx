@@ -11,13 +11,12 @@ const passed = (id: string, name: string, parts: Partial<QuestCheckView> = {}): 
   name,
   result: "passed",
   resultText: "passed",
-  ranBy: "Engine",
-  commit: COMMIT,
+  byline: `Run by the engine on commit ${COMMIT}`,
   evidence: { command: null, output: [], findings: [], facts: [{ label: "Receipt", value: `receipt-${id}` }] },
   ...parts,
 });
 
-const notRun = (id: string, name: string, ranBy: string): QuestCheckView => ({ id, name, result: "not_run", resultText: "not run", ranBy, commit: null, evidence: null });
+const notRun = (id: string, name: string, runner: string): QuestCheckView => ({ id, name, result: "not_run", resultText: "not run", byline: `To be run by ${runner}`, evidence: null });
 
 const ready = (checks: readonly QuestCheckView[]): QuestStageView["checks"] => ({ status: "ready", data: checks });
 
@@ -53,7 +52,7 @@ export const LOGIN_DETAIL: QuestDetailView = {
       },
     ],
     [
-      { id: "review", name: "Review", persona: "reviewer", state: "working", isReached: true, checks: ready([passed("review", "Review", { ranBy: "Reviewer", resultText: "approved" }), notRun("security", "Security review", "Reviewer")]) },
+      { id: "review", name: "Review", persona: "reviewer", state: "working", isReached: true, checks: ready([passed("review", "Review", { byline: `Run by the reviewer on commit ${COMMIT}`, resultText: "approved" }), notRun("security", "Security review", "the reviewer")]) },
       {
         id: "test",
         name: "Test",
@@ -66,8 +65,7 @@ export const LOGIN_DETAIL: QuestDetailView = {
             name: "Acceptance tests",
             result: "failed",
             resultText: "1 of 4 failed",
-            ranBy: "Engine",
-            commit: COMMIT,
+            byline: `Run by the engine on commit ${COMMIT}`,
             evidence: {
               command: "npm run test:browser",
               output: ["login keeps the session after 30 minutes", "expected the dashboard, found the sign-in page"],
@@ -75,11 +73,11 @@ export const LOGIN_DETAIL: QuestDetailView = {
               facts: [{ label: "Receipt", value: "receipt-acceptance-tests" }],
             },
           },
-          notRun("product-test", "Product test", "Tester"),
+          notRun("product-test", "Product test", "the tester"),
         ]),
       },
     ],
-    [{ id: "finish", name: "Finish", persona: "finisher", state: "idle", isReached: false, checks: ready([notRun("merge-train", "Merge train", "Engine")]) }],
+    [{ id: "finish", name: "Finish", persona: "finisher", state: "idle", isReached: false, checks: ready([notRun("merge-train", "Merge train", "the engine")]) }],
   ],
 };
 
@@ -102,8 +100,7 @@ export const LIVE_TODAY_DETAIL: QuestDetailView = {
             name: "Project checks",
             result: "failed",
             resultText: "failed",
-            ranBy: "Engine",
-            commit: "9b1d3e7",
+            byline: "Run by the engine on commit 9b1d3e7",
             evidence: {
               command: "cargo test checkout",
               output: ["test checkout::retry_twice failed"],

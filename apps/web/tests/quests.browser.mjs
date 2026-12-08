@@ -55,6 +55,7 @@ chats.push(
   chat("export-plan", "Fern", "codex", "queued"),
   chat("studio-plan", "Otis", "codex", "running"),
   chat("ghost-plan", null, "codex", "running"),
+  chat("polish-plan", null, "codex", "completed"),
 );
 fixture.ceoFixture = { project_id: "atlas", chat_id: "ceo-chat" };
 fixture.turnEvents.set("ceo-startup-v1", [{ seq: 1, turn_id: "ceo-startup-v1", kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
@@ -85,7 +86,15 @@ tasks.push(
     waiting_reason: "Waiting for 2 GiB of available capacity.",
     steps: [{ id: "plan", kind: "plan", state: "queued", chat_id: "export-plan" }],
   }),
-  task("polish", "Polish the footer", { state: "uncertain", created_at_ms: 6 }),
+  task("polish", "Polish the footer", {
+    state: "uncertain",
+    created_at_ms: 6,
+    steps: [
+      { id: "plan", kind: "plan", state: "completed", chat_id: "polish-plan" },
+      { id: "build", kind: "implement", state: "uncertain" },
+    ],
+  }),
+  task("release-notes", "Write the release notes", { state: "preparing", created_at_ms: 5 }),
   task("studio-cleanup", "Tidy the palette", { project_id: "studio", created_at_ms: 10, steps: [{ id: "plan", kind: "plan", state: "running", chat_id: "studio-plan" }] }),
   task("ghost-quest", "Rename the exports", { project_id: "unregistered", created_at_ms: 11, steps: [{ id: "plan", kind: "plan", state: "running", chat_id: "ghost-plan" }] }),
 );
@@ -238,11 +247,11 @@ try {
   await crew.getByRole("button", { name: "Search", exact: true }).click();
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
   await launcher.getByRole("button", { name: "Quests", exact: true }).click();
-  const tile = page.getByRole("region", { name: "Quests", exact: true });
+  const tile = page.locator('[data-feature="quests"]');
   const questRow = (title) => tile.getByRole("button", { name: new RegExp(`^${title}`) });
   const projectGroup = (name) => tile.getByRole("group", { name, exact: true });
 
-  for (const title of ["Login timeout fix", "Checkout retry", "Export speed", "Polish the footer", "Show the retry banner", "Tidy the palette", "Rename the exports"]) await questRow(title).waitFor();
+  for (const title of ["Login timeout fix", "Checkout retry", "Export speed", "Polish the footer", "Write the release notes", "Show the retry banner", "Tidy the palette", "Rename the exports"]) await questRow(title).waitFor();
   assert.deepEqual(
     await tile.locator('[data-feature="quest-project"] > h3').allTextContents(),
     ["Studio", "Atlas"],
@@ -250,7 +259,7 @@ try {
   );
   assert.deepEqual(
     await projectGroup("Atlas").getByRole("button", { name: /./ }).evaluateAll((buttons) => buttons.map((button) => button.textContent.trim().split(/\s/)[0])),
-    ["Login", "Checkout", "Export", "Polish", "Show"],
+    ["Login", "Checkout", "Export", "Polish", "Write", "Show"],
     "quests within a project are newest first, then the planned ones",
   );
   await expect(projectGroup("Studio").getByRole("button", { name: /^Tidy the palette/ })).toBeVisible();
@@ -265,7 +274,9 @@ try {
   await expect(questRow("Export speed")).toContainText("Waiting for 2 GiB of available capacity.");
   await expect(questRow("Show the retry banner")).toContainText("waiting for recorded Ready dependencies");
   await expect(questRow("Polish the footer").getByRole("img", { name: "waiting", exact: true })).toBeVisible();
-  await expect(questRow("Polish the footer")).toContainText("Goblin");
+  await expect(questRow("Polish the footer")).toContainText("Builder");
+  await expect(questRow("Checkout retry")).toContainText("Tester");
+  await expect(questRow("Write the release notes")).toContainText("Goblin");
   await expect(questRow("Polish the footer")).not.toContainText("waiting");
 
   const atlasRules = projectGroup("Atlas").getByRole("group", { name: "Rules", exact: true });
@@ -298,7 +309,7 @@ try {
   await expect(map.locator("i.stage-line").first()).toHaveCSS("transition-duration", "0.18s");
 
   const reviewChecks = tile.getByRole("group", { name: "Review checks", exact: true });
-  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Reviewer on 4f2a91c");
+  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Run by the reviewer on commit 4f2a91c");
   await expect(reviewChecks.getByText("Security review", { exact: true })).toBeVisible();
   await expect(reviewChecks.getByRole("button", { name: /^Security review/ })).toHaveCount(0);
 
@@ -335,7 +346,7 @@ try {
   await stage("Test").click();
   const testChecks = tile.getByRole("group", { name: "Test checks", exact: true });
   const acceptance = testChecks.getByRole("button", { name: /^Acceptance tests/ });
-  await expect(acceptance).toContainText("Engine on 4f2a91c");
+  await expect(acceptance).toContainText("Run by the engine on commit 4f2a91c");
   await expect(acceptance).toContainText("1 of 4 failed");
   await acceptance.focus();
   await page.keyboard.press("Space");
@@ -343,21 +354,63 @@ try {
   await testChecks.getByText("npm run test:browser").first().waitFor();
   await testChecks.getByText("expected the dashboard, found the sign-in page", { exact: true }).waitFor();
   await testChecks.getByText("receipt-acceptance-tests", { exact: true }).waitFor();
-  await review("quest-open");
+  await expect(testChecks).toContainText("1 failed, 1 not run");
+  await expect(testChecks.getByText("To be run by the tester", { exact: true })).toBeVisible();
+  assert.deepEqual(
+    await testChecks.locator("i.stage-rail").evaluateAll((rails) => rails.map((rail) => rail.dataset.reached)),
+    ["true", "false", "false"],
+    "the line is reached as far as the checks have run",
+  );
+  const blockResults = (blocks) => blocks.map((block) => (block.className.includes("bg-danger") ? "failed" : block.className.includes("bg-action") ? "passed" : "not run"));
+  assert.deepEqual(
+    await testChecks.locator("li > span > i:not(.stage-rail)").evaluateAll(blockResults),
+    await stage("Test").getByRole("img", { name: /checks?:/ }).locator("i").evaluateAll(blockResults),
+    "the blocks on the line are the blocks under the stage, in the same order",
+  );
+  await expect(acceptance.locator("xpath=ancestor::li[1]").locator("i:not(.stage-rail)")).toHaveCSS("outline-style", "solid");
+  await expect(acceptance).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const [rowBox, shellBox] = [await box(acceptance), await box(testChecks.locator('[data-feature="quest-check-evidence"] > div').first())];
+  assert.ok(shellBox.y - (rowBox.y + rowBox.height) >= 12, "the evidence is set apart from its check");
 
-  await tile.getByRole("button", { name: "New tile", exact: true }).click();
-  await launcher.waitFor();
-  await expect(map).toHaveAttribute("data-direction", "down");
-  const [narrowBuild, narrowReview, narrowTest] = [await box(stage("Build")), await box(stage("Review")), await box(stage("Test"))];
-  assert.ok(narrowReview.y > narrowBuild.y && narrowReview.y === narrowTest.y && narrowTest.x > narrowReview.x, "a narrow tile runs the map top to bottom and branches across");
-  for (const theme of ["night", "light"]) {
-    await setTheme(theme);
-    await checkDesign(`quest-open-narrow ${theme}`);
-    await picture(`quest-open-narrow-${theme}-desktop`, DESKTOP);
-  }
-  await setTheme("night");
-  await launcher.getByRole("button", { name: "Close tile", exact: true }).click();
-  await expect(map).toHaveAttribute("data-direction", "across");
+  const showTimeline = async (name, viewport, isOpen) => {
+    await acceptance.blur();
+    for (const theme of ["night", "light"]) {
+      await setTheme(theme);
+      await expect(acceptance).toHaveAttribute("aria-expanded", String(isOpen));
+      await expect(testChecks.locator("i.stage-rail").first()).toBeVisible();
+      await checkDesign(`${name} ${theme}`);
+      await picture(`${name}-${theme}`, viewport);
+    }
+    await setTheme("night");
+  };
+  const reopenQuest = async () => {
+    await questRow("Login timeout fix").click();
+    await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "false");
+    await questRow("Login timeout fix").click();
+    await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "true");
+  };
+  const timelinePictures = async (isOpen) => {
+    const state = isOpen ? "check-open" : "check-closed";
+    await showTimeline(`open-quest-${state}-desktop`, DESKTOP, isOpen);
+    await page.setViewportSize(PHONE);
+    await expect(crew).toHaveCount(0);
+    if (isOpen) await acceptance.click();
+    await showTimeline(`open-quest-${state}-phone`, PHONE, isOpen);
+    await page.setViewportSize(DESKTOP);
+    await expect(crew).toHaveCount(1);
+    await tile.getByRole("button", { name: "New tile", exact: true }).click();
+    await launcher.waitFor();
+    await expect(map).toHaveAttribute("data-direction", "down");
+    if (isOpen) await acceptance.click();
+    const [narrowBuild, narrowReview, narrowTest] = [await box(stage("Build")), await box(stage("Review")), await box(stage("Test"))];
+    assert.ok(narrowReview.y > narrowBuild.y && narrowReview.y === narrowTest.y && narrowTest.x > narrowReview.x, "a narrow tile runs the map top to bottom and branches across");
+    await showTimeline(`open-quest-${state}-narrow`, DESKTOP, isOpen);
+    await launcher.getByRole("button", { name: "Close tile", exact: true }).click();
+    await expect(map).toHaveAttribute("data-direction", "across");
+    await reopenQuest();
+  };
+  await timelinePictures(true);
+  await timelinePictures(false);
 
   const motion = () =>
     map.evaluate((node) => ({
@@ -379,7 +432,7 @@ try {
   assert.ok(checkoutTest.x > checkoutBuild.x && checkoutTest.y === checkoutBuild.y, "without a reported graph each stage follows the one before");
   await expect(tile.getByText("Standard checking", { exact: true })).toHaveCount(0);
   const gateCheck = tile.getByRole("group", { name: "Test checks", exact: true }).getByRole("button", { name: /^Project checks/ });
-  await expect(gateCheck).toContainText("Engine on 9b1d3e7");
+  await expect(gateCheck).toContainText("Run by the engine on commit 9b1d3e7");
   await expect(gateCheck).toContainText("failed");
   await gateCheck.click();
   await tile.getByText("cargo test checkout").first().waitFor();
@@ -395,14 +448,14 @@ try {
 
   await tile.getByRole("button", { name: "Close tile", exact: true }).click();
   await expect(tile).toHaveCount(0);
-  await crew.getByRole("button", { name: /^Polish the footer/ }).click();
-  await expect(questRow("Polish the footer")).toHaveAttribute("aria-expanded", "true");
+  await crew.getByRole("button", { name: /^Write the release notes/ }).click();
+  await expect(questRow("Write the release notes")).toHaveAttribute("aria-expanded", "true");
   await tile.getByText("No stages yet", { exact: true }).waitFor();
 
   assert.deepEqual(requests, [], "the Quests tile reads and never writes");
   assert.deepEqual(errors, []);
   console.log(
-    "Quests browser check passed against the fixture controller: launcher and crew open the tile, quests and rules grouped by project, waiting reasons, a roadmap that branches and runs across or down by width, a stage finishing that extends the line live, checks and evidence, checks not reported yet, keyboard, reduced motion, both themes at desktop and phone width.",
+    "Quests browser check passed against the fixture controller: launcher and crew open the tile, quests and rules grouped by project, waiting reasons, a roadmap that branches and runs across or down by width, a stage finishing that extends the line live, checks as a timeline hanging from the chosen stage with evidence set apart, checks not reported yet, keyboard, reduced motion, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {
