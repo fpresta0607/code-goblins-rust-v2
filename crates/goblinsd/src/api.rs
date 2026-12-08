@@ -41,6 +41,7 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/playbooks", get(playbooks))
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
         .route("/v2/portfolio/ceo/setup", post(setup_ceo))
         .route("/v2/portfolio/ceo/start", post(start_ceo))
@@ -226,6 +227,11 @@ async fn start_ceo(
 
 async fn dispatch_quotas(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"accounts": c.app.account_quota_status()?})))
+}
+async fn playbooks() -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"playbooks": goblins_core::playbooks::builtin_summaries()?}),
+    ))
 }
 async fn portfolio_proposals(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(

@@ -1922,3 +1922,171 @@ async fn acp_chat_requires_explicit_profile_and_freezes_its_adapter_command() {
     let chat = f.application.chats.create(resolved).await.unwrap();
     assert_eq!(chat.kind, goblins_core::harness::HarnessKind::Acp);
 }
+
+async fn agent_tool(f: &Fixture, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/agent/tools/call")
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({"name":name,"arguments":arguments}).to_string(),
+        ))
+        .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+    )
+}
+
+#[tokio::test]
+async fn playbooks_are_listed_with_stages_and_connectors_to_authenticated_clients_only() {
+    let f = Fixture::new().await;
+
+    let (status, listing) = f.call("GET", "/v2/playbooks", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    let playbooks = listing["playbooks"].as_array().unwrap();
+    let mut ids: Vec<_> = playbooks
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["bug-fix", "design-work", "new-feature", "security-review"]
+    );
+    let design = playbooks.iter().find(|p| p["id"] == "design-work").unwrap();
+    assert_eq!(design["default_tier"], "deep");
+    assert_eq!(design["stages"][0]["role"], "plan");
+    assert_eq!(design["stages"][0]["connectors"][0]["id"], "mobbin");
+    assert_eq!(design["stages"][0]["connectors"][0]["is_optional"], true);
+
+    let unauthenticated = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v2/playbooks")
+                .header("Host", "127.0.0.1:32123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_graph() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"ceo-fixture","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, setup) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo/setup",
+            Some(json!({"project_id":"project","profile_id":"ceo-fixture"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{setup}");
+    let mut tokens = Vec::new();
+    for (chat_id, read_only) in [
+        (setup["ceo"]["chat_id"].as_str().unwrap(), false),
+        ("ordinary-worker", false),
+        ("read-only-reviewer", true),
+    ] {
+        let path = f
+            .application
+            .bridge
+            .prepare(goblins_core::bridge::BridgeScope {
+                chat_id: chat_id.into(),
+                project_id: "project".into(),
+                server_ids: Default::default(),
+                browser_ids: Default::default(),
+                read_only,
+            })
+            .await
+            .unwrap();
+        let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        tokens.push(descriptor["capability_token"].as_str().unwrap().to_owned());
+    }
+    let (ceo, worker, reviewer) = (&tokens[0], &tokens[1], &tokens[2]);
+    let request = json!({"id":"design-request","playbook_id":"design-work","project_id":"project","objective":"Rework the pricing page"});
+
+    let (_, listing) = f.call("GET", "/v2/playbooks", None).await;
+    let (status, tool_listing) = agent_tool(&f, ceo, "goblins_playbooks", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{tool_listing}");
+    assert_eq!(tool_listing, listing);
+    for token in [worker, reviewer] {
+        let (status, _) = agent_tool(&f, token, "goblins_playbooks", json!({})).await;
+        assert!(!status.is_success());
+        let (status, _) = agent_tool(&f, token, "goblins_propose_playbook", request.clone()).await;
+        assert!(!status.is_success());
+    }
+    for bad in [
+        json!({"id":"a","playbook_id":"missing","project_id":"project","objective":"x"}),
+        json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":" "}),
+        json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":"x","approved":true}),
+    ] {
+        let (status, _) = agent_tool(&f, ceo, "goblins_propose_playbook", bad).await;
+        assert!(!status.is_success());
+    }
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/proposals", None).await.1["proposals"],
+        json!([])
+    );
+
+    let (status, proposed) = agent_tool(&f, ceo, "goblins_propose_playbook", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{proposed}");
+    assert_eq!(proposed["status"], "owner_review_required");
+    assert_eq!(proposed["dispatched"], false);
+    let (_, repeated) = agent_tool(&f, ceo, "goblins_propose_playbook", request).await;
+    assert_eq!(repeated["proposal_id"], proposed["proposal_id"]);
+
+    let proposals = f.call("GET", "/v2/portfolio/proposals", None).await.1;
+    assert_eq!(proposals["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(proposals["proposals"][0]["node_count"], 5);
+    let id = proposed["proposal_id"].as_str().unwrap();
+    let saved = f
+        .call("GET", &format!("/v2/portfolio/proposals/{id}"), None)
+        .await
+        .1;
+    let spec = saved["proposal"]["spec"].clone();
+    assert_eq!(spec["id"], "design-request");
+    for node in spec["nodes"].as_array().unwrap() {
+        let mut task = node["task"].clone();
+        task["id"] = json!("playbook-validation");
+        serde_json::from_value::<goblinsd::application::TaskRequest>(task).unwrap();
+    }
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/plans", None).await.1["plans"],
+        json!([])
+    );
+    let (status, submitted) = f.call("POST", "/v2/portfolio/plans", Some(spec)).await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    assert_eq!(
+        submitted["plan"]["runs"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+}
