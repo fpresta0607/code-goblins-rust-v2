@@ -1,11 +1,14 @@
 //! Linux and macOS: the engine is a bundled native binary on this machine.
-use crate::{connection, record};
+use crate::{
+    connection, record,
+    status::{Problem, Step},
+};
 use std::{
     env,
     fs::{self, OpenOptions},
     os::unix::{fs::{MetadataExt, OpenOptionsExt, PermissionsExt}, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -63,52 +66,36 @@ impl Engine {
         Ok(Self { state, resources })
     }
 
-    pub fn start_or_connect(&self, start: bool) -> connection::Result<Url> {
+    /// Reach the running engine, or start the bundled one. Each step is
+    /// announced before it begins.
+    pub fn start_or_connect(&self, progress: &dyn Fn(Step)) -> Result<Url, Problem> {
         let (state, resources) = (self.state.as_path(), self.resources.as_path());
+        progress(Step::FINDING);
         if let Ok(url) = record::connect(state) {
             return Ok(url);
         }
-        if !start {
-            return Err("controller not connected; use Workshop > Start local engine or Reconnect".into());
-        }
-        record::private_state(state, true)?;
+        record::private_state(state, true).map_err(|_| Problem::start_failed())?;
         // A stale or ambiguous instance is not authority to launch another one.
         if fs::symlink_metadata(state.join("connection.json")).is_ok() {
-            return Err("existing controller record could not be verified; inspect with the CLI before retrying".into());
+            return Err(Problem::engine_unverified());
         }
-        let binary = executable(&resources.join("runtime/goblinsd"))?;
-        let ui = resources.join("runtime/web").canonicalize()?;
+        let binary = executable(&resources.join("runtime/goblinsd"))
+            .map_err(|_| Problem::engine_files_missing())?;
+        let ui = resources.join("runtime/web").canonicalize()
+            .map_err(|_| Problem::engine_files_missing())?;
         if !ui.join("index.html").is_file() {
-            return Err("installed Home assets are missing".into());
+            return Err(Problem::engine_files_missing());
         }
-        let hc = herdr()?;
-        let log = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(state.join("desktop-engine.log"))?;
-        let metadata = log.metadata()?;
-        // SAFETY: geteuid has no arguments.
-        if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err("engine log is not a private regular file".into());
-        }
-        let stderr = log.try_clone()?;
-        let mut child = Command::new(binary)
-            .arg("--state-dir").arg(state)
-            .arg("serve")
-            .arg("--hc").arg(hc)
-            .arg("--ui-dist").arg(ui)
-            .arg("--listen").arg("127.0.0.1:0")
-            .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(stderr))
-            .process_group(0)
-            .spawn()?;
+        let hc = herdr().map_err(|_| herdr_missing())?;
+        progress(Step::STARTING);
+        let mut child = launch(state, &binary, &ui, &hc).map_err(|_| Problem::start_failed())?;
+        progress(Step::WAITING);
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if child.try_wait()?.is_some() {
-                return Err("engine exited; inspect the private desktop-engine.log".into());
+            match child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(Problem::engine_exited()),
+                Err(_) => return Err(Problem::start_failed()),
             }
             if let Ok(url) = record::connect(state) {
                 thread::spawn(move || { let _ = child.wait(); });
@@ -118,9 +105,47 @@ impl Engine {
         }
         // Never kill or relaunch on timeout. Reconcile the possible live child.
         thread::spawn(move || { let _ = child.wait(); });
-        Err("engine startup not confirmed; reconnect or inspect private diagnostics before trying again".into())
+        Err(Problem::start_unconfirmed())
     }
 
     /// The controller is this user's own process here and outlives the shell.
     pub fn shell_exited(&self) {}
+}
+
+fn herdr_missing() -> Problem {
+    Problem::new("herdr-missing", "Herdr Core 0.1.23 is not installed")
+}
+
+fn launch(state: &Path, binary: &Path, ui: &Path, hc: &Path) -> connection::Result<Child> {
+    let log = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(state.join("desktop-engine.log"))?;
+    let metadata = log.metadata()?;
+    // SAFETY: geteuid has no arguments.
+    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err("engine log is not a private regular file".into());
+    }
+    let stderr = log.try_clone()?;
+    Ok(Command::new(binary)
+        .arg("--state-dir").arg(state)
+        .arg("serve")
+        .arg("--hc").arg(hc)
+        .arg("--ui-dist").arg(ui)
+        .arg("--listen").arg("127.0.0.1:0")
+        .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(stderr))
+        .process_group(0)
+        .spawn()?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_offline_page_has_a_block_for_missing_herdr() {
+        crate::status::page::assert_shows_problem(&super::herdr_missing());
+    }
 }

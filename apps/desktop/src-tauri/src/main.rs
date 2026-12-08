@@ -10,11 +10,9 @@ mod engine;
 mod engine;
 #[cfg(unix)]
 mod record;
+mod status;
 // The Windows host logic is built on other platforms only so its tests run
 // there too.
-#[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
-mod status;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wsl;
@@ -36,7 +34,16 @@ struct Shell {
     busy: Arc<AtomicBool>,
 }
 
-fn refresh(app: &AppHandle, start: bool) {
+fn show(app: &AppHandle, page: Url, title: &str) {
+    if let Some(window) = app.get_webview_window("workshop") {
+        let _ = window.navigate(page);
+        let _ = window.set_title(title);
+    }
+}
+
+/// Reach the engine, starting it when it is not running. The window shows one
+/// line per step, then Home or the reason with the one action to take.
+fn refresh(app: &AppHandle) {
     let shell = app.state::<Shell>();
     let busy = shell.busy.clone();
     if busy.swap(true, Ordering::AcqRel) {
@@ -46,39 +53,38 @@ fn refresh(app: &AppHandle, start: bool) {
     let origin = shell.origin.clone();
     let app = app.clone();
     thread::spawn(move || {
-        let result = engine.start_or_connect(start);
+        let stepping = app.clone();
+        let result = engine.start_or_connect(&move |step: status::Step| {
+            let main = stepping.clone();
+            let _ = stepping.run_on_main_thread(move || {
+                show(&main, connection::offline_at(step.anchor), &format!("Code Goblins | {}", step.line));
+            });
+        });
         let main = app.clone();
         let completed = busy.clone();
         if app.run_on_main_thread(move || {
-            let Some(window) = main.get_webview_window("workshop") else {
-                completed.store(false, Ordering::Release);
-                return;
-            };
-            let (url, title) = match result {
-                Ok(url) => (Some(url), "Code Goblins".to_string()),
-                Err(error) => {
-                    // Native error title contains only our diagnostic class,
-                    // not arbitrary adapter output, paths or credentials.
-                    let message = if start {
-                        "Code Goblins | Startup not confirmed - inspect CLI and private engine log"
-                    } else {
-                        "Code Goblins | Controller disconnected"
-                    };
-                    eprintln!("desktop connection: {}", if error.to_string().contains("Herdr") {
-                        "required Herdr executable unavailable"
-                    } else {
-                        "controller not verified"
-                    });
-                    (None, message.to_string())
+            let (url, page, title) = match result {
+                Ok(url) => (Some(url.clone()), url, "Code Goblins".to_string()),
+                Err(problem) => {
+                    // The title carries our own reason and, for a failed
+                    // install step, the installer's one-line refusal. It never
+                    // carries agent output or a credential.
+                    eprintln!("desktop connection: {}", problem.anchor);
+                    (
+                        None,
+                        connection::offline_at(problem.anchor),
+                        format!("Code Goblins | Disconnected: {}", problem.reason),
+                    )
                 }
             };
             if let Ok(mut allowed) = origin.lock() {
-                *allowed = url.clone();
+                *allowed = url;
             }
-            let _ = window.navigate(url.unwrap_or_else(connection::offline));
-            let _ = window.set_title(&title);
-            let _ = window.show();
-            let _ = window.set_focus();
+            show(&main, page, &title);
+            if let Some(window) = main.get_webview_window("workshop") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             completed.store(false, Ordering::Release);
         }).is_err() {
             busy.store(false, Ordering::Release);
@@ -99,7 +105,6 @@ fn main() {
                 busy: Arc::new(AtomicBool::new(false)),
             });
             let workshop = SubmenuBuilder::new(app, "Workshop")
-                .text("start", "Start local engine")
                 .text("reconnect", "Reconnect")
                 .text("reload", "Restart UI")
                 .separator()
@@ -108,7 +113,6 @@ fn main() {
             app.set_menu(MenuBuilder::new(app).item(&workshop).build()?)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
-                .text("start", "Start local engine")
                 .text("quit", "Quit desktop")
                 .build()?;
             if let Some(icon) = app.default_window_icon() {
@@ -119,25 +123,28 @@ fn main() {
                     .menu(&tray_menu)
                     .build(app);
             }
+            let retry = app.handle().clone();
             WebviewWindowBuilder::new(app, "workshop", WebviewUrl::App("index.html".into()))
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(680.0, 480.0)
                 .on_navigation(move |url| {
+                    if connection::is_retry(url) {
+                        refresh(&retry);
+                        return false;
+                    }
                     navigation.lock().ok().is_some_and(|origin| {
                         connection::allowed_navigation(url, origin.as_ref())
                     })
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
-            refresh(app.handle(), false);
+            refresh(app.handle());
             Ok(())
         })
         .on_menu_event(|app, event| {
-            if event.id() == "start" {
-                refresh(app, true);
-            } else if event.id() == "reconnect" || event.id() == "reload" {
-                refresh(app, false);
+            if event.id() == "reconnect" || event.id() == "reload" {
+                refresh(app);
             } else if event.id() == "quit" {
                 // Never signals a Herdr job. What becomes of the controller
                 // is each platform's `shell_exited`.

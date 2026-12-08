@@ -54,7 +54,7 @@ jobs:
           mkdir -p apps/desktop/src-tauri/runtime/web
           cp target/release/goblinsd apps/desktop/src-tauri/runtime/goblinsd
           cp -R apps/web/dist/. apps/desktop/src-tauri/runtime/web/
-          cp apps/web/src/assets/goblin-mark.svg apps/desktop/offline/
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
           cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
           cp apps/web/NOTICE.md apps/desktop/src-tauri/runtime/NOTICE.md
           cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt apps/desktop/src-tauri/runtime/

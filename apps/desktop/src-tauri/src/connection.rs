@@ -46,6 +46,20 @@ pub fn offline() -> Url {
     Url::parse(OFFLINE).expect("constant URL")
 }
 
+/// The packaged page with one of its blocks shown. The page has no script:
+/// its stylesheet shows the block the fragment names.
+pub fn offline_at(anchor: &str) -> Url {
+    let mut url = offline();
+    url.set_fragment(Some(anchor));
+    url
+}
+
+/// The one action the packaged page offers is a plain link to this address,
+/// so trying again needs neither a script nor a native command.
+pub fn is_retry(url: &Url) -> bool {
+    is_packaged_origin(url) && url.path() == "/retry"
+}
+
 #[cfg(not(windows))]
 fn is_packaged_origin(url: &Url) -> bool {
     url.scheme() == "tauri" && url.host_str() == Some("localhost")
@@ -102,5 +116,19 @@ mod tests {
         }
         assert!(!allowed_navigation(&home, None));
         assert!(allowed_navigation(&offline(), None));
+    }
+
+    #[test]
+    fn a_block_of_the_offline_page_is_allowed_and_only_its_own_link_retries() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let block = offline_at("wsl-missing");
+        assert_eq!(block.fragment(), Some("wsl-missing"));
+        assert!(allowed_navigation(&block, None));
+        assert!(!is_retry(&block));
+        let retry = offline().join("retry").unwrap();
+        assert!(is_retry(&retry));
+        // The link is handled natively and is never a page to load.
+        assert!(!allowed_navigation(&retry, Some(&home)));
+        assert!(!is_retry(&home.join("retry").unwrap()));
     }
 }

@@ -119,33 +119,23 @@ fn in_distribution(distribution: &str) -> [&str; 7] {
 }
 
 fn unavailable(detail: Option<String>) -> Problem {
-    wsl::failed(
-        "ubuntu-unavailable",
-        "Ubuntu did not answer",
-        detail.as_deref(),
-    )
+    wsl::ubuntu_unavailable(detail.as_deref())
 }
 
 /// WSL forwards a loopback port of the distribution to Windows. That is
 /// checked here, never assumed: the page is only opened once the controller
 /// answers on the Windows side.
 fn reach(address: SocketAddr) -> Result<Url, Problem> {
-    let blocked = || {
-        Problem::new(
-            "loopback-blocked",
-            "The engine runs in Ubuntu but Windows cannot reach it",
-        )
-    };
     let origin = format!("http://{address}");
-    let client = connection::client().map_err(|_| blocked())?;
+    let client = connection::client().map_err(|_| wsl::loopback_blocked())?;
     let deadline = Instant::now() + FORWARD;
     while connection::health(&client, &origin).is_err() {
         if Instant::now() >= deadline {
-            return Err(blocked());
+            return Err(wsl::loopback_blocked());
         }
         thread::sleep(Duration::from_millis(200));
     }
-    Url::parse(&format!("{origin}/")).map_err(|_| blocked())
+    Url::parse(&format!("{origin}/")).map_err(|_| wsl::loopback_blocked())
 }
 
 impl Engine {
@@ -187,16 +177,12 @@ impl Engine {
     }
 
     fn shipped(&self) -> Result<Option<wsl::Shipped>, Problem> {
-        let unreadable = || {
-            Problem::new(
-                "install-failed",
-                "The engine manifest in this installation cannot be read",
-            )
-        };
         match fs::read(self.engine_files().join("manifest.json")) {
-            Ok(manifest) => wsl::shipped(&manifest).map(Some).ok_or_else(unreadable),
+            Ok(manifest) => wsl::shipped(&manifest)
+                .map(Some)
+                .ok_or_else(wsl::manifest_unreadable),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(unreadable()),
+            Err(_) => Err(wsl::manifest_unreadable()),
         }
     }
 
@@ -204,17 +190,16 @@ impl Engine {
     /// the distribution alive for it. Neither is tied to the shell: the engine
     /// writes to its own log, and the process is left alone when the shell exits.
     fn launch(&self, distribution: &str) -> Result<Child, Problem> {
-        let failed = || Problem::new("start-failed", "The engine could not be started in Ubuntu");
         let mut child = wsl_exe()
-            .ok_or_else(failed)?
+            .ok_or_else(Problem::start_failed)?
             .args(in_distribution(distribution))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| failed())?;
+            .map_err(|_| Problem::start_failed())?;
         let text = wsl::script(self.layout, "start", &[]);
-        let mut stdin = child.stdin.take().ok_or_else(failed)?;
+        let mut stdin = child.stdin.take().ok_or_else(Problem::start_failed)?;
         // A launcher that dies before reading is seen as its exit while waiting.
         thread::spawn(move || stdin.write_all(text.as_bytes()));
         Ok(child)
@@ -250,20 +235,15 @@ impl Engine {
                 if let Ok(mut rolled_back) = self.rolled_back.lock() {
                     *rolled_back = Some(commit);
                 }
-                Problem::new(
-                    "update-rolled-back",
-                    "The new engine version did not start and the previous one is selected again",
-                )
+                wsl::update_rolled_back()
             }
-            Err(detail) => wsl::failed(
-                "install-failed",
-                "The new engine version did not start and the previous one could not be selected",
-                detail.as_deref(),
-            ),
+            Err(detail) => wsl::rollback_failed(detail.as_deref()),
         }
     }
 
-    fn bring_up(&self, start: bool, progress: &dyn Fn(Step)) -> Result<Url, Problem> {
+    /// Reach the running engine, or install what is missing and start it.
+    /// Each step is announced before it begins.
+    pub fn start_or_connect(&self, progress: &dyn Fn(Step)) -> Result<Url, Problem> {
         progress(wsl::STEP_WSL);
         let (distribution, must_start) = wsl::detect(
             &run(&["--status"], None, ANSWER),
@@ -292,16 +272,9 @@ impl Engine {
                 return Ok(url);
             }
             EngineState::Unverifiable => return Err(Problem::engine_unverified()),
-            EngineState::Unanswered => {
-                return Err(Problem::new(
-                    "engine-unanswered",
-                    "The engine is running in Ubuntu but does not answer",
-                ));
-            }
+            // A live engine that does not answer is never joined by a second one.
+            EngineState::Unanswered => return Err(wsl::engine_unanswered()),
             EngineState::Stopped => {}
-        }
-        if !start {
-            return Err(Problem::new("engine-stopped", "No engine is running"));
         }
 
         let files = self.engine_files();
@@ -330,13 +303,7 @@ impl Engine {
                     ("ARCHIVE", shipped.archive.as_str()),
                 ];
                 self.host(&distribution, "install", &variables, INSTALL)
-                    .map_err(|detail| {
-                        wsl::failed(
-                            "install-failed",
-                            "The engine could not be installed in Ubuntu",
-                            detail.as_deref(),
-                        )
-                    })?;
+                    .map_err(|detail| wsl::install_failed(detail.as_deref()))?;
                 // Only an update has a previous version to go back to.
                 updated = probe.selected.is_some().then_some(shipped.commit);
             }
@@ -349,13 +316,7 @@ impl Engine {
                 ("HERDR_SHA256", wsl::HERDR_SHA256),
             ];
             self.host(&distribution, "herdr", &variables, INSTALL)
-                .map_err(|detail| {
-                    wsl::failed(
-                        "herdr-failed",
-                        "Herdr Core could not be placed",
-                        detail.as_deref(),
-                    )
-                })?;
+                .map_err(|detail| wsl::herdr_failed(detail.as_deref()))?;
         }
 
         progress(Step::STARTING);
@@ -380,11 +341,6 @@ impl Engine {
         if let Ok(mut reached) = self.distribution.lock() {
             *reached = Some(distribution);
         }
-    }
-
-    pub fn start_or_connect(&self, start: bool) -> connection::Result<Url> {
-        self.bring_up(start, &|_| {})
-            .map_err(|problem| problem.reason.into())
     }
 
     /// An idle engine would hold the WSL virtual machine and its memory for
@@ -487,7 +443,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         let url = engine
-            .bring_up(true, &narrate(started))
+            .start_or_connect(&narrate(started))
             .expect("engine reached from Windows");
         println!("{:>6} ms  answered at {url}", started.elapsed().as_millis());
         let state = engine.state(&ubuntu(), ANSWER).expect("status");
@@ -503,7 +459,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         engine
-            .bring_up(false, &narrate(started))
+            .start_or_connect(&narrate(started))
             .expect("reconnected to the running engine");
         let distribution = ubuntu();
         let before = engine.state(&distribution, ANSWER).expect("status");
@@ -526,7 +482,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         engine
-            .bring_up(false, &narrate(started))
+            .start_or_connect(&narrate(started))
             .expect("reconnected to the running engine");
         let stopping = Instant::now();
         engine.shell_exited();
@@ -540,7 +496,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         let problem = engine
-            .bring_up(true, &narrate(started))
+            .start_or_connect(&narrate(started))
             .expect_err("the update cannot start");
         println!(
             "{:>6} ms  {}",
@@ -550,7 +506,7 @@ mod live {
         assert_eq!(problem.anchor, "update-rolled-back");
         // Trying again in the same run keeps the previous version.
         let url = engine
-            .bring_up(true, &narrate(started))
+            .start_or_connect(&narrate(started))
             .expect("previous version starts");
         println!("{:>6} ms  answered at {url}", started.elapsed().as_millis());
     }

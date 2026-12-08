@@ -460,8 +460,9 @@ pub fn tools_missing(missing: &[&str]) -> Problem {
 }
 
 /// A problem whose reason ends with one bounded line of detail when the
-/// failed step gave one.
-pub fn failed(anchor: &'static str, reason: &str, detail: Option<&str>) -> Problem {
+/// failed step gave one. The detail is the installer's own refusal or what
+/// `wsl.exe` printed, never agent output and never the instance token.
+fn failed(anchor: &'static str, reason: &str, detail: Option<&str>) -> Problem {
     match detail {
         Some(detail) => {
             let detail: String = detail.chars().take(160).collect();
@@ -469,6 +470,58 @@ pub fn failed(anchor: &'static str, reason: &str, detail: Option<&str>) -> Probl
         }
         None => Problem::new(anchor, reason),
     }
+}
+
+pub fn ubuntu_unavailable(detail: Option<&str>) -> Problem {
+    failed("ubuntu-unavailable", "Ubuntu did not answer", detail)
+}
+
+pub fn engine_unanswered() -> Problem {
+    Problem::new(
+        "engine-unanswered",
+        "The engine is running in Ubuntu but does not answer",
+    )
+}
+
+pub fn manifest_unreadable() -> Problem {
+    Problem::new(
+        "install-failed",
+        "The engine manifest in this installation cannot be read",
+    )
+}
+
+pub fn install_failed(detail: Option<&str>) -> Problem {
+    failed(
+        "install-failed",
+        "The engine could not be installed in Ubuntu",
+        detail,
+    )
+}
+
+pub fn herdr_failed(detail: Option<&str>) -> Problem {
+    failed("herdr-failed", "Herdr Core could not be placed", detail)
+}
+
+pub fn update_rolled_back() -> Problem {
+    Problem::new(
+        "update-rolled-back",
+        "The new engine version did not start and the previous one is selected again",
+    )
+}
+
+pub fn rollback_failed(detail: Option<&str>) -> Problem {
+    failed(
+        "install-failed",
+        "The new engine version did not start and the previous one could not be selected",
+        detail,
+    )
+}
+
+pub fn loopback_blocked() -> Problem {
+    Problem::new(
+        "loopback-blocked",
+        "The engine runs in Ubuntu but Windows cannot reach it",
+    )
 }
 
 #[cfg(test)]
@@ -1005,29 +1058,61 @@ mod tests {
     }
 
     #[test]
-    fn failed_carries_one_bounded_line_of_detail() {
+    fn a_failed_step_carries_one_bounded_line_of_detail() {
         assert_eq!(
-            failed(
-                "install-failed",
-                "The engine could not be installed",
-                Some("archive integrity check failed")
-            ),
+            install_failed(Some("installation refused: archive integrity check failed")),
             Problem::new(
                 "install-failed",
-                "The engine could not be installed: archive integrity check failed"
+                "The engine could not be installed in Ubuntu: installation refused: archive integrity check failed"
             )
         );
         assert_eq!(
-            failed("install-failed", "The engine could not be installed", None),
-            Problem::new("install-failed", "The engine could not be installed")
+            install_failed(None),
+            Problem::new(
+                "install-failed",
+                "The engine could not be installed in Ubuntu"
+            )
         );
         let long = "x".repeat(500);
         assert_eq!(
-            failed("install-failed", "Refused", Some(&long))
-                .reason
-                .chars()
-                .count(),
-            "Refused: ".len() + 160
+            herdr_failed(Some(&long)).reason.chars().count(),
+            "Herdr Core could not be placed: ".len() + 160
         );
+    }
+
+    #[test]
+    fn the_offline_page_has_a_block_for_every_step_and_problem() {
+        use crate::status::page;
+        for step in [
+            STEP_WSL,
+            STEP_DISTRIBUTION,
+            STEP_TOOLS,
+            STEP_INSTALL,
+            STEP_HERDR,
+            STEP_LOOPBACK,
+        ] {
+            page::assert_shows_step(step);
+        }
+        let undetected = [
+            Wsl::Missing,
+            Wsl::Unreadable,
+            Wsl::VersionOne,
+            Wsl::NoDistribution,
+        ]
+        .map(|state| state.distribution().unwrap_err());
+        let later = [
+            ubuntu_unavailable(None),
+            tools_missing(&["Git"]),
+            engine_unanswered(),
+            manifest_unreadable(),
+            install_failed(None),
+            herdr_failed(None),
+            update_rolled_back(),
+            rollback_failed(None),
+            loopback_blocked(),
+        ];
+        for problem in undetected.iter().chain(&later) {
+            page::assert_shows_problem(problem);
+        }
     }
 }

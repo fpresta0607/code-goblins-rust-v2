@@ -55,6 +55,10 @@ impl Problem {
         )
     }
 
+    pub fn start_failed() -> Self {
+        Self::new("start-failed", "The engine could not be started")
+    }
+
     pub fn engine_exited() -> Self {
         Self::new("engine-exited", "The engine stopped while it was starting")
     }
@@ -62,5 +66,51 @@ impl Problem {
     /// The engine may still come up, so nothing is stopped or started again.
     pub fn start_unconfirmed() -> Self {
         Self::new("start-unconfirmed", "The engine did not answer in time")
+    }
+}
+
+/// The packaged page must hold a block for every anchor the shell can show,
+/// or the owner would be left looking at the opening line.
+#[cfg(test)]
+pub mod page {
+    use super::{Problem, Step};
+
+    const PAGE: &str = include_str!("../../offline/index.html");
+
+    pub fn assert_shows_step(step: Step) {
+        let block = format!("id=\"{}\">{}</p>", step.anchor, step.line);
+        assert!(PAGE.contains(&block), "offline page lacks {block}");
+    }
+
+    pub fn assert_shows_problem(problem: &Problem) {
+        let block = format!(
+            "<section class=\"state problem\" id=\"{}\">",
+            problem.anchor
+        );
+        assert!(PAGE.contains(&block), "offline page lacks {block}");
+    }
+
+    #[test]
+    fn the_page_has_a_block_for_every_shared_step_and_problem() {
+        for step in [Step::FINDING, Step::STARTING, Step::WAITING] {
+            assert_shows_step(step);
+        }
+        for problem in [
+            Problem::engine_files_missing(),
+            Problem::engine_unverified(),
+            Problem::start_failed(),
+            Problem::engine_exited(),
+            Problem::start_unconfirmed(),
+        ] {
+            assert_shows_problem(&problem);
+        }
+    }
+
+    #[test]
+    fn the_page_shows_one_block_at_a_time_and_stays_free_of_script() {
+        assert!(!PAGE.contains("<script"));
+        assert_eq!(PAGE.matches("class=\"default\"").count(), 1);
+        let last_block = PAGE.rfind("class=\"state").expect("state blocks");
+        assert!(PAGE.find("class=\"default\"").expect("default line") > last_block);
     }
 }
