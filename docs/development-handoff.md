@@ -460,6 +460,12 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
 - On December 8 he said he marked GitGuardian incident `42894230` as a test credential; it was one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`.
   The scanner's check on pull request 43 still read as failed on `7b6342f` minutes later; read it again after the next push.
 - His Mac has Apple silicon (he answered "Silicon" on December 8), so the Apple silicon build the release makes is the one he needs and no universal build is required for him.
+- The Mac app must be signed under the company: asked on December 8 whether to keep the personal certificate or use the company, he answered "Company".
+  The certificate he made that day is an individual one, so the Mac secrets in place sign under a person's name and are good only for an unpublished pre-release that proves the pipeline.
+  His steps, from Apple's pages read that day: get the company's D-U-N-S number (free, up to five business days, then up to two more for Apple to receive it), then ask Apple to change the individual membership to an organisation at `developer.apple.com/contact/request/migrate-individual-account`, which needs him to be the founder, a work email on the company's domain and a public company website.
+  Apple's pages do not say what happens to the team id or the existing certificates, nor how long the change takes.
+  Once the membership names the company he makes a new Developer ID Application certificate the same way as before and replaces `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY`; the API key changes only if the team does.
+  The release workflow is to refuse a stable release whose Mac identity does not name the Windows publisher; that check is being added.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
