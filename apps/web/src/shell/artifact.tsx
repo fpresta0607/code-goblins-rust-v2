@@ -67,9 +67,9 @@ export function Artifact({ widget, onPickChoice }: ArtifactProps) {
       );
     case "diff":
       return (
-        <figure aria-label={widget.title} className="grid max-w-full gap-1">
+        <figure aria-label={widget.title} className="m-0 grid max-w-full grid-cols-1 gap-1">
           <figcaption className="font-mono text-xs leading-relaxed text-muted">{widget.path}</figcaption>
-          <pre className="overflow-auto rounded-control bg-sunk py-2 font-mono text-xs leading-relaxed">
+          <pre className="m-0 overflow-auto rounded-control bg-sunk py-2 font-mono text-xs leading-relaxed">
             {widget.lines.map((line, index) => (
               <span key={index} className={joinClasses("block px-3", DIFF_LINE_CLASSES[line.tone])}>
                 {`${DIFF_MARKS[line.tone]} ${line.text}`}

@@ -19,15 +19,15 @@ const COMPONENTS: Components = {
       {children}
     </a>
   ),
-  blockquote: ({ children }) => <blockquote className="grid max-w-measure gap-2 border-l-2 border-divider pl-3 text-muted">{children}</blockquote>,
-  pre: ({ children }) => <pre className="max-w-full overflow-auto rounded-control bg-sunk px-3 py-2 font-mono text-xs leading-relaxed">{children}</pre>,
+  blockquote: ({ children }) => <blockquote className="m-0 grid max-w-measure gap-2 border-l-2 border-divider pl-3 text-muted">{children}</blockquote>,
+  pre: ({ children }) => <pre className="m-0 max-w-full overflow-auto rounded-control bg-sunk px-3 py-2 font-mono text-xs leading-relaxed">{children}</pre>,
   code: ({ children }) => <code className="font-mono text-xs wrap-anywhere">{children}</code>,
-  hr: () => <hr className="border-divider" />,
+  hr: () => <hr className="m-0 border-divider" />,
 };
 
 export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <Markdown skipHtml disallowedElements={["img"]} components={COMPONENTS}>
         {text}
       </Markdown>

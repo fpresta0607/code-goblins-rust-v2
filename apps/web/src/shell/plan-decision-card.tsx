@@ -59,7 +59,7 @@ export function PlanDecisionCard({ decision, pager }: PlanDecisionCardProps) {
       <div className="min-h-0 flex-1">
       <PlanReview
         persona={summary.persona}
-        asker={summary.detail}
+        asker={summary.persona === "ceo" ? "The CEO proposes this plan" : "A goblin proposes this plan"}
         title={summaryRow.title}
         document={
           <>

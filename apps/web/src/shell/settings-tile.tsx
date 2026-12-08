@@ -15,7 +15,7 @@ export function SettingsTile({ tileId }: { tileId: string }) {
   const { theme, setTheme } = useShell();
   return (
     <TileFrame tileId={tileId} lead={<Icon name="settings" />} name="Settings">
-      <div className="grid content-start gap-4 px-4 pt-2 pb-6">
+      <div className="grid grid-cols-1 content-start gap-4 px-4 pt-2 pb-6">
         <div className="grid gap-1">
           <span id="settings-theme" className="text-xs text-muted">
             Theme

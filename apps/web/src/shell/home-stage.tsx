@@ -28,7 +28,7 @@ export function HomeStage({ session, ceoState, blocker, connectionError, focusRe
         {alert}
         <IconButton icon="plus" label="New tile" onClick={() => tiles.openLauncher(null)} />
       </div>
-      <div className="grid justify-items-center gap-2">
+      <div className="grid grid-cols-1 justify-items-center gap-2">
         <Goblin persona="ceo" state={ceoState} size="hero" isLive />
         <PixelHeading as="h1" size="hero" className="text-center">
           What are we building?

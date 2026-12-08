@@ -30,7 +30,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
       <NavRow icon="plus" label="New quest" isCollapsed={isCollapsed} onClick={onNewQuest} />
       <NavRow icon="search" label="Search" hint="Ctrl K" isCollapsed={isCollapsed} onClick={() => tiles.openLauncher(null)} />
       <CommandCenterButton count={decisions.queue.length} isCollapsed={isCollapsed} onClick={openCommandCenter} />
-      <div className="mt-4 grid min-h-0 content-start gap-1 overflow-auto">
+      <div className="mt-4 grid min-h-0 grid-cols-1 content-start gap-1 overflow-auto">
         <CrewRow persona="ceo" state={ceoState} title="CEO" detail={ceoDetail} isOpen={isCeoOpen} isCollapsed={isCollapsed} onSelect={onOpenCeo} />
         {crew.map((member) => {
           const { chatId } = member;
