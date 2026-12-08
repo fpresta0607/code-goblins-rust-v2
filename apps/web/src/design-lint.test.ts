@@ -14,7 +14,7 @@ const BAD_SAMPLES: readonly { rule: string; source: string }[] = [
   { rule: "no-hex-color", source: 'export const a = <span className="text-[#fff]" style={{ color: "#a1b2c3" }} />;' },
   { rule: "no-arbitrary-value", source: 'export const a = <div className="w-[13px]" />;' },
   { rule: "no-arbitrary-value", source: 'export const a = <div className="[&>svg]:size-4" />;' },
-  { rule: "no-em-dash", source: "export const a = 'One — two';" },
+  { rule: "no-em-dash", source: "export const a = 'One \u2014 two';" },
   { rule: "min-font-size", source: 'export const a = <p style={{ fontSize: "11px" }} />;' },
   { rule: "min-font-size", source: "export const a = <p style={{ fontSize: 10 }} />;" },
   { rule: "min-font-size", source: 'export const a = <p className="text-[9px]" />;' },
