@@ -234,6 +234,15 @@ jobs:
             }
             if ($rule -ceq 'File.Version' -and $value -cmatch '\A[0-9]+(\.[0-9]+){1,3}\z') { return '{file-version}' }
             if ($rule -ceq 'File.FileName' -and (Get-LongName $value) -ceq $env:ARCHIVE) { return '{archive-name}' }
+            if ($rule -ceq 'File.FileName' -and $row['Component_'] -cmatch $random -and $value.Contains('|')) {
+              $short, $long = $value -split '\|', 2
+              if ($short -cnotmatch '\A[A-Za-z0-9_.!~-]{1,12}\z') { throw "The short name $short of $long is malformed." }
+              return "{short}|$long"
+            }
+            if ($rule -ceq 'File.Sequence' -and $row['Component_'] -cmatch $random) {
+              if ($value -cnotmatch '\A[0-9]+\z') { throw "File sequence $value is not a number." }
+              return '{sequence}'
+            }
             if ($rule -cmatch '\AMsiFileHash\.HashPart[1-4]\z') {
               if ($value -cnotmatch '\A-?[0-9]+\z') { throw "$column $value is not a hash part." }
               return '{hash}'
