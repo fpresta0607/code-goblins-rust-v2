@@ -175,9 +175,13 @@ jobs:
           MANIFEST_SHA256: ${{ needs.engine.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
+          if [[ ! "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::MANIFEST_SHA256 is not a SHA-256."
+            exit 1
+          fi
           cd "$RUNNER_TEMP/engine-manifest"
           test "$(ls -A)" = manifest.json
-          printf '%s  manifest.json\n' "$MANIFEST_SHA256" | sha256sum --check
+          printf '%s  manifest.json\n' "$MANIFEST_SHA256" | sha256sum --check --strict
       - name: Sign the manifest with OpenSSL and the engine signing key
         env:
           ENGINE_SIGNING_KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
@@ -253,8 +257,12 @@ jobs:
           ARCHIVE_SHA256: ${{ needs.engine.outputs.archive_sha256 }}
         run: |
           set -euo pipefail
+          if [[ ! "$ARCHIVE" =~ ^code-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz$ || ! "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The engine job handed over a malformed archive name or SHA-256."
+            exit 1
+          fi
           test "$(ls -A "$RUNNER_TEMP/engine-archive")" = "$ARCHIVE"
-          (cd "$RUNNER_TEMP/engine-archive" && printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check && tar -xzf "$ARCHIVE")
+          (cd "$RUNNER_TEMP/engine-archive" && printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict && tar -xzf "$ARCHIVE")
           unpacked="$RUNNER_TEMP/engine-archive/${ARCHIVE%.tar.gz}"
           runtime=apps/desktop/src-tauri/runtime
           mkdir -p "$runtime/web"
@@ -377,6 +385,8 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Check out files with the line endings git stores, so the installer carries the tracked bytes
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.gate.outputs.commit }}
@@ -417,11 +427,21 @@ jobs:
           ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
+          for name in PROGRAM_SHA256 ARCHIVE_SHA256 MANIFEST_SHA256 SIGNATURE_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
+          if [[ ! "$ARCHIVE" =~ ^code-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz$ ]]; then
+            echo "::error::ARCHIVE is not an engine archive name."
+            exit 1
+          fi
           test "$(ls -A program)" = goblins-desktop.exe
           test "$(ls -A engine-archive)" = "$ARCHIVE"
           test "$(ls -A engine-manifest)" = manifest.json
           test "$(ls -A engine-signature)" = manifest.sig
-          sha256sum --check <<EOF
+          sha256sum --check --strict <<EOF
           $PROGRAM_SHA256  program/goblins-desktop.exe
           $ARCHIVE_SHA256  engine-archive/$ARCHIVE
           $MANIFEST_SHA256  engine-manifest/manifest.json
@@ -435,7 +455,7 @@ jobs:
           printf '%s\n' "$ENGINE_SIGNING_PUBLIC_KEY" > engine/release-key.pem
           openssl pkeyutl -verify -pubin -inkey engine/release-key.pem -rawin -in engine-manifest/manifest.json -sigfile engine-signature/manifest.sig
           curl --fail --silent --show-error --location --max-time 60 "$HERDR_URL" -o engine/herdr-core-linux-x86_64.tar.gz
-          printf '%s  %s\n' "$HERDR_SHA256" engine/herdr-core-linux-x86_64.tar.gz | sha256sum --check
+          printf '%s  %s\n' "$HERDR_SHA256" engine/herdr-core-linux-x86_64.tar.gz | sha256sum --check --strict
       - name: Place the signed program, its icons and the signed engine where Tauri bundles them
         env:
           ARCHIVE: ${{ needs.engine.outputs.archive }}
@@ -453,27 +473,19 @@ jobs:
       - name: Bundle the MSI around the signed program without changing it
         working-directory: apps/desktop
         run: ./node_modules/.bin/tauri bundle --ci --bundles msi --no-sign --no-binary-patching
-      - name: Check the MSI holds the signed program unchanged, name it for the release and hand over its SHA-256
+      - name: Name the MSI for the release and hand over its SHA-256
         id: installer
-        shell: pwsh
         env:
-          PROGRAM_SHA256: ${{ needs.windows-sign-program.outputs.sha256 }}
           VERSION: ${{ needs.gate.outputs.version }}
         run: |
-          $installers = @(Get-ChildItem -LiteralPath apps/desktop/src-tauri/target/release/bundle/msi -Filter '*.msi' -File)
-          if ($installers.Count -ne 1) { throw "Expected one MSI, found $($installers.Count)." }
-          $contents = Join-Path $env:RUNNER_TEMP 'msi-contents'
-          $extract = Start-Process -FilePath msiexec.exe -ArgumentList '/a', "`"$($installers[0].FullName)`"", '/qn', "TARGETDIR=`"$contents`"" -Wait -PassThru
-          if ($extract.ExitCode -ne 0) { throw "Unpacking the MSI failed with exit code $($extract.ExitCode)." }
-          $programs = @(Get-ChildItem -LiteralPath $contents -Recurse -Filter goblins-desktop.exe -File)
-          if ($programs.Count -ne 1) { throw "Expected one program inside the MSI, found $($programs.Count)." }
-          $inside = (Get-FileHash -LiteralPath $programs[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($inside -ne $env:PROGRAM_SHA256) { throw "The program inside the MSI has SHA-256 $inside, not the signed program's $env:PROGRAM_SHA256." }
-          New-Item -ItemType Directory -Path windows-installer | Out-Null
-          $named = "windows-installer/Code-Goblins_$($env:VERSION)_x64.msi"
-          Copy-Item -LiteralPath $installers[0].FullName -Destination $named
-          "installer_sha256=$((Get-FileHash -LiteralPath $named -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-      - name: Keep the unsigned MSI for signing
+          set -euo pipefail
+          installer="$(find apps/desktop/src-tauri/target/release/bundle/msi -maxdepth 1 -name '*.msi' -type f -print)"
+          test -f "$installer"
+          mkdir windows-installer
+          named="windows-installer/Code-Goblins_${VERSION}_x64.msi"
+          cp "$installer" "$named"
+          echo "installer_sha256=$(sha256sum "$named" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the unsigned MSI for checking and signing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-installer-unsigned
@@ -481,58 +493,100 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-expectations:
+    name: Work out the hashes of the tracked files and the key the Windows installer carries
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      license_sha256: ${{ steps.expected.outputs.license_sha256 }}
+      install_script_sha256: ${{ steps.expected.outputs.install_script_sha256 }}
+      manifest_script_sha256: ${{ steps.expected.outputs.manifest_script_sha256 }}
+      release_key_sha256: ${{ steps.expected.outputs.release_key_sha256 }}
+      herdr_sha256: ${{ steps.expected.outputs.herdr_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: |
+            LICENSE
+            scripts/install-development.py
+            scripts/release-manifest.py
+          sparse-checkout-cone-mode: false
+      - name: Hash the tracked files at the tagged commit and the engine public key, running nothing from the repository
+        id: expected
+        env:
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ENGINE_SIGNING_PUBLIC_KEY" ]]; then
+            echo "::error::The repository variable ENGINE_SIGNING_PUBLIC_KEY is missing."
+            exit 1
+          fi
+          {
+            echo "license_sha256=$(sha256sum LICENSE | cut -d ' ' -f 1)"
+            echo "install_script_sha256=$(sha256sum scripts/install-development.py | cut -d ' ' -f 1)"
+            echo "manifest_script_sha256=$(sha256sum scripts/release-manifest.py | cut -d ' ' -f 1)"
+            echo "release_key_sha256=$(printf '%s\n' "$ENGINE_SIGNING_PUBLIC_KEY" | sha256sum | cut -d ' ' -f 1)"
+            echo "herdr_sha256=$HERDR_SHA256"
+          } >> "$GITHUB_OUTPUT"
+
+  windows-check:
+    name: Check the unsigned Windows installer holds only what it may
+    needs: [gate, engine, engine-sign, windows-sign-program, windows-bundle, windows-expectations]
+    permissions: {}
+    uses: ./.github/workflows/check-windows-installer.yml
+    with:
+      artifact: windows-installer-unsigned
+      file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-bundle.outputs.installer_sha256 }}
+      signed: false
+      program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
+      archive: ${{ needs.engine.outputs.archive }}
+      archive-sha256: ${{ needs.engine.outputs.archive_sha256 }}
+      manifest-sha256: ${{ needs.engine.outputs.manifest_sha256 }}
+      signature-sha256: ${{ needs.engine-sign.outputs.signature_sha256 }}
+      license-sha256: ${{ needs.windows-expectations.outputs.license_sha256 }}
+      install-script-sha256: ${{ needs.windows-expectations.outputs.install_script_sha256 }}
+      manifest-script-sha256: ${{ needs.windows-expectations.outputs.manifest_script_sha256 }}
+      release-key-sha256: ${{ needs.windows-expectations.outputs.release_key_sha256 }}
+      herdr-sha256: ${{ needs.windows-expectations.outputs.herdr_sha256 }}
+
   windows-sign-installer:
     name: Sign the Windows installer
-    needs: [gate, windows-bundle]
+    needs: [gate, windows-check]
     permissions:
       id-token: write
     uses: ./.github/workflows/sign-windows-file.yml
     with:
       artifact: windows-installer-unsigned
       file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
-      sha256: ${{ needs.windows-bundle.outputs.installer_sha256 }}
+      sha256: ${{ needs.windows-check.outputs.sha256 }}
       signed-artifact: windows-installer
 
   windows-verify:
-    name: Check the signed installer and the signed program inside it
-    needs: [gate, windows-sign-program, windows-sign-installer]
-    runs-on: windows-2022
-    timeout-minutes: 15
+    name: Check the signed Windows installer holds only what it may
+    needs: [gate, engine, engine-sign, windows-sign-program, windows-expectations, windows-sign-installer]
     permissions: {}
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: windows-installer
-          path: installer
-      - name: Check the installer is the signed one, validly signed, and holds the signed program
-        env:
-          INSTALLER_SHA256: ${{ needs.windows-sign-installer.outputs.sha256 }}
-          PROGRAM_SHA256: ${{ needs.windows-sign-program.outputs.sha256 }}
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: |
-          $name = "Code-Goblins_$($env:VERSION)_x64.msi"
-          $files = @(Get-ChildItem -LiteralPath installer -Recurse -File)
-          if ($files.Count -ne 1 -or $files[0].Name -ne $name) { throw "The artifact must hold only $name." }
-          $installer = $files[0].FullName
-          $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $env:INSTALLER_SHA256) { throw "$name has SHA-256 $actual, not the signed installer's $env:INSTALLER_SHA256." }
-          $outer = Get-AuthenticodeSignature -FilePath $installer
-          if ($outer.Status -ne 'Valid' -or -not $outer.TimeStamperCertificate) { throw "$name is not validly signed with a timestamp: $($outer.Status)." }
-          $contents = Join-Path $env:RUNNER_TEMP 'msi-contents'
-          $extract = Start-Process -FilePath msiexec.exe -ArgumentList '/a', "`"$installer`"", '/qn', "TARGETDIR=`"$contents`"" -Wait -PassThru
-          if ($extract.ExitCode -ne 0) { throw "Unpacking the MSI failed with exit code $($extract.ExitCode)." }
-          $programs = @(Get-ChildItem -LiteralPath $contents -Recurse -Filter goblins-desktop.exe -File)
-          if ($programs.Count -ne 1) { throw "Expected one program inside the MSI, found $($programs.Count)." }
-          $inside = (Get-FileHash -LiteralPath $programs[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($inside -ne $env:PROGRAM_SHA256) { throw "The program inside the MSI has SHA-256 $inside, not the signed program's $env:PROGRAM_SHA256." }
-          $inner = Get-AuthenticodeSignature -FilePath $programs[0].FullName
-          if ($inner.Status -ne 'Valid' -or -not $inner.TimeStamperCertificate) { throw "The program inside the MSI is not validly signed with a timestamp: $($inner.Status)." }
-          $outerPublisher = $outer.SignerCertificate.GetNameInfo('SimpleName', $false)
-          $innerPublisher = $inner.SignerCertificate.GetNameInfo('SimpleName', $false)
-          if ($innerPublisher -ne $outerPublisher) { throw "The program is signed by '$innerPublisher' but the installer by '$outerPublisher'." }
+    uses: ./.github/workflows/check-windows-installer.yml
+    with:
+      artifact: windows-installer
+      file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-sign-installer.outputs.sha256 }}
+      signed: true
+      program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
+      archive: ${{ needs.engine.outputs.archive }}
+      archive-sha256: ${{ needs.engine.outputs.archive_sha256 }}
+      manifest-sha256: ${{ needs.engine.outputs.manifest_sha256 }}
+      signature-sha256: ${{ needs.engine-sign.outputs.signature_sha256 }}
+      license-sha256: ${{ needs.windows-expectations.outputs.license_sha256 }}
+      install-script-sha256: ${{ needs.windows-expectations.outputs.install_script_sha256 }}
+      manifest-script-sha256: ${{ needs.windows-expectations.outputs.manifest_script_sha256 }}
+      release-key-sha256: ${{ needs.windows-expectations.outputs.release_key_sha256 }}
+      herdr-sha256: ${{ needs.windows-expectations.outputs.herdr_sha256 }}
 
   macos-build:
     name: Build the macOS app
@@ -568,8 +622,17 @@ jobs:
           ARCHIVE_SHA256: ${{ needs.engine.outputs.archive_sha256 }}
         run: |
           set -euo pipefail
+          if [[ ! "$ARCHIVE" =~ ^code-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz$ || ! "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The engine job handed over a malformed archive name or SHA-256."
+            exit 1
+          fi
           test "$(ls -A "$RUNNER_TEMP/engine-archive")" = "$ARCHIVE"
-          (cd "$RUNNER_TEMP/engine-archive" && printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | shasum -a 256 -c && tar -xzf "$ARCHIVE")
+          actual="$(shasum -a 256 "$RUNNER_TEMP/engine-archive/$ARCHIVE" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$ARCHIVE_SHA256" ]]; then
+            echo "::error::$ARCHIVE has SHA-256 $actual, not the handed-over $ARCHIVE_SHA256."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/engine-archive/$ARCHIVE" -C "$RUNNER_TEMP/engine-archive"
           unpacked="$RUNNER_TEMP/engine-archive/${ARCHIVE%.tar.gz}"
           cargo build --locked --release -p goblinsd
           runtime=apps/desktop/src-tauri/runtime
@@ -639,9 +702,17 @@ jobs:
           APP_SHA256: ${{ needs.macos-build.outputs.app_sha256 }}
         run: |
           set -euo pipefail
+          if [[ ! "$APP_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::APP_SHA256 is not a SHA-256."
+            exit 1
+          fi
           cd "$RUNNER_TEMP/macos"
           test "$(ls -A)" = macos-app.tar
-          printf '%s  macos-app.tar\n' "$APP_SHA256" | shasum -a 256 -c
+          actual="$(shasum -a 256 macos-app.tar | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$APP_SHA256" ]]; then
+            echo "::error::macos-app.tar has SHA-256 $actual, not the handed-over $APP_SHA256."
+            exit 1
+          fi
           tar -xf macos-app.tar
           test -d "Code Goblins.app"
       - name: Import the Developer ID certificate into a temporary keychain
@@ -826,17 +897,23 @@ jobs:
           MACOS_SHA256: ${{ needs.macos-sign.outputs.update_sha256 }}
         run: |
           set -euo pipefail
+          for name in LINUX_SHA256 WINDOWS_SHA256 MACOS_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
           cd "$RUNNER_TEMP"
           test "$(ls -A linux)" = "Code-Goblins_${VERSION}_amd64.deb"
           test "$(ls -A windows)" = "Code-Goblins_${VERSION}_x64.msi"
           test "$(ls -A macos)" = "Code-Goblins_${VERSION}_aarch64.app.tar.gz"
-          sha256sum --check <<EOF
+          sha256sum --check --strict <<EOF
           $LINUX_SHA256  linux/Code-Goblins_${VERSION}_amd64.deb
           $WINDOWS_SHA256  windows/Code-Goblins_${VERSION}_x64.msi
           $MACOS_SHA256  macos/Code-Goblins_${VERSION}_aarch64.app.tar.gz
           EOF
           curl --fail --silent --show-error --location --max-time 60 "$MINISIGN_URL" -o minisign.tar.gz
-          printf '%s  minisign.tar.gz\n' "$MINISIGN_SHA256" | sha256sum --check
+          printf '%s  minisign.tar.gz\n' "$MINISIGN_SHA256" | sha256sum --check --strict
           mkdir minisign
           tar -xzf minisign.tar.gz -C minisign
           binary="$(find minisign -type f -name minisign -path '*x86_64*' -print)"
@@ -931,12 +1008,18 @@ jobs:
           MACOS_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.macos_signature_sha256 }}
         run: |
           set -euo pipefail
+          for name in LINUX_SHA256 WINDOWS_SHA256 MACOS_SHA256 LINUX_SIGNATURE_SHA256 WINDOWS_SIGNATURE_SHA256 MACOS_SIGNATURE_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
           cd "$RUNNER_TEMP"
           test "$(ls -A linux)" = "Code-Goblins_${VERSION}_amd64.deb"
           test "$(ls -A windows)" = "Code-Goblins_${VERSION}_x64.msi"
           test "$(ls -A macos)" = "Code-Goblins_${VERSION}_aarch64.app.tar.gz"
           test "$(ls -A signatures | wc -l)" -eq 3
-          sha256sum --check <<EOF
+          sha256sum --check --strict <<EOF
           $LINUX_SHA256  linux/Code-Goblins_${VERSION}_amd64.deb
           $WINDOWS_SHA256  windows/Code-Goblins_${VERSION}_x64.msi
           $MACOS_SHA256  macos/Code-Goblins_${VERSION}_aarch64.app.tar.gz
@@ -1030,6 +1113,16 @@ jobs:
           MANIFEST_SHA256: ${{ needs.manifest.outputs.manifest_sha256 }}
         run: |
           set -euo pipefail
+          for name in LINUX_SHA256 WINDOWS_SHA256 DISK_IMAGE_SHA256 MACOS_SHA256 LINUX_SIGNATURE_SHA256 WINDOWS_SIGNATURE_SHA256 MACOS_SIGNATURE_SHA256 MANIFEST_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
+          if [[ "$MANIFEST" != latest.json && "$MANIFEST" != preview.json ]]; then
+            echo "::error::MANIFEST is neither latest.json nor preview.json."
+            exit 1
+          fi
           cd "$RUNNER_TEMP"
           test "$(ls -A linux)" = "Code-Goblins_${VERSION}_amd64.deb"
           test "$(ls -A windows)" = "Code-Goblins_${VERSION}_x64.msi"
@@ -1049,7 +1142,7 @@ jobs:
           $MACOS_SIGNATURE_SHA256  Code-Goblins_${VERSION}_aarch64.app.tar.gz.sig
           $MANIFEST_SHA256  $MANIFEST
           EOF
-          (cd release && sha256sum --check SHA256SUMS)
+          (cd release && sha256sum --check --strict SHA256SUMS)
           test "$(ls -A release | wc -l)" -eq 9
       - name: Write the release notes
         run: |

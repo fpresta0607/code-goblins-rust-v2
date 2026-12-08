@@ -64,10 +64,12 @@ jobs:
           path: unsigned
       - name: Check the file is exactly the one the previous job handed over
         run: |
+          if ($env:EXPECTED_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'The handed-over SHA-256 is malformed.' }
+          if ($env:FILE -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') { throw 'The file name is malformed.' }
           $files = @(Get-ChildItem -LiteralPath unsigned -Recurse -File)
-          if ($files.Count -ne 1 -or $files[0].Name -ne $env:FILE) { throw "The artifact must hold only $env:FILE." }
+          if ($files.Count -ne 1 -or $files[0].Name -cne $env:FILE) { throw "The artifact must hold only $env:FILE." }
           $actual = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $env:EXPECTED_SHA256) { throw "$env:FILE has SHA-256 $actual, not the handed-over $env:EXPECTED_SHA256." }
+          if ($actual -cne $env:EXPECTED_SHA256) { throw "$env:FILE has SHA-256 $actual, not the handed-over $env:EXPECTED_SHA256." }
           New-Item -ItemType Directory -Path signed | Out-Null
           Copy-Item -LiteralPath $files[0].FullName -Destination "signed/$env:FILE"
       - name: Fetch the Artifact Signing client at its pinned version, check its SHA-512 and find SignTool
