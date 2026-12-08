@@ -1,9 +1,12 @@
+import { projectOfChat } from "../chat-session";
 import { chatContext } from "../chat-usage";
 import { Icon } from "../Icon";
 import { Composer } from "../ui/composer";
 import { Goblin } from "../ui/goblin";
+import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import { ContextGauge } from "../ui/usage/context-gauge";
 import { useChatSession } from "../use-chat-session";
+import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
 import { CrewDetail } from "./crew-detail";
 import { memberForChat } from "./crew-model";
@@ -15,11 +18,12 @@ import { TileFrame } from "./tile-frame";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, chats, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode, openUsage } = useShell();
+  const { api, token, projects, chats, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode, openUsage } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
+  const mention = useMentionFiles(token, projectOfChat(chat, projects), session.draft);
 
   if (!chat || !member) {
     return (
@@ -33,6 +37,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   const onStop = session.canStop ? session.stop : undefined;
   const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: member.roleName, persona: member.persona }, chat.usage);
   const failure = session.error || slash.error;
+  const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
 
   return (
     <TileFrame
@@ -44,6 +49,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
       meter={context && <ContextGauge context={context} onOpen={() => openUsage(chat.id)} />}
       footer={
         <div className="flex-none">
+          {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="px-4 pb-2" />}
           {failure && <StatusLine tone="danger" text={failure} className="px-4 pb-2" />}
           <div className={isPhone ? "dock-safe px-3" : "px-4 pb-4"}>
             <Composer
@@ -53,9 +59,12 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               placeholder={placeholder}
               canSend={session.canSend}
               slash={slash}
+              mention={mention}
+              history={session.history}
               onDraftChange={session.setDraft}
               onModeChange={setMode}
               onSend={session.send}
+              onSendNow={session.canSendNow ? session.sendNow : undefined}
               onStop={onStop}
             />
           </div>

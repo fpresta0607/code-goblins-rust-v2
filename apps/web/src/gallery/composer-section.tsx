@@ -1,9 +1,19 @@
 import { Composer } from "../ui/composer";
+import { ready, type Loadable } from "../ui/loadable";
 import { ComposerFixture } from "./composer-fixture";
 import { SLASH_COMMANDS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
+
+const PROJECT_FILES: readonly string[] = ["README.md", "Cargo.toml", "src/main.rs", "src/auth/session.rs", "docs/release-checklist.md"];
+
+const FILE_LIST_STATES: readonly { draft: string; files: Loadable<readonly string[]> }[] = [
+  { draft: "@", files: { status: "loading" } },
+  { draft: "@zzz", files: ready(PROJECT_FILES) },
+  { draft: "@", files: { status: "unavailable" } },
+  { draft: "@", files: { status: "error", message: "The controller did not answer" } },
+];
 
 export function ComposerSection() {
   return (
@@ -33,6 +43,27 @@ export function ComposerSection() {
       <GalleryGroup title="A slash with nothing reported lists nothing">
         <div className="grid max-w-composer gap-4">
           <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="/" commands={[]} />
+        </div>
+      </GalleryGroup>
+      <GalleryGroup title="Typing an at sign lists the project's files, filtered as you type">
+        <div className="grid max-w-composer gap-4 pt-slash-menu">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="Look at @" files={ready(PROJECT_FILES)} />
+        </div>
+      </GalleryGroup>
+      <GalleryGroup title="The file list while it loads, when nothing matches, when the engine does not serve it, and when the read failed">
+        <div className="grid max-w-composer gap-4">
+          {FILE_LIST_STATES.map(({ draft, files }) => (
+            <div key={files.status + draft} className="pt-slash-menu">
+              <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft={draft} files={files} />
+            </div>
+          ))}
+        </div>
+      </GalleryGroup>
+      <GalleryGroup title="While a turn runs: Stop with nothing typed, Send to queue, and Send now where the engine takes the message into the turn">
+        <div className="grid max-w-composer gap-4">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" isTurnRunning />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" initialDraft="Also cover the expired case" isTurnRunning />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" initialDraft="Also cover the expired case" isTurnRunning canSendNow />
         </div>
       </GalleryGroup>
     </GallerySection>

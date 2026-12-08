@@ -325,6 +325,7 @@ export function createFixtureController() {
     gates,
     questChecks: new Map(),
     rules: new Map(),
+    isServingFiles: true,
     install,
   };
   async function install(page) {
@@ -604,6 +605,17 @@ export function createFixtureController() {
           assert.ok(["queued", "running"].includes(turn.state), "only an active turn can be cancelled");
           turn.state = "cancelled";
           value = { turn };
+        } else if (parts[2] === "chats" && parts[4] === "turns" && parts[6] === "steer" && method === "POST") {
+          const steering = chats.find((c) => c.id === parts[3]).live_steering;
+          const repeated = steering.operations.find((operation) => operation.id === body.id);
+          if (repeated) value = { steer: repeated };
+          else {
+            assert.ok(steering.available && steering.turn_id === parts[5], "a message is sent now only into a turn the engine offers live steering for");
+            const operation = { id: body.id, turn_id: parts[5], state: "pending" };
+            steering.operations.push(operation);
+            steering.available = false;
+            value = { steer: operation };
+          }
         } else if (
           parts[2] === "chats" &&
           parts[4] === "turns" &&
@@ -717,7 +729,12 @@ export function createFixtureController() {
         else if (url.pathname.endsWith("/acknowledge")) {
           sessions.find((s) => s.id === parts[3]).unresolved_operations = [];
           value = { session: sessions.find((s) => s.id === parts[3]) };
-        } else if (parts[2] === "projects" && parts[4] === "files")
+        } else if (parts[2] === "projects" && parts[4] === "files") {
+          if (!fixture.isServingFiles) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 404, json: { error: "not found" } });
+            return;
+          }
           value = {
             files: [
               { path: "README.md", kind: "file" },
@@ -727,7 +744,7 @@ export function createFixtureController() {
             ],
             truncated: false,
           };
-        else if (parts[2] === "projects" && parts[4] === "image") {
+        } else if (parts[2] === "projects" && parts[4] === "image") {
           const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64");
           await route.fulfill({ status:200, body:bytes, headers: {
             "content-type":"image/png", "x-goblins-sha256":createHash("sha256").update(bytes).digest("hex"),

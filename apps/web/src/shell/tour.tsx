@@ -7,7 +7,7 @@ import { DialogueFrame } from "../ui/dialogue-frame";
 import { IDEAS, TOUR, type IdeaId } from "../ui/help/help-content";
 import { TextButton } from "../ui/text-button";
 import { useShell } from "./shell-context";
-import { IDEA_TARGETS } from "./tour-model";
+import { IDEA_TARGETS, isTourShown } from "./tour-model";
 
 const CARD_CLASSES = "w-setup max-w-full text-sm";
 
@@ -26,7 +26,7 @@ export function Tour({ onClose }: { onClose: () => void }) {
     frameRef.current?.scrollIntoView({ block: "nearest" });
   }, [shown]);
 
-  if (tour.kind !== "offered" && tour.kind !== "card") return null;
+  if (!isTourShown(tour)) return null;
   const idea = tour.kind === "card" ? IDEAS.find((candidate) => candidate.id === tour.idea) : undefined;
   const index = idea ? IDEAS.indexOf(idea) : -1;
   const isLast = index === IDEAS.length - 1;
@@ -48,7 +48,16 @@ export function Tour({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <DialogueFrame ref={frameRef} role="group" aria-label="Tour" data-feature={`tour-${idea ? idea.id : "offer"}`} className={CARD_CLASSES}>
+    <DialogueFrame
+      ref={frameRef}
+      role="group"
+      aria-label="Tour"
+      data-feature={`tour-${idea ? idea.id : "offer"}`}
+      className={CARD_CLASSES}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") leave();
+      }}
+    >
       <CardHeader persona="ceo" title={idea ? idea.name : TOUR.title} meta={idea ? pagerText(index, IDEAS.length) : undefined} />
       <p>{idea ? idea.text : TOUR.text}</p>
       <CardFoot>

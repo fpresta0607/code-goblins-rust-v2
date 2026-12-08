@@ -12,6 +12,7 @@ export type FixtureState =
   | "first-run"
   | "ready"
   | "crew"
+  | "steering"
   | "streaming"
   | "waiting-question"
   | "waiting-permission"
@@ -29,6 +30,8 @@ export type FeatureId =
   | "away"
   | "ceo"
   | "slash-menu"
+  | "mention-menu"
+  | "send-now"
   | "command-center-button"
   | "alert"
   | "crew-faces"
@@ -88,6 +91,7 @@ const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: 
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
+const TYPE_TO_BUILDER: Step = { kind: "type", field: "Message Builder", text: "Also cover the expired case" };
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
@@ -100,6 +104,16 @@ export const FEATURES = {
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
+  "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
+  "send-now": {
+    name: "Send now",
+    mark: "send-now",
+    state: "steering",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), TYPE_TO_BUILDER],
+      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_BUILDER],
+    },
+  },
   "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },
   alert: { name: "Alert", mark: "alert", state: "waiting-question", reach: ON_DESKTOP },
   "crew-faces": { name: "Crew faces", mark: "crew-faces", state: "crew", reach: { phone: [] } },

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
-import { Composer, type ComposerSlash } from "../ui/composer";
+import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { joinClasses } from "../ui/join-classes";
 import { Keycap } from "../ui/keycap";
+import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
 import { FirstRun } from "./first-run";
@@ -11,19 +12,21 @@ import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { Tour } from "./tour";
+import { isTourShown } from "./tour-model";
 
 type CeoColumnProps = {
   chat: Chat | undefined;
   session: ChatSession;
   slash: ComposerSlash & { error: string };
+  mention: ComposerMention;
   blocker: HomeBlocker | null;
   connectionError: string;
   focusRevision: number;
 };
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
-export function CeoColumn({ chat, session, slash, blocker, connectionError, focusRevision }: CeoColumnProps) {
-  const { mode, setMode, decisions, openCommandCenter, isPhone, tiles } = useShell();
+export function CeoColumn({ chat, session, slash, mention, blocker, connectionError, focusRevision }: CeoColumnProps) {
+  const { mode, setMode, decisions, openCommandCenter, isPhone, tiles, tour, moveTour } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!isPhone) dockRef.current?.querySelector("textarea")?.focus();
@@ -40,6 +43,7 @@ export function CeoColumn({ chat, session, slash, blocker, connectionError, focu
   const isCentered = !isPhone && tiles.tiles.length === 0;
   const waitingCount = decisions.queue.length;
   const failure = session.error || slash.error || connectionError;
+  const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   return (
     <section aria-label="CEO" data-feature="ceo" className="wall-chat grid grid-chat h-full min-h-0 min-w-0">
       <SessionStream
@@ -71,6 +75,7 @@ export function CeoColumn({ chat, session, slash, blocker, connectionError, focu
         }
       />
       <div ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "px-6 pb-6", isCentered && "mx-auto w-composer max-w-full")}>
+        {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="pb-2" />}
         {failure && <StatusLine tone="danger" text={failure} className="pb-2" />}
         <Composer
           variant="dock"
@@ -79,10 +84,14 @@ export function CeoColumn({ chat, session, slash, blocker, connectionError, focu
           placeholder="Tell the CEO"
           canSend={session.canSend}
           slash={slash}
+          mention={mention}
+          history={session.history}
           onDraftChange={session.setDraft}
           onModeChange={setMode}
           onSend={session.send}
+          onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}
+          onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
         />
       </div>
     </section>

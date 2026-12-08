@@ -1,4 +1,4 @@
-/** The data contract for Settings, the Usage tile, the Quests tile and Help.
+/** The data contract for Settings, Usage, Quests, Help and the composer's file mentions.
  *
  * Each schema below is one piece of data, and each client function names the
  * method and path that serves it. "Exists" means the engine serves it today.
@@ -363,6 +363,8 @@ export type Connector = z.infer<typeof connectorSchema>;
 export const projectSchema = z.object({ id, name: z.string().min(1) });
 export type ProjectRef = z.infer<typeof projectSchema>;
 
+export const projectFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kind: z.literal("file") })), truncated: z.boolean() });
+
 export const gateReceiptSchema = z.object({
   id,
   status: z.enum(["dispatching", "queued", "running", "passed", "failed", "stale", "cancelling", "cancelled", "uncertain"]),
@@ -499,6 +501,8 @@ export function createSettingsClient(token: string) {
       (await read(z.object({ document: z.object({ mcp_servers: z.array(connectorSchema) }) }), "/catalog", signal)).document.mcp_servers,
     /** Exists. GET /v2/projects */
     projects: async (signal?: AbortSignal) => (await read(z.object({ projects: z.array(projectSchema) }), "/projects", signal)).projects,
+    projectFiles: async (projectId: string, signal?: AbortSignal) =>
+      (await read(projectFilesSchema, `/projects/${segment(projectId)}/files`, signal)).files.map((file) => file.path),
   };
 }
 export type SettingsClient = ReturnType<typeof createSettingsClient>;

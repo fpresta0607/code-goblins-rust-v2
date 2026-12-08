@@ -176,6 +176,11 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addGoblin(fixture);
   },
+  steering: (fixture) => {
+    addCeo(fixture);
+    const turn = addGoblin(fixture);
+    Object.assign(fixture.chats.at(-1), { kind: "pi", live_steering: { turn_id: turn.id, available: true, operations: [] } });
+  },
   streaming: (fixture) => {
     const chat = addCeo(fixture);
     const turn = { id: "ceo-turn", session_id: "api-cleanup", state: "running", text: "Fix the failing login tests on atlas.", created_at_ms: 2, updated_at_ms: 2 };
