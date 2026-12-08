@@ -19,7 +19,7 @@ export function UsageTile({ tileId, chatId }: { tileId: string; chatId: string |
     [chats, crewSources],
   );
   return (
-    <TileFrame tileId={tileId} lead={<Icon name="gauge" />} name="Usage" detail={monthName(monthOf(Date.now()))}>
+    <TileFrame tileId={tileId} data-feature="usage" lead={<Icon name="gauge" />} name="Usage" detail={monthName(monthOf(Date.now()))}>
       <UsageLive token={token} chatContexts={contexts} openChatId={chatId ?? undefined} />
     </TileFrame>
   );

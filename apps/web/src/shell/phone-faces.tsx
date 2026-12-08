@@ -17,7 +17,7 @@ export function PhoneFaces({ ceoState, hasCeoConversation, onOpenCeo }: PhoneFac
   const goblins = crew.flatMap((member) => (member.chatId === null ? [] : [{ ...member, chatId: member.chatId }]));
   if (!hasCeoConversation && goblins.length === 0) return null;
   return (
-    <div className="flex flex-wrap justify-center gap-2">
+    <div data-feature="crew-faces" className="flex flex-wrap justify-center gap-2">
       {hasCeoConversation && (
         <button type="button" aria-label="CEO, conversation" onClick={onOpenCeo} className={FACE_CLASSES}>
           <Goblin persona="ceo" state={ceoState} size="md" />

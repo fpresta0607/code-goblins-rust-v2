@@ -13,7 +13,7 @@ export function Tour() {
   const { tour, moveTour, openIdea, mode } = useShell();
   if (tour.kind === "offered") {
     return (
-      <DialogueFrame role="group" aria-label="Tour" className={CARD_CLASSES}>
+      <DialogueFrame role="group" aria-label="Tour" data-feature="tour-offer" className={CARD_CLASSES}>
         <CardHeader persona="ceo" title={TOUR.title} />
         <p>{TOUR.text}</p>
         <CardFoot>
@@ -29,7 +29,7 @@ export function Tour() {
   const idea = IDEAS[index];
   const isLast = index === IDEAS.length - 1;
   return (
-    <DialogueFrame role="group" aria-label="Tour" className={CARD_CLASSES}>
+    <DialogueFrame role="group" aria-label="Tour" data-feature={`tour-${idea.id}`} className={CARD_CLASSES}>
       <CardHeader persona="ceo" title={idea.name} meta={pagerText(index, IDEAS.length)} />
       <p>{idea.text}</p>
       <CardFoot>

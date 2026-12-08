@@ -15,7 +15,7 @@ const keepFocusInField = (event: MouseEvent) => event.preventDefault();
 
 export function SlashMenu({ id, items, activeId, onPick }: SlashMenuProps) {
   return (
-    <div id={id} role="listbox" aria-label="Skills and commands" className="grid max-h-slash-menu gap-1 overflow-auto rounded-surface bg-surface p-1">
+    <div id={id} role="listbox" aria-label="Skills and commands" data-feature="slash-menu" className="grid max-h-slash-menu gap-1 overflow-auto rounded-surface bg-surface p-1">
       {items.map((item) => (
         <ResultRow
           key={item.id}

@@ -25,7 +25,7 @@ export function HomeStage({ session, slash, ceoState, blocker, connectionError, 
   const { mode, decisions, openCommandCenter, tiles } = useShell();
   const waitingCount = decisions.queue.length;
   return (
-    <div className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center justify-items-center gap-6 p-8", mode === "away" ? "wall-away" : "wall-home")}>
+    <div data-feature="home" className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center justify-items-center gap-6 p-8", mode === "away" ? "wall-away" : "wall-home")}>
       <div className="absolute top-4 right-4 flex items-center gap-4">
         {alert}
         <IconButton icon="plus" label="New tile" onClick={() => tiles.openLauncher(null)} />
@@ -38,7 +38,7 @@ export function HomeStage({ session, slash, ceoState, blocker, connectionError, 
       </div>
       <HomeComposer session={session} slash={slash} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
       {waitingCount > 0 && (
-        <Keycap isLarge icon="inbox" count={waitingCount} aria-label={`Command Center, ${waitingCount} waiting`} onClick={openCommandCenter}>
+        <Keycap isLarge icon="inbox" count={waitingCount} aria-label={`Command Center, ${waitingCount} waiting`} data-feature="command-center-button" onClick={openCommandCenter}>
           Command Center
         </Keycap>
       )}

@@ -25,7 +25,7 @@ export function PhoneTopBar({ lead, name, detail, onBack }: PhoneTopBarProps) {
       </span>
       <span className="flex-1" />
       {waitingCount > 0 ? (
-        <Keycap icon="inbox" aria-label={`Command Center, ${waitingCount} waiting`} onClick={openCommandCenter}>
+        <Keycap icon="inbox" aria-label={`Command Center, ${waitingCount} waiting`} data-feature="command-center-button" onClick={openCommandCenter}>
           {waitingCount}
         </Keycap>
       ) : (

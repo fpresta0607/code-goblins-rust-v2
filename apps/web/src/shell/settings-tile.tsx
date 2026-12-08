@@ -16,7 +16,7 @@ const THEMES: readonly { theme: Theme; label: string }[] = [
 export function SettingsTile({ tileId }: { tileId: string }) {
   const { token, theme, setTheme, tiles } = useShell();
   return (
-    <TileFrame tileId={tileId} lead={<Icon name="settings" />} name="Settings">
+    <TileFrame tileId={tileId} data-feature="settings" lead={<Icon name="settings" />} name="Settings">
       <SettingsLive token={token}>
         <ListGroup label="Theme">
           <div role="radiogroup" aria-label="Theme" className="grid gap-1">
