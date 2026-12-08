@@ -42,6 +42,8 @@ const settle = () =>
   page.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
+    // A hover that just ended is still fading: wait for it so a screenshot shows the resting state.
+    await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
 
 // Runs in the page: controls and headings that reach past the sides of the window.
@@ -315,6 +317,9 @@ try {
   const recommended = commandCenter.getByRole("radio", { name: /^Run checks/ });
   await expect(recommended).toHaveAttribute("aria-checked", "true");
   await expect(recommended).toContainText("recommended");
+  // Beside another tile the title stays one line: the detail gives way before the name wraps.
+  const titleLines = await pipTile.getByRole("heading", { name: "Login tests", exact: true }).evaluate((node) => node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight));
+  assert.ok(titleLines < 1.5, "a narrow tile keeps its name on one line");
   await page.mouse.move(0, 0);
   await review("command-center");
   await commandCenter.getByRole("radio", { name: "Review changes", exact: true }).click();

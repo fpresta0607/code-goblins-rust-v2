@@ -325,6 +325,24 @@
   grid-template: minmax(var(--tile-title-height), auto) minmax(0, 1fr) auto / minmax(0, 1fr);
 }
 
+/* A tile's detail gives way to its name: an item that does not fit drops whole to a second line that is never shown. */
+@utility tile-detail {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-1);
+  min-width: 0;
+  height: 1lh;
+  overflow: hidden;
+  /* An empty first item holds the shown line, so the first real item wraps away too instead of being cut. */
+  &::before {
+    content: "";
+    height: 100%;
+    margin-right: calc(var(--space-1) * -1);
+  }
+}
+
 @utility grid-bars {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
