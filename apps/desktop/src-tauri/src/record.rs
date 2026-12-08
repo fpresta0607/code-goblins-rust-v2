@@ -101,12 +101,14 @@ mod tests {
         let state = dir.path().canonicalize().unwrap().join("state");
         private_state(&state, true).unwrap();
         let path = state.join("connection.json");
-        let record = |address: &str| serde_json::json!({
-            "protocol_version": 1,
-            "address": address,
-            "instance": "11111111-1111-4111-8111-111111111111",
-            "pid": 1,
-        });
+        let record = |address: &str| {
+            serde_json::json!({
+                "protocol_version": 1,
+                "address": address,
+                "instance": "11111111-1111-4111-8111-111111111111",
+                "pid": 1,
+            })
+        };
         fs::write(&path, record("127.0.0.1:4729").to_string()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(read_connection(&state).is_ok());

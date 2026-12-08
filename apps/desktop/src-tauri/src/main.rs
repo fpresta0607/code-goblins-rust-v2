@@ -8,8 +8,13 @@ mod engine;
 #[cfg(windows)]
 #[path = "engine_windows.rs"]
 mod engine;
+#[cfg(windows)]
+mod native_windows;
 #[cfg(unix)]
 mod record;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod setup;
 mod status;
 // The Windows host logic is built on other platforms only so its tests run
 // there too.
@@ -18,7 +23,10 @@ mod status;
 mod wsl;
 
 use std::{
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 use tauri::{
@@ -43,7 +51,7 @@ fn show(app: &AppHandle, page: Url, title: &str) {
 
 /// Reach the engine, starting it when it is not running. The window shows one
 /// line per step, then Home or the reason with the one action to take.
-fn refresh(app: &AppHandle) {
+fn refresh(app: &AppHandle, is_pressed: bool) {
     let shell = app.state::<Shell>();
     let busy = shell.busy.clone();
     if busy.swap(true, Ordering::AcqRel) {
@@ -54,53 +62,79 @@ fn refresh(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
         let stepping = app.clone();
-        let result = engine.start_or_connect(&move |step: status::Step| {
-            let main = stepping.clone();
-            let _ = stepping.run_on_main_thread(move || {
-                show(&main, connection::offline_at(step.anchor), &format!("Code Goblins | {}", step.line));
-            });
-        });
+        let result = engine.start_or_connect(
+            &move |step: status::Step| {
+                let main = stepping.clone();
+                let _ = stepping.run_on_main_thread(move || {
+                    show(
+                        &main,
+                        connection::offline_at(step.anchor),
+                        &format!("Code Goblins | {}", step.line),
+                    );
+                });
+            },
+            is_pressed,
+        );
         let main = app.clone();
         let completed = busy.clone();
-        if app.run_on_main_thread(move || {
-            let (url, page, title) = match result {
-                Ok(url) => (Some(url.clone()), url, "Code Goblins".to_string()),
-                Err(problem) => {
-                    // The title carries our own reason and, for a failed
-                    // install step, the installer's one-line refusal. It never
-                    // carries agent output or a credential.
-                    eprintln!("desktop connection: {}", problem.anchor);
-                    (
-                        None,
-                        connection::offline_at(problem.anchor),
-                        format!("Code Goblins | Disconnected: {}", problem.reason),
-                    )
+        if app
+            .run_on_main_thread(move || {
+                let (url, page, title) = match result {
+                    Ok(url) => (Some(url.clone()), url, "Code Goblins".to_string()),
+                    Err(problem) => {
+                        // The title carries our own reason and, for a failed
+                        // install step, the installer's one-line refusal. It never
+                        // carries agent output or a credential.
+                        eprintln!("desktop connection: {}", problem.anchor);
+                        (
+                            None,
+                            connection::offline_at(problem.anchor),
+                            format!("Code Goblins | {}", problem.reason),
+                        )
+                    }
+                };
+                if let Ok(mut allowed) = origin.lock() {
+                    *allowed = url;
                 }
-            };
-            if let Ok(mut allowed) = origin.lock() {
-                *allowed = url;
-            }
-            show(&main, page, &title);
-            if let Some(window) = main.get_webview_window("workshop") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-            completed.store(false, Ordering::Release);
-        }).is_err() {
+                show(&main, page, &title);
+                if let Some(window) = main.get_webview_window("workshop") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                completed.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
             busy.store(false, Ordering::Release);
         }
     });
 }
 
+#[cfg(windows)]
+fn run_elevated_step_if_asked() {
+    let arguments: Vec<String> = std::env::args().collect();
+    match setup::launch_of(&arguments) {
+        setup::Launch::Shell => {}
+        setup::Launch::Elevated(step) => std::process::exit(engine::prepare_windows(step)),
+        setup::Launch::Refused => std::process::exit(setup::ELEVATED_REFUSED_EXIT),
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    run_elevated_step_if_asked();
     tauri::Builder::default()
         .setup(|app| {
-            let engine = engine::Engine::locate(app.path().resource_dir()?)
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let engine = engine::Engine::locate(
+                app.path().resource_dir()?,
+                app.path().app_local_data_dir()?,
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let engine = Arc::new(engine);
             let origin = Arc::new(Mutex::new(None));
             let navigation = origin.clone();
             app.manage(Shell {
-                engine: Arc::new(engine),
+                engine: engine.clone(),
                 origin,
                 busy: Arc::new(AtomicBool::new(false)),
             });
@@ -124,27 +158,38 @@ fn main() {
                     .build(app);
             }
             let retry = app.handle().clone();
-            WebviewWindowBuilder::new(app, "workshop", WebviewUrl::App("index.html".into()))
-                .title("Code Goblins | Connecting")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(680.0, 480.0)
-                .on_navigation(move |url| {
-                    if connection::is_retry(url) {
-                        refresh(&retry);
-                        return false;
-                    }
-                    navigation.lock().ok().is_some_and(|origin| {
-                        connection::allowed_navigation(url, origin.as_ref())
-                    })
-                })
-                .on_new_window(|_, _| NewWindowResponse::Deny)
-                .build()?;
-            refresh(app.handle());
+            let window = WebviewWindowBuilder::new(
+                app,
+                "workshop",
+                WebviewUrl::App(connection::PAGE.into()),
+            )
+            .title("Code Goblins | Connecting")
+            .inner_size(1280.0, 860.0)
+            .min_inner_size(680.0, 480.0)
+            .on_navigation(move |url| {
+                if connection::is_retry(url) {
+                    refresh(&retry, true);
+                    return false;
+                }
+                navigation
+                    .lock()
+                    .ok()
+                    .is_some_and(|origin| connection::allowed_navigation(url, origin.as_ref()))
+            })
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .build()?;
+            #[cfg(windows)]
+            if let Ok(handle) = window.hwnd() {
+                engine.set_owner(handle.0 as isize);
+            }
+            #[cfg(not(windows))]
+            let _ = window;
+            refresh(app.handle(), false);
             Ok(())
         })
         .on_menu_event(|app, event| {
             if event.id() == "reconnect" || event.id() == "reload" {
-                refresh(app);
+                refresh(app, false);
             } else if event.id() == "quit" {
                 // Never signals a Herdr job. What becomes of the controller
                 // is each platform's `shell_exited`.

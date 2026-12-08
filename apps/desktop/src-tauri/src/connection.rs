@@ -38,9 +38,13 @@ pub fn health(client: &reqwest::blocking::Client, origin: &str) -> Result<()> {
 // WebView2 has no custom schemes, so on Windows Tauri serves the packaged
 // disconnected screen from an http origin instead of tauri://localhost.
 #[cfg(not(windows))]
+pub const PAGE: &str = "index.html";
+#[cfg(not(windows))]
 const OFFLINE: &str = "tauri://localhost/index.html";
 #[cfg(windows)]
-const OFFLINE: &str = "http://tauri.localhost/index.html";
+pub const PAGE: &str = "windows.html";
+#[cfg(windows)]
+const OFFLINE: &str = "http://tauri.localhost/windows.html";
 
 pub fn offline() -> Url {
     Url::parse(OFFLINE).expect("constant URL")
@@ -75,11 +79,9 @@ pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
         return false;
     }
     if is_packaged_origin(url) {
-        return matches!(url.path(), "/" | "/index.html");
+        return url.path() == "/" || url.path() == offline().path();
     }
-    connected.is_some_and(|base| {
-        url.scheme() == "http" && url.origin() == base.origin()
-    })
+    connected.is_some_and(|base| url.scheme() == "http" && url.origin() == base.origin())
 }
 
 #[cfg(test)]
@@ -102,17 +104,23 @@ mod tests {
             #[cfg(not(windows))]
             ("tauri://localhost/other", false),
             #[cfg(windows)]
-            ("http://tauri.localhost/index.html", true),
+            ("http://tauri.localhost/windows.html", true),
+            #[cfg(windows)]
+            ("http://tauri.localhost/index.html", false),
             #[cfg(windows)]
             ("http://tauri.localhost/other", false),
             #[cfg(windows)]
-            ("http://tauri.localhost:4729/index.html", false),
+            ("http://tauri.localhost:4729/windows.html", false),
             #[cfg(windows)]
-            ("http://name@tauri.localhost/index.html", false),
+            ("http://name@tauri.localhost/windows.html", false),
             #[cfg(windows)]
             ("tauri://localhost/index.html", false),
         ] {
-            assert_eq!(allowed_navigation(&Url::parse(url).unwrap(), Some(&home)), expected, "{url}");
+            assert_eq!(
+                allowed_navigation(&Url::parse(url).unwrap(), Some(&home)),
+                expected,
+                "{url}"
+            );
         }
         assert!(!allowed_navigation(&home, None));
         assert!(allowed_navigation(&offline(), None));

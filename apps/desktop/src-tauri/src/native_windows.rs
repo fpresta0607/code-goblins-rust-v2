@@ -1,0 +1,234 @@
+use crate::{
+    setup::{self, Boot, Ended},
+    wsl::{self, Presence},
+};
+use std::{
+    env,
+    ffi::{OsStr, c_void},
+    iter,
+    os::windows::ffi::OsStrExt,
+    ptr,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use windows_sys::{
+    Wdk::System::SystemServices::RtlGetVersion,
+    Win32::{
+        Foundation::{
+            CloseHandle, ERROR_CANCELLED, ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
+            STATUS_SUCCESS, WAIT_OBJECT_0,
+        },
+        System::{
+            Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            },
+            Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW},
+            Services::{
+                CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT,
+                SERVICE_QUERY_STATUS,
+            },
+            SystemInformation::{GetTickCount64, OSVERSIONINFOW},
+            Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        },
+        UI::{
+            Shell::{
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+                ShellExecuteExW,
+            },
+            WindowsAndMessaging::SW_HIDE,
+        },
+    },
+};
+
+const RUN_ONCE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+const RUN_ONCE_VALUE: &str = "CodeGoblinsSetup";
+const RUN_ONCE_COMMAND_LIMIT: usize = 260;
+const RUN_ONCE_READ_LIMIT: usize = 1024;
+
+fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain(iter::once(0)).collect()
+}
+
+pub fn boot() -> Boot {
+    // SAFETY: GetTickCount64 takes no arguments and only reads the system tick count.
+    let since_start = Duration::from_millis(unsafe { GetTickCount64() });
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Boot(now.saturating_sub(since_start).as_secs())
+}
+
+fn windows_build() -> Option<u32> {
+    let mut information = OSVERSIONINFOW {
+        dwOSVersionInfoSize: u32::try_from(size_of::<OSVERSIONINFOW>()).ok()?,
+        ..OSVERSIONINFOW::default()
+    };
+    // SAFETY: the structure is owned here and its size field is set as RtlGetVersion requires.
+    let status = unsafe { RtlGetVersion(&mut information) };
+    (status == STATUS_SUCCESS).then_some(information.dwBuildNumber)
+}
+
+fn service(name: &str) -> Presence {
+    let name = wide(name);
+    // SAFETY: null machine and database names select the local service manager.
+    let manager = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+    if manager.is_null() {
+        return Presence::Unknown;
+    }
+    // SAFETY: the manager handle is open and the name is NUL-terminated.
+    let opened = unsafe { OpenServiceW(manager, name.as_ptr(), SERVICE_QUERY_STATUS) };
+    // SAFETY: GetLastError reads this thread's last error, set by OpenServiceW.
+    let error = unsafe { GetLastError() };
+    let presence = if !opened.is_null() {
+        // SAFETY: the service handle was opened above and is closed once.
+        unsafe { CloseServiceHandle(opened) };
+        Presence::Present
+    } else if error == ERROR_SERVICE_DOES_NOT_EXIST {
+        Presence::Absent
+    } else {
+        Presence::Unknown
+    };
+    // SAFETY: the manager handle was opened above and is closed once.
+    unsafe { CloseServiceHandle(manager) };
+    presence
+}
+
+pub fn components() -> Presence {
+    match windows_build() {
+        Some(build) => wsl::combined(
+            wsl::required_services(build)
+                .iter()
+                .map(|name| service(name)),
+        ),
+        None => Presence::Unknown,
+    }
+}
+
+struct Apartment {
+    is_initialized: bool,
+}
+
+impl Apartment {
+    fn enter() -> Self {
+        // SAFETY: the reserved pointer is null as required; a failure leaves COM untouched.
+        let result = unsafe {
+            CoInitializeEx(
+                ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        Self {
+            is_initialized: result >= 0,
+        }
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.is_initialized {
+            // SAFETY: balances the successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub fn elevate(owner: Option<isize>, step: setup::Step) -> Ended {
+    let Some(argument) = step.elevated_argument() else {
+        return Ended::Failed("this step does not run elevated".to_string());
+    };
+    let Ok(program) = env::current_exe() else {
+        return Ended::Failed("Code Goblins could not find its own program".to_string());
+    };
+    let program = wide(program.as_os_str());
+    let verb = wide("runas");
+    let parameters = wide(format!("{} {argument}", setup::ELEVATED_FLAG));
+    let _apartment = Apartment::enter();
+    let mut execute = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: owner.map_or(ptr::null_mut(), |handle| handle as *mut c_void),
+        lpVerb: verb.as_ptr(),
+        lpFile: program.as_ptr(),
+        lpParameters: parameters.as_ptr(),
+        nShow: SW_HIDE,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: every string the structure points to is NUL-terminated and outlives the call.
+    if unsafe { ShellExecuteExW(&mut execute) } == 0 {
+        // SAFETY: GetLastError reads this thread's last error, set by ShellExecuteExW.
+        return match unsafe { GetLastError() } {
+            ERROR_CANCELLED => Ended::Declined,
+            error => Ended::Failed(format!(
+                "Windows did not start the preparation (error {error})"
+            )),
+        };
+    }
+    if execute.hProcess.is_null() {
+        return Ended::Unknown;
+    }
+    let mut code = 0u32;
+    // SAFETY: the process handle came from ShellExecuteExW and is closed once below.
+    let ended = unsafe {
+        if WaitForSingleObject(execute.hProcess, INFINITE) == WAIT_OBJECT_0
+            && GetExitCodeProcess(execute.hProcess, &mut code) != 0
+        {
+            setup::ended_from_elevated_exit(code)
+        } else {
+            Ended::Unknown
+        }
+    };
+    // SAFETY: the handle is still open and owned here.
+    unsafe { CloseHandle(execute.hProcess) };
+    ended
+}
+
+fn resume_command() -> Option<Vec<u16>> {
+    let program = env::current_exe().ok()?;
+    let command = format!("\"{}\"", wsl::plain_path(program.to_str()?));
+    (command.len() <= RUN_ONCE_COMMAND_LIMIT).then(|| wide(command))
+}
+
+fn registered_resume() -> Option<Vec<u16>> {
+    let key = wide(RUN_ONCE_KEY);
+    let value = wide(RUN_ONCE_VALUE);
+    let mut buffer = vec![0u16; RUN_ONCE_READ_LIMIT];
+    let mut bytes = u32::try_from(buffer.len() * 2).ok()?;
+    // SAFETY: the buffer holds `bytes` bytes and every name is NUL-terminated.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    (status == 0).then(|| {
+        buffer.truncate(bytes as usize / 2);
+        buffer
+    })
+}
+
+pub fn register_resume() -> bool {
+    let Some(command) = resume_command() else {
+        return false;
+    };
+    let key = wide(RUN_ONCE_KEY);
+    let value = wide(RUN_ONCE_VALUE);
+    let Ok(bytes) = u32::try_from(command.len() * 2) else {
+        return false;
+    };
+    // SAFETY: the data is a NUL-terminated wide string of `bytes` bytes, as REG_SZ requires.
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            REG_SZ,
+            command.as_ptr().cast(),
+            bytes,
+        )
+    };
+    status == 0 && registered_resume() == Some(command)
+}

@@ -1,12 +1,22 @@
 //! Decisions for running the engine inside WSL2. Nothing here starts a
 //! process: `engine_windows` runs the commands and hands their output in, so
 //! every decision can be tested with recorded output.
-use crate::status::{Problem, Step};
+use crate::{
+    setup::{self, Ended, Subsystem, Wait},
+    status::{Problem, Step},
+};
 use std::{collections::BTreeMap, net::SocketAddr};
 
 /// Runs inside the distribution, see the file for the lines it answers with.
 const HOST_SCRIPT: &str = include_str!("wsl-host.sh");
+const SETUP_SCRIPT: &str = include_str!("wsl-setup.sh");
 const MARKER: &str = "goblins-host=1";
+
+pub const DISTRIBUTION: &str = "Ubuntu";
+const MODERN_WSL: [u32; 3] = [2, 4, 4];
+const FIRST_WINDOWS_ELEVEN_BUILD: u32 = 22_000;
+const LINUX_USER_FALLBACK: &str = "goblin";
+const LINUX_USER_LENGTH: usize = 32;
 
 pub const HERDR_VERSION: &str = "0.1.23";
 pub const HERDR_ARCHIVE: &str = "herdr-core-linux-x86_64.tar.gz";
@@ -21,6 +31,10 @@ pub const STEP_WSL: Step = Step {
 pub const STEP_DISTRIBUTION: Step = Step {
     anchor: "step-distribution",
     line: "Starting Ubuntu",
+};
+pub const STEP_ACCOUNT: Step = Step {
+    anchor: "step-account",
+    line: "Checking your Linux user",
 };
 pub const STEP_TOOLS: Step = Step {
     anchor: "step-tools",
@@ -39,15 +53,46 @@ pub const STEP_LOOPBACK: Step = Step {
     line: "Connecting Windows to the engine",
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub command: &'static str,
+    pub name: &'static str,
+    pub package: &'static str,
+}
+
 /// What the engine needs inside the distribution, and the name shown for it.
 /// OpenSSL is what the signed-manifest install verifies with.
-const TOOLS: [(&str, &str); 6] = [
-    ("git", "Git"),
-    ("python3", "Python 3"),
-    ("bwrap", "Bubblewrap"),
-    ("node", "Node.js"),
-    ("npx", "npx"),
-    ("openssl", "OpenSSL"),
+pub static TOOLS: [Tool; 6] = [
+    Tool {
+        command: "git",
+        name: "Git",
+        package: "git",
+    },
+    Tool {
+        command: "python3",
+        name: "Python 3",
+        package: "python3",
+    },
+    Tool {
+        command: "bwrap",
+        name: "Bubblewrap",
+        package: "bubblewrap",
+    },
+    Tool {
+        command: "node",
+        name: "Node.js",
+        package: "nodejs",
+    },
+    Tool {
+        command: "npx",
+        name: "npx",
+        package: "npm",
+    },
+    Tool {
+        command: "openssl",
+        name: "OpenSSL",
+        package: "openssl",
+    },
 ];
 
 /// Folders under the Linux home, in the layout `scripts/install-development.py` uses.
@@ -207,31 +252,124 @@ pub fn detect(status: &Outcome, list: &Outcome) -> Wsl {
     }
 }
 
-impl Wsl {
-    /// The distribution to use and whether it still has to start, or the
-    /// reason there is none.
-    pub fn distribution(self) -> Result<(String, bool), Problem> {
-        let (anchor, reason) = match self {
-            Wsl::Ready(name) => return Ok((name, false)),
-            Wsl::Stopped(name) => return Ok((name, true)),
-            Wsl::Missing => (
-                "wsl-missing",
-                "Windows Subsystem for Linux is not installed",
-            ),
-            Wsl::Unreadable => (
-                "wsl-unreadable",
-                "Windows Subsystem for Linux did not give a readable answer",
-            ),
-            Wsl::VersionOne => (
-                "wsl-version-one",
-                "Ubuntu is on WSL 1 and the engine needs WSL 2",
-            ),
-            Wsl::NoDistribution => (
-                "ubuntu-missing",
-                "Ubuntu is not installed in Windows Subsystem for Linux",
-            ),
-        };
-        Err(Problem::new(anchor, reason))
+fn dotted_version(value: &str) -> Option<Vec<u32>> {
+    value
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<Vec<u32>>>()
+        .filter(|parts| parts.len() >= 3)
+}
+
+pub fn wsl_version(output: &str) -> Option<Vec<u32>> {
+    let first = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    first
+        .rsplit(|c: char| c == ':' || c == '\u{FF1A}' || c.is_whitespace())
+        .next()
+        .and_then(dotted_version)
+}
+
+pub fn is_modern(version: &Outcome) -> bool {
+    match version {
+        Outcome::Exited { code: 0, stdout } => decode(stdout)
+            .and_then(|text| wsl_version(&text))
+            .is_some_and(|parts| parts.as_slice() >= MODERN_WSL.as_slice()),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Present,
+    Absent,
+    Unknown,
+}
+
+pub fn required_services(windows_build: u32) -> &'static [&'static str] {
+    if windows_build >= FIRST_WINDOWS_ELEVEN_BUILD {
+        &["vmcompute", "hns"]
+    } else {
+        &["vmcompute", "hns", "lxssmanager"]
+    }
+}
+
+pub fn combined(presences: impl IntoIterator<Item = Presence>) -> Presence {
+    presences
+        .into_iter()
+        .fold(Presence::Present, |all, one| match (all, one) {
+            (Presence::Absent, _) | (_, Presence::Absent) => Presence::Absent,
+            (Presence::Unknown, _) | (_, Presence::Unknown) => Presence::Unknown,
+            _ => Presence::Present,
+        })
+}
+
+pub fn without_distribution(components: Presence, version: &Outcome) -> Subsystem {
+    match components {
+        Presence::Absent => Subsystem::Missing,
+        Presence::Unknown => Subsystem::Unreadable,
+        Presence::Present if is_modern(version) => Subsystem::NoDistribution,
+        Presence::Present => Subsystem::Outdated,
+    }
+}
+
+fn is_user_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first == b'_')
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && name.len() <= LINUX_USER_LENGTH
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Account {
+    pub user: Option<String>,
+}
+
+pub fn account(answers: &Answers) -> Option<Account> {
+    let uid: u32 = answers.get("uid")?.parse().ok()?;
+    let user = answers.get("user")?;
+    let interactive = answers.get("interactive")?;
+    let candidate = if uid == 0 { interactive } else { user };
+    Some(Account {
+        user: is_user_name(candidate).then(|| candidate.clone()),
+    })
+}
+
+pub fn linux_user_name(windows_user: &str) -> String {
+    let name: String = windows_user
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c == ' ' { '_' } else { c })
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-')
+        .skip_while(|c| !(c.is_ascii_lowercase() || *c == '_'))
+        .take(LINUX_USER_LENGTH)
+        .collect();
+    if is_user_name(&name) {
+        name
+    } else {
+        LINUX_USER_FALLBACK.to_string()
+    }
+}
+
+pub fn elevated_exit(outcome: &Outcome) -> i32 {
+    match outcome {
+        Outcome::Exited { code: 0, .. } => setup::ELEVATED_DONE_EXIT,
+        Outcome::Exited { .. } | Outcome::Unavailable => setup::ELEVATED_FAILED_EXIT,
+        Outcome::TimedOut => setup::ELEVATED_UNKNOWN_EXIT,
+    }
+}
+
+pub fn ended(outcome: Outcome) -> Ended {
+    match outcome {
+        Outcome::Exited { code: 0, .. } => Ended::Done,
+        Outcome::Exited { stdout, .. } => {
+            Ended::Failed(complaint(&stdout).unwrap_or_else(|| "it reported an error".to_string()))
+        }
+        Outcome::Unavailable => Ended::Failed("wsl.exe could not be started".to_string()),
+        Outcome::TimedOut => Ended::Unknown,
     }
 }
 
@@ -255,6 +393,22 @@ pub fn script(layout: Layout, action: &str, variables: &[(&str, &str)]) -> Strin
         text.push_str(&format!("{name}={}\n", quote(value)));
     }
     text + HOST_SCRIPT
+}
+
+pub fn setup_script(action: &str, variables: &[(&str, &str)]) -> String {
+    let mut text = String::new();
+    for (name, value) in [("ACTION", action)].iter().chain(variables) {
+        text.push_str(&format!("{name}={}\n", quote(value)));
+    }
+    text + SETUP_SCRIPT
+}
+
+pub fn packages(missing: &[&Tool]) -> String {
+    missing
+        .iter()
+        .map(|tool| tool.package)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub type Answers = BTreeMap<String, String>;
@@ -288,8 +442,8 @@ pub fn complaint(stdout: &[u8]) -> Option<String> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Probe {
-    /// Display names of the tools the engine needs that Ubuntu lacks.
-    pub missing: Vec<&'static str>,
+    /// The tools the engine needs that Ubuntu lacks.
+    pub missing: Vec<&'static Tool>,
     /// Commit of the engine version selected for launch.
     pub selected: Option<String>,
     pub has_herdr: bool,
@@ -297,10 +451,10 @@ pub struct Probe {
 
 pub fn probe(answers: &Answers) -> Option<Probe> {
     let mut missing = Vec::new();
-    for (tool, name) in TOOLS {
-        match answers.get(&format!("tool.{tool}"))?.as_str() {
+    for tool in &TOOLS {
+        match answers.get(&format!("tool.{}", tool.command))?.as_str() {
             "present" => {}
-            "missing" => missing.push(name),
+            "missing" => missing.push(tool),
             _ => return None,
         }
     }
@@ -452,11 +606,140 @@ pub fn plain_path(path: &str) -> &str {
     }
 }
 
-pub fn tools_missing(missing: &[&str]) -> Problem {
-    Problem::new(
-        "tools-missing",
-        format!("Ubuntu is missing {}", missing.join(", ")),
-    )
+fn named(missing: &[&Tool]) -> String {
+    missing
+        .iter()
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn running(step: setup::Step) -> Step {
+    let (anchor, line) = match step {
+        setup::Step::WindowsComponents => {
+            ("setup-components-running", "Preparing the Linux subsystem")
+        }
+        setup::Step::WindowsUpdate => (
+            "setup-update-running",
+            "Updating Windows Subsystem for Linux",
+        ),
+        setup::Step::Restart => ("setup-restart-running", "Restarting Windows"),
+        setup::Step::Distribution => ("setup-distribution-running", "Installing Ubuntu"),
+        setup::Step::LinuxUser => ("setup-user-running", "Creating your Linux user"),
+        setup::Step::Packages => (
+            "setup-packages-running",
+            "Installing the tools Ubuntu lacks",
+        ),
+    };
+    Step { anchor, line }
+}
+
+fn did_not(step: setup::Step) -> (&'static str, &'static str) {
+    match step {
+        setup::Step::WindowsComponents => (
+            "setup-components-failed",
+            "The Linux subsystem could not be prepared",
+        ),
+        setup::Step::WindowsUpdate => (
+            "setup-update-failed",
+            "Windows Subsystem for Linux could not be updated",
+        ),
+        setup::Step::Restart => ("setup-restart-failed", "Windows did not restart"),
+        setup::Step::Distribution => ("setup-distribution-failed", "Ubuntu could not be installed"),
+        setup::Step::LinuxUser => ("setup-user-failed", "Your Linux user could not be created"),
+        setup::Step::Packages => (
+            "setup-packages-failed",
+            "The tools Ubuntu lacks could not be installed",
+        ),
+    }
+}
+
+fn may_have(step: setup::Step) -> (&'static str, &'static str) {
+    match step {
+        setup::Step::WindowsComponents => (
+            "setup-components-unknown",
+            "Windows may not have finished preparing the Linux subsystem",
+        ),
+        setup::Step::WindowsUpdate => (
+            "setup-update-unknown",
+            "Windows Subsystem for Linux may not have finished updating",
+        ),
+        setup::Step::Restart => ("setup-restart", "Restart Windows to finish"),
+        setup::Step::Distribution => (
+            "setup-distribution-unknown",
+            "Ubuntu may not have finished installing",
+        ),
+        setup::Step::LinuxUser => (
+            "setup-user-unknown",
+            "Your Linux user may not have been created",
+        ),
+        setup::Step::Packages => (
+            "setup-packages-unknown",
+            "The tools Ubuntu lacks may not have finished installing",
+        ),
+    }
+}
+
+fn still(step: setup::Step, missing: &[&Tool]) -> String {
+    match step {
+        setup::Step::WindowsComponents => {
+            "The Linux subsystem still does not start after the restart".to_string()
+        }
+        setup::Step::WindowsUpdate => {
+            "Windows Subsystem for Linux is still out of date".to_string()
+        }
+        setup::Step::Restart => "Windows did not restart".to_string(),
+        setup::Step::Distribution => "Ubuntu is still not installed".to_string(),
+        setup::Step::LinuxUser => "Ubuntu still has no Linux user".to_string(),
+        setup::Step::Packages => format!("Ubuntu is still missing {}", named(missing)),
+    }
+}
+
+pub fn waiting(wait: &Wait, missing: &[&Tool], detail: Option<&str>) -> Problem {
+    match wait {
+        Wait::Consent(setup::Step::WindowsUpdate) => Problem::new(
+            "setup-update",
+            "Windows Subsystem for Linux needs an update",
+        ),
+        Wait::Consent(_) => Problem::new(
+            "setup-components",
+            "Windows needs its Linux subsystem prepared",
+        ),
+        Wait::Declined(_) => Problem::new(
+            "setup-declined",
+            "Windows did not get permission to prepare the Linux subsystem",
+        ),
+        Wait::Failed { step, detail } => {
+            let (anchor, reason) = did_not(*step);
+            failed(
+                anchor,
+                reason,
+                Some(detail.as_str()).filter(|d| !d.is_empty()),
+            )
+        }
+        Wait::Stalled(step) => Problem::new(did_not(*step).0, still(*step, missing)),
+        Wait::Unknown(step) => {
+            let (anchor, reason) = may_have(*step);
+            Problem::new(anchor, reason)
+        }
+        Wait::Restart { reopens: true } => Problem::new(
+            "setup-restart",
+            "Restart Windows to finish preparing the Linux subsystem",
+        ),
+        Wait::Restart { reopens: false } => Problem::new(
+            "setup-restart-manual",
+            "Restart Windows to finish, then open Code Goblins again",
+        ),
+        Wait::Blocked(setup::Blocked::Unreadable) => Problem::new(
+            "wsl-unreadable",
+            "Windows Subsystem for Linux did not give a readable answer",
+        ),
+        Wait::Blocked(setup::Blocked::VersionOne) => Problem::new(
+            "wsl-version-one",
+            "Ubuntu is on WSL 1 and the engine needs WSL 2",
+        ),
+        Wait::Blocked(setup::Blocked::Unreachable) => ubuntu_unavailable(detail),
+    }
 }
 
 /// A problem whose reason ends with one bounded line of detail when the
@@ -531,6 +814,7 @@ mod tests {
     // Recorded on Windows 11 with WSL 2.6.3: Ubuntu running, Docker Desktop stopped.
     const STATUS: &[u8] = include_bytes!("../tests/fixtures/wsl-status.utf16");
     const LIST: &[u8] = include_bytes!("../tests/fixtures/wsl-list-verbose.utf16");
+    const VERSION: &[u8] = include_bytes!("../tests/fixtures/wsl-version.utf16");
     // Recorded from the host script against Ubuntu 24.04.
     const PROBE: &[u8] = include_bytes!("../tests/fixtures/host-probe.txt");
     const STATUS_STOPPED: &[u8] = include_bytes!("../tests/fixtures/host-status-stopped.txt");
@@ -773,23 +1057,172 @@ mod tests {
     }
 
     #[test]
-    fn each_state_names_a_distribution_or_its_own_problem() {
+    fn the_wsl_version_comes_from_the_recorded_answer_and_gates_modern_distributions() {
         assert_eq!(
-            Wsl::Ready("Ubuntu".into()).distribution(),
-            Ok(("Ubuntu".into(), false))
+            wsl_version(&decode(VERSION).unwrap()),
+            Some(vec![2, 6, 3, 0])
         );
-        assert_eq!(
-            Wsl::Stopped("Ubuntu".into()).distribution(),
-            Ok(("Ubuntu".into(), true))
-        );
-        for (state, anchor) in [
-            (Wsl::Missing, "wsl-missing"),
-            (Wsl::Unreadable, "wsl-unreadable"),
-            (Wsl::VersionOne, "wsl-version-one"),
-            (Wsl::NoDistribution, "ubuntu-missing"),
+        assert!(is_modern(&recorded(VERSION)));
+        for (case, version, expected) in [
+            (
+                "first modern release",
+                exited(0, "WSL version: 2.4.4.0\r\n"),
+                true,
+            ),
+            (
+                "older store release",
+                exited(0, "WSL version: 2.3.26.0\r\n"),
+                false,
+            ),
+            (
+                "translated label",
+                exited(0, "WSL-Version: 2.5.10.0\r\n"),
+                true,
+            ),
+            (
+                "full-width colon",
+                exited(0, "WSL \u{7248}\u{672C}\u{FF1A}2.6.1.0\r\n"),
+                true,
+            ),
+            (
+                "inbox wsl.exe without --version",
+                exited(-1, "Invalid command line option: --version\r\n"),
+                false,
+            ),
+            ("unreadable", exited(0, "WSL version: preview\r\n"), false),
         ] {
-            assert_eq!(state.distribution().unwrap_err().anchor, anchor);
+            assert_eq!(is_modern(&version), expected, "{case}");
         }
+        assert!(!is_modern(&Outcome::TimedOut));
+        assert!(!is_modern(&Outcome::Unavailable));
+    }
+
+    #[test]
+    fn windows_ten_also_needs_the_wsl_component_service() {
+        assert_eq!(required_services(26_300), ["vmcompute", "hns"]);
+        assert_eq!(required_services(22_000), ["vmcompute", "hns"]);
+        assert_eq!(
+            required_services(19_045),
+            ["vmcompute", "hns", "lxssmanager"]
+        );
+        assert_eq!(
+            combined([Presence::Present, Presence::Present]),
+            Presence::Present
+        );
+        assert_eq!(
+            combined([Presence::Present, Presence::Unknown]),
+            Presence::Unknown
+        );
+        assert_eq!(
+            combined([Presence::Unknown, Presence::Absent]),
+            Presence::Absent
+        );
+        assert_eq!(combined([]), Presence::Present);
+    }
+
+    #[test]
+    fn a_machine_without_a_distribution_lacks_components_an_update_or_only_ubuntu() {
+        let modern = || recorded(VERSION);
+        for (components, version, expected) in [
+            (Presence::Absent, modern(), Subsystem::Missing),
+            (Presence::Unknown, modern(), Subsystem::Unreadable),
+            (Presence::Present, modern(), Subsystem::NoDistribution),
+            (
+                Presence::Present,
+                exited(0, "WSL version: 2.0.9.0\r\n"),
+                Subsystem::Outdated,
+            ),
+            (Presence::Present, Outcome::TimedOut, Subsystem::Outdated),
+        ] {
+            assert_eq!(without_distribution(components, &version), expected);
+        }
+    }
+
+    #[test]
+    fn the_account_names_the_default_user_or_the_first_interactive_one_under_root() {
+        for (lines, expected) in [
+            ("uid=1000\nuser=ada\ninteractive=ada\n", Some(Some("ada"))),
+            (
+                "uid=1001\nuser=grace\ninteractive=ada\n",
+                Some(Some("grace")),
+            ),
+            ("uid=0\nuser=root\ninteractive=ada\n", Some(Some("ada"))),
+            ("uid=0\nuser=root\ninteractive=\n", Some(None)),
+            ("uid=1000\nuser=\ninteractive=\n", Some(None)),
+            ("uid=1000\nuser=Bad Name\ninteractive=\n", Some(None)),
+            ("uid=x\nuser=ada\ninteractive=ada\n", None),
+            ("uid=1000\nuser=ada\n", None),
+        ] {
+            assert_eq!(
+                account(&told(lines)),
+                expected.map(|user| Account {
+                    user: user.map(str::to_string)
+                }),
+                "{lines}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_linux_user_name_follows_the_windows_one_within_linux_rules() {
+        for (windows, linux) in [
+            ("Franco", "franco"),
+            ("Ada Lovelace", "ada_lovelace"),
+            ("José", "jos"),
+            ("1st.user", "stuser"),
+            ("_svc", "_svc"),
+            ("\u{5F20}\u{4F1F}", "goblin"),
+            ("", "goblin"),
+            (&"a".repeat(40)[..], &"a".repeat(32)[..]),
+        ] {
+            assert_eq!(linux_user_name(windows), linux, "{windows}");
+        }
+    }
+
+    #[test]
+    fn a_step_ends_as_done_failed_with_what_was_said_or_unknown() {
+        assert_eq!(ended(exited(0, "")), Ended::Done);
+        assert_eq!(
+            ended(Outcome::Exited {
+                code: 1,
+                stdout: b"goblins-host=1\nerror=E: Unable to locate package bubblewrap\n".to_vec()
+            }),
+            Ended::Failed("E: Unable to locate package bubblewrap".into())
+        );
+        assert_eq!(
+            ended(exited(-1, NO_SUCH_DISTRIBUTION)),
+            Ended::Failed("There is no distribution with the supplied name.".into())
+        );
+        assert!(matches!(ended(exited(-1, "")), Ended::Failed(_)));
+        assert!(matches!(ended(Outcome::Unavailable), Ended::Failed(_)));
+        assert_eq!(ended(Outcome::TimedOut), Ended::Unknown);
+        assert_eq!(elevated_exit(&exited(0, "")), setup::ELEVATED_DONE_EXIT);
+        assert_eq!(elevated_exit(&exited(-1, "")), setup::ELEVATED_FAILED_EXIT);
+        assert_eq!(
+            elevated_exit(&Outcome::Unavailable),
+            setup::ELEVATED_FAILED_EXIT
+        );
+        assert_eq!(
+            elevated_exit(&Outcome::TimedOut),
+            setup::ELEVATED_UNKNOWN_EXIT
+        );
+    }
+
+    #[test]
+    fn the_setup_script_gets_quoted_values_and_installs_only_packages_named_here() {
+        let listed = packages(&[&TOOLS[2], &TOOLS[4]]);
+        let text = setup_script("packages", &[("PACKAGES", listed.as_str())]);
+        assert_eq!(
+            text.strip_prefix("ACTION='packages'\nPACKAGES='bubblewrap npm'\n"),
+            Some(SETUP_SCRIPT)
+        );
+        assert!(!SETUP_SCRIPT.contains('\r'));
+        assert!(SETUP_SCRIPT.ends_with("\nmain\n"));
+        assert!(TOOLS.iter().all(|tool| {
+            tool.package
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }));
     }
 
     #[test]
@@ -869,15 +1302,23 @@ mod tests {
         assert_eq!(
             found,
             Some(Probe {
-                missing: vec!["Bubblewrap", "Node.js", "npx"],
+                missing: vec![&TOOLS[2], &TOOLS[3], &TOOLS[4]],
                 selected: Some(COMMIT.into()),
                 has_herdr: true
             })
         );
         assert_eq!(
-            tools_missing(&["Bubblewrap", "Node.js"]),
-            Problem::new("tools-missing", "Ubuntu is missing Bubblewrap, Node.js")
+            waiting(
+                &Wait::Stalled(setup::Step::Packages),
+                &[&TOOLS[2], &TOOLS[3]],
+                None
+            ),
+            Problem::new(
+                "setup-packages-failed",
+                "Ubuntu is still missing Bubblewrap, Node.js"
+            )
         );
+        assert_eq!(packages(&[&TOOLS[2], &TOOLS[3]]), "bubblewrap nodejs");
     }
 
     #[test]
@@ -1081,28 +1522,27 @@ mod tests {
     }
 
     #[test]
-    fn the_offline_page_has_a_block_for_every_step_and_problem() {
-        use crate::status::page;
+    fn the_windows_page_has_a_block_for_every_step_and_problem() {
+        use crate::status::page::{self, WINDOWS};
         for step in [
             STEP_WSL,
             STEP_DISTRIBUTION,
+            STEP_ACCOUNT,
             STEP_TOOLS,
+            Step::FINDING,
             STEP_INSTALL,
             STEP_HERDR,
+            Step::STARTING,
+            Step::WAITING,
             STEP_LOOPBACK,
-        ] {
-            page::assert_shows_step(step);
-        }
-        let undetected = [
-            Wsl::Missing,
-            Wsl::Unreadable,
-            Wsl::VersionOne,
-            Wsl::NoDistribution,
         ]
-        .map(|state| state.distribution().unwrap_err());
-        let later = [
+        .into_iter()
+        .chain(setup::Step::ALL.map(running))
+        {
+            page::assert_shows_step(WINDOWS, step);
+        }
+        for problem in [
             ubuntu_unavailable(None),
-            tools_missing(&["Git"]),
             engine_unanswered(),
             manifest_unreadable(),
             install_failed(None),
@@ -1110,9 +1550,25 @@ mod tests {
             update_rolled_back(),
             rollback_failed(None),
             loopback_blocked(),
-        ];
-        for problem in undetected.iter().chain(&later) {
-            page::assert_shows_problem(problem);
+            Problem::engine_files_missing(),
+            Problem::engine_unverified(),
+            Problem::start_failed(),
+            Problem::engine_exited(),
+            Problem::start_unconfirmed(),
+        ] {
+            page::assert_offers_the_owner_a_way_on(WINDOWS, &problem);
+        }
+    }
+
+    #[test]
+    fn every_wait_the_setup_can_reach_is_a_block_that_tells_the_owner_what_to_do() {
+        use crate::status::page::{self, WINDOWS};
+        for wait in setup::tests::reachable_waits() {
+            let problem = waiting(&wait, &[&TOOLS[0]], Some("detail"));
+            page::assert_offers_the_owner_a_way_on(WINDOWS, &problem);
+            if wait.consents_to().is_some() {
+                page::assert_has_press(WINDOWS, &problem);
+            }
         }
     }
 }

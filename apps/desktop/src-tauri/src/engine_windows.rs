@@ -7,18 +7,21 @@
 //! and Windows receives the address alone. The public health check over the
 //! forwarded port then shows that a Goblins controller answers there.
 use crate::{
-    connection,
+    connection, native_windows,
+    setup::{
+        self, Ended, Event, Linux, Machine, Phase, Port, Progress, Setup, Shown, Subsystem, Wait,
+    },
     status::{Problem, Step},
-    wsl::{self, Answers, EngineState, Layout, Outcome, Plan},
+    wsl::{self, Answers, EngineState, Layout, Outcome, Plan, Wsl},
 };
 use std::{
     env, fs,
     io::{self, Read, Write},
     net::SocketAddr,
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -32,31 +35,53 @@ const ANSWER: Duration = Duration::from_secs(45);
 const INSTALL: Duration = Duration::from_secs(300);
 const START: Duration = Duration::from_secs(60);
 const FORWARD: Duration = Duration::from_secs(10);
+const DOWNLOAD: Duration = Duration::from_secs(30 * 60);
 /// The shell is closing and nobody is watching, so it does not linger.
 const EXIT: Duration = Duration::from_secs(10);
+const RECORD_FILE: &str = "windows-setup.json";
+const RESTART_ARGUMENTS: [&str; 5] = ["/r", "/t", "0", "/d", "p:4:2"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    distribution: String,
+    user: String,
+}
+
+struct Prepared {
+    target: Target,
+    probe: wsl::Probe,
+}
 
 pub struct Engine {
     resources: PathBuf,
+    record: PathBuf,
     layout: Layout,
-    /// The distribution of the engine this shell last reached.
-    distribution: Mutex<Option<String>>,
+    setup: Mutex<Setup>,
+    owner: Mutex<Option<isize>>,
+    /// The distribution and user of the engine this shell last reached.
+    reached: Mutex<Option<Target>>,
     /// A shipped version that failed to start and was rolled back in this run.
     rolled_back: Mutex<Option<String>>,
 }
 
-/// `wsl.exe` by its full path, so nothing else on the search path can stand in.
-fn wsl_exe() -> Option<Command> {
+/// A Windows program by its full path, so nothing else on the search path can stand in.
+fn system_program(name: &str) -> Option<Command> {
     let path = PathBuf::from(env::var_os("SystemRoot")?)
         .join("System32")
-        .join("wsl.exe");
+        .join(name);
     let mut command = Command::new(path);
     // A windowed application would otherwise flash a console for every call.
     command.creation_flags(CREATE_NO_WINDOW);
     Some(command)
 }
 
-fn run(arguments: &[&str], input: Option<String>, limit: Duration) -> Outcome {
-    let Some(mut command) = wsl_exe() else {
+fn run_program(
+    program: Option<Command>,
+    arguments: &[&str],
+    input: Option<String>,
+    limit: Duration,
+) -> Outcome {
+    let Some(mut command) = program else {
         return Outcome::Unavailable;
     };
     command
@@ -104,18 +129,52 @@ fn run(arguments: &[&str], input: Option<String>, limit: Duration) -> Outcome {
     }
 }
 
+fn run(arguments: &[&str], input: Option<String>, limit: Duration) -> Outcome {
+    run_program(system_program("wsl.exe"), arguments, input, limit)
+}
+
 /// Every command starts in the Linux home directory. Started from the shell's
 /// own folder it would run on a mounted Windows drive.
-fn in_distribution(distribution: &str) -> [&str; 7] {
+fn in_distribution(target: &Target) -> [&str; 9] {
     [
         "--distribution",
-        distribution,
+        target.distribution.as_str(),
+        "--user",
+        target.user.as_str(),
         "--cd",
         "~",
         "--exec",
         "/bin/sh",
         "-s",
     ]
+}
+
+fn in_setup(
+    distribution: &str,
+    is_root: bool,
+    action: &str,
+    variables: &[(&str, &str)],
+    limit: Duration,
+) -> Outcome {
+    let mut arguments = vec!["--distribution", distribution];
+    if is_root {
+        arguments.extend(["--user", "root"]);
+    }
+    arguments.extend(["--cd", "/", "--exec", "/bin/sh", "-s"]);
+    run(
+        &arguments,
+        Some(wsl::setup_script(action, variables)),
+        limit,
+    )
+}
+
+pub fn prepare_windows(step: setup::Step) -> i32 {
+    let arguments: &[&str] = match step {
+        setup::Step::WindowsComponents => &["--install", "--no-distribution"],
+        setup::Step::WindowsUpdate => &["--update"],
+        _ => return setup::ELEVATED_REFUSED_EXIT,
+    };
+    wsl::elevated_exit(&run(arguments, None, DOWNLOAD))
 }
 
 fn unavailable(detail: Option<String>) -> Problem {
@@ -138,13 +197,190 @@ fn reach(address: SocketAddr) -> Result<Url, Problem> {
     Url::parse(&format!("{origin}/")).map_err(|_| wsl::loopback_blocked())
 }
 
+fn load(record: &Path) -> Progress {
+    fs::read(record)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+#[derive(Default)]
+struct Seen {
+    distribution: Option<String>,
+    target: Option<Target>,
+    probe: Option<wsl::Probe>,
+    detail: Option<String>,
+}
+
+struct Host<'a> {
+    engine: &'a Engine,
+    progress: &'a dyn Fn(Step),
+    seen: Seen,
+}
+
+impl Host<'_> {
+    fn inside(&mut self, distribution: String) -> Linux {
+        (self.progress)(wsl::STEP_ACCOUNT);
+        let account = match in_setup(&distribution, false, "account", &[], ANSWER) {
+            Outcome::Exited { code: 0, stdout } => {
+                wsl::answers(&stdout).and_then(|answers| wsl::account(&answers))
+            }
+            Outcome::Exited { stdout, .. } => {
+                self.seen.detail = wsl::complaint(&stdout);
+                None
+            }
+            Outcome::Unavailable | Outcome::TimedOut => None,
+        };
+        self.seen.distribution = Some(distribution.clone());
+        let Some(account) = account else {
+            return Linux::Unreachable;
+        };
+        let Some(user) = account.user else {
+            return Linux::NoUser;
+        };
+        let target = Target { distribution, user };
+        (self.progress)(wsl::STEP_TOOLS);
+        let probe = match self.engine.host(&target, "probe", &[], ANSWER) {
+            Ok(answers) => wsl::probe(&answers),
+            Err(detail) => {
+                self.seen.detail = detail;
+                None
+            }
+        };
+        let Some(probe) = probe else {
+            return Linux::Unreachable;
+        };
+        let linux = if probe.missing.is_empty() {
+            Linux::Ready
+        } else {
+            Linux::Lacking
+        };
+        self.seen.target = Some(target);
+        self.seen.probe = Some(probe);
+        linux
+    }
+}
+
+impl Port for Host<'_> {
+    fn observe(&mut self) -> Machine {
+        self.seen = Seen::default();
+        (self.progress)(wsl::STEP_WSL);
+        let boot = native_windows::boot();
+        let found = wsl::detect(
+            &run(&["--status"], None, ANSWER),
+            &run(&["--list", "--verbose"], None, ANSWER),
+        );
+        let subsystem = match found {
+            Wsl::Missing => Subsystem::Missing,
+            Wsl::Unreadable => Subsystem::Unreadable,
+            Wsl::VersionOne => Subsystem::VersionOne,
+            Wsl::NoDistribution => wsl::without_distribution(
+                native_windows::components(),
+                &run(&["--version"], None, ANSWER),
+            ),
+            Wsl::Stopped(distribution) => {
+                (self.progress)(wsl::STEP_DISTRIBUTION);
+                Subsystem::Ubuntu(self.inside(distribution))
+            }
+            Wsl::Ready(distribution) => Subsystem::Ubuntu(self.inside(distribution)),
+        };
+        Machine { boot, subsystem }
+    }
+
+    fn run(&mut self, step: setup::Step) -> Ended {
+        let missing = || Ended::Failed("Ubuntu was not found".to_string());
+        match step {
+            setup::Step::WindowsComponents | setup::Step::WindowsUpdate => {
+                native_windows::elevate(self.engine.owner(), step)
+            }
+            setup::Step::Restart => wsl::ended(run_program(
+                system_program("shutdown.exe"),
+                &RESTART_ARGUMENTS,
+                None,
+                ANSWER,
+            )),
+            setup::Step::Distribution => wsl::ended(run(
+                &["--install", wsl::DISTRIBUTION, "--no-launch"],
+                None,
+                DOWNLOAD,
+            )),
+            setup::Step::LinuxUser => match &self.seen.distribution {
+                Some(distribution) => {
+                    let name = wsl::linux_user_name(&env::var("USERNAME").unwrap_or_default());
+                    wsl::ended(in_setup(
+                        distribution,
+                        true,
+                        "user",
+                        &[("NAME", name.as_str())],
+                        ANSWER,
+                    ))
+                }
+                None => missing(),
+            },
+            setup::Step::Packages => match (&self.seen.distribution, &self.seen.probe) {
+                (Some(distribution), Some(probe)) => wsl::ended(in_setup(
+                    distribution,
+                    true,
+                    "packages",
+                    &[("PACKAGES", wsl::packages(&probe.missing).as_str())],
+                    DOWNLOAD,
+                )),
+                _ => missing(),
+            },
+        }
+    }
+
+    fn register_resume(&mut self) -> bool {
+        native_windows::register_resume()
+    }
+
+    fn record(&mut self, progress: &Progress) -> bool {
+        self.engine.save(progress)
+    }
+
+    fn forget(&mut self) {
+        let _ = fs::remove_file(&self.engine.record);
+    }
+
+    fn show(&mut self, shown: &Shown) {
+        if let Shown::Running(step) = shown {
+            (self.progress)(wsl::running(*step));
+        }
+    }
+}
+
 impl Engine {
-    pub fn locate(resources: PathBuf) -> connection::Result<Self> {
+    pub fn locate(resources: PathBuf, local_data: PathBuf) -> connection::Result<Self> {
+        let record = local_data.join(RECORD_FILE);
+        let progress = load(&record);
         Ok(Self {
             resources,
+            record,
             layout: Layout::INSTALLED,
-            distribution: Mutex::new(None),
+            setup: Mutex::new(Setup::resume(progress)),
+            owner: Mutex::new(None),
+            reached: Mutex::new(None),
             rolled_back: Mutex::new(None),
+        })
+    }
+
+    pub fn set_owner(&self, window: isize) {
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = Some(window);
+    }
+
+    fn owner(&self) -> Option<isize> {
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save(&self, progress: &Progress) -> bool {
+        let Some(folder) = self.record.parent() else {
+            return false;
+        };
+        let staged = self.record.with_extension("json.new");
+        serde_json::to_vec(progress).is_ok_and(|bytes| {
+            fs::create_dir_all(folder).is_ok()
+                && fs::write(&staged, bytes).is_ok()
+                && fs::rename(&staged, &self.record).is_ok()
         })
     }
 
@@ -152,22 +388,22 @@ impl Engine {
     /// said, when it said anything.
     fn host(
         &self,
-        distribution: &str,
+        target: &Target,
         action: &str,
         variables: &[(&str, &str)],
         limit: Duration,
     ) -> Result<Answers, Option<String>> {
         let text = wsl::script(self.layout, action, variables);
-        match run(&in_distribution(distribution), Some(text), limit) {
+        match run(&in_distribution(target), Some(text), limit) {
             Outcome::Exited { code: 0, stdout } => wsl::answers(&stdout).ok_or(None),
             Outcome::Exited { stdout, .. } => Err(wsl::complaint(&stdout)),
             Outcome::Unavailable | Outcome::TimedOut => Err(None),
         }
     }
 
-    fn state(&self, distribution: &str, limit: Duration) -> Result<EngineState, Problem> {
+    fn state(&self, target: &Target, limit: Duration) -> Result<EngineState, Problem> {
         let answers = self
-            .host(distribution, "status", &[], limit)
+            .host(target, "status", &[], limit)
             .map_err(unavailable)?;
         wsl::engine_state(&answers).ok_or_else(|| unavailable(None))
     }
@@ -189,10 +425,10 @@ impl Engine {
     /// The controller runs in the foreground of this `wsl.exe`, which keeps
     /// the distribution alive for it. Neither is tied to the shell: the engine
     /// writes to its own log, and the process is left alone when the shell exits.
-    fn launch(&self, distribution: &str) -> Result<Child, Problem> {
-        let mut child = wsl_exe()
+    fn launch(&self, target: &Target) -> Result<Child, Problem> {
+        let mut child = system_program("wsl.exe")
             .ok_or_else(Problem::start_failed)?
-            .args(in_distribution(distribution))
+            .args(in_distribution(target))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -207,13 +443,13 @@ impl Engine {
 
     fn await_engine(
         &self,
-        distribution: &str,
+        target: &Target,
         host: &mut Child,
         progress: &dyn Fn(Step),
     ) -> Result<Url, Problem> {
         let deadline = Instant::now() + START;
         loop {
-            if let EngineState::Running { address, .. } = self.state(distribution, ANSWER)? {
+            if let EngineState::Running { address, .. } = self.state(target, ANSWER)? {
                 progress(wsl::STEP_LOOPBACK);
                 return reach(address);
             }
@@ -229,46 +465,67 @@ impl Engine {
     }
 
     /// Select the previous version again after an update that did not start.
-    fn roll_back(&self, distribution: &str, commit: String) -> Problem {
-        match self.host(distribution, "rollback", &[], ANSWER) {
+    fn roll_back(&self, target: &Target, commit: String) -> Problem {
+        match self.host(target, "rollback", &[], ANSWER) {
             Ok(_) => {
-                if let Ok(mut rolled_back) = self.rolled_back.lock() {
-                    *rolled_back = Some(commit);
-                }
+                *self
+                    .rolled_back
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(commit);
                 wsl::update_rolled_back()
             }
             Err(detail) => wsl::rollback_failed(detail.as_deref()),
         }
     }
 
-    /// Reach the running engine, or install what is missing and start it.
-    /// Each step is announced before it begins.
-    pub fn start_or_connect(&self, progress: &dyn Fn(Step)) -> Result<Url, Problem> {
-        progress(wsl::STEP_WSL);
-        let (distribution, must_start) = wsl::detect(
-            &run(&["--status"], None, ANSWER),
-            &run(&["--list", "--verbose"], None, ANSWER),
-        )
-        .distribution()?;
-        progress(if must_start {
-            wsl::STEP_DISTRIBUTION
+    fn prepare(&self, progress: &dyn Fn(Step), is_pressed: bool) -> Result<Prepared, Problem> {
+        let mut held = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut host = Host {
+            engine: self,
+            progress,
+            seen: Seen::default(),
+        };
+        let event = if is_pressed {
+            Event::Pressed
         } else {
-            wsl::STEP_TOOLS
-        });
-        let answers = self
-            .host(&distribution, "probe", &[], ANSWER)
-            .map_err(unavailable)?;
-        let probe = wsl::probe(&answers).ok_or_else(|| unavailable(None))?;
-        if !probe.missing.is_empty() {
-            return Err(wsl::tools_missing(&probe.missing));
+            Event::Start
+        };
+        *held = setup::drive(held.clone(), event, &mut host);
+        let Seen {
+            target,
+            probe,
+            detail,
+            ..
+        } = host.seen;
+        let missing = probe
+            .as_ref()
+            .map_or(Vec::new(), |probe| probe.missing.clone());
+        match (&held.phase, target, probe) {
+            (Phase::Ready, Some(target), Some(probe)) => Ok(Prepared { target, probe }),
+            (Phase::Waiting(wait), _, _) => Err(wsl::waiting(wait, &missing, detail.as_deref())),
+            _ => Err(wsl::waiting(
+                &Wait::Blocked(setup::Blocked::Unreadable),
+                &missing,
+                None,
+            )),
         }
+    }
+
+    /// Reach the running engine, or prepare what Windows and Ubuntu lack,
+    /// install the engine and start it. Each step is announced before it begins.
+    pub fn start_or_connect(
+        &self,
+        progress: &dyn Fn(Step),
+        is_pressed: bool,
+    ) -> Result<Url, Problem> {
+        let Prepared { target, probe } = self.prepare(progress, is_pressed)?;
 
         progress(Step::FINDING);
-        match self.state(&distribution, ANSWER)? {
+        match self.state(&target, ANSWER)? {
             EngineState::Running { address, .. } => {
                 progress(wsl::STEP_LOOPBACK);
                 let url = reach(address)?;
-                self.remember(distribution);
+                self.remember(target);
                 return Ok(url);
             }
             EngineState::Unverifiable => return Err(Problem::engine_unverified()),
@@ -285,8 +542,8 @@ impl Engine {
         let rolled_back = self
             .rolled_back
             .lock()
-            .ok()
-            .and_then(|commit| commit.clone());
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let mut updated = None;
         match wsl::plan(
             self.shipped()?,
@@ -302,7 +559,7 @@ impl Engine {
                     ("COMMIT", shipped.commit.as_str()),
                     ("ARCHIVE", shipped.archive.as_str()),
                 ];
-                self.host(&distribution, "install", &variables, INSTALL)
+                self.host(&target, "install", &variables, INSTALL)
                     .map_err(|detail| wsl::install_failed(detail.as_deref()))?;
                 // Only an update has a previous version to go back to.
                 updated = probe.selected.is_some().then_some(shipped.commit);
@@ -315,48 +572,48 @@ impl Engine {
                 ("HERDR_ARCHIVE", wsl::HERDR_ARCHIVE),
                 ("HERDR_SHA256", wsl::HERDR_SHA256),
             ];
-            self.host(&distribution, "herdr", &variables, INSTALL)
+            self.host(&target, "herdr", &variables, INSTALL)
                 .map_err(|detail| wsl::herdr_failed(detail.as_deref()))?;
         }
 
         progress(Step::STARTING);
-        let mut host = self.launch(&distribution)?;
+        let mut host = self.launch(&target)?;
         progress(Step::WAITING);
-        match (
-            self.await_engine(&distribution, &mut host, progress),
-            updated,
-        ) {
+        match (self.await_engine(&target, &mut host, progress), updated) {
             (Ok(url), _) => {
-                self.remember(distribution);
+                self.remember(target);
                 Ok(url)
             }
             (Err(problem), Some(commit)) if problem == Problem::engine_exited() => {
-                Err(self.roll_back(&distribution, commit))
+                Err(self.roll_back(&target, commit))
             }
             (Err(problem), _) => Err(problem),
         }
     }
 
-    fn remember(&self, distribution: String) {
-        if let Ok(mut reached) = self.distribution.lock() {
-            *reached = Some(distribution);
-        }
+    fn remember(&self, target: Target) {
+        *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = Some(target);
     }
 
     /// An idle engine would hold the WSL virtual machine and its memory for
     /// nothing, so the shell stops the one it installed when it has no
     /// running or queued job. Anything it cannot confirm is left running.
     pub fn shell_exited(&self) {
-        let Some(distribution) = self.distribution.lock().ok().and_then(|name| name.clone()) else {
+        let Some(target) = self
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
             return;
         };
         if !self
-            .state(&distribution, EXIT)
+            .state(&target, EXIT)
             .is_ok_and(|state| wsl::should_stop(&state))
         {
             return;
         }
-        let stopped = self.host(&distribution, "stop", &[], EXIT);
+        let stopped = self.host(&target, "stop", &[], EXIT);
         if !stopped.is_ok_and(|answers| {
             answers
                 .get("stopped")
@@ -387,8 +644,11 @@ mod live {
             .expect("GOBLINS_DESKTOP_CHECK_RESOURCES names the scratch installer folder");
         Engine {
             resources: PathBuf::from(resources),
+            record: env::temp_dir().join("goblins-desktop-check-setup.json"),
             layout: CHECK,
-            distribution: Mutex::new(None),
+            setup: Mutex::new(Setup::resume(Progress::default())),
+            owner: Mutex::new(None),
+            reached: Mutex::new(None),
             rolled_back: Mutex::new(None),
         }
     }
@@ -397,20 +657,32 @@ mod live {
         move |step| println!("{:>6} ms  {}", started.elapsed().as_millis(), step.line)
     }
 
-    fn ubuntu() -> String {
+    fn ubuntu() -> Target {
         let found = wsl::detect(
             &run(&["--status"], None, ANSWER),
             &run(&["--list", "--verbose"], None, ANSWER),
         );
         println!("detected {found:?}");
-        found.distribution().expect("a WSL 2 Ubuntu").0
+        let (Wsl::Ready(distribution) | Wsl::Stopped(distribution)) = found else {
+            panic!("a WSL 2 Ubuntu");
+        };
+        let Outcome::Exited { code: 0, stdout } =
+            in_setup(&distribution, false, "account", &[], ANSWER)
+        else {
+            panic!("the account answer");
+        };
+        let user = wsl::answers(&stdout)
+            .and_then(|answers| wsl::account(&answers))
+            .and_then(|account| account.user)
+            .expect("a Linux user");
+        Target { distribution, user }
     }
 
     #[test]
     #[ignore = "needs WSL2 with Ubuntu and a scratch installer folder"]
     fn live_1_herdr_is_placed_only_when_its_checksum_matches() {
         let engine = engine();
-        let distribution = ubuntu();
+        let target = ubuntu();
         let files = engine.engine_files();
         let files = wsl::plain_path(files.to_str().expect("UTF-8 path"));
         let place = |checksum: &str| {
@@ -419,7 +691,7 @@ mod live {
                 ("HERDR_ARCHIVE", wsl::HERDR_ARCHIVE),
                 ("HERDR_SHA256", checksum),
             ];
-            engine.host(&distribution, "herdr", &variables, INSTALL)
+            engine.host(&target, "herdr", &variables, INSTALL)
         };
         // The scratch archive is not the published one, so the pinned value refuses it.
         assert_eq!(
@@ -428,9 +700,7 @@ mod live {
                 "Herdr Core does not match its pinned SHA-256".to_string()
             ))
         );
-        let probe = engine
-            .host(&distribution, "probe", &[], ANSWER)
-            .expect("probe");
+        let probe = engine.host(&target, "probe", &[], ANSWER).expect("probe");
         assert!(!wsl::probe(&probe).expect("probe answers").has_herdr);
         let checksum = env::var("GOBLINS_DESKTOP_CHECK_HERDR_SHA256")
             .expect("GOBLINS_DESKTOP_CHECK_HERDR_SHA256");
@@ -443,7 +713,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         let url = engine
-            .start_or_connect(&narrate(started))
+            .start_or_connect(&narrate(started), false)
             .expect("engine reached from Windows");
         println!("{:>6} ms  answered at {url}", started.elapsed().as_millis());
         let state = engine.state(&ubuntu(), ANSWER).expect("status");
@@ -459,10 +729,10 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         engine
-            .start_or_connect(&narrate(started))
+            .start_or_connect(&narrate(started), false)
             .expect("reconnected to the running engine");
-        let distribution = ubuntu();
-        let before = engine.state(&distribution, ANSWER).expect("status");
+        let target = ubuntu();
+        let before = engine.state(&target, ANSWER).expect("status");
         println!("{before:?}");
         assert!(matches!(
             before,
@@ -473,7 +743,7 @@ mod live {
             }
         ));
         engine.shell_exited();
-        assert_eq!(engine.state(&distribution, ANSWER), Ok(before));
+        assert_eq!(engine.state(&target, ANSWER), Ok(before));
     }
 
     #[test]
@@ -482,7 +752,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         engine
-            .start_or_connect(&narrate(started))
+            .start_or_connect(&narrate(started), false)
             .expect("reconnected to the running engine");
         let stopping = Instant::now();
         engine.shell_exited();
@@ -496,7 +766,7 @@ mod live {
         let engine = engine();
         let started = Instant::now();
         let problem = engine
-            .start_or_connect(&narrate(started))
+            .start_or_connect(&narrate(started), false)
             .expect_err("the update cannot start");
         println!(
             "{:>6} ms  {}",
@@ -506,7 +776,7 @@ mod live {
         assert_eq!(problem.anchor, "update-rolled-back");
         // Trying again in the same run keeps the previous version.
         let url = engine
-            .start_or_connect(&narrate(started))
+            .start_or_connect(&narrate(started), false)
             .expect("previous version starts");
         println!("{:>6} ms  answered at {url}", started.elapsed().as_millis());
     }

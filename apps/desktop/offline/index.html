@@ -11,95 +11,37 @@
 <main>
 <header><img src="goblin-mark.svg" alt="" width="64" height="64"><div><span>Code Goblins development preview</span><h1>Open your workshop</h1></div></header>
 
-<p class="state step" id="step-wsl">Checking Windows Subsystem for Linux</p>
-<p class="state step" id="step-distribution">Starting Ubuntu</p>
-<p class="state step" id="step-tools">Checking the tools in Ubuntu</p>
 <p class="state step" id="step-engine">Looking for a running engine</p>
-<p class="state step" id="step-install">Installing the engine in Ubuntu</p>
-<p class="state step" id="step-herdr">Placing Herdr Core beside the engine</p>
 <p class="state step" id="step-start">Starting the engine</p>
 <p class="state step" id="step-wait">Waiting for the engine to answer</p>
-<p class="state step" id="step-loopback">Connecting Windows to the engine</p>
 
-<section class="state problem" id="wsl-missing">
-<h2>Windows Subsystem for Linux is not installed</h2>
-<p>Open the Start menu, type PowerShell, choose Run as administrator and run <code>wsl --install -d Ubuntu</code>. Restart Windows when it asks, then open Code Goblins again.</p>
-</section>
-<section class="state problem" id="wsl-unreadable">
-<h2>Windows Subsystem for Linux did not give a readable answer</h2>
-<p>Try again, and restart Windows if it stays this way.</p>
-<a class="action" href="retry">Try again</a>
-</section>
-<section class="state problem" id="wsl-version-one">
-<h2>Ubuntu is on WSL 1 and the engine needs WSL 2</h2>
-<p>In PowerShell run <code>wsl --set-default-version 2</code> and then <code>wsl --set-version Ubuntu 2</code>.</p>
-<a class="action" href="retry">Try again</a>
-</section>
-<section class="state problem" id="ubuntu-missing">
-<h2>Ubuntu is not installed in Windows Subsystem for Linux</h2>
-<p>In PowerShell run <code>wsl --install -d Ubuntu</code> and choose a Linux user name and password when it asks.</p>
-<a class="action" href="retry">Try again</a>
-</section>
-<section class="state problem" id="ubuntu-unavailable">
-<h2>Ubuntu did not answer</h2>
-<p>Try again, and restart Windows if it stays this way.</p>
-<a class="action" href="retry">Try again</a>
-</section>
-<section class="state problem" id="tools-missing">
-<h2>Ubuntu is missing tools the engine needs</h2>
-<p>Open Ubuntu from the Start menu and run <code>sudo apt update &amp;&amp; sudo apt install -y git python3 bubblewrap nodejs npm openssl</code>.</p>
-<a class="action" href="retry">Try again</a>
-</section>
 <section class="state problem" id="engine-files-missing">
-<h2>This installation has no engine files</h2>
+<h3>This installation has no engine files</h3>
 <p>Install Code Goblins again.</p>
 </section>
-<section class="state problem" id="install-failed">
-<h2>The engine could not be installed</h2>
-<p>Install Code Goblins again. The window title names what was refused.</p>
-</section>
-<section class="state problem" id="herdr-failed">
-<h2>Herdr Core could not be placed beside the engine</h2>
-<p>Install Code Goblins again. The window title names what was refused.</p>
-</section>
 <section class="state problem" id="herdr-missing">
-<h2>Herdr Core 0.1.23 is not installed</h2>
+<h3>Herdr Core 0.1.23 is not installed</h3>
 <p>Install Herdr Core 0.1.23, or set <code>GOBLINS_HC</code> to where it is.</p>
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="engine-unverified">
-<h2>An engine record exists that could not be verified</h2>
+<h3>An engine record exists that could not be verified</h3>
 <p>No second engine was started. Check the first one with <code>goblinsd doctor</code> before you try again.</p>
 <a class="action" href="retry">Try again</a>
 </section>
-<section class="state problem" id="engine-unanswered">
-<h2>The engine is running but does not answer</h2>
-<p>No second engine was started.</p>
-<a class="action" href="retry">Try again</a>
-</section>
 <section class="state problem" id="start-failed">
-<h2>The engine could not be started</h2>
+<h3>The engine could not be started</h3>
 <p>Nothing was left running.</p>
 <a class="action" href="retry">Try again</a>
 </section>
 <section class="state problem" id="engine-exited">
-<h2>The engine stopped while it was starting</h2>
+<h3>The engine stopped while it was starting</h3>
 <p>The reason is in <code>desktop-engine.log</code> in the engine's private state folder.</p>
 <a class="action" href="retry">Try again</a>
 </section>
-<section class="state problem" id="update-rolled-back">
-<h2>The new engine version did not start</h2>
-<p>The previous version is selected again.</p>
-<a class="action" href="retry">Try again</a>
-</section>
 <section class="state problem" id="start-unconfirmed">
-<h2>The engine did not answer in time</h2>
+<h3>The engine did not answer in time</h3>
 <p>It may still be starting, so it was not started a second time.</p>
-<a class="action" href="retry">Try again</a>
-</section>
-<section class="state problem" id="loopback-blocked">
-<h2>The engine runs in Ubuntu but Windows cannot reach it</h2>
-<p>WSL normally forwards 127.0.0.1 to Windows. Check that <code>localhostForwarding</code> is not turned off in your <code>.wslconfig</code> file.</p>
 <a class="action" href="retry">Try again</a>
 </section>
 
