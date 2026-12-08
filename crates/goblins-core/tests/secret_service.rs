@@ -13,13 +13,14 @@ use std::{
 };
 
 const PRIVATE_BUS: &str = "GOBLINS_TEST_PRIVATE_BUS";
-const OWNER_KEY: &str = "sk-or-owner-recognisable-3301";
-const NEW_KEY: &str = "sk-or-new-recognisable-3302";
+const OWNER_KEY: &str = "or-owner-recognisable-3301";
+const NEW_KEY: &str = "or-new-recognisable-3302";
 const TOKEN: &str = "token-recognisable-3303";
-const TOOLS: [&str; 3] = [
+const TOOLS: [&str; 4] = [
     "/usr/bin/dbus-daemon",
     "/usr/bin/gnome-keyring-daemon",
     "/usr/bin/secret-tool",
+    "/usr/bin/gdbus",
 ];
 const BUS_CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -50,6 +51,14 @@ fn private_directory(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+fn reported(what: &str, status: std::process::ExitStatus, errors: &[u8]) {
+    assert!(
+        status.success(),
+        "{what} exited with {status}: {}",
+        String::from_utf8_lossy(errors).trim()
+    );
+}
+
 fn private_bus(root: &Path) -> PrivateBus {
     let config = root.join("bus.conf");
     fs::write(
@@ -57,24 +66,104 @@ fn private_bus(root: &Path) -> PrivateBus {
         BUS_CONFIG.replace("SOCKET", root.join("bus").to_str().unwrap()),
     )
     .unwrap();
+    let errors = root.join("bus.err");
     let mut daemon = Command::new(TOOLS[0])
         .arg(format!("--config-file={}", config.display()))
         .args(["--nofork", "--nopidfile", "--print-address=1"])
         .env_clear()
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(fs::File::create(&errors).unwrap())
         .spawn()
         .unwrap();
     let mut address = String::new();
     BufReader::new(daemon.stdout.take().unwrap())
         .read_line(&mut address)
         .unwrap();
+    if address.trim().is_empty() {
+        let status = daemon.wait().unwrap();
+        reported("dbus-daemon", status, &fs::read(&errors).unwrap());
+        panic!("dbus-daemon printed no address");
+    }
     PrivateBus {
         daemon,
         address: address.trim().to_owned(),
     }
 }
 
+fn on_bus(program: &str, arguments: &[&str], address: &str) -> String {
+    let output = Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    reported(
+        &format!("{program} {arguments:?}"),
+        output.status,
+        &output.stderr,
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn isolated_keyring(root: &Path, address: &str) {
+    let keyrings = root.join("data/keyrings");
+    private_directory(&keyrings);
+    fs::write(keyrings.join("default"), "login").unwrap();
+    fs::set_permissions(keyrings.join("default"), fs::Permissions::from_mode(0o600)).unwrap();
+    let errors = root.join("keyring.err");
+    let mut keyring = Command::new(TOOLS[1])
+        .args(["--unlock", "--components=secrets"])
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env("HOME", root.join("home"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&errors).unwrap())
+        .spawn()
+        .unwrap();
+    let mut password = keyring.stdin.take().unwrap();
+    password.write_all(b"isolated-test-password").unwrap();
+    drop(password);
+    let status = keyring.wait().unwrap();
+    reported(
+        "gnome-keyring-daemon --unlock",
+        status,
+        &fs::read(&errors).unwrap(),
+    );
+    on_bus(
+        TOOLS[3],
+        &[
+            "wait",
+            "--session",
+            "--timeout",
+            "30",
+            "org.freedesktop.secrets",
+        ],
+        address,
+    );
+    let default = on_bus(
+        TOOLS[3],
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.secrets",
+            "--object-path",
+            "/org/freedesktop/secrets",
+            "--method",
+            "org.freedesktop.Secret.Service.ReadAlias",
+            "default",
+        ],
+        address,
+    );
+    assert!(
+        !default.contains("'/'"),
+        "the isolated keyring has no default collection: {default}"
+    );
+}
 fn run_inside(test: &str, address: &str) {
     let status = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -102,7 +191,7 @@ fn secret_tool(arguments: &[&str], input: Option<&str>) -> String {
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -111,7 +200,11 @@ fn secret_tool(arguments: &[&str], input: Option<&str>) -> String {
     }
     drop(stdin);
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "secret-tool {arguments:?} failed");
+    reported(
+        &format!("secret-tool {arguments:?}"),
+        output.status,
+        &output.stderr,
+    );
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -145,7 +238,7 @@ async fn keyring_items(attributes: &[(&str, &str)]) -> usize {
 fn the_secret_service_backend_works_against_an_isolated_keyring() {
     if let Some(missing) = TOOLS.iter().find(|tool| !Path::new(tool).exists()) {
         panic!(
-            "{missing} is not installed; this test needs the dbus-daemon, gnome-keyring and libsecret-tools packages"
+            "{missing} is not installed; this test needs the dbus-daemon, gnome-keyring, libsecret-tools and libglib2.0-bin packages"
         );
     }
     let root = tempfile::tempdir().unwrap();
@@ -153,27 +246,7 @@ fn the_secret_service_backend_works_against_an_isolated_keyring() {
         private_directory(&root.path().join(folder));
     }
     let bus = private_bus(root.path());
-    let started = Command::new(TOOLS[1])
-        .args(["--unlock", "--components=secrets"])
-        .env_clear()
-        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-        .env("HOME", root.path().join("home"))
-        .env("XDG_DATA_HOME", root.path().join("data"))
-        .env("XDG_RUNTIME_DIR", root.path().join("runtime"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut keyring| {
-            keyring
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"isolated-test-password")?;
-            keyring.wait()
-        })
-        .unwrap();
-    assert!(started.success());
+    isolated_keyring(root.path(), &bus.address);
 
     run_inside("inside_an_isolated_keyring", &bus.address);
 }

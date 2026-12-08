@@ -35,7 +35,7 @@ jobs:
       - name: Isolated keyring test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin
       - name: Locked source checks
         run: sh scripts/check.sh
       - name: Browser fixture qualification
