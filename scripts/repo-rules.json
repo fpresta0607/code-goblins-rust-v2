@@ -117,7 +117,7 @@
     "apps/web/src/ui/glyph-key.tsx": 2,
     "apps/web/src/ui/goblin.tsx": 1,
     "apps/web/src/ui/help/help-content.ts": 2,
-    "apps/web/src/ui/help/help-panel.tsx": 3,
+    "apps/web/src/ui/help/help-panel.tsx": 2,
     "apps/web/src/ui/help/key-hint.tsx": 1,
     "apps/web/src/ui/list-group.tsx": 1,
     "apps/web/src/ui/load-line.tsx": 2,

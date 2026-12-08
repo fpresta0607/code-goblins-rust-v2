@@ -140,7 +140,9 @@ async function assertSettingsContent(page, label) {
 
   const help = scene("Settings and Help").getByRole("region", { name: "Help", exact: true });
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
-  await assertShown(help, ["Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Stop a goblin"], label);
+  await assertShown(help, ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Stop a goblin"], label);
+  await assertShown(state("Help: no CEO to ask"), ["The CEO", "Away"], label);
+  assert.equal(await state("Help: no CEO to ask").getByText("Start tour", { exact: true }).count(), 0, `${label}: no tour while there is no CEO`);
   assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Esc"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
