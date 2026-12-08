@@ -54,7 +54,7 @@ export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { de
 export type Feature = {
   name: string;
   mark: FeatureId;
-  state: FixtureState;
+  state: FixtureState | null;
   reach: Reach;
 };
 
@@ -120,7 +120,7 @@ export const FEATURES = {
     state: "first-run",
     reach: everywhere([CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE]),
   },
-  gallery: { name: "Gallery", mark: "gallery", state: "ready", reach: everywhere([{ kind: "open", address: "#gallery" }]) },
+  gallery: { name: "Gallery", mark: "gallery", state: null, reach: everywhere([{ kind: "open", address: "#gallery" }]) },
 } as const satisfies Readonly<Record<FeatureId, Feature>>;
 
 export type FeatureMark = (typeof FEATURES)[FeatureId]["mark"];
@@ -131,8 +131,8 @@ declare module "react" {
   }
 }
 
-const WIDTHS: readonly Width[] = ["desktop", "phone"];
-const THEMES: readonly Theme[] = ["night", "light"];
+export const WIDTHS: readonly Width[] = ["desktop", "phone"];
+export const THEMES: readonly Theme[] = ["night", "light"];
 
 export function isFeatureId(value: string): value is FeatureId {
   return Object.hasOwn(FEATURES, value);

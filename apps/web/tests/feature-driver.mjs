@@ -1,0 +1,222 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { FEATURES } from "../src/feature-map.ts";
+import { THEME_STORAGE_KEY } from "../src/theme.ts";
+import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { inspectUi } from "./inspect-ui.mjs";
+
+export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
+
+const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
+
+function addCeo(fixture) {
+  const turn = { id: "ceo-startup-v1", session_id: "api-cleanup", state: "completed", text: "Start the workshop.", created_at_ms: 1, updated_at_ms: 1 };
+  const chat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [turn], takeovers: [] };
+  fixture.chats.push(chat);
+  fixture.ceoFixture = { project_id: "atlas", chat_id: chat.id };
+  fixture.turnEvents.set(turn.id, [row(turn, 1, "message", "The workshop is open.")]);
+  return chat;
+}
+
+function addGoblin(fixture) {
+  const turn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
+  const usage = { turn_id: turn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
+  const chat = { id: "pip-chat", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [turn], takeovers: [], usage };
+  fixture.chats.push(chat);
+  fixture.tasks.push({
+    id: "login-quest",
+    project_id: "atlas",
+    title: "Login tests",
+    state: "implementing",
+    worktree: null,
+    worktree_project_id: "atlas-worktree",
+    steps: [{ id: "implement", kind: "implement", state: "running", chat_id: chat.id }],
+    repairs_used: 0,
+    repairs_by_signature: {},
+    freshness_restarts: 0,
+    cleanup: "retained",
+    created_at_ms: 3,
+    updated_at_ms: 4,
+  });
+  const plan = { entries: [{ content: "Find the cause", status: "completed" }, { content: "Fix the refresh", status: "in_progress" }, { content: "Run the suite", status: "pending" }], truncated: false };
+  fixture.turnEvents.set(turn.id, [
+    row(turn, 1, "agent_plan", null, plan),
+    row(turn, 2, "message", "The refresh timer starts after the token has expired."),
+    row(turn, 3, "tool_start", null, { id: "a", name: "Read src/auth/session.rs" }, 1000),
+    row(turn, 4, "tool_end", null, { id: "a" }, 1400),
+    row(turn, 5, "tool_start", null, { id: "b", name: "Run cargo test login" }, 2000),
+  ]);
+  return turn;
+}
+
+function proposePlan(fixture, chatId) {
+  const task = (projectId, title, instruction) => ({
+    project_id: projectId,
+    title,
+    instruction,
+    base: "HEAD",
+    worker: { selection: { mode: "auto" } },
+    reviewer: { selection: { mode: "auto" } },
+    gate: { argv: ["cargo", "test"] },
+    repair_budget: { total: 3, per_signature: 3 },
+  });
+  fixture.proposalSpecs.set("retry", {
+    id: "plan-retry",
+    title: "Checkout retry",
+    max_active: 1,
+    nodes: [
+      { id: "charge", task: task("atlas", "Retry failed charges", "Retry a failed charge twice, then hand the order to support.") },
+      { id: "banner", depends_on: ["charge"], task: task("studio", "Show the retry banner", "Tell the customer the charge is being retried.") },
+    ],
+  });
+  fixture.proposals.push({ id: "retry", chat_id: chatId, created_at_ms: Date.now(), plan_id: "plan-retry", title: "Checkout retry", node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
+}
+
+const FIXTURE_STATES = {
+  "first-run": (fixture) => {
+    fixture.agents = {
+      agents: [
+        { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null },
+        { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null },
+      ],
+      available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+    };
+  },
+  ready: (fixture) => {
+    addCeo(fixture);
+  },
+  crew: (fixture) => {
+    addCeo(fixture);
+    addGoblin(fixture);
+  },
+  streaming: (fixture) => {
+    const chat = addCeo(fixture);
+    const turn = { id: "ceo-turn", session_id: "api-cleanup", state: "running", text: "Fix the failing login tests on atlas.", created_at_ms: 2, updated_at_ms: 2 };
+    chat.turns.push(turn);
+    const commands = [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }];
+    fixture.turnEvents.set(turn.id, [
+      row(turn, 1, "text_delta", "On it. Pip has the fix and Moss will check the patch."),
+      row(turn, 2, "tool_start", null, { id: "t1", name: "Read" }, 1000),
+      row(turn, 3, "tool_end", null, { id: "t1" }, 1800),
+      row(turn, 4, "tool_start", null, { id: "t2", name: "mcp__github__search_issues" }, 2000),
+      row(turn, 5, "available_commands", null, { commands }),
+    ]);
+  },
+  "waiting-question": (fixture) => {
+    addCeo(fixture);
+    fixture.question.answer = null;
+  },
+  "waiting-permission": (fixture) => {
+    addCeo(fixture);
+    const turn = addGoblin(fixture);
+    fixture.permissions = [
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        chat_id: "pip-chat",
+        turn_id: turn.id,
+        title: "cargo test login -- --nocapture",
+        tool_kind: "execute",
+        options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
+        created_at_ms: Date.now(),
+        expires_at_ms: Date.now() + 300_000,
+      },
+    ];
+  },
+  "waiting-approval": (fixture) => {
+    addCeo(fixture);
+    fixture.approvals.push({ operation_id: "approval-search", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: { query: "login" }, created_at_ms: Date.now() });
+  },
+  "waiting-plan": (fixture) => {
+    proposePlan(fixture, addCeo(fixture).id);
+  },
+};
+
+export function fixtureFor(state) {
+  const fixture = createFixtureController();
+  fixture.permissions = [];
+  fixture.question.answer = { kind: "skip" };
+  fixture.isScriptingTurns = true;
+  if (state !== null) FIXTURE_STATES[state](fixture);
+  return fixture;
+}
+
+const escapeForPattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+async function perform(page, step) {
+  if (step.kind === "open") {
+    await page.goto(`${origin}/${step.address}`);
+    return;
+  }
+  if (step.kind === "type") {
+    await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
+    return;
+  }
+  const scope = step.within ? page.locator(`[data-feature="${step.within}"]`) : page;
+  const name = step.isNamePrefix ? new RegExp(`^${escapeForPattern(step.name)}`) : step.name;
+  await scope.getByRole(step.role, { name, exact: true }).click();
+}
+
+function describe(step) {
+  if (step.kind === "open") return `opening ${step.address}`;
+  if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
+  return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
+}
+
+function hasNoLoadingLine(mark) {
+  return ![...document.querySelectorAll(`[data-feature="${mark}"] [role="status"]`)].some((line) => line.textContent.trim() === "Loading");
+}
+
+async function settle(page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
+    await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
+  });
+}
+
+export function hasPassed(report) {
+  return report.reached && report.errors.length === 0 && Object.values(report.checks).every((offenders) => offenders.length === 0);
+}
+
+export async function driveFeature(browser, id, { theme, width, out }) {
+  const feature = FEATURES[id];
+  const report = { feature: { id, name: feature.name }, options: { theme, width }, reached: false, problem: null, checks: null, errors: [], picture: out };
+  const steps = feature.reach[width];
+  if (!steps) return { ...report, problem: `${feature.name} is not shown at ${width} width`, picture: null };
+  const fixture = fixtureFor(feature.state);
+  const context = await browser.newContext({
+    viewport: VIEWPORTS[width],
+    serviceWorkers: "block",
+    storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: THEME_STORAGE_KEY, value: theme }] }] },
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => report.errors.push(error.message));
+  page.on("console", (message) => {
+    const { url } = message.location();
+    if (message.type() === "error" && !isUnservedRoute(url) && !fixture.failedOnPurpose.has(url)) report.errors.push(message.text());
+  });
+  let activity = "opening the app";
+  try {
+    await fixture.install(page);
+    await page.goto(origin);
+    for (const step of steps) {
+      activity = describe(step);
+      await perform(page, step);
+    }
+    activity = `waiting for the mark ${feature.mark}`;
+    await page.locator(`[data-feature="${feature.mark}"]`).first().waitFor();
+    if (feature.state !== null) await page.waitForFunction(hasNoLoadingLine, feature.mark);
+    report.reached = true;
+    activity = "running the design checks";
+    await page.mouse.move(0, 0);
+    await settle(page);
+    report.checks = await page.evaluate(inspectUi);
+  } catch (error) {
+    report.problem = `${activity}: ${error.message.split("\n")[0]}`;
+  } finally {
+    await mkdir(path.dirname(out), { recursive: true });
+    await page.screenshot({ path: out });
+    await context.close();
+  }
+  return report;
+}
