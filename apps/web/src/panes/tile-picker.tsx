@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PixelCharacter } from "../design-system/pixel-character";
+import { GoblinWelcome } from "../GoblinArt";
 import { LauncherChoice, type WorkshopTone } from "../design-system/primitives";
 import { CrewSessionRow } from "../ArcadeUI";
 import { Icon } from "../Icon";
@@ -38,7 +38,7 @@ export function TilePicker({ projectId, select }: { projectId: string; select: (
     .sort((a,b) => b.updated_at_ms-a.updated_at_ms || a.id.localeCompare(b.id)).slice(0, search ? 8 : 3);
   return <section className="pane tile-picker arcade-launcher" aria-label="Choose a workspace tile">
     <div className="tile-picker-content">
-      <header className="tile-picker-heading"><PixelCharacter /><h2>What are we exploring?</h2></header>
+      <header className="tile-picker-heading"><GoblinWelcome/><h2>What are we exploring?</h2></header>
       <label className="tile-picker-search"><Icon name="search" />
         <input aria-label="Search workspace tools" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a tool or conversation…" />
       </label>

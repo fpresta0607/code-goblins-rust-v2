@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Home } from "./home";
+import { ArtPackProvider } from "./GoblinArt";
 import "flexlayout-react/style/alpha_dark.css";
 import "./styles.css";
 import "./arcade-keycaps.css";
@@ -11,7 +12,7 @@ const root = document.getElementById("root");
 if (!root) throw new Error("Goblins Home root is missing");
 createRoot(root).render(
   <StrictMode>
-    <Home />
+    <ArtPackProvider><Home /></ArtPackProvider>
   </StrictMode>,
 );
 

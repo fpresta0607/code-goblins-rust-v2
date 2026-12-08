@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CrewSessionRow } from "../ArcadeUI";
-import { PixelCharacter } from "../design-system/pixel-character";
+import { GoblinWelcome } from "../GoblinArt";
 import { Icon } from "../Icon";
 import { projectForChat, roleForChat, sessionActivity } from "../session-identity";
 import { useWorkspace } from "../workspace-state";
@@ -19,7 +19,7 @@ export function CrewPane() {
   }).sort((a,b) => Number(b.role === "ceo") - Number(a.role === "ceo") ||
     b.chat.updated_at_ms - a.chat.updated_at_ms || a.chat.id.localeCompare(b.chat.id));
   return <section className="pane scroll-pane crew-pane" aria-label="Live crew">
-    <header className="crew-heading"><PixelCharacter /><h2>Your crew</h2></header>
+    <header className="crew-heading"><GoblinWelcome/><h2>Your crew</h2></header>
     <div className="crew-controls">
       <label className="tile-picker-search"><Icon name="search" /><input aria-label="Search crew" placeholder="Find a Goblin…" value={search} onChange={event => setSearch(event.target.value)} /></label>
       <label className="crew-filter"><input type="checkbox" checked={activeOnly} disabled={!fresh} onChange={event => setActiveOnly(event.target.checked)} /> Active only</label>

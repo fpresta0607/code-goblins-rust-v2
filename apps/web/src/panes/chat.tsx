@@ -4,7 +4,9 @@ import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { useTurnObservation } from "../use-turn-observation";
 import { Icon } from "../Icon";
-import { ActivityPips, QuestWelcome } from "../design-system/primitives";
+import { ActivityPips, MetadataLine, QuietStatus, QuestWelcome } from "../design-system/primitives";
+import { ProviderMark } from "../design-system/provider-mark";
+import { GoblinWelcome } from "../GoblinArt";
 import { PixelGoblin } from "../ArcadeUI";
 import { SpeechControls } from "../SpeechControls";
 import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
@@ -61,8 +63,7 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
       <div className="assistant-message">
         <div className="message-author">
           <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
-          <strong>{ROLE_LABEL[role]}</strong><small className="muted agent-provider">{agent}</small>
-          <Status value={turn.state} />
+          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<span className="provider-inline"><ProviderMark name={agent}/>{agent}</span>,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
         </div>
         {entries.length > 0 && (
           <details className="tool-activity" open={turn.state === "running"}>
@@ -458,7 +459,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           ))}
           </>
         ) : (
-          <QuestWelcome className="chat-welcome" character={role} title="What are we building?"
+          <QuestWelcome className="chat-welcome" character={role} portrait={<GoblinWelcome role={role}/>} title="What are we building?"
             context={<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
         )}
       </div>
@@ -550,8 +551,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </button>
             {toolsOpen && (
               <div className="composer-menu" role="menu" aria-label="Project tools">
-                <span>Open beside your conversation</span>
-                {(["files", "context", "terminal", "browser", "board", "verification"] as PaneKind[]).map((kind) => (
+                {(["files", "context", "terminal", "browser", "connections", "board", "verification"] as PaneKind[]).map((kind) => (
                   <button key={kind} role="menuitem" onClick={() => {
                     setToolsOpen(false);
                     open(kind);
@@ -563,6 +563,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </div>
             )}
           </div>
+          <ProviderMark name={chat?.kind || String(profile?.vendor || profile?.id || "")}/>
           <select
             aria-label="Coding agent"
             value={
@@ -631,15 +632,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </button>
         </div>
         </div>
-        {isNew ? (
-          <div className="chat-quick-actions">
-            <button onClick={() => open("files")}><Icon name="folder" />Browse files</button>
-            <button onClick={() => open("board")}><Icon name="task" />Plan a task</button>
-            <button onClick={() => open("terminal")}><Icon name="terminal" />Open terminal</button>
-          </div>
-        ) : (
-          <div className="composer-hint">Enter to send<span>Shift + Enter for a new line</span></div>
-        )}
+        {/* Contextual tools are available from the plus menu. Avoid duplicate controls. */}
       </div>
     </section>
   );
