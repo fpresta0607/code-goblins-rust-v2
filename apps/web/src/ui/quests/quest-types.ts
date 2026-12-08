@@ -4,7 +4,7 @@ import type { CheckResult } from "../check-result";
 import type { GoblinState } from "../goblin-art";
 import type { Loadable } from "../loadable";
 
-export type CheckEvidence = {
+export type CheckEvidenceView = {
   command: string | null;
   output: readonly string[];
   findings: readonly string[];
@@ -18,7 +18,7 @@ export type QuestCheckView = {
   resultText: string;
   ranBy: string;
   commit: string | null;
-  evidence: CheckEvidence | null;
+  evidence: CheckEvidenceView | null;
 };
 
 export type QuestStageView = {
