@@ -19,6 +19,7 @@ const createId = () => crypto.randomUUID();
 
 function isSameContent(a: TileContent, b: TileContent): boolean {
   if (a.kind === "goblin" && b.kind === "goblin") return a.chatId === b.chatId;
+  if (a.kind === "terminal" && b.kind === "terminal") return a.sessionId === b.sessionId;
   return a.kind === b.kind;
 }
 

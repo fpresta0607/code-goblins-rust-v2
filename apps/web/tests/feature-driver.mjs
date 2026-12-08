@@ -142,6 +142,10 @@ function addQuest(fixture) {
   ]);
 }
 
+function addTerminal(fixture) {
+  fixture.sessions.push({ ...fixture.sessions[0], id: "terminal-atlas", address: "terminal-terminal-atlas", created_at_ms: 1, updated_at_ms: 1 });
+}
+
 const FIXTURE_STATES = {
   "first-run": (fixture) => {
     fixture.agents = {
@@ -202,6 +206,10 @@ const FIXTURE_STATES = {
   quests: (fixture) => {
     addCeo(fixture);
     addQuest(fixture);
+  },
+  terminals: (fixture) => {
+    addCeo(fixture);
+    addTerminal(fixture);
   },
 };
 

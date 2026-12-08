@@ -17,6 +17,7 @@ import { SessionScene } from "./session-scene";
 import { SettingsSection } from "./settings-section";
 import { StreamDetailSection } from "./stream-detail-section";
 import { StreamSection } from "./stream-section";
+import { TerminalSection } from "./terminal-section";
 import { TileSection } from "./tile-section";
 import { TokensSection } from "./tokens-section";
 import { GallerySection } from "./gallery-section";
@@ -80,6 +81,7 @@ export function Gallery() {
         <LauncherScene />
       </GallerySection>
       <SettingsSection />
+      <TerminalSection />
     </div>
   );
 }

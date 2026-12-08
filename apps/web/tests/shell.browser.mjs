@@ -406,7 +406,8 @@ try {
   await pipTile.getByRole("button", { name: "New tile", exact: true }).click();
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
   await expect(launcher.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
-  await expect(launcher.getByRole("button", { name: "Terminal", exact: true })).toBeDisabled();
+  await expect(launcher.getByRole("button", { name: "Browser", exact: true })).toBeDisabled();
+  await expect(launcher.getByRole("button", { name: "Terminal", exact: true })).toBeEnabled();
   await launcher.getByRole("button", { name: /^Login tests/ }).waitFor();
   await expect.poll(() => placement(launcher, pipTile), { message: "a new tile opens to the right" }).toBe("right");
   await launcher.getByRole("button", { name: "Place below", exact: true }).click();
