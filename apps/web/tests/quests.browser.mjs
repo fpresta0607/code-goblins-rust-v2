@@ -285,12 +285,14 @@ try {
   await testChecks.getByText("receipt-acceptance-tests", { exact: true }).waitFor();
   await review("quest-open");
 
+  const motion = () =>
+    map.evaluate((node) => ({
+      animated: [...node.querySelectorAll("img")].filter((image) => !image.currentSrc.endsWith(".png")).length,
+      moving: [...node.querySelectorAll(".pip")].filter((pip) => getComputedStyle(pip).animationName !== "none").length,
+    }));
+  await expect.poll(motion, { message: "a working goblin acts out its work" }).toEqual({ animated: 2, moving: 6 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const motion = await map.evaluate((node) => ({
-    animated: [...node.querySelectorAll("img")].filter((image) => !image.currentSrc.endsWith(".png")).length,
-    moving: [...node.querySelectorAll(".pip")].filter((pip) => getComputedStyle(pip).animationName !== "none").length,
-  }));
-  assert.deepEqual(motion, { animated: 0, moving: 0 }, "with reduced motion every goblin rests and no mark moves");
+  await expect.poll(motion, { message: "with reduced motion every goblin rests and no mark moves" }).toEqual({ animated: 0, moving: 0 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
   login.steps[2].state = "completed";
