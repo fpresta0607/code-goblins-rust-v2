@@ -318,7 +318,11 @@ async fn exchange(
                         .lock()
                         .map_err(|_| Error::internal_error())?
                         .journal
-                        .emit("acp_config_options", None, config_snapshot(options, "setup"))
+                        .emit(
+                            "acp_config_options",
+                            None,
+                            config_snapshot(options, "setup"),
+                        )
                         .map_err(|_| Error::internal_error())?;
                 }
             }
@@ -646,18 +650,18 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
 // Arbitrary option categories, descriptions, auth data, booleans and metadata
 // are not part of the public projection. The journal redacts known secrets.
 fn config_text(value: &Value) -> Option<&str> {
-    value.as_str().filter(|text| {
-        !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
-    })
+    value
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control))
 }
 
 fn config_snapshot(options: &[Value], source: &str) -> Value {
     const MAX_CHOICES: usize = 24;
     let mut projected = Vec::new();
     for category in ["model", "mode", "thought_level"] {
-        let mut matches = options.iter().filter(|option| {
-            option["category"] == category && option["type"] == "select"
-        });
+        let mut matches = options
+            .iter()
+            .filter(|option| option["category"] == category && option["type"] == "select");
         let Some(option) = matches.next() else {
             continue;
         };
@@ -690,7 +694,10 @@ fn config_snapshot(options: &[Value], source: &str) -> Value {
                         truncated = true;
                         continue;
                     }
-                    if !choices.iter().any(|choice: &Value| choice["value"] == value) {
+                    if !choices
+                        .iter()
+                        .any(|choice: &Value| choice["value"] == value)
+                    {
                         choices.push(json!({"value": value, "name": name}));
                     }
                 }
@@ -915,7 +922,10 @@ mod tests {
         assert_eq!(snapshot["options"].as_array().unwrap().len(), 2);
         assert_eq!(snapshot["options"][0]["selected"], "m2");
         assert_eq!(snapshot["options"][0]["selected_name"], "Second");
-        assert_eq!(snapshot["options"][0]["choices"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            snapshot["options"][0]["choices"].as_array().unwrap().len(),
+            2
+        );
         assert!(!snapshot.to_string().contains("private"));
         let many = (0..40)
             .map(|i| json!({"value": i.to_string(), "name": format!("Model {i}")}))
@@ -924,7 +934,10 @@ mod tests {
             &[json!({"category":"model","type":"select","currentValue":"39","options":many})],
             "update",
         );
-        assert_eq!(snapshot["options"][0]["choices"].as_array().unwrap().len(), 24);
+        assert_eq!(
+            snapshot["options"][0]["choices"].as_array().unwrap().len(),
+            24
+        );
         assert_eq!(snapshot["options"][0]["selected_name"], "Model 39");
         assert_eq!(snapshot["options"][0]["truncated"], true);
     }
