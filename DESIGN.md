@@ -28,7 +28,7 @@ Everything else stays plain so those five stand out.
 2. **Pixel headings.** Pixelify Sans on the wordmark and large headings, with the brand gradient (mint, sky, lavender).
 3. **Keycap buttons.** A hard bottom edge on the primary action. One per view.
 4. **The dialogue frame.** Stepped corners on Command Center cards and on the alert that points to one, and nowhere else.
-5. **The working goblin.** A small pixel face whose cells light in dither order while a goblin works, and the terminal-style receipt a finished quest leaves in the chat.
+5. **The working goblin.** A small pixel goblin that acts out what a goblin is doing while it works, and the terminal-style receipt a finished quest leaves in the chat.
 
 The default theme is night: deep indigo with mint and lavender light.
 A light theme ships with it through the same tokens.
@@ -40,7 +40,7 @@ A light theme ships with it through the same tokens.
 - **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
 - **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
 - **Tile chrome.** One thin title line: portrait or icon, name, a short detail such as the repository or the address, one action that belongs to the tile where it needs one, new tile, close. No tab strip, no second toolbar.
-- **Stream.** One renderer for the CEO and every goblin. Each action a goblin takes is one row: an icon, a verb and its target, with the result at the end. A row opens on click to show the command and its output, or the edit. A call to a connector wears that connector's logo and reads as its name and its tool in words. A helper a goblin starts is a row with its own face that opens the helper's session. A plan a goblin writes is a checklist with a block meter. A long run of finished actions folds to one line with a count, thinking folds to one line with its duration, and long output shows its first lines with one line that opens the rest. Numbers, charts, tables and pictures a goblin produces render in the stream at the point where it produced them. They are drawn from the theme's tokens and switch with the theme; only real pictures and live pages keep their own colors. A file a goblin produces opens in a tile, never in another window. While a turn runs, its last line is the working goblin beside the harness's own word for what it is doing, and it reads Compacting, Retrying with the attempt and reason, or Stopping when that is the truth. It is the stream's only animation, it shows no clock, and it moves by transform and opacity alone. The stream follows new output until you scroll up, and then offers one control to jump to the latest.
+- **Stream.** One renderer for the CEO and every goblin. Each action a goblin takes is one row: an icon, a verb and its target, with the result at the end. A row opens on click to show the command and its output, or the edit. A call to a connector wears that connector's logo and reads as its name and its tool in words. A helper a goblin starts is a row with its own face that opens the helper's session. A plan a goblin writes is a checklist with a block meter. A long run of finished actions folds to one line with a count, thinking folds to one line with its duration, and long output shows its first lines with one line that opens the rest. Numbers, charts, tables and pictures a goblin produces render in the stream at the point where it produced them. They are drawn from the theme's tokens and switch with the theme; only real pictures and live pages keep their own colors. A file a goblin produces opens in a tile, never in another window. While a turn runs, its last line is the working goblin beside the harness's own word for what it is doing, and it reads Compacting, Retrying with the attempt and reason, or Stopping when that is the truth. The goblin acts out what the turn last reported. It is the stream's only animation, it shows no clock, and it moves in whole cells by a stepped transform alone. The stream follows new output until you scroll up, and then offers one control to jump to the latest.
 - **Command Center.** A tile that holds everything waiting on you as a stack of cards, one at a time: a question, a command to run, a sign-in or credential step, a review of a finished quest. A question card shows who asks, the question, short notes, radio answers with the recommended one marked, a free answer, and Send decision. A run card shows the command, where it runs and what it changes, and runs it in a terminal tile on one click. A step card lists only the steps that need you, and a secret goes to the keychain without a goblin seeing it. A review card shows the checks, the size of the change and its evidence, with Merge and Send back; it opens here, not in a separate browser. A plan review fills the tile: the plan on the left and your notes on the right. You mark a phrase, a part of a diagram or a point on a picture, type or dictate a note, and send the notes back or approve. While a card is waiting, the Command Center entry in the sidebar is the green keycap with its count, and the chat points to the card with the same button; the chat never repeats the card.
 - **Plans and playbooks.** A playbook is a saved graph for one kind of work: design work, a bug fix, a new feature, a security review. The CEO picks the playbook that fits and proposes it as a card in the Command Center. The card lists the stages in order, with stages that run together side by side; each stage shows its goblin, its harness and model, and how many skills and connectors it carries. Choosing a stage shows why its model was routed: a six-axis radar of what the stage needs, drawn dashed, against the model, drawn solid, then the lane, the fallback, the skills and the connectors. You can edit the graph, save it as a playbook, add a note to any stage, and approve.
 - **Checking.** Every quest carries one of four checking tiers: mechanical, standard, deep or critical. The plan card names the tier, and a finished quest shows one line of what was checked and by whom, which opens to the evidence. Only a critical quest waits for you before it merges.
@@ -109,6 +109,25 @@ With reduced motion, every goblin shows its still portrait.
 Art is the V1 animated roster in `apps/web/src/assets/roster`: 22 personas, each with a portrait and eight loops, four workshop scenes and the brand marks.
 Its source is the `assets/v1-animated-goblin-roster` branch.
 Record the source, license and dimensions of every asset in `apps/web/NOTICE.md`.
+
+The working goblin is not one of the crew.
+It is the product's own mark: a whole goblin on a 16 by 16 grid, with a head, ears, eyes, a body, arms and feet.
+Its frames are data in `apps/web/src/ui/sprite-layout.ts`, never image files, in four tones from tokens: skin, shade, ink and glow.
+Ink follows the sunk surface and glow follows the text color, so it holds in both themes.
+It is 32px in the stream and 64px on the receipt.
+It has eight activities: thinking, reading, running, searching, waiting, done, failed and idle.
+Each activity is a loop of six to ten frames on a clock of eight ticks a second, and a frame is held for whole ticks.
+Thinking looks around and twitches an ear.
+Reading scans a lit page.
+Running taps at a terminal whose cursor blinks.
+Searching reaches out and pulls a find back.
+Waiting looks straight out and taps a foot.
+Idle breathes by one cell.
+Done hops once and failed droops once, and each then rests on its last frame.
+Every move is a whole cell: nothing rotates, scales, fades or lands between cells.
+A tap or a hop has an anticipation frame before it and a settle frame after, and the ears follow the head a frame late.
+The activity comes from the state of the turn and the latest event it journaled, and anything unknown is thinking.
+Standing still, or with reduced motion, it shows the one still frame of its activity.
 
 ## Motion
 

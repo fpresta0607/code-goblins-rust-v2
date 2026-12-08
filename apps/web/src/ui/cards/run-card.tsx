@@ -4,6 +4,7 @@ import { Keycap } from "../keycap";
 import { TextButton } from "../text-button";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
+import { CardPager } from "./card-pager";
 import { FactList, type CardFact } from "./fact-list";
 
 type RunCardProps = {
@@ -11,12 +12,14 @@ type RunCardProps = {
   asker: string;
   command: string;
   facts: readonly CardFact[];
+  pager?: { position: number; total: number; onPositionChange: (position: number) => void };
+  isBusy?: boolean;
   onCopy: () => void;
   onSkip: () => void;
-  onRun: () => void;
+  onRun?: () => void;
 };
 
-export function RunCard({ persona, asker, command, facts, onCopy, onSkip, onRun }: RunCardProps) {
+export function RunCard({ persona, asker, command, facts, pager, isBusy = false, onCopy, onSkip, onRun }: RunCardProps) {
   return (
     <DialogueFrame>
       <CardHeader persona={persona} state="waiting" title={asker} />
@@ -26,9 +29,12 @@ export function RunCard({ persona, asker, command, facts, onCopy, onSkip, onRun 
       </div>
       <FactList facts={facts} />
       <CardFoot>
-        <TextButton onClick={onSkip}>Skip</TextButton>
+        {pager && <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />}
+        <TextButton disabled={isBusy} onClick={onSkip}>
+          Skip
+        </TextButton>
         <span className="flex-1" />
-        <Keycap icon="play" onClick={onRun}>
+        <Keycap icon="play" disabled={isBusy || !onRun} onClick={onRun}>
           Run
         </Keycap>
       </CardFoot>

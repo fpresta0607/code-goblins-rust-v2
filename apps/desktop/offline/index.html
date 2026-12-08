@@ -1,3 +1,109 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Code Goblins · Workshop</title><link rel="stylesheet" href="style.css"></head>
-<body><main><header><img src="goblin-mark.svg" alt="" width="64" height="64"><div><span>CODE GOBLINS · DEVELOPMENT PREVIEW</span><h1>Open your workshop</h1></div></header><p class="status">Controller not connected</p><p>Your native client is ready. Start or reconnect to the local Rust controller from the <strong>Workshop</strong> menu. A window never owns the lifetime of your coding agents.</p><ol><li>Install the pinned Herdr Core <strong>0.1.23</strong> executable. Set <code>GOBLINS_HC</code> if it is outside the usual installation paths.</li><li>Choose <strong>Workshop → Start local engine</strong>, or <strong>Reconnect</strong> if you already started it.</li><li>Once connected, use Help &amp; setup to add your first project and configure your agents.</li></ol><aside><h2>Need to recover?</h2><p>Use the same controller state directory with <code>goblinsd doctor</code> and inspect the private <code>desktop-engine.log</code> if startup is uncertain. Never launch repeatedly or delete the state directory to fix a connection.</p></aside><footer>Local-only · One engine · MIT license · No native commands granted to remote pages.</footer></main></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Code Goblins</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header><img src="goblin-mark.svg" alt="" width="64" height="64"><div><span>Code Goblins development preview</span><h1>Open your workshop</h1></div></header>
+
+<p class="state step" id="step-wsl">Checking Windows Subsystem for Linux</p>
+<p class="state step" id="step-distribution">Starting Ubuntu</p>
+<p class="state step" id="step-tools">Checking the tools in Ubuntu</p>
+<p class="state step" id="step-engine">Looking for a running engine</p>
+<p class="state step" id="step-install">Installing the engine in Ubuntu</p>
+<p class="state step" id="step-herdr">Placing Herdr Core beside the engine</p>
+<p class="state step" id="step-start">Starting the engine</p>
+<p class="state step" id="step-wait">Waiting for the engine to answer</p>
+<p class="state step" id="step-loopback">Connecting Windows to the engine</p>
+
+<section class="state problem" id="wsl-missing">
+<h2>Windows Subsystem for Linux is not installed</h2>
+<p>Open the Start menu, type PowerShell, choose Run as administrator and run <code>wsl --install -d Ubuntu</code>. Restart Windows when it asks, then open Code Goblins again.</p>
+</section>
+<section class="state problem" id="wsl-unreadable">
+<h2>Windows Subsystem for Linux did not give a readable answer</h2>
+<p>Try again, and restart Windows if it stays this way.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="wsl-version-one">
+<h2>Ubuntu is on WSL 1 and the engine needs WSL 2</h2>
+<p>In PowerShell run <code>wsl --set-default-version 2</code> and then <code>wsl --set-version Ubuntu 2</code>.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="ubuntu-missing">
+<h2>Ubuntu is not installed in Windows Subsystem for Linux</h2>
+<p>In PowerShell run <code>wsl --install -d Ubuntu</code> and choose a Linux user name and password when it asks.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="ubuntu-unavailable">
+<h2>Ubuntu did not answer</h2>
+<p>Try again, and restart Windows if it stays this way.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="tools-missing">
+<h2>Ubuntu is missing tools the engine needs</h2>
+<p>Open Ubuntu from the Start menu and run <code>sudo apt update &amp;&amp; sudo apt install -y git python3 bubblewrap nodejs npm openssl</code>.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="engine-files-missing">
+<h2>This installation has no engine files</h2>
+<p>Install Code Goblins again.</p>
+</section>
+<section class="state problem" id="install-failed">
+<h2>The engine could not be installed</h2>
+<p>Install Code Goblins again. The window title names what was refused.</p>
+</section>
+<section class="state problem" id="herdr-failed">
+<h2>Herdr Core could not be placed beside the engine</h2>
+<p>Install Code Goblins again. The window title names what was refused.</p>
+</section>
+<section class="state problem" id="herdr-missing">
+<h2>Herdr Core 0.1.23 is not installed</h2>
+<p>Install Herdr Core 0.1.23, or set <code>GOBLINS_HC</code> to where it is.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="engine-unverified">
+<h2>An engine record exists that could not be verified</h2>
+<p>No second engine was started. Check the first one with <code>goblinsd doctor</code> before you try again.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="engine-unanswered">
+<h2>The engine is running but does not answer</h2>
+<p>No second engine was started.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="start-failed">
+<h2>The engine could not be started</h2>
+<p>Nothing was left running.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="engine-exited">
+<h2>The engine stopped while it was starting</h2>
+<p>The reason is in <code>desktop-engine.log</code> in the engine's private state folder.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="update-rolled-back">
+<h2>The new engine version did not start</h2>
+<p>The previous version is selected again.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="start-unconfirmed">
+<h2>The engine did not answer in time</h2>
+<p>It may still be starting, so it was not started a second time.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="loopback-blocked">
+<h2>The engine runs in Ubuntu but Windows cannot reach it</h2>
+<p>WSL normally forwards 127.0.0.1 to Windows. Check that <code>localhostForwarding</code> is not turned off in your <code>.wslconfig</code> file.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+
+<p class="default">Opening your workshop</p>
+</main>
+</body>
+</html>

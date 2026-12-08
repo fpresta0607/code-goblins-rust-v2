@@ -1,90 +1,21 @@
 //! Native shell trust boundary. No credentials in URLs, logs or WebView IPC.
-use serde::Deserialize;
-use std::{
-    fs::{self, DirBuilder, OpenOptions},
-    io::Read,
-    net::SocketAddr,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::Path,
-    time::Duration,
-};
+use std::{io::Read, time::Duration};
 use tauri::Url;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Failure>;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Connection {
-    protocol_version: u32,
-    address: SocketAddr,
-    instance: String,
-    pid: u32,
-}
-
-pub fn private_state(path: &Path, create: bool) -> Result<()> {
-    if !path.is_absolute() || path == Path::new("/") {
-        return Err("state directory must be an absolute private path".into());
-    }
-    if create {
-        DirBuilder::new().mode(0o700).recursive(true).create(path)?;
-    }
-    let metadata = fs::symlink_metadata(path)?;
-    // SAFETY: geteuid has no arguments.
-    if !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-        || path.canonicalize()? != path
-    {
-        return Err("state directory is not a private canonical owner directory".into());
-    }
-    Ok(())
-}
-
-pub fn read_connection(path: &Path) -> Result<Connection> {
-    private_state(path, false)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path.join("connection.json"))?;
-    let metadata = file.metadata()?;
-    // SAFETY: geteuid has no arguments.
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-        || metadata.len() > 4096
-    {
-        return Err("invalid private controller connection record".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(4097).read_to_end(&mut bytes)?;
-    if bytes.len() > 4096 {
-        return Err("connection record exceeds size limit".into());
-    }
-    let record: Connection = serde_json::from_slice(&bytes)?;
-    if record.protocol_version != 1
-        || !record.address.ip().is_loopback()
-        || record.address.port() == 0
-        || record.pid == 0
-        || uuid::Uuid::parse_str(&record.instance)
-            .ok()
-            .is_none_or(|id| id.to_string() != record.instance)
-    {
-        return Err("unrecognized controller identity or nonloopback address".into());
-    }
-    Ok(record)
-}
-
-/// Check the public protocol and a protected endpoint before allowing a
-/// navigation. A loopback port alone does not prove controller identity.
-pub fn connect(path: &Path) -> Result<Url> {
-    let record = read_connection(path)?;
-    let origin = format!("http://{}", record.address);
-    let client = reqwest::blocking::Client::builder()
+pub fn client() -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(1500))
-        .build()?;
+        .build()?)
+}
+
+/// The public protocol check. It shows that a Goblins controller answers at
+/// this origin, not which one: identity also needs the instance token.
+pub fn health(client: &reqwest::blocking::Client, origin: &str) -> Result<()> {
     let response = client
         .get(format!("{origin}/v2/health"))
         .send()?
@@ -101,25 +32,49 @@ pub fn connect(path: &Path) -> Result<Url> {
     {
         return Err("unsupported controller health response".into());
     }
-    let protected = client
-        .get(format!("{origin}/v2/resources"))
-        .header("x-goblins-token", &record.instance)
-        .send()?;
-    if protected.status() != reqwest::StatusCode::OK {
-        return Err("controller instance authentication failed".into());
-    }
-    Ok(Url::parse(&format!("{origin}/"))?)
+    Ok(())
 }
 
+// WebView2 has no custom schemes, so on Windows Tauri serves the packaged
+// disconnected screen from an http origin instead of tauri://localhost.
+#[cfg(not(windows))]
+const OFFLINE: &str = "tauri://localhost/index.html";
+#[cfg(windows)]
+const OFFLINE: &str = "http://tauri.localhost/index.html";
+
 pub fn offline() -> Url {
-    Url::parse("tauri://localhost/index.html").expect("constant URL")
+    Url::parse(OFFLINE).expect("constant URL")
+}
+
+/// The packaged page with one of its blocks shown. The page has no script:
+/// its stylesheet shows the block the fragment names.
+pub fn offline_at(anchor: &str) -> Url {
+    let mut url = offline();
+    url.set_fragment(Some(anchor));
+    url
+}
+
+/// The one action the packaged page offers is a plain link to this address,
+/// so trying again needs neither a script nor a native command.
+pub fn is_retry(url: &Url) -> bool {
+    is_packaged_origin(url) && url.path() == "/retry"
+}
+
+#[cfg(not(windows))]
+fn is_packaged_origin(url: &Url) -> bool {
+    url.scheme() == "tauri" && url.host_str() == Some("localhost")
+}
+
+#[cfg(windows)]
+fn is_packaged_origin(url: &Url) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("tauri.localhost") && url.port().is_none()
 }
 
 pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
     if !url.username().is_empty() || url.password().is_some() {
         return false;
     }
-    if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
+    if is_packaged_origin(url) {
         return matches!(url.path(), "/" | "/index.html");
     }
     connected.is_some_and(|base| {
@@ -130,7 +85,6 @@ pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn only_the_verified_origin_or_offline_page_is_allowed() {
@@ -143,36 +97,38 @@ mod tests {
             ("https://example.com/", false),
             ("http://name@127.0.0.1:4729/", false),
             ("http://127.0.0.1.example.com:4729/", false),
+            #[cfg(not(windows))]
             ("tauri://localhost/index.html", true),
+            #[cfg(not(windows))]
             ("tauri://localhost/other", false),
+            #[cfg(windows)]
+            ("http://tauri.localhost/index.html", true),
+            #[cfg(windows)]
+            ("http://tauri.localhost/other", false),
+            #[cfg(windows)]
+            ("http://tauri.localhost:4729/index.html", false),
+            #[cfg(windows)]
+            ("http://name@tauri.localhost/index.html", false),
+            #[cfg(windows)]
+            ("tauri://localhost/index.html", false),
         ] {
-            assert_eq!(allowed_navigation(&Url::parse(url).unwrap(), Some(&home)), expected);
+            assert_eq!(allowed_navigation(&Url::parse(url).unwrap(), Some(&home)), expected, "{url}");
         }
         assert!(!allowed_navigation(&home, None));
+        assert!(allowed_navigation(&offline(), None));
     }
 
     #[test]
-    fn connection_requires_a_private_file_and_loopback() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().canonicalize().unwrap().join("state");
-        private_state(&state, true).unwrap();
-        let path = state.join("connection.json");
-        let record = |address: &str| serde_json::json!({
-            "protocol_version": 1,
-            "address": address,
-            "instance": "11111111-1111-4111-8111-111111111111",
-            "pid": 1,
-        });
-        fs::write(&path, record("127.0.0.1:4729").to_string()).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(read_connection(&state).is_ok());
-        fs::write(&path, record("192.0.2.1:4729").to_string()).unwrap();
-        assert!(read_connection(&state).is_err());
-        fs::write(&path, record("127.0.0.1:4729").to_string()).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read_connection(&state).is_err());
-        fs::rename(&path, state.join("other")).unwrap();
-        symlink(state.join("other"), path).unwrap();
-        assert!(read_connection(&state).is_err());
+    fn a_block_of_the_offline_page_is_allowed_and_only_its_own_link_retries() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let block = offline_at("wsl-missing");
+        assert_eq!(block.fragment(), Some("wsl-missing"));
+        assert!(allowed_navigation(&block, None));
+        assert!(!is_retry(&block));
+        let retry = offline().join("retry").unwrap();
+        assert!(is_retry(&retry));
+        // The link is handled natively and is never a page to load.
+        assert!(!allowed_navigation(&retry, Some(&home)));
+        assert!(!is_retry(&home.join("retry").unwrap()));
     }
 }

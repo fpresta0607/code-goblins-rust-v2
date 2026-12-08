@@ -1,0 +1,24 @@
+import { AccountsStates } from "./accounts-states";
+import { EnvironmentStates } from "./environment-states";
+import { GallerySection } from "./gallery-section";
+import { LiveStates } from "./live-states";
+import { SettingsScene } from "./settings-scene";
+import { SettingsStates } from "./settings-states";
+import { UpdatesStates } from "./updates-states";
+import { UsageScene } from "./usage-scene";
+import { UsageStates } from "./usage-states";
+
+export function SettingsSection() {
+  return (
+    <GallerySection id="settings" title="Settings, usage and help">
+      <SettingsScene />
+      <UsageScene />
+      <SettingsStates />
+      <UpdatesStates />
+      <AccountsStates />
+      <EnvironmentStates />
+      <UsageStates />
+      <LiveStates />
+    </GallerySection>
+  );
+}

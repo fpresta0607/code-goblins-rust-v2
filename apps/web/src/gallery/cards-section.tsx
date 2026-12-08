@@ -2,6 +2,7 @@ import { AwayCard } from "../ui/cards/away-card";
 import { ReviewCard } from "../ui/cards/review-card";
 import { RunCard } from "../ui/cards/run-card";
 import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
+import { BarList } from "../ui/stream/bar-list";
 import { AWAY_FACTS, AWAY_STATS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
@@ -30,6 +31,33 @@ export function CardsSection() {
         <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <QuestionCardFixture initialSelectedId={null} />
           <QuestionCardFixture initialSelectedId="other" />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="A lone question with its evidence, and a command in a stack">
+        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+          <QuestionCardFixture
+            total={1}
+            evidence={
+              <BarList
+                label="Checkout test runs: 11 passed, 1 failed"
+                bars={[
+                  { label: "passed", value: "11", ratio: 1 },
+                  { label: "failed", value: "1", ratio: 0.09, isMuted: true },
+                ]}
+              />
+            }
+          />
+          <RunCard
+            persona="operations"
+            asker="Rook asks you to run this"
+            command="npm run migrate -- --env staging"
+            facts={RUN_FACTS}
+            pager={{ position: 1, total: 4, onPositionChange: noop }}
+            onCopy={noop}
+            onSkip={noop}
+            onRun={noop}
+          />
         </div>
       </GalleryGroup>
 

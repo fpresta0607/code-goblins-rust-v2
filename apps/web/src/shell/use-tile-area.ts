@@ -1,0 +1,76 @@
+import { useEffect, useState } from "react";
+import {
+  findTile,
+  listTiles,
+  moveTile,
+  openTile,
+  readTileLayout,
+  removeTile,
+  replaceTileContent,
+  serializeTileLayout,
+  TILE_LAYOUT_STORAGE_KEY,
+  toggleMaximized,
+  type SplitDirection,
+  type Tile,
+  type TileContent,
+} from "./tile-layout";
+
+const createId = () => crypto.randomUUID();
+
+function isSameContent(a: TileContent, b: TileContent): boolean {
+  if (a.kind === "goblin" && b.kind === "goblin") return a.chatId === b.chatId;
+  return a.kind === b.kind;
+}
+
+/** The tiles beside the CEO. The layout is a stored preference; closing a tile never stops a session. */
+export function useTileArea() {
+  const [layout, setLayout] = useState(() => readTileLayout(localStorage.getItem(TILE_LAYOUT_STORAGE_KEY)));
+  // The tile last asked for, and a count that moves even when the same tile is asked for again.
+  const [focus, setFocus] = useState<{ tileId: string | null; revision: number }>({ tileId: null, revision: 0 });
+  useEffect(() => {
+    localStorage.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
+  }, [layout]);
+
+  const tiles = listTiles(layout);
+  const setFocusedId = (tileId: string) => setFocus((current) => ({ tileId, revision: current.revision + 1 }));
+
+  /** Shows the tile that holds this content, opening one beside the anchor if none does. */
+  const open = (content: TileContent, anchorId: string | null = null): void => {
+    const existing = findTile(layout, (tile) => isSameContent(tile.content, content));
+    if (existing) {
+      setFocusedId(existing.id);
+      if (layout.maximizedId !== null && layout.maximizedId !== existing.id) setLayout({ ...layout, maximizedId: null });
+      return;
+    }
+    const tile: Tile = { id: createId(), content };
+    setLayout(openTile(layout, tile, anchorId, "right", createId));
+    setFocusedId(tile.id);
+  };
+
+  return {
+    layout,
+    tiles,
+    focus,
+    open,
+    openLauncher: (anchorId: string | null) => open({ kind: "launcher", anchorId, placement: "right" }, anchorId),
+    close: (tileId: string) => setLayout(removeTile(layout, tileId)),
+    toggleMaximized: (tileId: string) => setLayout(toggleMaximized(layout, tileId)),
+    /** Turns a launcher into the tool chosen in it, or shows that tool's tile if it is already open. */
+    choose: (launcherId: string, content: TileContent) => {
+      const existing = findTile(layout, (tile) => isSameContent(tile.content, content));
+      if (existing) {
+        setLayout({ ...removeTile(layout, launcherId), maximizedId: null });
+        setFocusedId(existing.id);
+      } else {
+        setLayout(replaceTileContent(layout, launcherId, content));
+        setFocusedId(launcherId);
+      }
+    },
+    placeLauncher: (launcher: Tile, anchorId: string | null, placement: SplitDirection) => {
+      const moved: Tile = { id: launcher.id, content: { kind: "launcher", anchorId, placement } };
+      setLayout(moveTile(layout, moved, anchorId, placement, createId));
+    },
+  };
+}
+
+export type TileArea = ReturnType<typeof useTileArea>;
