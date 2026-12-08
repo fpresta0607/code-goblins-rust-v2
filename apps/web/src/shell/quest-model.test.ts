@@ -4,8 +4,8 @@ import { GATE_FAILED, GATE_PASSED, GATE_RUNNING, QUEST_CHECKS, QUEST_PLAN } from
 import type { GateReceipt, QuestChecks, QuestPlan } from "../settings-api.ts";
 import type { Loadable } from "../ui/loadable.ts";
 import type { QuestStageView } from "../ui/quests/quest-types.ts";
-import type { Project, TaskRecord } from "../workspace-api";
-import type { CrewSources } from "./crew-model.ts";
+import type { Chat, Project, TaskRecord } from "../workspace-api";
+import { nameOrRole, type CrewSources } from "./crew-model.ts";
 import { questDetail, questGroups, questList } from "./quest-model.ts";
 
 type Step = TaskRecord["steps"][number];
@@ -293,6 +293,7 @@ test("a planned quest has no goblin yet, so it shows the neutral goblin at rest"
     persona: "general",
     state: "idle",
     title: "Show the retry banner",
+    goblinName: null,
     roleName: "Goblin",
     repository: "Atlas",
     harness: null,
@@ -300,6 +301,21 @@ test("a planned quest has no goblin yet, so it shows the neutral goblin at rest"
   assert.equal(planned?.task, null);
   assert.equal(planned?.projectId, "atlas");
 });
+
+const conversation = (id: string, name: string | null): Chat => ({ id, name, title: id, kind: "codex", cwd: ATLAS.cwd, created_at_ms: 0, updated_at_ms: 0, turns: [] });
+
+const QUEST_ROW_NAMES: readonly { case: string; name: string | null; expected: readonly [string | null, string] }[] = [
+  { case: "names its current goblin", name: "Moss", expected: ["Moss", "Moss"] },
+  { case: "shows the role when the session carries no name", name: null, expected: [null, "Reviewer"] },
+];
+
+for (const { case: description, name, expected } of QUEST_ROW_NAMES) {
+  test(`a quest row ${description}`, () => {
+    const chats = [conversation("planner-chat", "Iris"), conversation("pip-chat", "Pip"), conversation("moss-chat", name)];
+    const [row] = questList({ ...sources([LOGIN]), chats }, []);
+    assert.deepEqual([row.member.goblinName, nameOrRole(row.member)], expected);
+  });
+}
 
 test("a quest that waits says what the engine reports it waits for, and a quest the engine gives no reason says none", () => {
   const quests = questList(

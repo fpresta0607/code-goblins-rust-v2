@@ -137,6 +137,7 @@ function plannedMember(node: PlanNode, sources: CrewSources): CrewMember {
     persona: personaForRole("neutral"),
     state: "idle",
     title: node.title,
+    goblinName: null,
     roleName: ROLE_LABEL.neutral,
     repository: sources.projects.find((project) => project.id === node.project_id)?.name ?? null,
     harness: null,

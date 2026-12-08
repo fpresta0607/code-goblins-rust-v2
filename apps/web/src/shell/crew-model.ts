@@ -9,6 +9,7 @@ export type CrewMember = {
   persona: string;
   state: GoblinState;
   title: string;
+  goblinName: string | null;
   roleName: string;
   repository: string | null;
   harness: string | null;
@@ -30,6 +31,14 @@ const WORKING_TASK_STATES: readonly string[] = ["preparing", "planning", "implem
 
 export function personaForRole(role: CrewRole): string {
   return role === "neutral" ? "general" : role;
+}
+
+export function nameOrRole(member: Pick<CrewMember, "goblinName" | "roleName">): string {
+  return member.goblinName ?? member.roleName;
+}
+
+export function crewLabel(member: Pick<CrewMember, "title" | "goblinName" | "roleName" | "repository">): string {
+  return [member.title, member.goblinName, member.roleName, member.repository].filter((part) => part !== null).join(", ");
 }
 
 /** A goblin's state as the controller reports it. Stale data never looks busy. */
@@ -85,6 +94,7 @@ export function questMember(task: TaskRecord, sources: CrewSources): CrewMember 
     persona: personaForRole(role),
     state: questState(task, goblinState, sources.isFresh),
     title: task.title,
+    goblinName: chat?.name ?? null,
     roleName: ROLE_LABEL[role],
     repository: sources.projects.find((project) => project.id === task.project_id)?.name ?? null,
     harness: chat?.kind ?? null,
@@ -100,6 +110,7 @@ function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
     persona: personaForRole(role),
     state: chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)),
     title: chat.title || "Untitled",
+    goblinName: chat.name ?? null,
     roleName: ROLE_LABEL[role],
     repository: projectForChat(chat, [...sources.projects])?.name ?? null,
     harness: chat.kind,

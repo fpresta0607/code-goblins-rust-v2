@@ -10,6 +10,7 @@ const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => (
   persona: "general",
   state: "idle",
   title,
+  goblinName: null,
   roleName: "Goblin",
   repository: null,
   harness: null,
@@ -17,7 +18,7 @@ const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => (
 });
 
 const CREW = ["Login tests", "Checkout review", "Export speed", "Deploy script"].map((title) => member(title));
-const EVERYONE = [...CREW, member("Old cleanup", { roleName: "Builder", repository: "Atlas", harness: "codex" })];
+const EVERYONE = [...CREW, member("Old cleanup", { goblinName: "Rollo", roleName: "Builder", repository: "Atlas", harness: "codex" })];
 const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests" } as const;
 const titles = (query: string, isListingAll = false) => launcherResults(query, CREW, EVERYONE, isListingAll).map((result) => (result.kind === "goblin" ? result.member.title : TOOL_TITLES[result.kind]));
 
@@ -33,6 +34,7 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["login", ["Login tests"]],
   ["  CHECKOUT ", ["Checkout review"]],
   ["builder", ["Old cleanup"]],
+  ["rollo", ["Old cleanup"]],
   ["atlas", ["Old cleanup"]],
   ["codex", ["Old cleanup"]],
   ["sett", ["Settings"]],

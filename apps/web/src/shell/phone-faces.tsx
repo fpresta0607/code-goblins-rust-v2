@@ -1,6 +1,7 @@
 import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
 import { StateMark } from "../ui/state-mark";
+import { crewLabel } from "./crew-model";
 import { useShell } from "./shell-context";
 
 type PhoneFacesProps = {
@@ -27,7 +28,7 @@ export function PhoneFaces({ ceoState, hasCeoConversation, onOpenCeo }: PhoneFac
         </button>
       )}
       {goblins.map((member) => (
-        <button key={member.id} type="button" aria-label={`${member.title}, ${member.roleName}`} onClick={() => openGoblin(member.chatId)} className={FACE_CLASSES}>
+        <button key={member.id} type="button" aria-label={crewLabel(member)} onClick={() => openGoblin(member.chatId)} className={FACE_CLASSES}>
           <Goblin persona={member.persona} state={member.state} size="md" />
           <span className="absolute right-1 bottom-1">
             <StateMark state={member.state} />

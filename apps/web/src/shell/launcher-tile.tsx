@@ -5,7 +5,7 @@ import { IconButton } from "../ui/icon-button";
 import { Launcher, type LauncherToolId } from "../ui/launcher";
 import { ResultRow } from "../ui/result-row";
 import { CrewDetail } from "./crew-detail";
-import { memberForChat, type CrewMember } from "./crew-model";
+import { crewLabel, memberForChat, type CrewMember } from "./crew-model";
 import { launcherResults, type LauncherTool } from "./launcher-search";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
@@ -91,6 +91,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                     persona={result.member.persona}
                     state={result.member.state}
                     title={result.member.title}
+                    label={crewLabel(result.member)}
                     detail={<CrewDetail member={result.member} />}
                     onSelect={() => tiles.choose(tile.id, { kind: "goblin", chatId: result.member.chatId })}
                   />

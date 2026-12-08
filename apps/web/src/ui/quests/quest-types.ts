@@ -41,6 +41,7 @@ export type QuestRowView = {
   persona: string;
   state: GoblinState;
   title: string;
+  label?: string;
   detail: ReactNode;
 };
 
