@@ -6,9 +6,9 @@ use crate::{
 };
 use anyhow::Context;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io::{IsTerminal, Read, Write},
     path::Path,
@@ -741,10 +741,82 @@ impl Parser {
     }
 }
 
+const MAX_STREAMS: usize = 256;
+const STREAM_TEXT_FIELDS: &[&str] = &[
+    "name",
+    "text",
+    "old_text",
+    "new_text",
+    "content",
+    "title",
+    "description",
+    "summary",
+    "error",
+];
+
 struct Stream {
     kind: String,
     data: Value,
     held: HeldText,
+}
+
+struct Snapshot {
+    restore: String,
+    data: Map<String, Value>,
+    ends: BTreeMap<String, HeldText>,
+    withheld: BTreeSet<String>,
+}
+
+fn continue_fields(
+    scrubber: &Scrubber,
+    ends: &mut BTreeMap<String, HeldText>,
+    path: &mut String,
+    key: &str,
+    whole: &mut Value,
+    should_withhold: bool,
+) -> (Value, bool) {
+    match whole {
+        Value::String(text) if STREAM_TEXT_FIELDS.contains(&key) => {
+            let (continued, pending) =
+                scrubber.continue_text(ends.entry(path.clone()).or_default(), text);
+            *text = continued;
+            let kept = if should_withhold {
+                text.len() - pending
+            } else {
+                text.len()
+            };
+            (Value::from(&text[..kept]), kept < text.len())
+        }
+        Value::Array(items) => {
+            let mut written = Vec::new();
+            let mut is_withheld = false;
+            for (index, item) in items.iter_mut().enumerate() {
+                let length = path.len();
+                path.push_str(&format!("/{index}"));
+                let (kept, withheld) =
+                    continue_fields(scrubber, ends, path, key, item, should_withhold);
+                path.truncate(length);
+                written.push(kept);
+                is_withheld |= withheld;
+            }
+            (Value::Array(written), is_withheld)
+        }
+        Value::Object(fields) => {
+            let mut written = Map::new();
+            let mut is_withheld = false;
+            for (name, item) in fields.iter_mut() {
+                let length = path.len();
+                path.push_str(&format!("/{name}"));
+                let (kept, withheld) =
+                    continue_fields(scrubber, ends, path, name, item, should_withhold);
+                path.truncate(length);
+                written.insert(name.clone(), kept);
+                is_withheld |= withheld;
+            }
+            (Value::Object(written), is_withheld)
+        }
+        other => (other.clone(), false),
+    }
 }
 
 struct Journal {
@@ -754,6 +826,7 @@ struct Journal {
     bytes: usize,
     scrubber: Scrubber,
     streams: BTreeMap<String, Stream>,
+    snapshots: BTreeMap<String, Snapshot>,
     session_id: Option<String>,
     last_message: Option<String>,
 }
@@ -766,6 +839,7 @@ impl Journal {
             bytes: 0,
             scrubber: Scrubber::default(),
             streams: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
             session_id: None,
             last_message: None,
         })
@@ -833,15 +907,66 @@ impl Journal {
         let text = text.map(|text| self.scrubber.scrub(&text));
         self.record(kind, text, data)
     }
-    fn emit_delta(&mut self, kind: &str, data: Value, text: &str) -> Result<()> {
-        let stream = self
-            .streams
-            .entry(format!("{kind}\u{0}{data}"))
-            .or_insert_with(|| Stream {
-                kind: kind.to_owned(),
-                data: data.clone(),
-                held: HeldText::default(),
+    fn emit_stream(
+        &mut self,
+        kind: &str,
+        stream: String,
+        restore: &str,
+        is_final: bool,
+        data: Value,
+    ) -> Result<()> {
+        let Value::Object(fields) = data else {
+            return self.emit(kind, None, data);
+        };
+        if self.snapshots.len() >= MAX_STREAMS && !self.snapshots.contains_key(&stream) {
+            self.flush_streams()?;
+        }
+        let snapshot = self
+            .snapshots
+            .entry(stream.clone())
+            .or_insert_with(|| Snapshot {
+                restore: restore.to_owned(),
+                data: Map::new(),
+                ends: BTreeMap::new(),
+                withheld: BTreeSet::new(),
             });
+        let mut written = Map::new();
+        for (name, mut whole) in fields {
+            let mut path = format!("/{name}");
+            let (kept, is_withheld) = continue_fields(
+                &self.scrubber,
+                &mut snapshot.ends,
+                &mut path,
+                &name,
+                &mut whole,
+                !is_final,
+            );
+            if is_withheld {
+                snapshot.withheld.insert(name.clone());
+            } else {
+                snapshot.withheld.remove(&name);
+            }
+            written.insert(name.clone(), kept);
+            snapshot.data.insert(name, whole);
+        }
+        if is_final
+            && let Some(snapshot) = self.snapshots.remove(&stream)
+            && !snapshot.withheld.is_empty()
+        {
+            self.record(&snapshot.restore, None, Value::Object(snapshot.data))?;
+        }
+        self.record(kind, None, Value::Object(written))
+    }
+    fn emit_delta(&mut self, kind: &str, data: Value, text: &str) -> Result<()> {
+        let key = format!("{kind}\u{0}{data}");
+        if self.streams.len() >= MAX_STREAMS && !self.streams.contains_key(&key) {
+            self.flush_streams()?;
+        }
+        let stream = self.streams.entry(key).or_insert_with(|| Stream {
+            kind: kind.to_owned(),
+            data: data.clone(),
+            held: HeldText::default(),
+        });
         let written = self.scrubber.push(&mut stream.held, text);
         if written.is_empty() {
             return Ok(());
@@ -853,6 +978,11 @@ impl Journal {
             let written = self.scrubber.flush(&mut stream.held);
             if !written.is_empty() {
                 self.record(&stream.kind, Some(written), stream.data)?;
+            }
+        }
+        for (_, snapshot) in std::mem::take(&mut self.snapshots) {
+            if !snapshot.withheld.is_empty() {
+                self.record(&snapshot.restore, None, Value::Object(snapshot.data))?;
             }
         }
         Ok(())
