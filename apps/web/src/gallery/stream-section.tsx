@@ -74,6 +74,14 @@ export function StreamSection() {
         </div>
       </GalleryGroup>
 
+      <GalleryGroup title="Rows with nothing to open, and a failed call">
+        <div className="grid max-w-composer gap-1">
+          <ActionRow icon="terminal" verb="Run" target="cargo test login" note="3.4s" />
+          <ConnectorRow provider="github" name="GitHub" tool="Search issues" duration="0.8s" />
+          <ConnectorRow isFailed provider="vercel" name="Vercel" tool="Get deployment" duration="1.2s" />
+        </div>
+      </GalleryGroup>
+
       <GalleryGroup title="Working goblin">
         <div className="grid gap-1">
           <WorkingLine phase={{ kind: "working", word: "Brewing" }} />
