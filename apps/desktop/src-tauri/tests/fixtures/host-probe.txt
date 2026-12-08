@@ -1,0 +1,9 @@
+goblins-host=1
+tool.git=present
+tool.python3=present
+tool.bwrap=present
+tool.node=present
+tool.npx=present
+tool.openssl=present
+selection=none
+herdr=missing

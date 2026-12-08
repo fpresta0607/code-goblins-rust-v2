@@ -1,0 +1,4 @@
+# The host script is embedded into the Windows build and run by /bin/sh.
+src-tauri/src/wsl-host.sh text eol=lf
+# Recorded command output, compared byte for byte.
+src-tauri/tests/fixtures/* -text
