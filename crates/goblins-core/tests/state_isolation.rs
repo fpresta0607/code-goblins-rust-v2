@@ -88,3 +88,23 @@ fn symlinked_database_is_rejected() {
         Err(StateError::InvalidInput(_))
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn database_and_sidecars_are_owner_only_even_when_created_loose() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("state.sqlite3");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let store = StateStore::open(&path).unwrap();
+    store.events(0, 1).await.unwrap();
+
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.clone().into_os_string();
+        file.push(suffix);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{suffix:?} must be owner-only");
+    }
+}
