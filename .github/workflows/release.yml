@@ -112,6 +112,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - name: Isolated keyring test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin
       - name: Run every source check and package the engine archive from the tagged commit
         run: sh scripts/package-dev.sh "$RUNNER_TEMP/engine-archive"
       - name: Write the engine manifest the signing job signs, and hand over both hashes
