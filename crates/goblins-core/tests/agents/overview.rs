@@ -20,9 +20,10 @@ async fn an_installed_agent_is_listed_with_its_state_and_what_the_registry_now_o
     assert_eq!(agent.version, "1.0.0");
     assert_eq!(agent.offered_version.as_deref(), Some("1.1.0"));
     assert!(agent.update_available);
-    assert_eq!(
-        agent.icon_url.as_deref(),
-        Some("https://cdn.fixture.invalid/fixture-agent.svg")
+    assert!(
+        !serde_json::to_string(&overview)
+            .unwrap()
+            .contains("cdn.fixture.invalid")
     );
     assert_eq!(agent.reason, None);
     let report = agent.report.as_ref().expect("what the agent reported");

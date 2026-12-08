@@ -462,10 +462,10 @@ fn candidate(
         profile.protocol == HarnessProtocol::Acp && !profile.executable.is_absolute();
     // An agent installed from the registry gets work only after a probe of it
     // passed. Its readiness is the probe's finding, never a declaration.
-    let acp_not_ready = snapshot
-        .agents
-        .get(&profile.id)
-        .filter(|agent| profile.protocol == HarnessProtocol::Acp && !agent.ready);
+    let acp_not_ready = snapshot.agents.get(&profile.id).filter(|agent| {
+        profile.protocol == HarnessProtocol::Acp
+            && !(agent.ready && agent.program.as_deref() == Some(profile.executable.as_path()))
+    });
     let executable = if acp_unselected || acp_uninstalled || acp_not_ready.is_some() {
         None
     } else {
@@ -489,7 +489,11 @@ fn candidate(
         block(
             &mut reasons,
             RouteReasonCode::AgentNotReady,
-            agent.reason.clone(),
+            if agent.ready {
+                "the catalog names a program other than the one a probe passed".to_owned()
+            } else {
+                agent.reason.clone()
+            },
         );
     } else if executable.is_none() {
         block(

@@ -53,6 +53,8 @@ pub struct CatalogSnapshot {
 pub struct AgentReadiness {
     pub ready: bool,
     pub reason: String,
+    #[serde(default)]
+    pub program: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

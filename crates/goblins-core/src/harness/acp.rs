@@ -298,6 +298,20 @@ fn waited(trouble: &Mutex<Option<Trouble>>) -> Error {
     Error::internal_error()
 }
 
+fn bind_session(output: &Mutex<AcpOutput>, session: &SessionId) -> std::result::Result<(), Error> {
+    if session.0.is_empty() || session.0.len() > 256 || session.0.contains('\0') {
+        return Err(Error::invalid_params());
+    }
+    let mut output = output.lock().map_err(|_| Error::internal_error())?;
+    let journal = &mut output.journal;
+    let id = session.0.to_string();
+    journal
+        .emit("session", None, json!({"id": id}))
+        .map_err(|_| Error::internal_error())?;
+    journal.session_id = Some(id);
+    journal.file.sync_all().map_err(|_| Error::internal_error())
+}
+
 /// The SDK made this error itself because the agent's connection ended; the
 /// agent did not send it. The pinned SDK marks those, and words the rest.
 fn connection_ended(error: &Error) -> bool {
@@ -402,48 +416,44 @@ async fn exchange(
                         )
                         .map_err(|_| Error::internal_error())?;
                 }
+                let (bound, binding) = tokio::sync::oneshot::channel();
+                let bound_output = output.clone();
+                let bound_trouble = trouble.clone();
                 if let Some(id) = resume {
                     if !init.agent_capabilities.load_session {
                         return Err(Error::invalid_params());
                     }
-                    let response = connection
+                    connection
                         .send_request(LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers))
-                        .block_task()
-                        .await
-                        .map_err(|error| heard(&trouble, error))?;
-                    Ok((id, response.config_options.unwrap_or_default()))
+                        .on_receiving_result(async move |reply| {
+                            let _ = bound.send(match reply {
+                                Ok(response) => bind_session(&bound_output, &id)
+                                    .map(|()| (id, response.config_options.unwrap_or_default())),
+                                Err(error) => Err(heard(&bound_trouble, error)),
+                            });
+                            Ok(())
+                        })?;
                 } else {
-                    let response = connection
+                    connection
                         .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
-                        .block_task()
-                        .await
-                        .map_err(|error| heard(&trouble, error))?;
-                    Ok((
-                        response.session_id,
-                        response.config_options.unwrap_or_default(),
-                    ))
+                        .on_receiving_result(async move |reply| {
+                            let _ = bound.send(match reply {
+                                Ok(response) => bind_session(&bound_output, &response.session_id)
+                                    .map(|()| {
+                                        (
+                                            response.session_id,
+                                            response.config_options.unwrap_or_default(),
+                                        )
+                                    }),
+                                Err(error) => Err(heard(&bound_trouble, error)),
+                            });
+                            Ok(())
+                        })?;
                 }
+                binding.await.map_err(|_| Error::internal_error())?
             })
             .await
             .map_err(|_| waited(&trouble))??;
-            if session.0.is_empty() || session.0.len() > 256 || session.0.contains('\0') {
-                return Err(Error::invalid_params());
-            }
-            {
-                let mut output = output.lock().map_err(|_| Error::internal_error())?;
-                let journal = &mut output.journal;
-                let id = session.0.to_string();
-                // Replay emitted by session/load happened before the binding in
-                // this invocation and will not be attributed to the new turn.
-                journal
-                    .emit("session", None, json!({"id": id}))
-                    .map_err(|_| Error::internal_error())?;
-                journal.session_id = Some(id);
-                journal
-                    .file
-                    .sync_all()
-                    .map_err(|_| Error::internal_error())?;
-            }
             if model.is_some() || effort.is_some() {
                 options = tokio::time::timeout(
                     SETUP_TIMEOUT,
@@ -487,13 +497,6 @@ async fn exchange(
                         )
                         .map_err(|_| Error::internal_error())?;
                 }
-            }
-            {
-                // What the agent sent while the session was set up is shown,
-                // and is not an answer to a prompt it had not yet received.
-                let mut output = output.lock().map_err(|_| Error::internal_error())?;
-                output.final_text = Some(String::new());
-                output.answered = false;
             }
             prompt_attempted.store(true, Ordering::Release);
             prompt_active.store(true, Ordering::Release);

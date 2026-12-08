@@ -30,7 +30,10 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 ## Work in flight
 
-CI on the pushed tip `5e93c51` is red for two reasons, both from the keys work, and a third round on that branch is fixing them: the isolated keyring test fails on the runner at `crates/goblins-core/tests/secret_service.rs:114` because `secret-tool store` fails on its private bus, and GitHub's secret scanner reports a made-up JSON Web Token in a test in `integrations/validate.rs`.
+CI on the pushed tip `58a33d5` passed the source qualification, with the isolated keyring test running on the runner, and the model checks.
+The release validation job failed there because it runs every source check through `scripts/package-dev.sh` on a runner without the keyring test's packages.
+`41bb14e` installs them in that job and in the release workflow's engine job, and a repository rule now fails any workflow job that runs the source checks without them.
+GitHub's secret scanner still reports a made-up JSON Web Token that an earlier commit carried in a test in `integrations/validate.rs`.
 The scanner checks every commit of the pull request, so the made-up token stays flagged in history after the fix until the owner marks that incident as a test value in his GitGuardian dashboard.
 The rule that follows: no credential-shaped literal in the source; tests build such values at run time.
 The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
@@ -38,7 +41,7 @@ On December 8 the owner said "Implement all the remaining changes before product
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
-The TLA+ models merged locally as `010b027` after that push and are not pushed yet.
+The TLA+ models merged as `010b027`, and their CI job passes.
 `feat/v2-integration` was pushed on December 8 with everything up to the repository rules merge and this section; pushes are batched because each one starts the long desktop builds.
 On `558ca03` the scripts suite passed in the Linux clone and the web checks passed on Windows; the engine checks last ran on `39b85bb`, and nothing under `crates/` changed between the two.
 
@@ -68,15 +71,15 @@ A worker listed as running belongs to that session; if the session has ended, re
   Its second round merged as `93ec4b0`: one shared press for every engine operation (`use-operation-press.ts`), a first run that offers only ready agents and lasts until the CEO has a turn, the slash menu in goblin tiles through the one composer, a copy check in the design lint that removed four disclaimer lines, and the code review's fixes.
   Two things it could not settle in the web app, both for the engine: the CEO setup route requires a registered `project_id`, so the first run now makes the owner choose a project for the CEO, where `DESIGN.md` says the CEO works across every project; and the shell test fixture still answers `/v2/agents` with 404 by default although the engine serves it.
 - `worktree-agent-a3d373ae295daf304`: the feature map tied to the code's types, a driver command that opens a feature by id against the fixture controller and runs the design checks, a browser test that walks the whole map, and the skill `.agents/skills/goblins-verify/SKILL.md`.
-  Built at `e72ae4c` with 36 features and green checks; not merged, because it is merging the current integration branch and adding the tour to the map first.
-  The driver is `node tests/feature.mjs [feature] [--theme night|light] [--width desktop|phone] [--out picture.png]` in `apps/web` after a build, and the walk covers 120 views in about 35 seconds.
+  Merged as `d2d1651` with 54 features, and the web checks pass on the merged result.
+  The driver is `node tests/feature.mjs [feature] [--theme night|light] [--width desktop|phone] [--out picture.png]` in `apps/web` after a build, and the walk covers 192 views.
   A new tile kind, launcher tool, card kind or first-run step without a map entry fails `tsc`, so the Quests tile must add its entry when it merges.
   It found that six of the nine launcher tools in `DESIGN.md` are not in the new shell yet and show as disabled: terminal, browser, files, Git, quests and connections. Quests is in flight; the other five are remaining work for the shell, and the older workspace at `#legacy` still holds a terminal and a browser.
 - `worktree-agent-a1f44d0888f87f8e7`: the Quests tile from `DESIGN.md`: each quest as a live stage map with one block per check, the checks of a chosen stage with their evidence, and the project's rules, on typed contracts with "not reported yet" where the engine serves nothing.
   Merged locally as `4894707` (tip `1b052ee`); the plan card and the tile draw stages through one file, `apps/web/src/ui/stage-graph.tsx`, top to bottom with stages that run together side by side.
   From live engine data today it shows quests, stages with their goblins and states, a verify stage's gate receipt as its check, and the reason a waiting quest waits.
   Everything else says "not reported yet" until the engine serves two routes, which belong to step 6 of the remaining work:
-  `GET /v2/tasks/{id}/checks` returning `tier` and `stages` as a list of `{step_id, depends_on, checks}`, each check with `id`, `name`, `result` (passed, failed or not_run), an optional `summary`, `ran_by` (`{kind:"engine"}` or `{kind:"goblin", step_id}`), and for a passed or failed check `commit` and `evidence {receipt_id, command?, output?, findings}`;
+  `GET /v2/tasks/{id}/checks` returning `tier` and `stages` as a list of `{step_id, kind, depends_on, checks}` with `kind` one of plan, implement, verify, repair or review, each check with `id`, `name`, `result` (passed, failed or not_run), an optional `summary`, `ran_by` (`{kind:"engine"}` or `{kind:"goblin", step_id}`), and for a passed or failed check `commit` and `evidence {receipt_id, command?, output?, findings}`;
   and `GET /v2/projects/{id}/rules` returning `{rules: [{id, name, count, previous_count}]}`.
   Known gaps: `/v2/tasks` is still read through the shell's older unvalidated reader, a task whose stage is queued still shows working pips, and the engine's waiting reasons are not written in one style.
 - `worktree-agent-aefd26e048cc08c73`: the five-card tour led by the CEO and the five ideas in the Help tile, with every teaching sentence in `apps/web/src/ui/help/help-content.ts`, the one file the design lint allows them in.
@@ -85,7 +88,30 @@ A worker listed as running belongs to that session; if the session has ended, re
   Help's older line "Go away: the CEO decides and reports back" makes that claim already and is true only once Away mode merges.
   Whether the tour was offered is kept in local storage as `goblins-tour`, the way the mode and theme are kept.
 - At 15:15 the owner interrupted the session, which stopped the keys, CEO, release and feature map workers; he then said to continue, and each was resumed from its transcript with its uncommitted edits intact.
-- The agent install fix round is running on `worktree-agent-aab51f2e4aa64f90d`, from the integration branch with the keys and CEO work merged: the owner's sign-in decision, the model's findings, the security review's findings, the two replies that disagree with the web contract, and the flaky test.
+- The agent install fix round is on the integration branch as the one commit `e99b70c`, taken from the branch tip `4789af5` as a tree.
+  The worker reports every finding listed above fixed with a test except one, and the merged result passes the checks in the Linux clone with 544 tests.
+  Two reviews of the round then found more, and a third round on the same branch is fixing them; they block a release, not a push.
+  Life cycle, each traced: a failure journaled but not applied before a stop is never applied (`agents/observe.rs`); a login's `sign_in` marker is never cleared when the probe changes nothing else, which refuses every later sign-in (`agents/sign_in.rs`, `agents/mod.rs`); a second update before the first has worked replaces the proven fallback with an unproven version (`agents/life.rs`); a waiting candidate is switched on a probe from before a restart; and a probe or first turn that times out or gives no answer leaves the agent failed with nothing returning.
+  The exploration test drives only the transition function, so its invariants about routing, switching and the catalog hold on a hand-written copy of the store and the service.
+  Security: the archive check and the extractor parse an archive differently, so a hostile archive whose checksum the registry lists can pass the check and then extract a symlink or a parent path (`agents/archive.rs`); the fix is one in-process parser that both checks and writes.
+  Redaction still passes a secret inside a word that holds a web address, a key and value separated by spaces, and short or single-class tokens (`agents/failure.rs`); sign-in method arguments and the turn failure report reach storage unredacted.
+  An agent that writes inside its own install folder fails its next probe as changed and is rolled back, so what real agents write there must be established.
+  The life cycle is now one transition function in `crates/goblins-core/src/agents/life.rs`, with an exploration test that stops between any two writes.
+  Not fixed: the sign-in reply is still `{agent, sign_in}` where the web contract expects `{card_id}`, because the Command Center has no step card that carries an agent, a version, steps and a login session and closes when a probe passes; that card source, its route and a `step` kind are separate work.
+  A conversation moves to an updated agent only when the new version reports `loadSession` and accepts `session/load` with the saved session id; otherwise it stays on its last version.
+  Its work makes these lines wrong, still to be corrected: `docs/harness-protocols.md` 89, 94, 138 to 143 and 170, and `docs/operations.md` 110.
+  Not verified live: real registry downloads, the redirect and address checks against real hosts, real agents and sign-in.
+- Started on the evening of December 8, each on its own worktree branch.
+  The Windows first launch that prepares WSL, Ubuntu and missing packages itself, as one explicit state machine behind ports (gate H06); it touches only the desktop crate and builds on Windows with `CARGO_TARGET_DIR` set to `C:\dev\.goblins-desktop-target`.
+  Corrections to the lines of `docs/portfolio-and-mobile.md`, `docs/harness-protocols.md` and `docs/production-publisher.md` listed in this section as wrong.
+  The terminal and connections tiles for the shell.
+  Composer parity for gates C06 and C09: drafts that survive a reload, Up and Down history recall, Escape to stop, the interrupt key and `@` file mentions.
+  A stable generated name for every goblin, assigned by the engine at session creation from a data file and shown in the crew row, the tile title and the Quests tile; on December 8 the owner looked at the sidebar, which shows the stage's role where the name belongs, and asked whether each goblin still has its own name with its task under the CEO.
+  The website page's downloads and truth pass, in the website repository's worktree, with nothing pushed or deployed.
+  The Quests tile rework merged as `ceab6a7` after the owner asked for a roadmap and for the goblin styling to be fixed.
+  The stage map is a line that branches and joins, laid out by `apps/web/src/ui/stage-graph-layout.ts`, left to right when its own width fits the stages and top to bottom otherwise; quests are grouped under their project; and every portrait sits in one round frame, placed by per-portrait ear line and head center in `apps/web/src/ui/goblin-art.ts`.
+  Its pictures are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
+  The tour's review fixes merged as `4e90970`: its quest card now opens the Quests tile, and `apps/web/src/shell/preferences.ts` keeps the tour and tile area working when storage refuses.
 - `worktree-agent-ae33901556a70cf78`: Away mode in the engine (remaining work, step 2), ported from V1's AFK contract at `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md`.
   Built at `0902c91` with 527 tests passing: the switch as one transition function in `crates/goblins-core/src/away/switch.rs`, routes under `/v2/away`, the CLI `goblinsd away`, and the tools `goblins_away_switch`, `goblins_away_decide` and `goblins_away_hold`.
   Not merged: a security review blocks it, and a fix round is running on these findings.
@@ -133,7 +159,8 @@ A worker listed as running belongs to that session; if the session has ended, re
   Its work makes lines 51 and 126 to 128 of `docs/harness-protocols.md` wrong, still to be corrected.
   The agent install fix round starts from the integration branch once this is merged, because both change `agents/probe.rs`, `install.rs` and `sign_in.rs`.
 - `worktree-agent-a0b1ebf01a26b23c5`: the release workflow that turns a tag into signed installers, a signed update manifest and a draft release, in commits `0d581c5`, `9b27460` and `578efb2`.
-  Not merged: a security review found that three of its four signing jobs break the rule in `docs/production-publisher.md` that a signing job runs no repository or package code.
+  Merged as `9307b0e` after five rounds and a last review that said to merge; what follows is its history and what is still open.
+  Its first security review found that three of its four signing jobs break the rule in `docs/production-publisher.md` that a signing job runs no repository or package code.
   The Windows job runs the Tauri CLI and a PowerShell Gallery module with the signing identity live, the update job runs an npm package with the update key in reach, and the engine job runs a repository script with the engine key; pre-release tags also skip the `main` check, and no hashes pass between jobs.
   It was then restructured in commits `d7c7d21`, `9f6b8e1`, `2db5b70`, `6a705d2`, `fa6ccf1` and `6833060` so that a signing job has no checkout, installs nothing unpinned and signs only files whose hashes it was handed, and merged the integration branch as `be948f2`.
   A second review confirmed the signing jobs now meet the rule and found one new high problem, which a third round is fixing: the MSI is signed with only the program inside it checked, so the unprivileged bundling job could add files or an install-time action.
@@ -152,6 +179,18 @@ A worker listed as running belongs to that session; if the session has ended, re
   It has never run and cannot be proven until the owner has placed credentials and a pre-release tag is run.
   As written it reads, from an environment named `release`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, the variables `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`, `SIGNING_PUBLISHER` and `APPLE_SIGNING_IDENTITY`, and the repository variables `TAURI_UPDATER_PUBLIC_KEY` and `ENGINE_SIGNING_PUBLIC_KEY`.
   It also needs the version in `tauri.conf.json`, still 0.1.0, set to the tag's version, and the installer does not yet prepare WSL.
+  The fifth round (`8a8abb6`, `1cbdb2f`, `19ba832`, `f3cec13`) pins the MSI summary properties, accounts for every stream and storage in the installer file, refuses to install an older version over a newer one, and adds `.github/CODEOWNERS`; run `48175646961` passed its Windows content check with no differences.
+  The reviewer's last pass found nothing blocking and three low items.
+  The code owner list missed files a release reads, and `fb9a757` widened it to the whole `.github/` folder, the manifests and lock files, `build.rs`, `Info.plist`, the attributes files, `deploy/` and `docs/production-acceptance.md`, whose checkboxes the stable release gate reads.
+  The stream listing loop also ends on an error result, and a table with a crafted name could forge a summary line; both are a sixth round on the same branch, to be proven by one more run on `wip/release-pipeline`.
+  Accepted and unchanged: Tauri 2.13.0's installer template looks up the install folder under the current user's registry while the installer runs elevated, so a process running as that user can point an upgrade at a folder it can write to.
+  Removing that takes a newer Tauri that drops the lookup for per-machine installs, or our own copy of the template kept in step on every Tauri upgrade.
+  Unproven until a credentialed pre-release run: Azure signing, the signed installer's stream check, Apple signing and notarisation, minisign with the update key, and the update path.
+  The sixth round (`a2be27b`, `f19ff1a`) fixed both and merged as `0fcc288`; run `48178333893` passed the Windows content check on it.
+  The website links a download as `releases/latest/download/<asset name>`, as V1's page does, which needs asset names that do not change between versions.
+  The draft job uploads `Code-Goblins_<version>_x64.msi`, `Code-Goblins_<version>_aarch64.dmg` and `Code-Goblins_<version>_amd64.deb` with their signatures, the macOS update bundle, `latest.json` or `preview.json`, and `SHA256SUMS`.
+  A seventh round adds byte-for-byte copies as `Code-Goblins_x64.msi`, `Code-Goblins_aarch64.dmg` and `Code-Goblins_amd64.deb`, listed in `SHA256SUMS`, so the website's links never change.
+  macOS is built for Apple silicon only.
 - The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
   A read-only survey on December 8 (he said "Yes, open it") found the page is not ready to go live, and that merging it now would replace the live V1 Windows installer on the site's `main` with "Coming soon".
   The site is Next.js on Vercel, `goblins.siqstack.com` serves `/goblins`, the route is `src/app/goblins/page.tsx`, the content is in `src/data/goblins.ts` and `src/components/goblins/`, and CI runs the content check, tests, type check and build.
@@ -192,7 +231,108 @@ On December 8 the owner added a verification standard, to be built into that wor
   A model does not check the code: after a fix, a regression test must drive the real controller through the trace.
   Lean is not installed and nothing here needs it yet.
 
+## Gate audit of December 8
+
+A read-only audit of `00953f6` against the acceptance document, from the code and test names with nothing run, found 5 of the 49 open gates built against stand-in agents, 36 partly built and 8 not started.
+Built, each still needing its live or clean-machine proof: A02, B01, C04, C07 and G04.
+Not started: A05 (Away, in flight), A08 (a root-issue fingerprint and issue filing), C05 (uploads), D01 (V1 import), E03 (the review record), F06 (shared caches and a disk view), H09 (the migration rehearsal) and H12 (publication).
+The largest missing piece of each partly built gate:
+
+- A01 shared instructions across agents; A03 parent and child tasks with a child cap; A04 code carried between stages, tiers wired in, an owner's edit of a playbook, claims and the overlap wake; A06 scheduled asks and missed-run recovery; A07 switching a stalled task to another agent in the same worktree.
+- B02 a full qualification run of the five starter agents; B03 the older `wrapper.rs` and `pi_rpc.rs` drivers remain; B04 isolated homes per account and the default sandbox; B05 collecting provider usage and reset times; B06 and B07 the V1 classification set and decide block; B08 model lists per account and effort routing; B09 answering a permission with the UI closed, where requests expire at 300 seconds; B10 the Plan, Standard and Full mapping with an owner grant.
+- C01 tool, permission and sub-agent events in AG-UI and the official client in the web app; C03 diagrams, drawings and notes on parts; C06 `@` file mentions; C08 the `!` shell mode; C09 drafts that survive a reload and search over conversations.
+- D07 budgets, stow, compaction recovery and the notes folder in the repository.
+- E01 a Windows and a clean-install run; E02 swap by drag; E05 the Git tile; E07 the Browser tile; E08 a return path other than decline; E09 files and pictures in a tile; E10 a recorded contrast check in both themes; E11 the accounts, usage, updates, storage and compact routes.
+- G01 tiers used by tasks, risk paths and rule kinds; G06 the merge train and hold; G09 disk limits.
+- H05 an installer run on each platform; H06 WSL preparation; H07 the app updater and its notice; H08 restore, a clone with a new identity, uninstall and archiving; H11 final screenshots.
+
+Required by the acceptance text with no work found: generated goblin names, the looping stage with a pass limit, the turn record with tokens, cost and stall marking, the per-use price ceiling and price catalog, the MCP registry format with OAuth and keychain tokens, the "Compact now" command, desktop notifications, scheduled archiving and the update checker.
+
+## Engine design for checks, rules, assignment and overlap
+
+Made from the code on December 8 by a read-only design pass; none of it is built.
+It rests on these facts.
+`checking.rs` defines the tiers and `decide`, and nothing at task creation calls it; `playbooks.rs` `instantiate` drops the playbook's tier and class.
+Every task runs plan, implement, verify and review with repairs capped at 3 (`tasks.rs`).
+A gate receipt binds the command, both fingerprints, HEAD and the environment digest (`gates.rs`).
+The paths an agent edits reach only each turn's `events.jsonl`, so they cannot be queried by project or session.
+Each stage starts a new chat whose prompt is built once in `add_chat`.
+
+Checks and rules, one worker, in four steps that each merge alone:
+
+1. Tier at creation.
+   `create_task` stores `{tier, reasons, raises}`: the higher of `decide` on the built-in class and on the classifier's class, raised to the playbook's floor and by risk paths from policy and from the rules file.
+   Each passed gate runs `decide` again on the real diff and may only raise.
+   Files: `checking.rs`, `delivery_policy.rs`, `playbooks.rs`, `application.rs`, `tasks.rs`.
+2. `rules.rs`.
+   The rules file is `.goblins/rules.json` in the project's repository: `{rules: [{id, name, kind: forbidden_text | count_down | fixed_files, text, paths, except, counts, files}], risk_paths, features}`.
+   It is read at the base commit and evaluated over the paths changed since base, with literal text only.
+   In a quest's own edit of that file, lowering a count or adding a rule passes; raising a count, removing a rule or adding an exception fails unless `rule_changes_v1` holds the owner's decision for that exact file digest.
+3. Checks on the verify step, as rows in `task_checks_v1` written where the gate passes.
+   A failed rule leads to a repair as a failed gate does; gate and review checks are derived, and a check the tier requires that the engine does not run is `not_run`.
+4. Routes: `GET /v2/tasks/{id}/checks`, `GET /v2/projects/{id}/rules` and an owner-only `POST /v2/projects/{id}/rules/decisions`, with a test that parses the replies against `apps/web/src/settings-api.ts`.
+
+Assignment and overlap, a second worker, in four steps:
+
+5. The edit record.
+   The ACP wrapper keeps `edits.json` of worktree-relative paths from diffs and from edit, delete and move locations, the reconcile copies it into `chat_edits_v1`, and `task_sessions_v1` ties chat, task and project with a start time.
+   `git status` at each stage boundary catches edits made through a shell.
+6. Claims and assignment.
+   `NodeSpec` gains `touches` (folders or `feature:id`, empty meaning the whole project) and `assignment {choice: join | queue | new, behind, reason}`.
+   A node waits, naming the quest it waits for, while its claims overlap an active task's claims or recorded edits.
+   The next safe boundary is the held task reaching Ready, which the queue already waits for.
+7. The overlap wake.
+   Each tick one query joins new edits to other active tasks in the project into `edit_overlaps_v1` with a unique pair, which with the wake transaction makes the wake fire once across a restart.
+   Both tasks hold before their next step, and `goblins_overlap_decide` names the one that continues.
+8. The session digest: `add_chat` adds one line per open quest in the project, up to a cap.
+
+The halves share only `TaskRequest.touches` and lines in the router.
+Pure functions that get an exhaustive bounded test: `claims_overlap`, `classify_rule_change`, `overlap_hold`, and that a tier never goes down.
+No new TLA+ model: admission runs in the scheduler's one transaction, and the once-only wake is the cursor protocol `CeoWake.tla` already models.
+Not established: whether real ACP adapters report a diff or a location for every write; whether goblins commit in their worktrees, on which the `commit` of a check depends; the engine has no feature map to read, so `features` in the rules file is a proposal; and the web app has no field for `assignment` yet.
+
+## Design for carrying V1 over
+
+Made on December 8 by a read-only study of the V1 archive and the V2 code, for gates D01, H09, B06 and B07; none of it is built.
+The study read structure and counts only, never the text of a ruling or a memory.
+
+What the V1 home holds, in WSL under `~/goblins-v1-archive`:
+
+- The owner's dated rulings, word for word, in `data/overlord.md`, with no tier markers, so every one counts as pinned.
+- 84 logged answers to goblins' questions in `state/rulings/ruling-*.json`.
+- 1,829 fact files in `data/memory/` with frontmatter, `MEMORY.md` with one pin, a memory archive, and 1,777 decided lessons in `state/lessons/decided/`.
+- The startup catalog `data/memory/startup.json`: version 1, 1,832 sources and 4,094 byte ranges, each with a SHA-256; its schema is in `build-clone/docs/contract/memory.md`.
+- `data/routing.json` with 10 lanes and no decide block, so the decision model was never turned on in this home.
+- V1's classifier is code and not data: 11 classes, each with risk and complexity, decided by ordered patterns over the ask; its only labelled cases are its own tests.
+
+What V2 lacks: project notes hold editable text for one project and overwrite on save, with no fleet scope, byte range, digest, authority, tier or expiry; there is no place for the answer log, the lessons or the catalog; there are 4 task classes with keywords in code; and `decision_model.rs` has one provider's address written into the engine.
+
+The design, in steps that each merge alone:
+
+1. Engine: `classification.rs` with `crates/goblins-core/policy/classification.json` holding V1's 11 classes, their risk, the ordered patterns and the escalation set, and a parity test against cases ported from V1's own tests.
+   It needs the `regex` crate and widens `TaskClass`, which changes checking tiers and playbook files, so it belongs with or after step 1 of the checks design.
+2. Engine: the decide block as data with a required base address and no provider named in engine code; an answer may raise a class or tier and never lower it; each call stores the tokens and cost the reply reported.
+3. Script only: `dispatch-policy.py` carries a V1 decide block across switched off and prints every V1 key it did not carry.
+4. Engine: `goblinsd v1-import --from <copy> [--dry-run] [--project <v1 name>=<v2 id|unmapped>]`.
+   It runs offline under the controller lock, reads only a copy, and refuses if a source file changed while it read.
+   Original bytes are kept once per file by digest, and a record is a byte range into them with its authority (ruling, fact, history, answer or lesson), scope, projects, tier, expiry and approval; text is never re-encoded.
+   Records cannot be updated or deleted, retirement is append-only, and only the owner retires a pinned record.
+   Every V1 project name must be mapped to a V2 project or marked unmapped, and unmapped records are visible to the owner only.
+   A second run over the same copy writes nothing; a changed copy makes a new import that supersedes the old one.
+   The dry run prints counts and refusals, never record text.
+5. Script only: `scripts/v1-rehearsal.py` for H09, which imports a read-only copy into a scratch state folder, rebuilds every source file from the stored ranges and compares digests, checks counts against its own, and checks that no project sees another's records.
+
+The owner must check himself: the project mapping (9 of the catalog's 22 project names match no folder under `~/code`), a few of his rulings as the import shows them, which V2 account each lane maps to, and whether to turn the decision model on.
+Not established: whether each catalog digest still matches its file, whether the Windows copy and the WSL archive are identical, and whether new tables require a higher `SCHEMA_VERSION`.
+The real V1 briefs and all ruling text stay out of the V2 repository.
+
 ## How to work here without losing time
+
+- On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
+  The integration history was rebuilt without that branch's commits, with the same final tree, and the agent install work is taken from that branch as a tree and committed as one commit, never merged.
+  Before any merge with `--no-ff`, run `git merge-base --is-ancestor 817adb6 <branch>`; a branch that holds it gets its own commits cherry-picked instead.
+  The old line is kept locally as `backup/integration-before-clean` and must never be pushed.
+  `scripts/test_repo_rules.py` now fails on a credential-shaped literal in any tracked file, and the scan before a push reads every commit in the range, not only the final difference.
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
@@ -230,8 +370,19 @@ On December 8 the owner added a verification standard, to be built into that wor
 
 - Signing and notarisation credentials go into the protected release environment by his hand, at release time.
   The V2 repository has no environment, secrets or releases yet.
+  The release workflow reads these names, checked against the workflow files on December 8.
+  Secrets in an environment named `release`: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+  Variables: `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE` and `APPLE_SIGNING_IDENTITY` in that environment, and `ENGINE_SIGNING_PUBLIC_KEY`, `TAURI_UPDATER_PUBLIC_KEY` and `SIGNING_PUBLISHER` on the repository.
+  The environment needs him as required reviewer with administrator bypass off and deployments only from tags `v*`; each run asks for five approvals.
+  One-time steps: an Entra app with a federated credential for `repo:fpresta0607/code-goblins-rust-v2:environment:release` and the Certificate Profile Signer role; the Developer ID `.p12` export and an App Store Connect API key; the update key from `tauri signer generate` and an Ed25519 engine key; and the version in `tauri.conf.json` set to the first tag.
+  A tag ruleset on `refs/tags/v*` that restricts creation, update and deletion and blocks force pushes, with only the repository administrator able to bypass.
+  A ruleset on `main` that requires a pull request with code owner review, dismisses stale approvals and blocks force pushes and deletion.
+  He cannot approve his own pull requests, so agents need their own GitHub identity before that ruleset is turned on.
   V1 signs through Azure Trusted Signing with OIDC in an environment named `release`: secrets `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, and variables `SIGNING_ACCOUNT`, `SIGNING_ENDPOINT`, `SIGNING_PROFILE` and `SIGNING_PUBLISHER`.
   Apple needs a Developer ID certificate and a notarisation credential, and he generates the update signing key himself so that only its public half is shared.
+- The secret scanner's check on pull request 43 stays red until he marks GitGuardian incident `42894230` as a test value in his dashboard.
+  It is one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`; the scanner counts every commit whose diff shows that line, six on `7b6342f`, and nothing pushed since adds another finding.
+- Whether his Mac has Apple silicon: the release builds macOS for Apple silicon only, and an Intel Mac needs a universal build, which the release worker has described and not made.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.

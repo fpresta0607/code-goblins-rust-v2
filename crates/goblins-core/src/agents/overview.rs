@@ -4,8 +4,8 @@
 //! order, so the first starter agent is the first one shown.
 
 use super::{
-    AgentError, AgentFailure, AgentReport, AgentService, AgentState, PendingSignIn, Result,
-    UpdateRecord, install, safe_id,
+    AgentError, AgentFailure, AgentReport, AgentService, AgentState, Candidate, PendingSignIn,
+    Result, Stage, UpdateRecord, install, safe_id,
 };
 use crate::integrations::host_platform;
 use serde::Serialize;
@@ -31,8 +31,6 @@ pub struct InstalledAgent {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub icon_url: Option<String>,
     pub state: AgentState,
     /// The version the catalog profile runs.
     pub version: String,
@@ -43,8 +41,8 @@ pub struct InstalledAgent {
     pub sign_in: Option<PendingSignIn>,
     /// The version that ran before the last update, still on disk.
     pub previous_version: Option<String>,
-    /// A probed newer version waiting for a moment with no turn in flight.
-    pub pending_version: Option<String>,
+    pub stage: Stage,
+    pub candidate: Option<Candidate>,
     /// What the last update did, and why when it did not take over.
     pub update: Option<UpdateRecord>,
     /// What the running version said about itself at its last probe.
@@ -58,8 +56,6 @@ pub struct AvailableAgent {
     pub name: String,
     pub version: String,
     pub description: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub icon_url: Option<String>,
     pub distributions: Vec<&'static str>,
     /// `not_installed`, or `failed` when the last install did not finish.
     pub state: AgentState,
@@ -113,7 +109,6 @@ impl AgentService {
                 id: status.id.clone(),
                 name: status.name.clone(),
                 description: listed.map(|agent| agent.description.clone()),
-                icon_url: listed.and_then(|agent| agent.icon_url()),
                 state: status.state,
                 version: version.clone(),
                 offered_version: listed.map(|agent| agent.version.clone()),
@@ -121,10 +116,8 @@ impl AgentService {
                 reason: status.reason.clone(),
                 sign_in: status.sign_in.clone(),
                 previous_version: status.previous_version.clone(),
-                pending_version: status
-                    .pending_update
-                    .as_ref()
-                    .map(|pending| pending.version.clone()),
+                stage: super::stage(status),
+                candidate: status.candidate.clone(),
                 update: status.update.clone(),
                 report: record.as_ref().and_then(|record| record.report.clone()),
                 probed_at_ms: record.and_then(|record| record.probed_at_ms),
@@ -145,7 +138,6 @@ impl AgentService {
                     name: agent.name.clone(),
                     version: agent.version.clone(),
                     description: agent.description.clone(),
-                    icon_url: agent.icon_url(),
                     distributions: agent.distribution.kinds(),
                     state: match attempted {
                         Some(status) if status.state == AgentState::Failed => AgentState::Failed,
