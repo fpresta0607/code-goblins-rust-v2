@@ -24,15 +24,22 @@ The approval dates and original production history above are recorded in the don
 
 Exact versions and registry integrity hashes are recorded in `package-lock.json`. Dependency packages include their upstream license notices. Home uses the standalone Rust `/v2` API and has no runtime import from another checkout.
 
-## Original 2D art motion and specialist portraits
+## V1 animated goblin roster
 
-`src/assets/goblins/specialists.webp` and `specialists-2.webp` (864x576 each, 288 px cells, three across and two down) are copied unmodified from `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`, directory `frontend/public/assets`, under its MIT license (`LICENSE.code-goblins`).
-They hold twelve further role portraits, generated for Code Goblins and approved on September 22, 2026.
+`src/assets/roster` holds the owner's animated roster, taken from the `assets/v1-animated-goblin-roster` branch of this repository at `584bd85`, package `assets/releases/v1-animated-goblin-roster`.
+The files are copied unmodified from that package.
 
-The owner chose the original 2D portraits for V2 on December 8, 2026.
-Small CSS transforms played in steps move the unchanged portraits while the controller reports a goblin as working.
-No 3D-rendered motion sheets are used, and reduced-motion preferences show the static portraits.
-The motion does not certify a task result or substitute for the status word beside the portrait.
+- `portraits/<persona>.png`: 22 still portraits, 192x192, transparent.
+- `animations/<persona>/<state>.webp`: eight animated loops per persona (idle, thinking, working, waiting, done, failed, afk, demon), eight frames each on a 192x192 transparent canvas.
+- `backgrounds/workshop-<mode>.webp`: four night workshop scenes (regular, working, review, afk), 1672x941.
+- `brand/`: the wordmark, the app icon at 192 and 512, and the favicons.
+
+Nineteen personas come from the V1 crew in `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`, directory `frontend/public/assets`, under its MIT license (`LICENSE.code-goblins`).
+Navigator, Observability and Toolsmith extend that cast and were generated for Code Goblins by the owner.
+The package's sprite sheets and the original V1 sheets stay on the asset branch and are not shipped in the app.
+
+The owner chose this roster for V2 on December 8, 2026.
+A goblin plays a loop only for a state the controller reports, and reduced-motion preferences show the still portraits.
 
 ## Workshop V1 typography restoration
 

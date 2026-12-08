@@ -24,10 +24,10 @@ The structure is a modern agent app, in the family of Claude and Cursor: quiet, 
 The character is retro arcade, and it is carried by exactly four elements.
 Everything else stays plain so those four stand out.
 
-1. **Goblin portraits.** The original 2D goblin crew, brought to life with small stepped movements.
+1. **Goblin portraits.** The 22 goblins of the V1 crew, each with its own eight-frame loops for what it is doing.
 2. **Pixel headings.** Pixelify Sans on the wordmark and large headings, with the brand gradient (mint, sky, lavender).
 3. **Keycap buttons.** A hard bottom edge on the primary action. One per view.
-4. **The dialogue frame.** Stepped corners on the decision card, and nowhere else.
+4. **The dialogue frame.** Stepped corners on Command Center cards and on the alert that points to one, and nowhere else.
 
 The default theme is night: deep indigo with mint and lavender light.
 A light theme ships with it through the same tokens.
@@ -35,16 +35,19 @@ A light theme ships with it through the same tokens.
 ## Layout
 
 - **Crew sidebar.** The original app icon and wordmark, New quest, Search, the Command Center with its count, the CEO pinned on top, then one plain row per goblin: portrait, quest, then name, repository and harness mark, with a state mark at the end. Settings sit at the bottom. It collapses to a 56px column of faces.
-- **Home.** The CEO's greeting and one composer, centered, over a pixel night sky of moon, stars and cloud ridges. Under the composer, three icon buttons with counts open the Command Center, the working goblins and the queue. The sky appears on Home only, never behind a working tile.
+- **Home.** The CEO's greeting and one composer, centered, over the night workshop scene, with its art at the edges and open sky behind the composer. Under the composer, three icon buttons with counts open the Command Center, the working goblins and the queue.
 - **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
 - **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
-- **Tile chrome.** One thin title line: portrait, name, harness mark, new tile, close. No tab strip, no second toolbar.
-- **Stream.** One renderer for the CEO and every goblin. Tool activity folds to one line with a count and opens on click.
-- **Command Center.** A tile that holds everything waiting on you as a stack of cards, one at a time: questions, reviews, run requests, credential and sign-in requests. A question card shows who asks, the question, short notes, radio answers with the recommended one marked, a free answer, and Send decision. A review opens as a card here, not in a separate browser. The chat points to it with one gold line; it never repeats the card.
-- **Composer.** One field with icon controls: attach, project, harness and model, permissions, dictate, send. Nothing in it is a mystery chip; each control is an icon with a tooltip, plus a name where the value matters.
-- **Walls.** The CEO chat sits over the workshop scene, faded so text stays on a quiet area. Tiles carry a soft gradient. No image sits behind code, a terminal or a diff.
-- **New tile.** A plus opens a new tile, and an empty tile is the launcher: one search field, a short grid of tools, and suggestions from your active work. Ctrl K opens the same launcher. It is the only menu of tools; there is no tab list and no separate palette.
-- **Phone.** One focused pane, a composer that respects the safe area, and 44px touch targets. No miniature desktop.
+- **Tile chrome.** One thin title line: portrait or icon, name, a short detail such as the repository or the address, one action that belongs to the tile where it needs one, new tile, close. No tab strip, no second toolbar.
+- **Stream.** One renderer for the CEO and every goblin. Each action a goblin takes is one row: an icon, a verb and its target, with the result at the end. A row opens on click to show the command and its output, or the edit. A long run of actions folds to one line with a count, thinking folds to one line with its duration, and long output shows its first lines with one line that opens the rest. Numbers, charts and pictures a goblin produces render in the stream at the point where it produced them. The stream follows new output until you scroll up, and then offers one control to jump to the latest.
+- **Command Center.** A tile that holds everything waiting on you as a stack of cards, one at a time: a question, a command to run, a sign-in or credential step, a review of a finished quest. A question card shows who asks, the question, short notes, radio answers with the recommended one marked, a free answer, and Send decision. A run card shows the command, where it runs and what it changes, and runs it in a terminal tile on one click. A step card lists only the steps that need you, and a secret goes to the keychain without a goblin seeing it. A review card shows the checks, the size of the change and its evidence, with Merge and Send back; it opens here, not in a separate browser. The chat points to a card with one gold line; it never repeats the card.
+- **Alerts.** When a card arrives while you are elsewhere, the count on the Command Center rises and one alert in the dialogue frame names the goblin and opens the card. When the window is in the background, the same alert goes to the tab title and a desktop notification.
+- **Composer.** One field with icon controls: attach, project, harness and model with its effort, permissions, dictate, send. Nothing in it is a mystery chip; each control is an icon with a tooltip, plus a name where the value matters. Typing a slash lists the skills and commands the harness offers, and typing an at sign lists files and goblins. Connections live in their own tile, not in the composer.
+- **Walls.** The CEO chat sits over the working workshop scene and the Command Center over the review scene, each faded so text stays on a quiet area. Tiles carry a soft gradient. No image sits behind code, a terminal or a diff. The scenes belong to the night theme; the light theme shows none.
+- **New tile.** A plus opens a new tile, and an empty tile is the launcher: one search field, a grid of nine tools (goblin, terminal, browser, files, Git, quests, Command Center, connections, usage), and suggestions from your active work. The search finds goblins, files, quests and settings. Ctrl K opens the same launcher. It is the only menu of tools; there is no tab list and no separate palette.
+- **Browser tile.** The page a goblin is driving, live, with its address in the title line and one line that says which goblin is acting. It also opens any address or file you give it.
+- **Git tile.** Changes and history on the left, the diff on the right.
+- **Phone.** One top bar and one focused pane. The top bar carries the Command Center with its count and the new-tile plus. Home shows the crew as a row of faces. Touch targets are 44px and the composer respects the safe area. No bottom navigation and no miniature desktop.
 
 A decision card exists only for a decision the CEO cannot make under its existing authority.
 Progress and results belong in the CEO's messages.
@@ -74,7 +77,7 @@ All values live in `apps/web/src/styles/tokens.css` and nowhere else.
 The file has three layers: primitive (raw palette and scales), semantic (canvas, surface, text, muted, divider, focus, action, success, warning, danger) and component.
 Night values sit on `:root` and light values on `[data-theme=light]`.
 
-- **Type.** Pixelify Sans for display, JetBrains Mono for code, and one body face chosen by the owner. Five sizes: 12, 14, 16, 20, 28, plus one hero size (40) used once, on Home.
+- **Type.** Pixelify Sans for display, JetBrains Mono for code, and IBM Plex Sans for body. Five sizes: 12, 14, 16, 20, 28, plus one hero size (40) used once, on Home.
 - **Space.** 4, 8, 12, 16, 24, 32. Section, block and inline gaps are named tokens.
 - **Shape.** Two radii, one for controls and one for surfaces. Stepped corners belong to the dialogue frame.
 - **Brand gradient.** Mint to sky to lavender at 105 degrees, used on pixel headings only. Night uses V1's stops; light uses deeper stops of the same hues so the heading keeps its contrast.
@@ -87,18 +90,21 @@ The role comes from the controller (CEO binding or task stage), never from the p
 An unknown role uses the neutral goblin.
 Provider and connector logos identify services and never stand in for a goblin.
 
-A portrait has four states: still, working, waiting and done.
+A goblin has eight states: idle, thinking, working, waiting, done, failed, away and demon time.
 A state changes only when the real runtime state changes.
-Animation is a small stepped movement of the unchanged portrait, played with CSS `steps()`.
-With reduced motion, every portrait is still.
+Each state plays the pack's own eight-frame loop for that goblin.
+An idle goblin shows its still portrait, except the CEO on Home, which plays the idle loop.
+Done plays once and then rests on the still portrait.
+With reduced motion, every goblin shows its still portrait.
 
-Art is the original V1 crew: the role atlas and the two specialist atlases.
+Art is the V1 animated roster in `apps/web/src/assets/roster`: 22 personas, each with a portrait and eight loops, four workshop scenes and the brand marks.
+Its source is the `assets/v1-animated-goblin-roster` branch.
 Record the source, license and dimensions of every asset in `apps/web/NOTICE.md`.
 
 ## Motion
 
 Transitions take 120ms or 180ms and use transform and opacity only.
-Nothing loops for decoration.
+The only loop that is not a reported state is the CEO's idle on Home.
 Motion never implies activity that the runtime has not reported.
 `prefers-reduced-motion` turns all of it off.
 
