@@ -10,6 +10,7 @@ use goblins_core::{
         DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify,
         freeze_skills,
     },
+    environment::EnvironmentService,
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
     integrations::{
@@ -20,6 +21,7 @@ use goblins_core::{
     mcp::McpService,
     projects::ProjectService,
     resources::ResourceRequest,
+    secrets::{SecretStore, StoreChoice},
     session::SessionService,
     tasks::{CreateTask, RepairBudget, TaskService, TaskStepKind},
 };
@@ -42,6 +44,7 @@ pub struct Application {
     pub mobile_origin: std::sync::OnceLock<String>,
     pub catalog: Arc<IntegrationService>,
     pub agents: Arc<AgentService>,
+    pub environment: Arc<EnvironmentService>,
     pub ssh: goblins_core::integrations::ssh::SshConnections,
     pub workers: goblins_core::worker_ledger::WorkerLedger,
     pub chats: Arc<ChatService>,
@@ -183,7 +186,17 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
-        Self::open_with_agents(sessions, executable, origin, AgentConfig::default()).await
+        let secrets = StoreChoice::SystemOrFile {
+            fallback: sessions.state_dir.join("secrets"),
+        };
+        Self::open_with_agents(
+            sessions,
+            executable,
+            origin,
+            AgentConfig::default(),
+            secrets,
+        )
+        .await
     }
 
     /// The same composition with a chosen agent source, so a test can supply
@@ -193,6 +206,7 @@ impl Application {
         executable: PathBuf,
         origin: String,
         agent_config: AgentConfig,
+        secrets: StoreChoice,
     ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
@@ -265,10 +279,19 @@ impl Application {
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
         let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
+        let environment = EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(SecretStore::new(secrets)),
+            projects.clone(),
+            &sessions.state_dir,
+        )
+        .await?;
+        chats.attach_environment(environment.clone())?;
         let agents = AgentService::open(
             sessions.clone(),
             chats.clone(),
             catalog.clone(),
+            environment.clone(),
             agent_config,
         )
         .await?;
@@ -317,6 +340,7 @@ impl Application {
             mobile_origin: std::sync::OnceLock::new(),
             catalog,
             agents,
+            environment,
             ssh,
             workers,
             chats,
