@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { HarnessMark } from "../harness-mark";
 import { joinClasses } from "../join-classes";
 
-type AccountLineProps = {
+type AccountLineProps = Pick<HTMLAttributes<HTMLElement>, "data-feature"> & {
   name: ReactNode;
   detail?: string;
   children?: ReactNode;
@@ -14,7 +14,7 @@ type AccountLineProps = {
 
 const LINE_CLASSES = "flex min-h-control-lg items-center gap-3";
 
-export function AccountLine({ harness, lead, name, detail, children, onSelect, isOpen }: AccountLineProps) {
+export function AccountLine({ harness, lead, name, detail, children, onSelect, isOpen, "data-feature": feature }: AccountLineProps) {
   const content = (
     <>
       {harness === undefined ? lead : <HarnessMark harness={harness} className="mx-1 size-icon-lg" />}
@@ -30,6 +30,7 @@ export function AccountLine({ harness, lead, name, detail, children, onSelect, i
   return (
     <button
       type="button"
+      data-feature={feature}
       onClick={onSelect}
       aria-expanded={isOpen}
       className={joinClasses(LINE_CLASSES, "-mx-2 rounded-control px-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none", isOpen && "bg-tint")}

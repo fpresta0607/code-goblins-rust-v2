@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { DialogueFrame } from "./dialogue-frame";
 import { Goblin } from "./goblin";
 import type { GoblinState } from "./goblin-art";
 import { IconButton } from "./icon-button";
 import { Keycap } from "./keycap";
 
-type AlertToastProps = {
+type AlertToastProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   title: string;
   detail: string;
   actionLabel?: string;
@@ -14,9 +14,9 @@ type AlertToastProps = {
   onDismiss: () => void;
 } & ({ persona: string; state: GoblinState; lead?: never } | { lead: ReactNode; persona?: never; state?: never });
 
-export function AlertToast({ persona, state, lead, title, detail, actionLabel = "Open", isBusy = false, onOpen, onDismiss }: AlertToastProps) {
+export function AlertToast({ persona, state, lead, title, detail, actionLabel = "Open", isBusy = false, onOpen, onDismiss, "data-feature": feature }: AlertToastProps) {
   return (
-    <DialogueFrame role="status" bodyClassName="flex items-center gap-3 py-2 pr-2 pl-3">
+    <DialogueFrame role="status" data-feature={feature} bodyClassName="flex items-center gap-3 py-2 pr-2 pl-3">
       {persona === undefined ? lead : <Goblin persona={persona} state={state} size="md" />}
       <span>
         <span className="block leading-snug font-semibold">{title}</span>

@@ -21,6 +21,7 @@ export function QuestionDecisionCard({ decision, pager }: QuestionDecisionCardPr
   const summary = summarizeDecision(decision, crewSources);
   return (
     <QuestionCard
+      data-feature="question-card"
       persona={summary.persona}
       asker={summary.title}
       age={formatAge(decision.createdAtMs, Date.now())}

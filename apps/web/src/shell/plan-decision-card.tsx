@@ -53,7 +53,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   const notice = failure || (isNoteTooLong ? "That note is too long to send with a decline" : "");
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div data-feature="plan-card" className="flex h-full min-h-0 flex-col">
       {pager.total > 1 && (
         <div className="flex flex-none items-center gap-1 px-6 pt-2">
           <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />

@@ -30,7 +30,7 @@ export function HomeComposer({ session, slash, blocker, connectionError, focusRe
   const failure = session.error || slash.error || connectionError;
   return (
     <>
-      <div ref={frameRef} className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
+      <div ref={frameRef} data-feature="composer" className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
         <Composer
           variant="hero"
           mode={mode}

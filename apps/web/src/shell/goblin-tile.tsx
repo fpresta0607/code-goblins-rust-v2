@@ -23,7 +23,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
 
   if (!chat || !member) {
     return (
-      <TileFrame tileId={tileId} lead={<Icon name="question" />} name="Goblin">
+      <TileFrame tileId={tileId} data-feature="goblin" lead={<Icon name="question" />} name="Goblin">
         <StatusLine text={crewSources.chats.length === 0 && !isFresh ? "Looking for this goblin" : "This goblin is gone"} className="p-4" />
       </TileFrame>
     );
@@ -37,6 +37,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   return (
     <TileFrame
       tileId={tileId}
+      data-feature="goblin"
       lead={<Goblin persona={member.persona} state={member.state} size="sm" />}
       name={member.title}
       detail={<CrewDetail member={member} />}
