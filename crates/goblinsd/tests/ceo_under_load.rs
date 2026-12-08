@@ -1,4 +1,5 @@
-//! The CEO engine behind a long history, through the composed controller.
+//! The CEO engine behind a long history and under load, through the composed
+//! controller.
 //! Herdr is an isolated protocol peer and every agent is a stand-in that
 //! answers a launched turn from its own launch descriptor. No provider,
 //! account or network is used, and nothing sleeps: the test drives every
@@ -11,7 +12,11 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    controller::write_json, resources::ResourcePolicy, session::SessionService, tasks::TaskState,
+    ceo_wake::WAKE_ID_PREFIX,
+    controller::write_json,
+    resources::ResourcePolicy,
+    session::SessionService,
+    tasks::{TaskState, TaskStepKind, TaskStepState},
     workflow::WorkflowService,
 };
 use goblinsd::{
@@ -21,6 +26,8 @@ use goblinsd::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -37,6 +44,21 @@ const APPROVED_REVIEW: &str =
     r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
 /// The title and instruction of the task a test keeps in flight.
 const HELD_OPEN: &str = "Hold this work open.";
+
+/// An instruction with this marker makes the stand-in implementer report a
+/// context window that is ninety percent full.
+const CONTEXT_HEAVY: &str = "Rework the whole fixture in one conversation.";
+
+/// One turn the stand-in answered, as its launch descriptor described it.
+struct Launch {
+    /// The directory of the conversation the turn belongs to.
+    conversation: PathBuf,
+    turn_id: String,
+    /// The provider session the controller asked the agent to resume.
+    resumed: Option<String>,
+    /// The provider session the turn ran in.
+    session: String,
+}
 
 /// What a live terminal is running, as the stand-in sees it.
 enum Step<'a> {
@@ -154,6 +176,7 @@ struct Fixture {
     service: Arc<SessionService>,
     application: Arc<Application>,
     app: Router,
+    launches: RefCell<Vec<Launch>>,
 }
 
 impl Fixture {
@@ -203,6 +226,7 @@ impl Fixture {
             service,
             application,
             app: router(control),
+            launches: RefCell::new(Vec::new()),
         };
         for project in PROJECTS {
             let cwd = fixture.root.path().join(project);
@@ -318,7 +342,11 @@ impl Fixture {
                 if !finishes(Step::Turn(prompt)) {
                     continue;
                 }
-                answer_turn(descriptor.parent().unwrap(), &launch, prompt);
+                self.launches.borrow_mut().push(answer_turn(
+                    descriptor.parent().unwrap(),
+                    &launch,
+                    prompt,
+                ));
             } else if !finishes(Step::Command) {
                 continue;
             }
@@ -333,50 +361,41 @@ impl Fixture {
     }
 
     /// Passes of the serving loop, with the stand-in acting after each one,
-    /// until the only work in flight is the turns the stand-in leaves open:
-    /// one live terminal for each task still being driven, nothing queued,
-    /// nothing left to reconcile and no wake owed.
+    /// until the controller is settled.
     async fn settle(&self, finishes: impl Fn(Step) -> bool) {
         for _ in 0..200 {
             self.tick().await;
-            let ended = self.agents_act(&finishes);
-            let live = self.live_terminals();
-            let sessions = self.service.list().await.unwrap();
-            let is_admitting = sessions
-                .iter()
-                .any(|session| matches!(session.launch_state.as_str(), "queued" | "launching"));
-            let held = sessions
-                .iter()
-                .filter(|session| session.reservation_held)
-                .count();
-            let driven = self
-                .application
-                .tasks
-                .list()
-                .await
-                .unwrap()
-                .iter()
-                .filter(|task| {
-                    !matches!(
-                        task.state,
-                        TaskState::Ready
-                            | TaskState::Cancelled
-                            | TaskState::NeedsAttention
-                            | TaskState::Uncertain
-                    )
-                })
-                .count();
-            let wake = self.application.ceo_wake.status().await.unwrap();
-            if ended == 0
-                && !is_admitting
-                && held == live
-                && driven == live
-                && wake.pending_id.is_none()
-            {
+            if self.agents_act(&finishes) == 0 && self.is_settled().await {
                 return;
             }
         }
         panic!("the controller did not settle");
+    }
+
+    /// Whether the only work in flight is what the stand-in leaves open: one
+    /// live terminal for each task still being driven, nothing queued,
+    /// nothing left to reconcile and no wake owed.
+    async fn is_settled(&self) -> bool {
+        let live = self.live_terminals();
+        let sessions = self.service.list().await.unwrap();
+        let is_admitting = sessions
+            .iter()
+            .any(|session| matches!(session.launch_state.as_str(), "queued" | "launching"));
+        let held = sessions
+            .iter()
+            .filter(|session| session.reservation_held)
+            .count();
+        let driven = self
+            .application
+            .tasks
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|task| is_driven(task.state))
+            .count();
+        let wake = self.application.ceo_wake.status().await.unwrap();
+        !is_admitting && held == live && driven == live && wake.pending_id.is_none()
     }
 
     async fn send(
@@ -479,25 +498,33 @@ impl Fixture {
     }
 }
 
+fn is_driven(state: TaskState) -> bool {
+    !matches!(
+        state,
+        TaskState::Ready | TaskState::Cancelled | TaskState::NeedsAttention | TaskState::Uncertain
+    )
+}
+
 /// What a finished wrapper leaves beside its launch descriptor: a private
 /// receipt and a journal with the final message. The provider session is
 /// the one the turn resumed, or a new one named after its conversation.
-fn answer_turn(directory: &Path, launch: &Value, prompt: &str) {
+fn answer_turn(directory: &Path, launch: &Value, prompt: &str) -> Launch {
     let turn_id = launch["turn_id"].as_str().unwrap();
-    let session = launch["resume_id"].as_str().map_or_else(
-        || {
-            format!(
-                "provider-{}",
-                directory
-                    .parent()
-                    .unwrap()
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-            )
-        },
-        str::to_owned,
-    );
+    let conversation = directory.parent().unwrap().to_owned();
+    let resumed = launch["resume_id"].as_str().map(str::to_owned);
+    let session = resumed.clone().unwrap_or_else(|| {
+        format!(
+            "provider-{}",
+            conversation.file_name().unwrap().to_string_lossy()
+        )
+    });
+    if prompt.contains(CONTEXT_HEAVY) && prompt.contains("Implement the requested work") {
+        write_json(
+            &directory.join("usage.json"),
+            &json!({"turn_id":turn_id,"used":180_000,"size":200_000,"reported_at_ms":1}),
+        )
+        .unwrap();
+    }
     let message = if prompt.contains("independent READ-ONLY review") {
         APPROVED_REVIEW
     } else {
@@ -512,6 +539,12 @@ fn answer_turn(directory: &Path, launch: &Value, prompt: &str) {
     let event = json!({"seq":1,"turn_id":turn_id,"kind":"message","text":message,"data":{},"created_at_ms":0});
     fs::write(&journal, format!("{event}\n")).unwrap();
     fs::set_permissions(journal, fs::Permissions::from_mode(0o600)).unwrap();
+    Launch {
+        conversation,
+        turn_id: turn_id.to_owned(),
+        resumed,
+        session,
+    }
 }
 
 const MEASURED_PASSES: usize = 9;
@@ -576,5 +609,360 @@ async fn a_pass_without_the_chat_step_costs_about_the_same_behind_ten_or_five_th
     assert!(
         long_history <= short_history * 2,
         "behind 5000 finished items a pass took {long_history:?}, against {short_history:?} behind 10"
+    );
+}
+
+/// What must hold after every pass of the serving loop under load, and what
+/// was seen along the way.
+#[derive(Default)]
+struct Watch {
+    peak_running: usize,
+    /// Sessions that were still queued after an admission pass looked at them.
+    queued_before: BTreeSet<String>,
+    /// How many passes in a row each task's current stage has been queued.
+    queued_passes: BTreeMap<String, usize>,
+    session_waits: usize,
+    task_waits: usize,
+    node_waits: usize,
+    wakes: BTreeSet<String>,
+}
+
+impl Watch {
+    async fn observe(&mut self, f: &Fixture, limit: usize) {
+        // Never more sessions running than admission allows, by the peer's
+        // count of live terminals and by the controller's own reservations.
+        let running = f.live_terminals();
+        let sessions = f.service.list().await.unwrap();
+        let reserved = sessions
+            .iter()
+            .filter(|session| session.reservation_held)
+            .count();
+        assert!(
+            running <= limit && reserved <= limit,
+            "{running} live, {reserved} reserved"
+        );
+        self.peak_running = self.peak_running.max(running);
+
+        // A session that waited through an admission pass says why.
+        let mut queued = BTreeSet::new();
+        for session in sessions
+            .iter()
+            .filter(|session| session.launch_state == "queued")
+        {
+            if self.queued_before.contains(&session.id) {
+                assert!(!session.queue_reasons.is_empty(), "{}", session.id);
+                self.session_waits += 1;
+            }
+            queued.insert(session.id.clone());
+        }
+        self.queued_before = queued;
+
+        // A task whose stage stays queued says why, and nothing is stopped
+        // without a decision.
+        for task in f.application.tasks.list().await.unwrap() {
+            assert!(
+                !matches!(task.state, TaskState::NeedsAttention | TaskState::Uncertain),
+                "{}: {:?}",
+                task.id,
+                task.last_error
+            );
+            let is_queued = is_driven(task.state)
+                && task
+                    .steps
+                    .last()
+                    .is_some_and(|step| step.state == TaskStepState::Queued);
+            let passes = self.queued_passes.entry(task.id.clone()).or_default();
+            *passes = if is_queued { *passes + 1 } else { 0 };
+            if *passes >= 3 {
+                assert!(task.waiting_reason.is_some(), "{} waits silently", task.id);
+                self.task_waits += 1;
+            }
+        }
+
+        // A plan node that is not claimed says why.
+        for node in f.application.portfolio_queue.waiting().await.unwrap() {
+            assert!(node.reason.is_some(), "{} {}", node.plan_id, node.node_id);
+            self.node_waits += 1;
+        }
+
+        // Never more than one wake queued or running.
+        let ceo = f.application.chats.status("ceo").await.unwrap();
+        let outstanding = ceo
+            .message_queue
+            .iter()
+            .map(|message| &message.id)
+            .chain(
+                ceo.turns
+                    .iter()
+                    .filter(|turn| !turn.state.is_terminal())
+                    .map(|turn| &turn.id),
+            )
+            .filter(|id| id.starts_with(WAKE_ID_PREFIX))
+            .count();
+        assert!(outstanding <= 1, "{outstanding} wakes are outstanding");
+        self.wakes.extend(
+            ceo.turns
+                .iter()
+                .map(|turn| turn.id.clone())
+                .filter(|id| id.starts_with(WAKE_ID_PREFIX)),
+        );
+    }
+}
+
+/// The CEO's follow-up nodes for one project: `count` requests spread over
+/// the held tasks.
+fn follow_up_nodes(project: &str, held: &[String], count: usize) -> Vec<Value> {
+    held.iter()
+        .cycle()
+        .take(count)
+        .enumerate()
+        .map(|(number, task_id)| {
+            json!({"id":format!("more-{number}"),"follows":task_id,
+                "task":{"project_id":project,"title":format!("More {project} work {number}"),"instruction":"Also cover the empty input."}})
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispatched_once() {
+    let _serial = SERIAL.lock().await;
+    const LIMIT: usize = 4;
+    const FOLLOW_UPS: [usize; 3] = [6, 5, 5];
+
+    // Arrange: three projects on a machine that admits four sessions at once.
+    let f = Fixture::new(LIMIT as u32).await;
+    let mut watch = Watch::default();
+    let mut passes = 0;
+    let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
+
+    // Act, requests 1 to 12: new work, four requests for each project, which
+    // the CEO groups into one plan for each project.
+    let mut held: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for project in PROJECTS {
+        let nodes: Vec<Value> = (0..4)
+            .map(|number| {
+                let instruction = if number == 0 {
+                    CONTEXT_HEAVY
+                } else {
+                    "Change the fixture."
+                };
+                json!({"id":format!("work-{number}"),
+                    "task":task(project, &format!("{project} work {number}"), instruction)})
+            })
+            .collect();
+        let plan = f
+            .approved_plan(&format!("{project}-first"), json!(nodes))
+            .await;
+        held.insert(
+            project,
+            plan["runs"][0]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|node| node["task_id"].as_str().unwrap().to_owned())
+                .collect(),
+        );
+    }
+    while f.application.tasks.list().await.unwrap().len() < 12 {
+        f.tick().await;
+        watch.observe(&f, LIMIT).await;
+        f.agents_act(|_| true);
+        passes += 1;
+        assert!(passes < 600, "the first plans were never dispatched");
+    }
+
+    // Requests 13 to 28: sixteen requests about work that is still running.
+    // The follow-up is not routed, and the CEO messages the goblin instead.
+    let running: Vec<_> = f
+        .application
+        .tasks
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|task| is_driven(task.state))
+        .collect();
+    for (number, task) in running.iter().cycle().take(16).enumerate() {
+        let request = format!("running-{number}");
+        let reply = f
+            .ceo_tool(
+                "goblins_propose_follow_up",
+                json!({"id":request,"task_id":task.id,"project_id":task.project_id,"instruction":"Also log the result."}),
+            )
+            .await;
+        assert_eq!(reply["status"], "not_routed", "{reply}");
+        *refusals
+            .entry(reply["reason"].as_str().unwrap().to_owned())
+            .or_default() += 1;
+        f.ceo_tool(
+            "goblins_task_message_send",
+            json!({"id":request,"task_id":task.id,"text":"Also log the result."}),
+        )
+        .await;
+    }
+    loop {
+        f.tick().await;
+        watch.observe(&f, LIMIT).await;
+        let ended = f.agents_act(|_| true);
+        passes += 1;
+        assert!(passes < 600, "the first tasks never finished");
+        if ended == 0 && f.is_settled().await {
+            break;
+        }
+    }
+    let tasks_after_first_plans = f.application.tasks.list().await.unwrap().len();
+
+    // Requests 29 to 50: twenty-two requests about finished work, grouped
+    // into one plan for each project. Sixteen go to the goblin that holds the
+    // work. One for each project names work whose session is nearly full and
+    // one names another project's work; the CEO is told and starts new work.
+    for (index, project) in PROJECTS.into_iter().enumerate() {
+        let own = &held[project];
+        let elsewhere = &held[PROJECTS[(index + 1) % PROJECTS.len()]][1];
+        let mut nodes = follow_up_nodes(project, &own[1..], FOLLOW_UPS[index]);
+        for (id, task_id) in [("heavy", &own[0]), ("elsewhere", elsewhere)] {
+            nodes.push(json!({"id":id,"follows":task_id,
+                "task":{"project_id":project,"title":format!("{project} {id}"),"instruction":"Extend the fixture."}}));
+        }
+        let proposal = loop {
+            let reply = f
+                .ceo_tool(
+                    "goblins_propose_graph",
+                    json!({"id":format!("{project}-more-request"),"plan":{"id":format!("{project}-more"),"title":"More requested work","max_active":32,"nodes":nodes}}),
+                )
+                .await;
+            if reply["status"] == "owner_review_required" {
+                break reply["proposal_id"].as_str().unwrap().to_owned();
+            }
+            assert_eq!(reply["status"], "not_routed", "{reply}");
+            *refusals
+                .entry(reply["reason"].as_str().unwrap().to_owned())
+                .or_default() += 1;
+            let node = nodes
+                .iter_mut()
+                .find(|node| node["id"] == reply["node_id"])
+                .unwrap();
+            let title = format!("{project} new session for {}", node["id"].as_str().unwrap());
+            *node = json!({"id":node["id"],"task":task(project, &title, "Extend the fixture.")});
+        };
+        f.ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    }
+    loop {
+        f.tick().await;
+        watch.observe(&f, LIMIT).await;
+        let ended = f.agents_act(|_| true);
+        passes += 1;
+        assert!(passes < 600, "the work never finished");
+        let plans = f.application.portfolio_queue.list().await.unwrap();
+        if ended == 0
+            && f.is_settled().await
+            && plans.iter().all(|plan| plan.finished_at_ms.is_some())
+        {
+            break;
+        }
+    }
+
+    // Assert: every request ended in exactly one piece of work.
+    let tasks = f.application.tasks.list().await.unwrap();
+    assert_eq!(tasks_after_first_plans, 12);
+    assert_eq!(tasks.len(), 18);
+    assert!(tasks.iter().all(|task| task.state == TaskState::Ready));
+    assert_eq!(
+        refusals,
+        BTreeMap::from([
+            ("context_nearly_full".to_owned(), 3),
+            ("in_progress".to_owned(), 16),
+            ("other_project".to_owned(), 3),
+        ])
+    );
+    let messages = f.ceo_tool("goblins_task_messages", json!({})).await;
+    assert_eq!(messages["messages"].as_array().unwrap().len(), 16);
+
+    // A follow-up lands in the session that holds the work: the same
+    // conversation, resuming the provider session of its first turn.
+    let follow_ups: Vec<&String> = tasks.iter().flat_map(|task| &task.follow_ups).collect();
+    assert_eq!(follow_ups.len(), 16);
+    assert_eq!(follow_ups.iter().collect::<BTreeSet<_>>().len(), 16);
+    for task in &tasks {
+        let implementing = task.steps[1].chat_id.as_ref();
+        let continued = task
+            .steps
+            .iter()
+            .filter(|step| step.kind == TaskStepKind::Implement)
+            .count();
+        assert_eq!(continued, 1 + task.follow_ups.len());
+        assert!(
+            task.steps
+                .iter()
+                .filter(|step| step.kind == TaskStepKind::Implement)
+                .all(|step| step.chat_id.as_ref() == implementing)
+        );
+    }
+    let launches = f.launches.borrow();
+    let continued: Vec<&Launch> = launches
+        .iter()
+        .filter(|launch| launch.turn_id.starts_with("follow-up-"))
+        .collect();
+    assert_eq!(continued.len(), 16);
+    for launch in continued {
+        let first = launches
+            .iter()
+            .find(|earlier| {
+                earlier.conversation == launch.conversation && earlier.turn_id == "turn-1"
+            })
+            .unwrap();
+        assert_eq!(first.resumed, None);
+        assert_eq!(launch.resumed.as_ref(), Some(&first.session));
+        assert_eq!(launch.session, first.session);
+    }
+    // The CEO, three conversations for each task, and one more independent
+    // review for each follow-up: no follow-up started a conversation to work in.
+    let chats = f.application.chats.list().await.unwrap();
+    assert_eq!(chats.len(), 1 + 18 * 3 + 16);
+
+    // Nothing was dispatched twice: one terminal for each session, one task
+    // or one applied follow-up for each plan node.
+    let terminals = f.terminals();
+    let sessions = f.service.list().await.unwrap();
+    let launched: BTreeSet<&str> = terminals
+        .iter()
+        .map(|terminal| terminal["labels"]["goblins.session"].as_str().unwrap())
+        .collect();
+    assert_eq!(terminals.len(), launched.len());
+    assert_eq!(terminals.len(), sessions.len());
+    let plans = f.application.portfolio_queue.list().await.unwrap();
+    let nodes: Vec<_> = plans
+        .iter()
+        .flat_map(|plan| &plan.runs)
+        .flat_map(|run| &run.nodes)
+        .collect();
+    assert_eq!(nodes.len(), 34);
+    assert!(nodes.iter().all(|node| node.task_state == Some(TaskState::Ready)));
+    let claims: BTreeSet<&String> = nodes.iter().map(|node| &node.task_id).collect();
+    assert_eq!(claims.len(), 34);
+    let created: BTreeSet<&String> = tasks.iter().map(|task| &task.id).collect();
+    for node in &nodes {
+        match &node.follows {
+            Some(_) => assert!(follow_ups.contains(&&node.task_id)),
+            None => assert!(created.contains(&node.task_id)),
+        }
+    }
+
+    // The limit was reached, and everything that waited said why.
+    assert_eq!(watch.peak_running, LIMIT);
+    assert!(watch.session_waits > 0 && watch.task_waits > 0 && watch.node_waits > 0);
+    assert!(!watch.wakes.is_empty());
+    println!(
+        "{passes} passes, {} sessions, {} wakes, {} session waits, {} task waits, {} node waits",
+        sessions.len(),
+        watch.wakes.len(),
+        watch.session_waits,
+        watch.task_waits,
+        watch.node_waits
     );
 }
