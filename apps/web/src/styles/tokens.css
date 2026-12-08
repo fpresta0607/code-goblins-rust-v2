@@ -75,6 +75,8 @@
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
   --composer-hero-edge: var(--gradient-brand);
   --wall-tile: linear-gradient(165deg, var(--night-800), color-mix(in srgb, var(--night-800) 80%, var(--lavender-500)));
+  --composer-away-edge: linear-gradient(var(--color-waiting), var(--color-waiting));
+  --composer-away-glow: 0 0 40px color-mix(in srgb, var(--color-waiting) 24%, transparent);
   --composer-hero-glow: 0 0 40px color-mix(in srgb, var(--jade-300) 18%, transparent), 0 0 96px color-mix(in srgb, var(--lavender-500) 30%, transparent);
 
   /* Semantic: gaps */
@@ -102,6 +104,11 @@
   --frame-step: 4px;
   --composer-width: 720px;
   --composer-input-height: 56px;
+  --notes-width: 300px;
+  --route-width: 340px;
+  --setup-width: 520px;
+  --launcher-width: 440px;
+  --diagram-width: 520px;
   --chat-min-width: 320px;
   --chat-tiled-min-width: 300px;
   --scene-art-width: 1100px;
@@ -135,5 +142,6 @@
   --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;
+  --composer-away-glow: none;
   --wall-tile: var(--white);
 }

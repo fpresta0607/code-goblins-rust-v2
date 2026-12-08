@@ -1,0 +1,29 @@
+import { Icon } from "../Icon";
+import { FoldLine } from "../ui/stream/fold-line";
+import { Tile } from "../ui/tile";
+import { AppWindow } from "./app-window";
+import { CrewSidebar } from "./crew-sidebar";
+import { noop } from "./fixtures";
+import { LauncherFixture } from "./launcher-fixture";
+import { WorkChat } from "./work-chat";
+
+export function LauncherScene() {
+  return (
+    <AppWindow title="New tile">
+      <CrewSidebar openIds={["ceo"]} commandCenterCount={1} />
+      <div className="grid grid-work min-h-0 min-w-0">
+        <WorkChat
+          prompt="Fix the failing login tests on atlas, then open a pull request."
+          reply="On it. Pip has the fix and Moss will check the patch before anything merges."
+        >
+          <FoldLine hasMark label="3 actions" onClick={noop} />
+        </WorkChat>
+        <div className="grid min-h-0 min-w-0 border-l border-divider bg-divider">
+          <Tile lead={<Icon name="plus" />} name="New tile" onClose={noop}>
+            <LauncherFixture />
+          </Tile>
+        </div>
+      </div>
+    </AppWindow>
+  );
+}

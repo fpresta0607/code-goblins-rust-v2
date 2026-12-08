@@ -8,7 +8,7 @@ type TileProps = {
   action?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
-  onNewTile: () => void;
+  onNewTile?: () => void;
   onClose: () => void;
 };
 
@@ -21,7 +21,7 @@ export function Tile({ lead, name, detail, action, children, footer, onNewTile, 
         {detail && <span className="inline-flex items-center gap-1 text-xs text-muted">{detail}</span>}
         <span className="flex-1" />
         {action}
-        <IconButton icon="plus" label="New tile" onClick={onNewTile} />
+        {onNewTile && <IconButton icon="plus" label="New tile" onClick={onNewTile} />}
         <IconButton icon="close" label="Close tile" onClick={onClose} />
       </header>
       <div className="min-h-0 overflow-auto">{children}</div>

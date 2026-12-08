@@ -1,4 +1,5 @@
 import { CommandCenterButton } from "../ui/command-center-button";
+import { joinClasses } from "../ui/join-classes";
 import { NavRow } from "../ui/nav-row";
 import { Wordmark } from "../ui/wordmark";
 import { CrewFixtureRow } from "./crew-fixture-row";
@@ -13,7 +14,7 @@ type CrewSidebarProps = {
 
 export function CrewSidebar({ ceo = CEO_CREW, openIds, commandCenterCount, isCollapsed = false }: CrewSidebarProps) {
   return (
-    <aside aria-label="Crew" className="flex min-w-0 flex-col gap-1 border-r border-divider bg-sunk p-3">
+    <aside aria-label="Crew" className={joinClasses("flex min-w-0 flex-col gap-1 border-r border-divider bg-sunk", isCollapsed ? "items-center px-1 py-3" : "p-3")}>
       <Wordmark isCollapsed={isCollapsed} />
       <NavRow icon="plus" label="New quest" isCollapsed={isCollapsed} onClick={noop} />
       <NavRow icon="search" label="Search" hint="Ctrl K" isCollapsed={isCollapsed} onClick={noop} />

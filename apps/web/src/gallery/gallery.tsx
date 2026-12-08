@@ -1,10 +1,16 @@
 import { useState } from "react";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
+import { CardsSection } from "./cards-section";
+import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
 import { ControlsSection } from "./controls-section";
 import { FramesSection } from "./frames-section";
 import { GoblinsSection } from "./goblins-section";
+import { FirstLaunchScene } from "./first-launch-scene";
 import { HomeScene } from "./home-scene";
+import { LauncherScene } from "./launcher-scene";
+import { PlanProposalScene } from "./plan-proposal-scene";
+import { PlanReviewScene } from "./plan-review-scene";
 import { PlanSection } from "./plan-section";
 import { SessionScene } from "./session-scene";
 import { StreamSection } from "./stream-section";
@@ -55,11 +61,18 @@ export function Gallery() {
       <FramesSection />
       <StreamSection />
       <ComposerSection />
+      <CardsSection />
       <TileSection />
       <PlanSection />
       <GallerySection id="scenes" title="Scenes">
-        <HomeScene />
+        <FirstLaunchScene />
+        <HomeScene waitingCount={1} />
+        <HomeScene waitingCount={0} />
         <SessionScene />
+        <CommandCenterScene />
+        <PlanReviewScene />
+        <PlanProposalScene />
+        <LauncherScene />
       </GallerySection>
     </div>
   );

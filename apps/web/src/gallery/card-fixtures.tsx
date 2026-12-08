@@ -1,0 +1,158 @@
+import type { Stat } from "../ui/stream/stat-group";
+import type { CardFact } from "../ui/cards/fact-list";
+import type { FlowNode } from "../ui/cards/flow-diagram";
+import type { PlanNote } from "../ui/cards/plan-review";
+import type { ProposalStage } from "../ui/cards/plan-proposal";
+import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
+import type { SetupAgent } from "../ui/cards/setup-agents-card";
+import type { SetupProject } from "../ui/cards/setup-projects-card";
+import type { CeoChoice } from "../ui/cards/setup-ceo-card";
+import type { SlashItem } from "../ui/slash-menu";
+
+export const QUESTION_NOTES: readonly QuestionNote[] = [
+  { text: "The checkout test fails about 1 run in 12." },
+  { text: "Fixing it holds the release about 40 minutes.", isStrong: true },
+];
+
+export const QUESTION_OPTIONS: readonly QuestionOption[] = [
+  { id: "fix", label: "Fix the race first", isRecommended: true },
+  { id: "quarantine", label: "Quarantine the test and ship" },
+  { id: "wait", label: "Wait for the next release" },
+];
+
+export const RUN_FACTS: readonly CardFact[] = [
+  { icon: "folder", text: "shop-api" },
+  { icon: "terminal", text: "bash" },
+  { icon: "shield", text: "Changes the staging database" },
+];
+
+export const STEP_FACTS: readonly CardFact[] = [{ icon: "shield", text: "Kept in your keychain. Goblins never see it." }];
+
+export const REVIEW_FACTS: readonly CardFact[] = [
+  { icon: "check", tone: "working", text: "Build, 14 tests, review by Moss" },
+  {
+    icon: "diff",
+    text: (
+      <>
+        <span className="text-working">+34</span>
+        <span className="text-danger">-3</span>
+        in 3 files
+      </>
+    ),
+  },
+  { icon: "repo", text: "fix/login-refresh into main" },
+];
+
+export const AWAY_STATS: readonly Stat[] = [
+  { value: "2", label: "merged", tone: "working" },
+  { value: "1", label: "needs you", tone: "waiting" },
+  { value: "0", label: "failed" },
+];
+
+export const AWAY_FACTS: readonly CardFact[] = [
+  { icon: "check", text: "Login tests merged after review by Moss" },
+  { icon: "check", text: "Export speed merged, 3 times faster" },
+  { icon: "alert", tone: "waiting", text: "Checkout review waits on your call" },
+];
+
+export const SETUP_AGENTS: readonly SetupAgent[] = [
+  { id: "claude", name: "Claude Code", harness: "claude", status: "signed-in" },
+  { id: "codex", name: "Codex", harness: "codex", status: "found" },
+  { id: "gemini", name: "Gemini CLI", harness: "gemini", status: "missing" },
+  { id: "pi", name: "Pi", harness: "pi", status: "signed-in" },
+];
+
+export const SETUP_PROJECTS: readonly SetupProject[] = [
+  { id: "atlas", name: "atlas", path: "~/code/atlas", isChecked: true },
+  { id: "shop-api", name: "shop-api", path: "~/code/shop-api", isChecked: true },
+  { id: "notes-site", name: "notes-site", path: "~/code/notes-site", isChecked: false },
+];
+
+export const CEO_CHOICES: readonly CeoChoice[] = [
+  { id: "opus", name: "Opus 5.5", harness: "claude", isRecommended: true },
+  { id: "codex", name: "GPT-5.5 Codex", harness: "codex" },
+  { id: "pi", name: "Pi", harness: "pi" },
+];
+
+export const PLAN_NOTES: readonly PlanNote[] = [
+  { target: "up to three times", text: "Two is enough. The bank blocks the third." },
+  { target: "Retry queue", text: "Reuse the jobs table instead of a new one." },
+  { target: "Receipt page", text: "Put the banner above the totals." },
+];
+
+export const PLAN_NODES: readonly FlowNode[] = [
+  { label: "Cart", x: 10, y: 18, width: 120 },
+  { label: "Charge", x: 200, y: 18, width: 120 },
+  { label: "Receipt", x: 400, y: 18, width: 110 },
+  { label: "Retry queue", x: 190, y: 100, width: 140, isMarked: true, pin: 2 },
+];
+
+export const PLAN_LINKS: readonly string[] = ["M130 40h60", "M330 40h60", "M260 62v36"];
+
+export const PROPOSAL_STAGE_ROWS: readonly (readonly ProposalStage[])[] = [
+  [{ id: "research", persona: "researcher", title: "Research", goblinName: "Wren", harness: "gemini", model: "Gemini 3 Pro", skillCount: 0, connectorCount: 2 }],
+  [{ id: "design", persona: "designer", title: "Design", goblinName: "Iris", harness: "claude", model: "Opus 5.5 high", skillCount: 2, connectorCount: 1 }],
+  [{ id: "build", persona: "builder", title: "Build", goblinName: "Pip", harness: "codex", model: "GPT-5.5 Codex", skillCount: 1, connectorCount: 0 }],
+  [
+    { id: "review", persona: "reviewer", title: "Review", goblinName: "Moss", harness: "claude", model: "Sonnet 5.5", skillCount: 0, connectorCount: 0 },
+    { id: "test", persona: "tester", title: "Test", goblinName: "Fig", harness: "pi", model: "Pi", skillCount: 0, connectorCount: 1 },
+  ],
+];
+
+export const ROUTING_AXES: readonly string[] = ["coding", "reasoning", "speed", "cost", "context", "tools"];
+
+type StageRoutingFixture = { need: readonly number[]; fit: readonly number[]; facts: readonly CardFact[] };
+
+export const STAGE_ROUTING: Readonly<Record<string, StageRoutingFixture>> = {
+  research: {
+    need: [0.3, 0.7, 0.6, 0.5, 0.9, 0.7],
+    fit: [0.4, 0.7, 0.7, 0.6, 0.95, 0.7],
+    facts: [
+      { icon: "gauge", text: "Wide lane, classed by JEV" },
+      { harness: "claude", text: "Falls back to Opus" },
+      { icon: "plug", text: "Mobbin, Context7" },
+    ],
+  },
+  design: {
+    need: [0.55, 0.8, 0.5, 0.4, 0.4, 0.8],
+    fit: [0.9, 0.5, 0.5, 0.4, 0.5, 0.8],
+    facts: [
+      { icon: "gauge", text: "Deep lane, classed by JEV" },
+      { harness: "codex", text: "Falls back to Codex" },
+      { icon: "spark", text: "frontend-design, shadcn" },
+      { icon: "plug", text: "Mobbin" },
+    ],
+  },
+  build: {
+    need: [0.9, 0.5, 0.6, 0.5, 0.6, 0.6],
+    fit: [0.95, 0.6, 0.6, 0.5, 0.6, 0.7],
+    facts: [
+      { icon: "gauge", text: "Code lane, classed by JEV" },
+      { harness: "claude", text: "Falls back to Sonnet" },
+      { icon: "spark", text: "tdd" },
+    ],
+  },
+  review: {
+    need: [0.7, 0.8, 0.5, 0.6, 0.6, 0.4],
+    fit: [0.7, 0.75, 0.6, 0.7, 0.6, 0.5],
+    facts: [
+      { icon: "gauge", text: "Fast lane, classed by JEV" },
+      { harness: "codex", text: "Falls back to Codex" },
+    ],
+  },
+  test: {
+    need: [0.6, 0.4, 0.8, 0.7, 0.4, 0.6],
+    fit: [0.5, 0.4, 0.8, 0.8, 0.4, 0.6],
+    facts: [
+      { icon: "gauge", text: "Fast lane, classed by JEV" },
+      { harness: "claude", text: "Falls back to Sonnet" },
+      { icon: "plug", text: "Chrome" },
+    ],
+  },
+};
+
+export const SLASH_ITEMS: readonly SlashItem[] = [
+  { id: "review", icon: "spark", name: "/review", detail: "Check the current changes" },
+  { id: "tdd", icon: "spark", name: "/tdd", detail: "Write the failing test first" },
+  { id: "compact", icon: "terminal", name: "/compact", detail: "Free up context" },
+];

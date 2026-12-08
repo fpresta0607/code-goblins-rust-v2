@@ -98,6 +98,11 @@
   --spacing-tile: var(--tile-min-width);
   --spacing-composer: var(--composer-width);
   --spacing-composer-input: var(--composer-input-height);
+  --spacing-notes: var(--notes-width);
+  --spacing-route: var(--route-width);
+  --spacing-setup: var(--setup-width);
+  --spacing-launcher: var(--launcher-width);
+  --spacing-diagram: var(--diagram-width);
   --spacing-measure: var(--measure);
   --spacing-shot: var(--shot-width);
   --spacing-bars: var(--bars-width);
@@ -197,6 +202,14 @@
   box-shadow: var(--composer-hero-glow);
 }
 
+@utility composer-hero-away {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    var(--composer-away-edge) border-box;
+  box-shadow: var(--composer-away-glow);
+}
+
 @utility wall-home {
   background:
     linear-gradient(var(--color-sunk) 18%, transparent 44%),
@@ -216,6 +229,15 @@
   }
 }
 
+@utility wall-review {
+  background:
+    linear-gradient(color-mix(in srgb, var(--color-surface) 92%, transparent) 45%, color-mix(in srgb, var(--color-surface) 35%, transparent)),
+    url("../assets/roster/backgrounds/workshop-review.webp") center bottom / cover no-repeat;
+  [data-theme="light"] & {
+    background: none;
+  }
+}
+
 @utility grid-app {
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
 }
@@ -228,12 +250,24 @@
   grid-template-columns: minmax(var(--chat-min-width), 5fr) minmax(0, 7fr);
 }
 
+@utility grid-work-tiled {
+  grid-template-columns: minmax(var(--chat-tiled-min-width), 4fr) minmax(0, 9fr);
+}
+
 @utility grid-tile {
   grid-template: var(--tile-title-height) minmax(0, 1fr) auto / minmax(0, 1fr);
 }
 
 @utility grid-bars {
   grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+@utility grid-review {
+  grid-template-columns: minmax(0, 1fr) var(--notes-width);
+}
+
+@utility grid-route {
+  grid-template-columns: minmax(0, 1fr) var(--route-width);
 }
 
 @utility grid-chat {

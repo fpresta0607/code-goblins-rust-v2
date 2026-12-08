@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Composer } from "../ui/composer";
 import { Goblin } from "../ui/goblin";
 import { GoblinMeta } from "../ui/goblin-meta";
 import { Keycap } from "../ui/keycap";
@@ -17,6 +16,7 @@ import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
 import { WorkingLine } from "../ui/stream/working-line";
 import { AppWindow } from "./app-window";
+import { ComposerFixture } from "./composer-fixture";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
 import { PageSample } from "./page-sample";
@@ -29,7 +29,6 @@ const SHELL_LINES = [
 ] as const;
 
 export function SessionScene() {
-  const [chatDraft, setChatDraft] = useState("");
   const [tileDraft, setTileDraft] = useState("");
   const [openActions, setOpenActions] = useState<ReadonlySet<string>>(new Set(["run"]));
   const toggleAction = (id: string) =>
@@ -58,17 +57,7 @@ export function SessionScene() {
             </div>
           </Stream>
           <div className="px-6 pb-6">
-            <Composer
-              variant="dock"
-              draft={chatDraft}
-              placeholder="Tell the CEO"
-              harness="claude"
-              model={{ value: "Opus 5.5", effort: "high", onPick: noop }}
-              onDraftChange={setChatDraft}
-              onAttach={noop}
-              onDictate={noop}
-              onSend={noop}
-            />
+            <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" />
           </div>
         </div>
         <div className="grid min-h-0 min-w-0 border-l border-divider bg-divider">

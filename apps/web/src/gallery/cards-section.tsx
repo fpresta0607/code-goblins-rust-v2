@@ -1,0 +1,64 @@
+import { AwayCard } from "../ui/cards/away-card";
+import { ReviewCard } from "../ui/cards/review-card";
+import { RunCard } from "../ui/cards/run-card";
+import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
+import { AWAY_FACTS, AWAY_STATS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
+import { noop } from "./fixtures";
+import { GalleryGroup } from "./gallery-group";
+import { GallerySection } from "./gallery-section";
+import { PageSample } from "./page-sample";
+import { QuestionCardFixture } from "./question-card-fixture";
+import { SetupCeoFixture } from "./setup-ceo-fixture";
+import { SetupProjectsFixture } from "./setup-projects-fixture";
+import { StepCardFixture } from "./step-card-fixture";
+
+export function CardsSection() {
+  return (
+    <GallerySection id="cards" title="Cards">
+      <GalleryGroup title="Question, command and sign-in step">
+        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+          <QuestionCardFixture />
+          <div className="grid gap-6">
+            <RunCard persona="operations" asker="Rook asks you to run this" command="npm run migrate -- --env staging" facts={RUN_FACTS} onCopy={noop} onSkip={noop} onRun={noop} />
+            <StepCardFixture kind="sign-in" />
+            <StepCardFixture kind="key" />
+          </div>
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Question with no answer yet">
+        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+          <QuestionCardFixture initialSelectedId={null} />
+          <QuestionCardFixture initialSelectedId="other" />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Review and recap">
+        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+          <ReviewCard
+            persona="reviewer"
+            asker="Moss reviewed Login tests"
+            facts={REVIEW_FACTS}
+            picture={<PageSample />}
+            pictureCaption="login-after.png"
+            onOpenPicture={noop}
+            onOpenChanges={noop}
+            onSendBack={noop}
+            onMerge={noop}
+          />
+          <AwayCard duration="3h 12m" stats={AWAY_STATS} facts={AWAY_FACTS} onFullReport={noop} onGotIt={noop} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Setup">
+        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+          <div className="col-span-2">
+            <SetupAgentsCard agents={SETUP_AGENTS} onAct={noop} onSkip={noop} onContinue={noop} />
+          </div>
+          <SetupProjectsFixture />
+          <SetupCeoFixture />
+        </div>
+      </GalleryGroup>
+    </GallerySection>
+  );
+}
