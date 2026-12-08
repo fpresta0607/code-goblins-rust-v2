@@ -318,9 +318,11 @@ function collectDrafts(events: readonly ChatEvent[]): Draft[] {
     drafts.push(thought);
     return thought;
   };
-  const findCompaction = (event: ChatEvent) => {
+  const findCompaction = (event: ChatEvent, isOnlyWhileRunning: boolean) => {
     const compactionId = stringField(event.data, "id");
-    const existing = findLastDraft(drafts, "compaction", (compaction) => compaction.compactionId === compactionId);
+    const existing = findLastDraft(drafts, "compaction", (compaction) =>
+      compactionId === undefined ? compaction.compactionId === undefined && (!isOnlyWhileRunning || compaction.status === "running") : compaction.compactionId === compactionId,
+    );
     if (existing) return existing;
     closeProse(event.created_at_ms);
     const compaction: Extract<Draft, { kind: "compaction" }> = { kind: "compaction", seq: event.seq, compactionId, status: "running", summary: "", error: undefined };
@@ -457,14 +459,14 @@ function collectDrafts(events: readonly ChatEvent[]): Draft[] {
         });
         break;
       case "compaction": {
-        const compaction = findCompaction(event);
+        const compaction = findCompaction(event, true);
         compaction.status = compactionStatus(event.data);
         compaction.error = stringField(event.data, "error") ?? compaction.error;
         compaction.summary = blockText(event.data.summary) || compaction.summary;
         break;
       }
       case "compaction_summary_delta":
-        findCompaction(event).summary += text ?? "";
+        findCompaction(event, false).summary += text ?? "";
         break;
       case "current_mode": {
         const modeId = stringField(event.data, "mode_id");

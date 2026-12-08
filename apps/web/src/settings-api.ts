@@ -18,7 +18,7 @@ const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
 const currency = z.string().length(3);
 /** An icon the engine serves itself: a path on this origin, never another site. */
-const iconUrl = z.string().regex(/^\/(?!\/)/);
+const sameOriginIconOrNone = z.string().regex(/^\/(?!\/)/).optional().catch(undefined);
 
 /* Updates. Proposed. One checker watches the app, each agent, each connector,
    the terminal service and the browser. */
@@ -29,7 +29,7 @@ const pendingUpdateSchema = z.object({
   id,
   name: z.string().min(1),
   /** Optional: not every part has an icon. */
-  icon_url: iconUrl.optional(),
+  icon_url: sameOriginIconOrNone,
   installed_version: z.string().min(1),
   available_version: z.string().min(1),
   /** One line on what changed. Empty when the publisher gave none. */
@@ -57,9 +57,6 @@ const updatePreferenceSchema = z.object({
   is_automatic: z.boolean(),
 });
 export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
-
-/* Agents. Proposed, except the registry listing. An agent is data: the screen
-   renders what the registry and the agent report and never branches on a name. */
 
 const billingSchema = z.enum(["plan", "per_use"]);
 
@@ -95,7 +92,7 @@ export const registryAgentSchema = z.object({
   version: z.string().min(1),
   description: z.string(),
   /** Proposed addition to the existing listing. */
-  icon_url: iconUrl.optional(),
+  icon_url: sameOriginIconOrNone,
 });
 export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 
@@ -186,15 +183,6 @@ export const ceoChoiceSchema = z.object({
   is_current: z.boolean(),
 });
 export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
-
-export const ceoProfileSchema = z.object({
-  id,
-  label: z.string().min(1),
-  vendor: id,
-  enabled: z.boolean().default(false),
-  capabilities: z.array(z.string()).default([]),
-});
-export type CeoProfile = z.infer<typeof ceoProfileSchema>;
 
 /* Usage this month. Proposed. A figure is absent where no documented
    interface reports it, and the tile then says so. */
@@ -358,14 +346,12 @@ export function createSettingsClient(token: string) {
     /** Proposed. POST /v2/updates/preference {is_automatic} */
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
-    /** Proposed. GET /v2/agents */
     agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
     /** Exists. GET /v2/acp/registry */
     registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },
-    /** Proposed. POST /v2/agents/{id}/sign-in {operation_id, account_id?}. Without account_id it adds an account. */
     signInAgent: (agentId: string, operation_id: string, account_id?: string) =>
       write(signInSchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(account_id ? { account_id } : {}) }),
 
@@ -389,10 +375,6 @@ export function createSettingsClient(token: string) {
       const chat = (await read(z.object({ chat: z.object({ kind: id, model: z.string().nullish() }) }), `/chats/${segment(binding.chat_id)}`, signal)).chat;
       return { chat_id: binding.chat_id, harness: chat.kind, model: chat.model ?? null };
     },
-    ceoProfiles: async (signal?: AbortSignal) =>
-      (await read(z.object({ document: z.object({ harnesses: z.array(ceoProfileSchema) }) }), "/catalog", signal)).document.harnesses.filter(
-        (profile) => profile.enabled && profile.capabilities.includes("structured_chat"),
-      ),
     /** Proposed. GET /v2/portfolio/ceo/choices */
     ceoChoices: async (signal?: AbortSignal) => (await read(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/choices", signal)).choices,
     /** Proposed. POST /v2/portfolio/ceo/runner {choice_id, operation_id} */

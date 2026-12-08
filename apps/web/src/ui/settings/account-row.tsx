@@ -13,18 +13,19 @@ type AccountRowProps = {
   isOpen: boolean;
   now: number;
   onToggle: () => void;
+  isBusy?: boolean;
   onSignIn: () => void;
   onRetryModels: () => void;
 };
 
 /** One account: who it is, how it is charged and its use against its limit. A signed-in account opens to its models. */
-export function AccountRow({ account, models, isOpen, now, onToggle, onSignIn, onRetryModels }: AccountRowProps) {
+export function AccountRow({ account, models, isOpen, now, isBusy = false, onToggle, onSignIn, onRetryModels }: AccountRowProps) {
   const name = accountName(account);
   const detail = accountDetail(account, now);
   if (account.state === "signed_out") {
     return (
       <AccountLine harness={account.provider} name={name} detail={detail}>
-        <TextButton aria-label={`Sign in ${name}`} onClick={onSignIn}>
+        <TextButton aria-label={`Sign in ${name}`} disabled={isBusy} onClick={onSignIn}>
           Sign in
         </TextButton>
       </AccountLine>

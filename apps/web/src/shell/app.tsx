@@ -7,16 +7,17 @@ import { joinClasses } from "../ui/join-classes";
 import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
-import { createWorkspaceClient } from "../workspace-api";
+import { createWorkspaceClient, type Chat } from "../workspace-api";
 import { CeoArea } from "./ceo-area";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
-import type { FirstRunState } from "./first-run-cards";
+import { isCeoRunning } from "./first-run-cards";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { useShellData, type ShellData } from "./use-shell-data";
+import { useFirstRun } from "./use-first-run";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
 
@@ -27,11 +28,10 @@ function readInstanceToken(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')?.content ?? "";
 }
 
-/** Why the CEO cannot be talked to yet, as the one line Home shows. */
-function homeBlocker(data: ShellData, hasConversation: boolean): HomeBlocker | null {
+function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | null {
   if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", isFirstRun: false } : { text: "Opening the workshop", tone: "muted", isFirstRun: false };
-  if (!data.ceo) return { text: "No CEO yet", tone: "muted", isFirstRun: true };
-  if (!hasConversation) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
+  if (data.ceo && !ceoChat) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
+  if (!isCeoRunning(data.ceo, ceoChat)) return { text: "No CEO yet", tone: "muted", isFirstRun: true };
   return null;
 }
 
@@ -57,7 +57,6 @@ export function ShellApp() {
   const [view, setView] = useState<"home" | "ceo" | "tile">("home");
   const [focusRevision, setFocusRevision] = useState(0);
   const [acknowledgedIds, setAcknowledgedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [firstRun, setFirstRun] = useState<FirstRunState>({ step: "agents", profileId: null });
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
@@ -103,6 +102,7 @@ export function ShellApp() {
   );
   const crew = useMemo(() => buildCrew(crewSources), [crewSources]);
   const ceoChat = chats.find((chat) => chat.id === ceo?.chat_id);
+  const firstRun = useFirstRun({ token, api, ceo, projects, isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat), refresh: data.refresh });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
   const newQuest = () => {
@@ -136,7 +136,6 @@ export function ShellApp() {
     isPhone,
     tiles,
     firstRun,
-    setFirstRun,
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
     openCommandCenter: () => tiles.open({ kind: "command-center" }),
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
@@ -145,13 +144,13 @@ export function ShellApp() {
     newQuest,
   };
 
-  const blocker = homeBlocker(data, ceoChat !== undefined);
+  const blocker = homeBlocker(data, ceoChat);
   const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
   const alert = unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
   ) : (
-    <UpdateNotice updates={updateNotice.updates} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
+    <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const ceoArea = (ceoView: "home" | "chat") => (

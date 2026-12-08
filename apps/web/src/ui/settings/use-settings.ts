@@ -1,17 +1,18 @@
 import { useState } from "react";
 import type { SettingsClient } from "../../settings-api";
 import { mergeEnvironment } from "../environment-rules";
-import { failureMessage, mapLoadable, type Loadable } from "../loadable";
+import { useOperationPress } from "../../use-operation-press";
+import { mapLoadable, type Loadable } from "../loadable";
 import { useLoadable } from "../use-loadable";
 import type { EnvironmentView, SettingsActions, SettingsData, SettingsFailures, SettingsSection, SettingsView } from "./settings-types";
 
-type LiveSettings = { data: SettingsData; view: SettingsView; failures: SettingsFailures; actions: SettingsActions; now: number };
+type LiveSettings = { data: SettingsData; view: SettingsView; failures: SettingsFailures; isBusy: boolean; actions: SettingsActions; now: number };
 
 /** Settings from the running engine. Data the engine does not serve yet stays "unavailable",
     and a press is sent once under its own operation: a failure is shown, never retried by itself. */
 export function useSettings(client: SettingsClient): LiveSettings {
   const [view, setView] = useState<SettingsView>({ openAccountId: null, isRegistryOpen: false, scope: { kind: "all_projects" } });
-  const [failures, setFailures] = useState<SettingsFailures>({});
+  const operation = useOperationPress<SettingsSection>();
   const [now, setNow] = useState(() => Date.now());
   const projectId = view.scope.kind === "project" ? view.scope.project_id : null;
 
@@ -63,13 +64,10 @@ export function useSettings(client: SettingsClient): LiveSettings {
     storage: storage.reload,
   };
 
-  /** Sends one press. Its failure is shown under its section until the next press there. */
-  const press = (section: SettingsSection, send: () => Promise<void>) => {
+  const press = (section: SettingsSection, key: string, send: (operationId: string) => Promise<void>) => {
     setNow(Date.now());
-    setFailures((current) => ({ ...current, [section]: undefined }));
-    send().catch((error: unknown) => setFailures((current) => ({ ...current, [section]: failureMessage(error) })));
+    void operation.press({ key: `${section}:${key}`, scope: section }, send);
   };
-  const operationId = () => crypto.randomUUID();
 
   const actions: SettingsActions = {
     onRetry: (section) => {
@@ -77,30 +75,30 @@ export function useSettings(client: SettingsClient): LiveSettings {
       reloads[section]();
     },
     onApplyUpdate: (update) =>
-      press("updates", async () => {
-        await client.applyUpdate(update, operationId());
+      press("updates", `apply:${update.kind}:${update.id}:${update.available_version}`, async (operationId) => {
+        await client.applyUpdate(update, operationId);
         updates.reload();
       }),
-    onApplyAllUpdates: () => press("updates", async () => updates.replace(await client.applyAllUpdates(operationId()))),
-    onSetAutoUpdate: (isAutomatic) => press("updates", async () => preference.replace(await client.setUpdatePreference(isAutomatic))),
+    onApplyAllUpdates: () => press("updates", "apply-all", async (operationId) => updates.replace(await client.applyAllUpdates(operationId))),
+    onSetAutoUpdate: (isAutomatic) => press("updates", `automatic:${isAutomatic}`, async () => preference.replace(await client.setUpdatePreference(isAutomatic))),
     onOpenAccount: (openAccountId) => setView((current) => ({ ...current, openAccountId })),
     onSignInAgent: (agentId) =>
-      press("agents", async () => {
-        await client.signInAgent(agentId, operationId());
+      press("agents", `sign-in:${agentId}`, async (operationId) => {
+        await client.signInAgent(agentId, operationId);
       }),
     onSignInAccount: (agentId, accountId) =>
-      press("accounts", async () => {
-        await client.signInAgent(agentId, operationId(), accountId);
+      press("accounts", `sign-in:${agentId}:${accountId ?? ""}`, async (operationId) => {
+        await client.signInAgent(agentId, operationId, accountId);
       }),
     onInstallAgent: (agentId) =>
-      press("agents", async () => {
-        await client.installAgent(agentId, operationId());
+      press("agents", `install:${agentId}`, async (operationId) => {
+        await client.installAgent(agentId, operationId);
         agents.reload();
       }),
     onToggleRegistry: () => setView((current) => ({ ...current, isRegistryOpen: !current.isRegistryOpen })),
     onChooseCeo: (choiceId) =>
-      press("ceo", async () => {
-        ceoChoices.replace(await client.setCeoRunner(choiceId, operationId()));
+      press("ceo", `runner:${choiceId}`, async (operationId) => {
+        ceoChoices.replace(await client.setCeoRunner(choiceId, operationId));
         ceo.reload();
       }),
     onSaveKey: async (provider, secret) => {
@@ -108,7 +106,7 @@ export function useSettings(client: SettingsClient): LiveSettings {
       keys.reload();
     },
     onRemoveKey: (provider) =>
-      press("keys", async () => {
+      press("keys", `remove:${provider}`, async () => {
         await client.removeKey(provider);
         keys.reload();
       }),
@@ -118,12 +116,12 @@ export function useSettings(client: SettingsClient): LiveSettings {
       reloads.environment();
     },
     onRemoveVariable: (name) =>
-      press("environment", async () => {
+      press("environment", `remove:${name}`, async () => {
         await client.removeVariable(view.scope, name);
         reloads.environment();
       }),
-    onSetStorageLimit: (bytes) => press("storage", async () => storage.replace(await client.setStorageLimit(bytes))),
-    onClearStorage: () => press("storage", async () => storage.replace(await client.clearStorage(operationId()))),
+    onSetStorageLimit: (bytes) => press("storage", `limit:${bytes}`, async () => storage.replace(await client.setStorageLimit(bytes))),
+    onClearStorage: () => press("storage", "clear", async (operationId) => storage.replace(await client.clearStorage(operationId))),
   };
 
   const data: SettingsData = {
@@ -143,5 +141,6 @@ export function useSettings(client: SettingsClient): LiveSettings {
     storage: storage.state,
   };
 
-  return { data, view, failures, actions, now };
+  const failures: SettingsFailures = operation.failure ? { [operation.failure.scope]: operation.failure.message } : {};
+  return { data, view, failures, isBusy: operation.busy !== null, actions, now };
 }

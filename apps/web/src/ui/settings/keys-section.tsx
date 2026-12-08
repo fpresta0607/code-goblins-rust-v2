@@ -1,5 +1,4 @@
 import type { ProviderKey } from "../../settings-api";
-import { FactList } from "../cards/fact-list";
 import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
@@ -37,7 +36,6 @@ export function KeysSection({ keys, failure, openProvider, onSave, onRemove, onR
         }
       </Loaded>
       {failure && <StateLine kind="error" text={failure} />}
-      {keys.status !== "unavailable" && <FactList facts={[{ icon: "shield", text: "Keys stay in your keychain. Goblins never see them." }]} />}
     </ListGroup>
   );
 }

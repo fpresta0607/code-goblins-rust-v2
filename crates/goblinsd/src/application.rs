@@ -10,6 +10,7 @@ use goblins_core::{
         DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify,
         freeze_skills,
     },
+    environment::EnvironmentService,
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
     integrations::{
@@ -20,8 +21,9 @@ use goblins_core::{
     mcp::McpService,
     projects::ProjectService,
     resources::ResourceRequest,
+    secrets::{SecretStore, StoreChoice},
     session::SessionService,
-    tasks::{CreateTask, RepairBudget, TaskService, TaskStepKind},
+    tasks::{CreateTask, FollowUp, RepairBudget, TaskService, TaskStepKind},
 };
 use serde::Deserialize;
 use std::{
@@ -42,6 +44,7 @@ pub struct Application {
     pub mobile_origin: std::sync::OnceLock<String>,
     pub catalog: Arc<IntegrationService>,
     pub agents: Arc<AgentService>,
+    pub environment: Arc<EnvironmentService>,
     pub ssh: goblins_core::integrations::ssh::SshConnections,
     pub workers: goblins_core::worker_ledger::WorkerLedger,
     pub chats: Arc<ChatService>,
@@ -183,7 +186,18 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
-        Self::open_with_agents(sessions, executable, origin, AgentConfig::default()).await
+        let secrets = StoreChoice::Recorded {
+            fallback: sessions.state_dir.join("secrets"),
+            record: sessions.state_dir.join("secret-store.json"),
+        };
+        Self::open_with_agents(
+            sessions,
+            executable,
+            origin,
+            AgentConfig::default(),
+            secrets,
+        )
+        .await
     }
 
     /// The same composition with a chosen agent source, so a test can supply
@@ -193,6 +207,7 @@ impl Application {
         executable: PathBuf,
         origin: String,
         agent_config: AgentConfig,
+        secrets: StoreChoice,
     ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
@@ -265,10 +280,19 @@ impl Application {
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
         let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
+        let environment = EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(SecretStore::new(secrets)),
+            projects.clone(),
+            &sessions.state_dir,
+        )
+        .await?;
+        chats.attach_environment(environment.clone())?;
         let agents = AgentService::open(
             sessions.clone(),
             chats.clone(),
             catalog.clone(),
+            environment.clone(),
             agent_config,
         )
         .await?;
@@ -317,6 +341,7 @@ impl Application {
             mobile_origin: std::sync::OnceLock::new(),
             catalog,
             agents,
+            environment,
             ssh,
             workers,
             chats,
@@ -434,17 +459,32 @@ impl Application {
         self.chats.tick().await?;
         self.gates.tick().await?;
         self.tasks.tick().await?;
-        let observed = self
-            .tasks
-            .list()
-            .await?
-            .into_iter()
-            .map(|task| (task.id, task.state))
-            .collect();
-        if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
-            let result = match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                Ok(request) => self.create_task(request).await,
-                Err(error) => Err(error.into()),
+        if let Some(dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
+            let result = match dispatch.follows {
+                Some(held) => match (
+                    dispatch.task["project_id"].as_str(),
+                    dispatch.task["instruction"].as_str(),
+                ) {
+                    (Some(project_id), Some(instruction)) => {
+                        self.tasks
+                            .follow_up(
+                                &held,
+                                FollowUp {
+                                    id: dispatch.task_id.clone(),
+                                    project_id: project_id.into(),
+                                    instruction: instruction.into(),
+                                },
+                            )
+                            .await
+                    }
+                    _ => Err(anyhow::anyhow!(
+                        "follow-up node has no project or instruction"
+                    )),
+                },
+                None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                    Ok(request) => self.create_task(request).await,
+                    Err(error) => Err(error.into()),
+                },
             };
             if let Err(error) = result {
                 self.portfolio_queue

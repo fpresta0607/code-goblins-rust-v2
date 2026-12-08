@@ -524,6 +524,26 @@ test("a compaction is one row that follows its status and keeps its summary", ()
   assert.deepEqual(failed, [{ kind: "compaction", id: "turn:1", status: "failed", summary: "Partial.", error: "Out of room" }]);
 });
 
+test("two compactions that carry no id are two rows, each keeping its own summary", () => {
+  const rows = journal([
+    { kind: "compaction", data: { status: "in_progress" } },
+    { kind: "compaction_summary_delta", text: "First." },
+    { kind: "compaction", data: { status: "completed" } },
+    { kind: "compaction", data: { status: "in_progress" } },
+    { kind: "compaction_summary_delta", text: "Second." },
+    { kind: "compaction", data: { status: "completed" } },
+  ]);
+  assert.deepEqual(reply(turnStreamItems(TURN, rows)), [
+    { kind: "compaction", id: "turn:1", status: "done", summary: "First." },
+    { kind: "compaction", id: "turn:4", status: "done", summary: "Second." },
+  ]);
+});
+
+test("a compaction with no id that reports progress twice is still one row", () => {
+  const rows = journal([{ kind: "compaction", data: { status: "in_progress" } }, { kind: "compaction", data: { status: "in_progress" } }, { kind: "compaction", data: { status: "completed" } }]);
+  assert.deepEqual(kinds(reply(turnStreamItems(TURN, rows))), ["compaction"]);
+});
+
 test("a mode change is one plain row", () => {
   assert.deepEqual(reply(turnStreamItems(TURN, journal([{ kind: "current_mode", data: { mode_id: "plan_mode" } }]))), [{ kind: "note", id: "turn:1", tone: "muted", text: "Mode: Plan mode" }]);
 });

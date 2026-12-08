@@ -32,6 +32,10 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
       - name: Install pinned web dependencies
         run: npm --prefix apps/web ci --include=dev
+      - name: Isolated keyring test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools
       - name: Locked source checks
         run: sh scripts/check.sh
       - name: Browser fixture qualification
@@ -58,3 +62,19 @@ jobs:
         run: |
           printf 'Source commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf '\nLocal/fixture checks only. No authenticated provider, live Herdr, distributed worker, signed desktop, or mobile pairing qualification.\n' >> "$GITHUB_STEP_SUMMARY"
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned TLC
+        run: |
+          mkdir -p "$RUNNER_TEMP/tla"
+          cd "$RUNNER_TEMP/tla"
+          curl --fail --silent --show-error --location --max-time 60 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o tla2tools.jar
+          printf '%s\n' '28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b  tla2tools.jar' | sha256sum --check
+          java -version
+      - name: Model checks
+        run: TLA_TOOLS_JAR="$RUNNER_TEMP/tla/tla2tools.jar" sh scripts/check-models.sh

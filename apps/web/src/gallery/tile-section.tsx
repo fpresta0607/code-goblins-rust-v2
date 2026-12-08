@@ -1,17 +1,16 @@
-import { useState } from "react";
 import { Icon } from "../Icon";
 import { CommandCenterPanel } from "../ui/cards/command-center-panel";
 import { GoblinMeta } from "../ui/goblin-meta";
 import { IconButton } from "../ui/icon-button";
 import { Launcher } from "../ui/launcher";
 import { Tile } from "../ui/tile";
-import { TileInput } from "../ui/tile-input";
+import { Composer } from "../ui/composer";
+import { ComposerFixture } from "./composer-fixture";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
 
 export function TileSection() {
-  const [draft, setDraft] = useState("");
   return (
     <GallerySection id="tiles" title="Tiles">
       <GalleryGroup title="Title line, action and footer">
@@ -24,7 +23,11 @@ export function TileSection() {
               action={<IconButton icon="refresh" label="Reload" onClick={noop} />}
               onNewTile={noop}
               onClose={noop}
-              footer={<TileInput draft={draft} placeholder="Message Pip" onDraftChange={setDraft} onAttach={noop} onPause={noop} onSend={noop} />}
+              footer={
+                <div className="px-4 pb-4">
+                  <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" />
+                </div>
+              }
             >
               <pre className="px-4 pb-4 font-mono text-xs leading-relaxed whitespace-pre-wrap">
                 <span className="text-muted">atlas $</span> cargo test login{"\n"}
@@ -35,10 +38,14 @@ export function TileSection() {
         </div>
       </GalleryGroup>
 
-      <GalleryGroup title="Nothing waiting, tools not available yet, and a field with no attach or pause">
+      <GalleryGroup title="Nothing waiting, tools not available yet, and a field with nothing to send">
         <div className="flex flex-wrap items-start gap-6">
           <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
-            <Tile lead={<Icon name="inbox" />} name="Command Center" onNewTile={noop} onClose={noop} footer={<TileInput draft="" placeholder="Message Pip" canSend={false} onDraftChange={noop} onSend={noop} />}>
+            <Tile lead={<Icon name="inbox" />} name="Command Center" onNewTile={noop} onClose={noop} footer={
+                <div className="px-4 pb-4">
+                  <Composer variant="dock" mode="ask" draft="" placeholder="Message Pip" canSend={false} onDraftChange={noop} onModeChange={noop} onSend={noop} />
+                </div>
+              }>
               <CommandCenterPanel isWaiting={false}>
                 <p className="text-muted">Nothing needs you</p>
               </CommandCenterPanel>

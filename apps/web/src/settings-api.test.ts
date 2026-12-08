@@ -143,6 +143,27 @@ test("the agent overview reads the engine's shape and keeps only what the screen
   });
 });
 
+const ICON_CASES = [
+  { name: "an update", path: "/v2/updates", read: (client: ReturnType<typeof createSettingsClient>) => client.updates().then((report) => report.updates), body: (icons: readonly string[]) => ({ ...fixtures.UPDATES_NONE, updates: icons.map((icon_url, index) => ({ ...fixtures.AGENT_UPDATE, id: `agent-${index}`, icon_url })) }) },
+  { name: "a registry agent", path: "/v2/acp/registry", read: (client: ReturnType<typeof createSettingsClient>) => client.registryAgents(), body: (icons: readonly string[]) => ({ agents: icons.map((icon_url, index) => ({ ...fixtures.REGISTRY[0], id: `agent-${index}`, icon_url })) }) },
+];
+
+for (const { name, path, read, body } of ICON_CASES) {
+  test(`${name} with an icon on another site keeps its row and loses only that icon`, async () => {
+    await withResponses([{ body: body(["https://cdn.example/lantern.svg", "/v2/icons/quill.svg"]) }], async (calls) => {
+      const rows = await read(createSettingsClient("token"));
+      assert.equal(calls[0].path, path);
+      assert.deepEqual(
+        rows.map((row) => [row.id, row.icon_url]),
+        [
+          ["agent-0", undefined],
+          ["agent-1", "/v2/icons/quill.svg"],
+        ],
+      );
+    });
+  });
+}
+
 test("installing an agent sends its operation once and reads nothing back", async () => {
   await withResponses([{ body: { agent: { id: "opencode", state: "installed" } } }], async (calls) => {
     assert.equal(await createSettingsClient("token").installAgent("opencode", "operation-1"), undefined);
@@ -165,15 +186,6 @@ test("the CEO runner is null before setup and reads the bound chat after", async
   await withResponses([{ body: { ceo: { project_id: "atlas", chat_id: "ceo-1" } } }, { body: { chat: { id: "ceo-1", kind: "codex", model: null } } }], async (calls) => {
     assert.deepEqual(await createSettingsClient("token").ceoRunner(), { chat_id: "ceo-1", harness: "codex", model: null });
     assert.equal(calls[1].path, "/v2/chats/ceo-1");
-  });
-});
-
-test("the CEO can be set up only on an enabled catalog profile that holds a structured chat", async () => {
-  const harness = (id: string, enabled: boolean, capabilities: string[]) => ({ id, label: id.toUpperCase(), vendor: "claude_code", enabled, executable: "claude", protocol: "json_lines", capabilities });
-  const harnesses = [harness("chat", true, ["coding", "structured_chat"]), harness("off", false, ["structured_chat"]), harness("terminal", true, ["coding"])];
-  await withResponses([{ body: { revision: 1, document: { harnesses, mcp_servers: [] } } }], async (calls) => {
-    assert.deepEqual(await createSettingsClient("token").ceoProfiles(), [{ id: "chat", label: "CHAT", vendor: "claude_code", enabled: true, capabilities: ["coding", "structured_chat"] }]);
-    assert.equal(calls[0].path, "/v2/catalog");
   });
 });
 

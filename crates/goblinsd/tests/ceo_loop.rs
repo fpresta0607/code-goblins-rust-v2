@@ -442,9 +442,17 @@ impl Fixture {
         value
     }
 
-    fn ceo_capability(&self) -> String {
+    async fn ceo_capability(&self) -> String {
+        let ceo = self.application.portfolio.ceo().await.unwrap().unwrap();
         let descriptor: Value = serde_json::from_slice(
-            &fs::read(self.root.path().join("state/bridges/ceo/bridge.json")).unwrap(),
+            &fs::read(
+                self.root
+                    .path()
+                    .join("state/bridges")
+                    .join(ceo.chat_id)
+                    .join("bridge.json"),
+            )
+            .unwrap(),
         )
         .unwrap();
         descriptor["capability_token"].as_str().unwrap().to_owned()
@@ -456,7 +464,10 @@ impl Fixture {
             "POST",
             "/v2/agent/tools/call",
             Some(json!({"name":name,"arguments":arguments})),
-            Some(("Authorization", format!("Bearer {}", self.ceo_capability()))),
+            Some((
+                "Authorization",
+                format!("Bearer {}", self.ceo_capability().await),
+            )),
         )
         .await
     }
@@ -636,7 +647,7 @@ async fn resolving_a_proposal_requires_the_owner_token() {
     let proposal = f.propose("ceo-plan").await;
 
     for action in ["approve", "decline"] {
-        for credential in [None, Some(("X-Goblins-Token", f.ceo_capability()))] {
+        for credential in [None, Some(("X-Goblins-Token", f.ceo_capability().await))] {
             let (status, _) = f
                 .send(
                     "POST",
@@ -759,6 +770,175 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
     let settled = f.call("GET", "/v2/portfolio/ceo", None).await.1["wake"].clone();
     assert_eq!(settled["pending_id"], Value::Null);
     assert_eq!(settled["last_error"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let proposal = f.propose("ceo-plan").await;
+    let approved = f
+        .ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    let task_id = approved["plan"]["runs"][0]["nodes"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.handle_wake().await;
+    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
+        .await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Changed the fixture file.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    f.handle_wake().await;
+    let ready = f.application.tasks.get(&task_id).await.unwrap();
+    let implementing_chat = ready.steps[1].chat_id.clone().unwrap();
+    let chats_before = f.application.chats.list().await.unwrap().len();
+
+    let (_, proposed) = f
+        .ceo_tool(
+            "goblins_propose_follow_up",
+            json!({"id":"more","task_id":task_id,"project_id":"project","instruction":"Also cover the empty input."}),
+        )
+        .await;
+    let before_approval = f.application.tasks.get(&task_id).await.unwrap();
+    f.ok(
+        "POST",
+        &format!(
+            "/v2/portfolio/proposals/{}/approve",
+            proposed["proposal_id"].as_str().unwrap()
+        ),
+        json!({}),
+    )
+    .await;
+    f.handle_wake().await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Covered the empty input.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    assert_eq!(ready.state, TaskState::Ready);
+    assert_eq!(proposed["status"], "owner_review_required", "{proposed}");
+    assert_eq!(proposed["routes"][0]["chat_id"], implementing_chat.as_str());
+    assert_eq!(before_approval.steps.len(), ready.steps.len());
+    let task = f.application.tasks.get(&task_id).await.unwrap();
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    assert_eq!(task.follow_ups.len(), 1);
+    assert_eq!(
+        task.steps[4].chat_id.as_deref(),
+        Some(implementing_chat.as_str())
+    );
+    let chat = f
+        .application
+        .chats
+        .status(&implementing_chat)
+        .await
+        .unwrap();
+    assert_eq!(chat.turns.len(), 2);
+    assert!(chat.turns[1].text.contains("Also cover the empty input."));
+    assert_eq!(
+        f.application.chats.list().await.unwrap().len(),
+        chats_before + 1
+    );
+    let plans = f.plans().await;
+    let follow_up = plans.iter().find(|plan| plan["id"] == "more").unwrap();
+    let node = &follow_up["runs"][0]["nodes"][0];
+    assert_eq!(node["follows"], task_id.as_str());
+    assert_eq!(node["phase"], "linked");
+    assert_eq!(node["task_state"], "ready");
+    assert_eq!(f.application.tasks.list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    for plan_id in ["plan-a", "plan-b"] {
+        let proposal = f.propose(plan_id).await;
+        f.ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    }
+
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    let (status, current) = f
+        .ceo_tool("goblins_orchestration_current", json!({"portfolio":true}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current["work"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        current["queued"],
+        json!([{"plan_id":"plan-b","node_id":"work","project_id":"project",
+            "title":"Build the fixture feature","reason":"portfolio active-task limit reached"}])
+    );
+}
+
+#[tokio::test]
+async fn the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conversation() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let earlier_capability = f.ceo_capability().await;
+    let hand_over = json!({"project_id":"project","chat_id":"ceo","profile_id":"fixture"});
+
+    let handed = f
+        .ok("POST", "/v2/portfolio/ceo/successor", hand_over.clone())
+        .await;
+    let successor = handed["ceo"]["chat_id"].as_str().unwrap().to_owned();
+    let (stale_status, _) = f
+        .call("POST", "/v2/portfolio/ceo/successor", Some(hand_over))
+        .await;
+    let (earlier_status, _) = f
+        .send(
+            "POST",
+            "/v2/agent/tools/call",
+            Some(json!({"name":"goblins_playbooks","arguments":{}})),
+            Some(("Authorization", format!("Bearer {earlier_capability}"))),
+        )
+        .await;
+    let started = f
+        .ok(
+            "POST",
+            "/v2/portfolio/ceo/start",
+            json!({"project_id":"project","chat_id":successor}),
+        )
+        .await;
+    let proposal = f.propose("after-handover").await;
+
+    assert_ne!(successor, "ceo");
+    assert_eq!(handed["previous"]["chat_id"], "ceo");
+    assert_eq!(stale_status, StatusCode::BAD_REQUEST);
+    assert_eq!(earlier_status, StatusCode::BAD_REQUEST);
+    let state = f.call("GET", "/v2/portfolio/ceo", None).await.1;
+    assert_eq!(state["ceo"]["chat_id"], successor.as_str());
+    assert_eq!(state["previous"], json!(["ceo"]));
+    let earlier = f.call("GET", "/v2/chats/ceo", None).await.1;
+    assert_eq!(earlier["chat"]["turns"][0]["id"], "ceo-startup-v1");
+    assert_eq!(started["turn"]["id"], "ceo-startup-v1");
+    assert_eq!(f.listed_state(&proposal).await, "pending");
 }
 
 #[tokio::test]

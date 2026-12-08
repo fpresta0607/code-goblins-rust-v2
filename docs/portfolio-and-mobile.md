@@ -29,6 +29,63 @@ A stage's skills must be approved for the project before its task can be dispatc
 
 A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold is advisory scheduling admission, not a machine-wide hard limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A missing task after a durable claim is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
 
+## Limits apply to what is open
+
+At most 64 proposals can await the owner's answer.
+An answered proposal no longer counts, so the CEO can keep proposing for the life of the installation.
+`GET /v2/portfolio/proposals` returns every unanswered proposal and the 64 most recently answered ones; an older proposal is still read by its ID.
+At most 64 plans can be open, because the scheduler reads every open plan on each pass.
+A plan is finished, and stops counting, once no node is waiting or being claimed and every claimed task is `ready` or cancelled.
+A node whose task needs attention, is uncertain or was never observed keeps its plan open until the owner stops the plan; after a stop only tasks the controller is still driving keep it open.
+A finished plan records `finished_at_ms` and is no longer reconciled, so its nodes show the states they held when it finished.
+`GET /v2/portfolio/plans` returns every open plan and the 64 most recently finished ones.
+
+A conversation takes at most 1000 turns and 1000 queued messages, and that limit also holds for the CEO conversation.
+When the CEO conversation is full, its queue refuses the wake and `GET /v2/portfolio/ceo` shows the refusal in `wake.last_error`.
+The owner then hands the role to a successor with `POST /v2/portfolio/ceo/successor` and `{ "project_id": "...", "chat_id": "the current CEO conversation", "profile_id": "..." }`.
+The controller creates a new conversation in the same project and assigns it in one compare-and-set, so a stale request or a second client changes nothing.
+The owner starts the successor with `POST /v2/portfolio/ceo/start`, exactly as for the first CEO; a handover never starts a conversation by itself.
+The earlier conversation is never deleted: `GET /v2/portfolio/ceo` lists it in `previous`, its turns stay readable under `/v2/chats/{id}`, and it holds no CEO authority after the handover.
+A wake the full conversation refused is delivered once to the successor after its first turn, and the owner's answers to what an earlier conversation proposed or asked reach the successor.
+There is one CEO conversation at a time, and the role moves only by this owner request.
+
+## What a controller pass reads
+
+Each pass of the controller reads what is still open, not what ever existed: sessions that hold a reservation or wait for admission, verification gates that have not settled, tasks still being driven, open plans with the tasks their nodes name, and the changes since the last wake.
+Partial indexes over the stored records keep those reads proportional to the open work.
+A fixture test times a pass with one task in an agent turn and one in its verification command, behind ten and behind five thousand finished tasks, proposals, plans and wakes, and requires about the same cost.
+That measurement leaves out the chat service's step of the pass, which still reads every conversation and its turns and so grows with the number of conversations ever created.
+
+## Follow-ups to held work
+
+A follow-up hands more work to the goblin that already holds a task, in that task's own worktree and conversation, so no new session starts.
+A plan node is a follow-up when it sets `follows` to an existing task ID; its `task` then carries only `project_id`, `title` and `instruction`.
+A follow-up node cannot repeat, and the plan that carries it is proposed, reviewed and approved like any other plan.
+The assigned CEO proposes a single follow-up with `goblins_propose_follow_up` and `{ "id": "stable-request-id", "task_id": "...", "project_id": "...", "instruction": "..." }`, where `project_id` is the project the request is about.
+The scheduler claims a follow-up only while the task it continues is `ready`, and until then the node says that it is waiting for the held task.
+The controller then adds one turn to the conversation that last wrote in the worktree, and the task runs verification and a new independent review before it is `ready` again.
+A follow-up is refused, and nothing is stored or changed, when the task belongs to another project, is still running, is not `ready`, has a completed merge receipt, has lost its worktree, has reached its stage limit, has no finished conversation with a confirmed provider session, has unsettled sessions, tool operations or approvals, or when its agent last reported a context window at least 80 percent full.
+The reply is `not_routed` with the reason and what to do instead, so the CEO starts a new session knowingly by proposing a new task.
+An agent that reports no context figures is treated as having room.
+For a task that is still running, the CEO sends the instruction with `goblins_task_message_send`; the worker reads it in its current implementing or repairing stage.
+A claimed follow-up that the task did not record is marked uncertain and is never claimed again.
+
+With `portfolio=true`, `goblins_orchestration_current` also returns `work`: every live task and the sixteen most recently finished ones, each with its project, title, state, branch, last activity time and the conversation a follow-up would continue, with the context figures its agent last reported.
+The branch is empty while the worktree is detached, which it is until the owner commits to a task branch.
+Fixture tests cover these rules; no live agent has received a follow-up.
+
+## Grouping and project notes
+
+The CEO's dispatch procedure, read with `goblins_ceo_playbook` and topic `ceo-dispatch`, tells it to put related requests for one project into one plan and to start a new session only for a new piece of work, another project, or a follow-up that was not routed.
+This is guidance to the agent; the controller does not group requests itself.
+A project's notes are its shared context entries, the store behind `goblins_context_list`, `goblins_context_search`, `goblins_context_write` and Home's context pane.
+A new task copies its project's notes into its planning and implementing prompts when it is created, so the next session starts from them.
+A writable task stage reads and saves the notes of the project its task serves, not of its private worktree project, and its prompt asks it to save what the next session must know before it finishes.
+A stage saves only under an ID that begins with `agent-`, so it adds to the project's notes without replacing the owner's, and its notes can be told apart.
+A read-only planning or review stage cannot save notes.
+The CEO reads and saves the notes of its own project only; it has no access to another project's notes and asks that project's goblins to record what matters.
+Notes copied into a prompt are cut at 32 KiB without a notice, and the number of notes per project is not capped.
+
 ## CEO and worker messages
 
 A writable task stage and the assigned CEO can exchange instructions and concise progress or blockers through their existing MCP bridges. `goblins_task_message_send` accepts a stable `id` and `text`. The CEO supplies `task_id`. The controller derives a worker's task from its current stage and worktree. `goblins_task_messages` replays the conversation after a cursor, and `goblins_task_message_ack` records receipt of an incoming sequence. The SQLite ledger survives controller restart and carries the conversation into repair stages. Keep secrets and raw output in their existing scoped stores.
@@ -40,7 +97,7 @@ A CEO message does not wake a worker, and provider-supported delivery into a run
 ## CEO wakes
 
 The controller wakes the assigned CEO by queueing one message in its conversation, through the same durable queue Home and the phone use.
-A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, and when the owner approves or declines a proposal.
+A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, when the owner approves or declines a proposal, when a plan node could not be started, and when a goblin asks the owner a question.
 The message says what changed and which tool holds the detail.
 It is a controller report, not an owner instruction, and it grants no permission.
 At most one wake is outstanding, so changes that happen while a wake is queued or its turn is running arrive together in the next one.
@@ -50,8 +107,19 @@ A wake never starts a conversation, and changes are not kept for a CEO that is u
 The cursor starts at the first controller tick after this feature is installed, so earlier history is not reported.
 The owner can edit, cancel or send next a queued wake like any other queued message, and a cancelled wake is not sent again.
 `GET /v2/portfolio/ceo` reports the owed wake and the reason when the queue refused it; the refused wake is retried every tick.
-A plan node whose task could not be created is shown in the plan and does not wake the CEO.
+A plan node is reported as not started, with its recorded reason, when its task or follow-up could not be created, when a claimed task or follow-up was not observed afterwards, and when its reserved identifier already exists.
+Such a node is never retried; the CEO proposes corrected work under a new request ID or asks the owner.
+A node stopped by the owner or by a plan deadline is not reported.
+A question a task's goblin asks the owner directly is reported once, while it is unanswered, so the CEO knows that the task waits for a person; the answer still goes to that goblin.
 Fixture tests cover these rules; no live agent has received a wake.
+
+## Work that waits
+
+Nothing that waits is silent: each layer records why, in a field the owner and the CEO can read.
+A plan node that is not claimed yet carries `reason` in `GET /v2/portfolio/plans`, such as its schedule, its dependencies, the task it follows up or the plan's active-task limit.
+A session that admission has not started carries `queue_reasons` in `GET /v2/sessions`, such as the concurrency limit or the memory budget.
+A task whose current stage waits for such a session copies those messages into `waiting_reason`, shown in `GET /v2/tasks` and cleared when the session starts.
+With `portfolio=true`, `goblins_orchestration_current` gives the CEO the same facts: `waiting_reason` on each entry of `work`, and `queued`, the unclaimed plan nodes with their reasons.
 
 ## Optional phone gateway
 

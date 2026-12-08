@@ -1,0 +1,81 @@
+{
+  "openrouter": {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "env": [
+      "OPENROUTER_API_KEY"
+    ]
+  },
+  "anthropic": {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "env": [
+      "ANTHROPIC_API_KEY"
+    ]
+  },
+  "openai": {
+    "id": "openai",
+    "name": "OpenAI",
+    "env": [
+      "OPENAI_API_KEY"
+    ]
+  },
+  "google": {
+    "id": "google",
+    "name": "Google",
+    "env": [
+      "GOOGLE_API_KEY",
+      "GOOGLE_GENERATIVE_AI_API_KEY",
+      "GEMINI_API_KEY"
+    ]
+  },
+  "zai": {
+    "id": "zai",
+    "name": "Z.AI",
+    "env": [
+      "ZHIPU_API_KEY"
+    ]
+  },
+  "alibaba": {
+    "id": "alibaba",
+    "name": "Alibaba",
+    "env": [
+      "DASHSCOPE_API_KEY"
+    ]
+  },
+  "deepseek": {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "env": [
+      "DEEPSEEK_API_KEY"
+    ]
+  },
+  "mistral": {
+    "id": "mistral",
+    "name": "Mistral",
+    "env": [
+      "MISTRAL_API_KEY"
+    ]
+  },
+  "groq": {
+    "id": "groq",
+    "name": "Groq",
+    "env": [
+      "GROQ_API_KEY"
+    ]
+  },
+  "xai": {
+    "id": "xai",
+    "name": "xAI",
+    "env": [
+      "XAI_API_KEY"
+    ]
+  },
+  "moonshotai": {
+    "id": "moonshotai",
+    "name": "Moonshot AI",
+    "env": [
+      "MOONSHOT_API_KEY"
+    ]
+  }
+}

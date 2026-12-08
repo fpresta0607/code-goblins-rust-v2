@@ -17,6 +17,7 @@ mod wrapper;
 pub use service::ChatService;
 pub use types::*;
 pub(crate) use wrapper::acp::config_snapshot as acp_config_snapshot;
+pub(crate) use wrapper::read_private_bytes;
 pub use wrapper::{run_interactive, run_wrapper};
 
 pub(crate) const MAX_PROMPT: usize = 256 * 1024;

@@ -28,7 +28,7 @@ export function CeoColumn({ chat, session, slash, blocker, connectionError, focu
     if (!isPhone) dockRef.current?.querySelector("textarea")?.focus();
   }, [focusRevision, isPhone]);
 
-  if (!chat) {
+  if (!chat || blocker?.isFirstRun) {
     return (
       <section aria-label="CEO" className={joinClasses("wall-chat h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid place-content-center justify-items-center")}>
         {blocker?.isFirstRun ? <FirstRun /> : <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />}
