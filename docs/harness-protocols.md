@@ -81,20 +81,64 @@ account setup in the adapter's supported login or the catalog credential
 configuration. Goblins negotiates ACP v1 at launch and keeps existing native
 conversations on their original driver.
 
+Agents are data.
+`crates/goblins-core/agents/registry-seed.json` holds the starter set as unchanged entries of the public ACP registry manifest, and a fetched registry document is read by the same parser.
+One function turns an entry into a catalog profile, so a new agent needs new data and no engine code.
+A binary listed for this platform is named by its program and found on PATH; otherwise the profile runs the `npx` or `uvx` package the manifest names, with its arguments.
+An entry whose distribution sets environment variables is refused for now, because a harness profile cannot carry them.
+A new catalog is seeded with these profiles; an existing catalog is not changed.
+Seeding installs nothing and starts nothing.
+An agent whose command does not resolve is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
+A routing decision that cannot select an ACP profile marks it so and does not look for its program, because a PATH miss scans every directory.
+
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
 `loadSession`. Replayed history from loading does not become output of the new
-turn. The session receives the existing project-scoped MCP bridge and projects
-text and tool updates into the Goblins conversation. A timeout sends
+turn. `session/new` and `session/load` receive the one MCP server a native
+driver receives: the conversation's scoped Goblins bridge. Catalog MCP servers
+selected for the conversation are reached through that bridge, where their
+tool allowlist and owner approval apply, so no server credential is sent to
+the adapter. Handing a catalog server to the adapter directly would bypass
+those rules and is not done. A timeout sends
 `session/cancel` and waits briefly for a final reply. A lost prompt reply
 records uncertainty and blocks another prompt until the invocation is
 reconciled.
 
-The event journal records a bounded ACP capability summary, legacy structured
-plan snapshots and context-window usage when the adapter and pinned SDK
-report it. These are observations, not proof of completed work or remaining
-subscription allowance. Raw authentication methods, thought text and arbitrary
-metadata are excluded.
+The event journal records a bounded ACP capability summary and one typed event for every session update the pinned protocol version defines.
+
+| Session update | Journal event |
+| --- | --- |
+| `agent_message_chunk` | `text_delta`, or `message_content` for a block that is not text |
+| `agent_thought_chunk` | `thought_delta`, or `thought_content` |
+| `user_message_chunk` | `user_delta`, or `user_content` |
+| `tool_call` | `tool_start` with its kind, tool name, content and locations |
+| `tool_call_update` | `tool_update`, or `tool_end` once completed or failed |
+| `plan` | `agent_plan` with the status and priority of each entry |
+| `plan_update`, `plan_removed` | `agent_plan_update`, `agent_plan_removed` |
+| `available_commands_update` | `available_commands` |
+| `current_mode_update` | `current_mode` |
+| `config_option_update` | `acp_config_options` |
+| `session_info_update` | `session_info` |
+| `usage_update` | `context_usage` with the tokens used, the window size and the reported cost |
+| `notice` | `notice` |
+| `compaction_update` | `compaction` |
+| `compaction_summary_chunk` | `compaction_summary_delta`, or `compaction_summary_content` |
+| `subagent_update` | `subagent` |
+| `session_message` | `session_message` |
+| `session_message_chunk` | `session_message_delta`, or `session_message_content` |
+| any other kind | `unhandled_update` naming the kind |
+
+A streamed chunk carries its `message_id` when the agent reports one, so a reader can tell one message from the next.
+Tool content keeps text and diffs within a per-event budget, and an event that had to cut anything is marked `truncated`.
+A terminal or a helper session is recorded by its identifier, because ACP v1 embeds them by reference.
+An image, an audio clip or a binary resource is recorded by its type and encoded size, not its bytes.
+An update the pinned SDK cannot parse, or one this client has no projection for, becomes `unhandled_update`; none is dropped.
+The SDK skips a tool content item or a config option it cannot parse before this client sees it.
+Raw authentication methods, `rawInput`, `rawOutput` and `_meta` are never copied, and known secret values are redacted from every string.
+The client advertises no plan, notice, compaction or subagent capability yet, so a conforming agent does not send those kinds.
+The latest `context_usage` figures of a conversation are also on its record as `usage`, with the turn that reported them and the time, so a context meter reads the conversation and not the journal.
+The controller refreshes that field each time it reconciles the running turn, and keeps the last reported figures after the turn ends.
+These are observations, not proof of completed work or remaining subscription allowance.
 
 The driver advertises no direct filesystem or terminal callbacks. Permission
 requests are cancelled in uncontained, read-only, restricted-review, inactive

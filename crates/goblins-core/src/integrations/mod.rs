@@ -4,6 +4,11 @@
 //! never resolved credentials. Registering a profile does not execute it or
 //! establish that a login, MCP server, or controlled browser is operational.
 
+mod agents;
+pub use agents::{
+    AgentBinary, AgentDistribution, AgentManifest, AgentPackage, harness_profile, host_platform,
+    parse_registry, seeded_agents,
+};
 pub mod ssh;
 mod types;
 pub use types::*;
@@ -32,7 +37,7 @@ pub struct IntegrationService {
 
 impl IntegrationService {
     pub async fn open(store: StateStore) -> Result<Arc<Self>> {
-        let mut document = seeded_catalog();
+        let mut document = seeded_catalog()?;
         validate_catalog_document(&mut document)?;
         let seed = serde_json::to_string(&document)?;
         let version=store.call(move |connection,clock| {
@@ -169,7 +174,8 @@ impl IntegrationService {
 
 /// No provider flags, keys, bypass modes, detected logins or installed claims
 /// are invented. Filesystem inspection and registered transports decide use.
-pub fn seeded_catalog() -> CatalogDocument {
+/// ACP agents come from the embedded registry data, never from code here.
+pub fn seeded_catalog() -> Result<CatalogDocument> {
     let mut document = CatalogDocument::default();
     document.environments.push(EnvironmentProfile {
         id: "local".into(),
@@ -264,5 +270,9 @@ pub fn seeded_catalog() -> CatalogDocument {
         mcp_server_ids: Vec::new(),
         browser_profile_id: None,
     });
-    document
+    let platform = host_platform();
+    for agent in seeded_agents()? {
+        document.harnesses.push(harness_profile(&agent, &platform)?);
+    }
+    Ok(document)
 }

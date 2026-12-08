@@ -34,6 +34,8 @@ struct StoredTurn {
     session_request: SessionStartRequest,
     record: TurnRecord,
     cancel_operation: Option<String>,
+    #[serde(default)]
+    usage: Option<ChatUsage>,
 }
 
 /// One owner next to SessionService. This coordinator persists conversation
@@ -345,6 +347,7 @@ impl ChatService {
                 updated_at_ms: now,
             },
             cancel_operation: None,
+            usage: None,
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -481,6 +484,7 @@ impl ChatService {
                 updated_at_ms: now,
             },
             cancel_operation: None,
+            usage: None,
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -846,6 +850,16 @@ impl ChatService {
             };
             turn.record.error = session.last_error;
         }
+        let usage_path = turn.directory.join(super::USAGE_FILE);
+        if usage_path.exists() {
+            let usage: ChatUsage = wrapper::read_private(&usage_path, 4096)?;
+            if usage.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "usage report belongs to another turn".into(),
+                ));
+            }
+            turn.usage = Some(usage);
+        }
         turn.record.updated_at_ms = now_ms();
         save_turn(&self.store, chat_id, turn).await
     }
@@ -980,6 +994,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
     } else {
         None
     };
+    let usage = executions.iter().rev().find_map(|turn| turn.usage.clone());
     let turns = executions.into_iter().map(|turn| turn.record).collect();
     let takeovers = load_takeovers(store, &chat.spec.id)
         .await?
@@ -997,6 +1012,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         kind: chat.spec.kind,
         cwd: chat.spec.cwd,
         model: chat.spec.model,
+        usage,
         turns,
         takeovers,
         message_queue,

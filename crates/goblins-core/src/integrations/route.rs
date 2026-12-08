@@ -442,10 +442,28 @@ fn candidate(
         "The harness profile",
         &mut reasons,
     );
-    let executable = executable_path(&profile.executable, cwd)
-        .ok()
-        .filter(|path| path.to_str().is_some());
-    if executable.is_none() {
+    // An ACP adapter runs only when the request names it or an owner lane
+    // approves it. One this request cannot choose is not probed: a PATH miss
+    // scans every directory, and every decision would pay it for every agent.
+    let acp_unselected = profile.protocol == HarnessProtocol::Acp
+        && match &request.selection {
+            RouteSelection::Auto => !policy_profiles.contains(&profile.id),
+            RouteSelection::Explicit { profile_id } => *profile_id != profile.id,
+        };
+    let executable = if acp_unselected {
+        None
+    } else {
+        executable_path(&profile.executable, cwd)
+            .ok()
+            .filter(|path| path.to_str().is_some())
+    };
+    if acp_unselected {
+        block(
+            &mut reasons,
+            RouteReasonCode::DriverUnavailable,
+            "ACP requires an explicit adapter profile or an owner-configured task lane",
+        );
+    } else if executable.is_none() {
         block(
             &mut reasons,
             RouteReasonCode::ExecutableMissing,
@@ -462,16 +480,6 @@ fn candidate(
             &mut reasons,
             RouteReasonCode::DriverUnavailable,
             "this vendor and protocol have no registered runtime driver",
-        );
-    }
-    if profile.protocol == HarnessProtocol::Acp
-        && matches!(request.selection, RouteSelection::Auto)
-        && !policy_profiles.contains(&profile.id)
-    {
-        block(
-            &mut reasons,
-            RouteReasonCode::DriverUnavailable,
-            "ACP requires an explicit adapter profile or an owner-configured task lane",
         );
     }
     let pi_rpc =
