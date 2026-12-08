@@ -14,6 +14,9 @@ const FRESH_MS: i64 = 30_000;
 const LEASE_MS: i64 = 60_000;
 const ACTIVE: &str = "state IN ('reserved','dispatched','uncertain')";
 
+mod inventory;
+pub use inventory::WorkerHostSummary;
+
 fn invalid(message: &str) -> StateError {
     StateError::InvalidInput(message.into())
 }

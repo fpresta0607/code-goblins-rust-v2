@@ -235,6 +235,54 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn quick_connect_profiles_are_project_scoped_and_attempts_are_idempotent() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let base = "/v2/projects/project/quick-connect/ssh";
+    let profile = json!({"id":"test-host","label":"Test host","hostname":"host.example","username":"worker","port":22});
+    let (status, value) = f.call("POST", base, Some(profile.clone())).await;
+    assert!(status.is_success(), "{value}");
+    assert_eq!(value["hosts"][0]["profile"], profile);
+    let (status, _) = f.call("POST", base, Some(json!({"id":"bad","label":"Bad","hostname":"-oProxyCommand=bad","username":"worker","port":22}))).await;
+    assert!(!status.is_success());
+    let (status, _) = f
+        .call("GET", "/v2/projects/unregistered/quick-connect/ssh", None)
+        .await;
+    assert!(!status.is_success());
+    if std::path::Path::new("/usr/bin/ssh").is_file() {
+        let path = format!("{base}/test-host/open");
+        let body = json!({"operation_id":"ssh-11111111-1111-4111-8111-111111111111"});
+        let (status, first) = f.call("POST", &path, Some(body.clone())).await;
+        assert!(status.is_success(), "{first}");
+        let (status, second) = f.call("POST", &path, Some(body)).await;
+        assert!(status.is_success(), "{second}");
+        assert_eq!(first["session"]["id"], second["session"]["id"]);
+        assert_eq!(f.service.list().await.unwrap().len(), 1);
+        let reopened = goblins_core::integrations::ssh::SshConnections::open(
+            f.application.projects.clone(),
+            f.service.clone(),
+        )
+        .await
+        .unwrap();
+        let hosts = reopened.list("project").await.unwrap();
+        assert_eq!(hosts[0].attempts.len(), 1);
+        assert!(hosts[0].attempts[0].session_exists);
+    }
+    let (status, _) = f
+        .call("POST", &format!("{base}/test-host/revoke"), Some(json!({})))
+        .await;
+    assert!(status.is_success());
+    let (status, _) = f
+        .call(
+            "POST",
+            &format!("{base}/test-host/open"),
+            Some(json!({"operation_id":"ssh-22222222-2222-4222-8222-222222222222"})),
+        )
+        .await;
+    assert!(!status.is_success());
+}
+
+#[tokio::test]
 async fn native_chat_routes_all_three_vendors_through_server_owned_configuration() {
     let f = Fixture::new().await;
     f.register().await;

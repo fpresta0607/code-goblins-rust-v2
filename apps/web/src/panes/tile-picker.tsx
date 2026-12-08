@@ -17,13 +17,14 @@ const detail: Record<ToolKind, { label: string; keywords: string; tone: string }
   "command-center": { label: "Decisions", keywords: "command center approval attention", tone: "gold" },
   resources: { label: "Resources", keywords: "diagnostics cpu ram disk queue", tone: "sky" },
   connections: { label: "Connections", keywords: "mcp harness credentials tools", tone: "lavender" },
+  "quick-connect": { label: "Quick Connect", keywords: "ssh host worker remote connection", tone: "sky" },
   context: { label: "Context", keywords: "knowledge search", tone: "jade" },
   files: { label: "Files", keywords: "repository editor", tone: "jade" },
   review: { label: "Review", keywords: "screenshots visual feedback", tone: "lavender" },
   changes: { label: "Changes", keywords: "git diff delivery", tone: "sky" },
   verification: { label: "Verification", keywords: "tests checks evidence", tone: "gold" },
 };
-const order: ToolKind[] = ["chat","crew","terminal","browser","files","changes","board","tasks","ceo","command-center","connections","context","resources","review","verification"];
+const order: ToolKind[] = ["chat","crew","terminal","browser","files","changes","board","tasks","ceo","command-center","connections","quick-connect","context","resources","review","verification"];
 
 export function TilePicker({ projectId, select }: { projectId: string; select: (kind: ToolKind, reference?: string, title?: string) => void }) {
   const [query, setQuery] = useState("");
