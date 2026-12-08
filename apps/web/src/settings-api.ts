@@ -59,13 +59,10 @@ const updatePreferenceSchema = z.object({
 export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
 
 /* Agents. Proposed, except the registry listing. An agent is data: the screen
-   renders what the registry and the agent report and never branches on a name.
-   One read serves the first run and Settings; its shape is the engine's agent
-   overview, which is not merged yet. */
+   renders what the registry and the agent report and never branches on a name. */
 
 const billingSchema = z.enum(["plan", "per_use"]);
 
-/** Why an agent failed or needs a sign-in, in the words of the agent, its provider or the installer. */
 const agentFailureSchema = z.object({ message: z.string() });
 
 export const installedAgentSchema = z.object({
@@ -81,21 +78,17 @@ export const installedAgentSchema = z.object({
 });
 export type InstalledAgent = z.infer<typeof installedAgentSchema>;
 
-/** A registry agent that is not installed. */
 export const availableAgentSchema = z.object({
   id,
   name: z.string().min(1),
   version: z.string().min(1),
-  /** failed: its last install did not finish; see reason. */
   state: z.enum(["not_installed", "failed"]),
-  /** Whether this build can install it on this machine, and why not when it cannot. */
   installable: z.boolean(),
   unavailable_reason: z.string().min(1).nullable(),
   reason: agentFailureSchema.nullable(),
 });
 export type AvailableAgent = z.infer<typeof availableAgentSchema>;
 
-/** Installed agents and the ones that could be, both in the registry's own order. */
 export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
 export type AgentOverview = z.infer<typeof agentOverviewSchema>;
 
@@ -197,11 +190,9 @@ export const ceoChoiceSchema = z.object({
 });
 export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 
-/** An agent profile in the catalog. Exists. The first run sets the CEO up on one. */
 export const ceoProfileSchema = z.object({
   id,
   label: z.string().min(1),
-  /** Names the mark to draw. */
   vendor: id,
   enabled: z.boolean().default(false),
   capabilities: z.array(z.string()).default([]),
@@ -405,7 +396,6 @@ export function createSettingsClient(token: string) {
       const chat = (await read(z.object({ chat: z.object({ kind: id, model: z.string().nullish() }) }), `/chats/${segment(binding.chat_id)}`, signal)).chat;
       return { chat_id: binding.chat_id, harness: chat.kind, model: chat.model ?? null };
     },
-    /** Exists. GET /v2/catalog, the profiles of its document that are enabled and hold a structured chat: the ones a CEO can be set up on. */
     ceoProfiles: async (signal?: AbortSignal) =>
       (await read(z.object({ document: z.object({ harnesses: z.array(ceoProfileSchema) }) }), "/catalog", signal)).document.harnesses.filter(
         (profile) => profile.enabled && profile.capabilities.includes("structured_chat"),

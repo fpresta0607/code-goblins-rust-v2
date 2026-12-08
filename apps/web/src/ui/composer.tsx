@@ -8,7 +8,6 @@ import { GlyphKey } from "./glyph-key";
 import { sendKeyKind } from "./send-key-kind";
 import { SlashMenu, type SlashItem } from "./slash-menu";
 
-/** The skills and commands to list above the field. An empty list shows no menu. */
 export type ComposerSlash = { items: readonly SlashItem[]; onPick: (id: string) => void };
 
 type ComposerProps = {
@@ -29,10 +28,9 @@ type ComposerProps = {
 export function Composer({ variant, mode, draft, placeholder, canSend = true, slash, onDraftChange, onModeChange, onAttach, onDictate, onSend, onStop }: ComposerProps) {
   const menuId = useId();
   const [activeIndex, setActiveIndex] = useState(0);
-  // Escape closes the menu for the draft it was pressed on; typing on opens it again.
-  const [closedDraft, setClosedDraft] = useState<string | null>(null);
+  const [draftWithMenuClosed, setDraftWithMenuClosed] = useState<string | null>(null);
   const items = slash?.items ?? [];
-  const isMenuOpen = items.length > 0 && draft !== closedDraft;
+  const isMenuOpen = items.length > 0 && draft !== draftWithMenuClosed;
   const active = items[Math.min(activeIndex, items.length - 1)];
   const isHero = variant === "hero";
   const keyKind = sendKeyKind(draft, onStop !== undefined);
@@ -48,7 +46,7 @@ export function Composer({ variant, mode, draft, placeholder, canSend = true, sl
     } else if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
       pick(active.id);
     } else if (event.key === "Escape") {
-      setClosedDraft(draft);
+      setDraftWithMenuClosed(draft);
     } else {
       return false;
     }

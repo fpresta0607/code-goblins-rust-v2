@@ -15,7 +15,6 @@ function SetupState({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
-/** The three first-run cards in each state the engine can put them in. */
 export function SetupStates() {
   return (
     <GalleryGroup title="Setup: each card in each state">

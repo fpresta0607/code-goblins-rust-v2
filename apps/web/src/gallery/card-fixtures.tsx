@@ -62,7 +62,6 @@ export const SETUP_AGENTS: readonly SetupAgent[] = [
   { id: "pi", name: "Pi", harness: "pi", status: "signed-in" },
 ];
 
-/** Every state an agent can show on the first run's card. */
 export const SETUP_AGENTS_EVERY_STATE: readonly SetupAgent[] = [
   ...SETUP_AGENTS,
   { id: "lantern", name: "Lantern", harness: "lantern", status: "installed" },

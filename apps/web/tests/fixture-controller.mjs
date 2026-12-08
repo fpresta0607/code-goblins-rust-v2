@@ -877,7 +877,6 @@ export function createFixtureController() {
         else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
           assert.match(body.operation_id, /^operation-[0-9a-f-]{36}$/);
           if (parts[4] === "install") {
-            // The engine installs, then probes: the agent is listed as installed until its probe passes.
             const offered = fixture.agents.available.find((agent) => agent.id === parts[3]);
             assert.ok(offered?.installable, "only an installable agent on offer is installed");
             fixture.agents.available = fixture.agents.available.filter((agent) => agent !== offered);

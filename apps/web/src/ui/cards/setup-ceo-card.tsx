@@ -13,9 +13,7 @@ export type CeoChoice = { id: string; name: string; harness: string; isRecommend
 
 type SetupCeoCardProps = {
   choices: Loadable<readonly CeoChoice[]>;
-  /** Nothing is chosen until the owner chooses. */
   selectedId: string | null;
-  /** False while the CEO is being set up, or while nothing is ready to set it up in. */
   canStart: boolean;
   failure?: string;
   onSelect: (id: string) => void;

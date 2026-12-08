@@ -105,7 +105,6 @@ export const AGENTS_EVERY_STATE: readonly InstalledAgent[] = [
   { id: "quill", name: "Quill", version: "1.2.0", billing: "per_use", state: "failed", reason: { message: "no reply to its probe" } },
 ];
 
-/** The agents on offer in a first run: one to install, one this machine cannot run, one whose install failed. */
 export const AVAILABLE_AGENTS: readonly AvailableAgent[] = [
   { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
   { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },

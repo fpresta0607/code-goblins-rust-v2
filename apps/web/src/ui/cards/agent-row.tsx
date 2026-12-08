@@ -7,13 +7,11 @@ type AgentRowProps = {
   name: string;
   harness: string;
   status: AgentStatus;
-  /** The engine's own words, after the status. */
   reason?: string;
   isBusy?: boolean;
   onAct: () => void;
 };
 
-/** One agent with at most one press, or the mark of a state the engine reported. A state with neither shows its words alone. */
 export function AgentRow({ name, harness, status, reason, isBusy = false, onAct }: AgentRowProps) {
   const actionLabel = agentActionLabel(status);
   const text = agentStatusText(status);

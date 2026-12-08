@@ -5,7 +5,6 @@ import { FirstRun } from "./first-run";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 
-/** Why the CEO cannot be talked to yet. With no CEO assigned, the first run takes the composer's place. */
 export type HomeBlocker = { text: string; tone: "muted" | "danger"; isFirstRun: boolean };
 
 type HomeComposerProps = {

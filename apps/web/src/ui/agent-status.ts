@@ -1,5 +1,3 @@
-/** An agent as the first run shows it. Installed and failed name a probe that has not passed;
-    install-failed and unavailable name a registry agent that is not installed. */
 export type AgentStatus = "signed-in" | "found" | "missing" | "installed" | "failed" | "install-failed" | "unavailable";
 
 const STATUS_TEXT: Readonly<Record<AgentStatus, string>> = {

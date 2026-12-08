@@ -97,7 +97,6 @@ const placement = async (subject, anchor) => {
 };
 
 try {
-  // First run, against its own controller: with no CEO and no project, the CEO greets the owner and walks three cards, and Home then has a CEO.
   const setup = createFixtureController();
   setup.permissions = [];
   setup.question.answer = { kind: "skip" };
@@ -132,7 +131,6 @@ try {
   assert.equal(setupPosts("/agents/opencode/install").length, 1, "an install is sent once");
   await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
 
-  // Projects: the CEO works from a project, so Continue waits for one. A folder is added by its whole path.
   await setupPage.getByText("Next, your projects", { exact: true }).waitFor();
   await setupPage.getByText("No projects yet", { exact: true }).waitFor();
   await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
@@ -152,7 +150,6 @@ try {
   await review("first-run-projects", setupPage);
   await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
 
-  // Who runs the CEO: the catalog's agents that can hold a chat, nothing chosen and nothing recommended until the engine says so.
   await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
   const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
   await expect(runners.getByRole("radio")).toHaveText(["Claude Code", "Codex"]);
@@ -170,7 +167,7 @@ try {
   assert.equal(setupPosts("/portfolio/ceo/start").length, 1, "the CEO is started once");
   await setupPage.close();
 
-  // First open with no CEO and nothing the engine reports about agents: the first run says so in one line, nothing invented.
+  // First open with no CEO and no chat: an honest Home, nothing invented.
   await page.goto(origin);
   await page.getByRole("heading", { name: "Welcome to the workshop", exact: true }).waitFor();
   await page.getByText("Agents are not reported yet", { exact: true }).waitFor();
@@ -221,7 +218,6 @@ try {
   await expect(composer).toHaveAttribute("data-mode", "ask");
   assert.equal(requests.length, 0, "the mode is a local preference: no controller call exists for it");
 
-  // Before the CEO's agent has reported any command, a slash lists nothing.
   await heroField.fill("/");
   await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
   await heroField.fill("");
@@ -291,7 +287,6 @@ try {
   await ceo.getByText("GitHub", { exact: true }).waitFor();
   assert.equal(posts("/queue").length, 1, "a turn is sent once");
 
-  // A slash lists the commands the CEO's agent reported, in its words. Picking one fills the draft and sends nothing.
   const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
   await dockField.fill("/");
   await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);

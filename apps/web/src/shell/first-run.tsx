@@ -8,16 +8,13 @@ import { useLoadable } from "../ui/use-loadable";
 import { folderProject, setupAgents, type FirstRunState } from "./first-run-cards";
 import { useShell } from "./shell-context";
 
-/** The first run: the CEO walks the owner through three cards, and Home has a CEO to talk to after the last.
- * A press is sent once under its own operation; its failure is shown on the card, never retried by itself. */
 export function FirstRun() {
   const { token, api, intents, projects, refresh, firstRun, setFirstRun } = useShell();
   const { step, profileId } = firstRun;
   const client = useMemo(() => createSettingsClient(token), [token]);
   const [isBusy, setIsBusy] = useState(false);
   const [failure, setFailure] = useState("");
-  // A folder keeps its project ID, so adding it again after an unclear failure names the same project.
-  const projectIds = useRef(new Map<string, string>());
+  const projectIdsByFolder = useRef(new Map<string, string>());
   const overview = useLoadable(client.agents, "agents");
   const profiles = useLoadable(step === "ceo" ? client.ceoProfiles : null, "ceo-profiles");
   const agents = mapLoadable(overview.state, setupAgents);
@@ -56,8 +53,8 @@ export function FirstRun() {
     const addFolder = async (path: string) => {
       const folder = folderProject(path);
       if (!folder) throw new Error("Type the folder's whole path");
-      const id = projectIds.current.get(folder.cwd) ?? `project-${crypto.randomUUID()}`;
-      projectIds.current.set(folder.cwd, id);
+      const id = projectIdsByFolder.current.get(folder.cwd) ?? `project-${crypto.randomUUID()}`;
+      projectIdsByFolder.current.set(folder.cwd, id);
       await api.registerProject({ id, ...folder });
       refresh();
     };
@@ -71,12 +68,11 @@ export function FirstRun() {
     );
   }
 
-  // The CEO works across every project; its own session runs from the first one the engine lists.
-  const home = projects.at(0);
+  const ceoHomeProject = projects.at(0);
   const start = () => {
-    if (!home || profileId === null) return;
+    if (!ceoHomeProject || profileId === null) return;
     press(async () => {
-      await api.startCeo(await api.setupCeo(home.id, profileId));
+      await api.startCeo(await api.setupCeo(ceoHomeProject.id, profileId));
       refresh();
     });
   };
@@ -84,7 +80,7 @@ export function FirstRun() {
     <SetupCeoCard
       choices={mapLoadable(profiles.state, (list) => list.map((profile) => ({ id: profile.id, name: profile.label, harness: profile.vendor })))}
       selectedId={profileId}
-      canStart={!isBusy && home !== undefined}
+      canStart={!isBusy && ceoHomeProject !== undefined}
       failure={failure}
       onSelect={(id) => setFirstRun({ ...firstRun, profileId: id })}
       onRetry={profiles.reload}

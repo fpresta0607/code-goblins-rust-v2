@@ -13,8 +13,7 @@ type AgentLineProps = {
 };
 
 /** One installed agent, drawn from what the registry and the agent report: its mark, version,
-    how its work is charged, its state in one word, and at most one action. An agent whose probe
-    has not passed yet carries no mark: nothing is checking it until the engine says so. */
+    how its work is charged, its state in one word, and at most one action. */
 export function AgentLine({ agent, onSignIn, onUpdate }: AgentLineProps) {
   const action = agentAction(agent, onUpdate !== undefined);
   const stateWord = agentStateWord(agent.state);

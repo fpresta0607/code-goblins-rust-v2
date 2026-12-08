@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import type { IconName } from "../Icon";
 import { ResultRow } from "./result-row";
 
@@ -9,6 +10,8 @@ type SlashMenuProps = {
   activeId: string;
   onPick: (id: string) => void;
 };
+
+const keepFocusInField = (event: MouseEvent) => event.preventDefault();
 
 export function SlashMenu({ id, items, activeId, onPick }: SlashMenuProps) {
   return (
@@ -22,8 +25,7 @@ export function SlashMenu({ id, items, activeId, onPick }: SlashMenuProps) {
           title={item.name}
           detail={item.detail}
           isActive={item.id === activeId}
-          // The field keeps the focus, so typing goes on while the menu is open.
-          onMouseDown={(event) => event.preventDefault()}
+          onMouseDown={keepFocusInField}
           onClick={() => onPick(item.id)}
         />
       ))}

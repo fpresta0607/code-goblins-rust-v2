@@ -9,18 +9,15 @@ import { AccountLine } from "./account-line";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
 
-/** A project Goblins already knows. */
 export type SetupProject = { id: string; name: string; path: string };
 
 type SetupProjectsCardProps = {
   projects: readonly SetupProject[];
-  /** Adds the folder the owner typed. Rejects with the reason when it was not added. */
   onAddFolder: (path: string) => Promise<void>;
   onBack: () => void;
   onContinue: () => void;
 };
 
-/** The projects Goblins knows, and a field to add a folder. Continuing needs at least one: the CEO works from a project. */
 export function SetupProjectsCard({ projects, onAddFolder, onBack, onContinue }: SetupProjectsCardProps) {
   const [folder, setFolder] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);

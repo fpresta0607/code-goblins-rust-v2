@@ -3,7 +3,6 @@ import { SetupProjectsCard, type SetupProject } from "../ui/cards/setup-projects
 import { SETUP_PROJECTS } from "./card-fixtures";
 import { noop } from "./fixtures";
 
-/** The projects card with adding wired up: a whole path is added, anything else is refused as the engine would. */
 export function SetupProjectsFixture({ projects: initial = SETUP_PROJECTS }: { projects?: readonly SetupProject[] }) {
   const [projects, setProjects] = useState(initial);
   const addFolder = async (path: string) => {

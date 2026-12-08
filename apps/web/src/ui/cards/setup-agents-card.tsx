@@ -8,12 +8,10 @@ import { AgentRow } from "./agent-row";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
 
-/** One agent on the first run's card. A reason is the engine's own words for a failure or an agent it cannot install. */
 export type SetupAgent = { id: string; name: string; harness: string; status: AgentStatus; reason?: string };
 
 type SetupAgentsCardProps = {
   agents: Loadable<readonly SetupAgent[]>;
-  /** While a press is with the engine, no other press is offered. */
   isBusy?: boolean;
   failure?: string;
   onAct: (id: string) => void;

@@ -30,7 +30,6 @@ export type Shell = {
   setTheme: (theme: Theme) => void;
   isPhone: boolean;
   tiles: TileArea;
-  /** Where the first run is. It is kept here so that turning a phone or opening a tile does not start the walk again. */
   firstRun: FirstRunState;
   setFirstRun: (state: FirstRunState) => void;
   openGoblin: (chatId: string) => void;
