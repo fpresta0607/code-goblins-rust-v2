@@ -5,16 +5,17 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::Response,
-    routing::post,
+    routing::{get, post},
 };
 use goblins_core::{
-    state::StateError,
+    state::{StateError, now_ms},
     worker_ledger::{WorkerLedger, WorkerMessage},
 };
 use serde::Deserialize;
 
 pub fn router(ledger: WorkerLedger) -> Router {
     Router::new()
+        .route("/v1/clock", get(|| async { Json(now_ms()) }))
         .route("/v1/pair", post(pair))
         .route("/v1/update", post(update))
         .layer(DefaultBodyLimit::max(4096))

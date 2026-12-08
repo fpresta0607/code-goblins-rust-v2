@@ -131,7 +131,7 @@ pub async fn run(state_dir: &Path, command: WorkerCommand) -> Result<()> {
                 )?;
             }
             let signature = key.sign(&enrollment_challenge(&ticket.enrollment_id, &ticket.code));
-            post(&controller, "v1/pair", json!({
+            post(&client()?, &controller, "v1/pair", json!({
                 "enrollment_id":ticket.enrollment_id,"code":ticket.code,"signature":hex::encode(signature.as_ref()),
             })).await?;
             super::show(json!({"enrollment_id":ticket.enrollment_id,"paired":true}))?;
@@ -143,9 +143,19 @@ pub async fn run(state_dir: &Path, command: WorkerCommand) -> Result<()> {
             let path = state.state_dir.join("binding.json");
             let mut binding: Binding =
                 serde_json::from_slice(&std::fs::read(&path).context("pair the worker first")?)?;
+            let controller = Url::parse(&binding.controller)?;
+            let client = client()?;
+            // The controller timestamp precedes the sample, even when host clocks disagree.
+            let observed_at_ms: i64 = client
+                .get(controller.join("v1/clock")?)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
             let snapshot = ResourceMonitor::new().snapshot(&checkout);
             let sample = HostSample {
-                observed_at_ms: snapshot.measured_at_ms,
+                observed_at_ms,
                 free_memory_mib: (snapshot
                     .available_memory_bytes
                     .context("worker memory unavailable")?
@@ -174,7 +184,8 @@ pub async fn run(state_dir: &Path, command: WorkerCommand) -> Result<()> {
             // Save the sequence before sending so a restart cannot reuse it.
             write_json(&path, &binding)?;
             post(
-                &Url::parse(&binding.controller)?,
+                &client,
+                &controller,
                 "v1/update",
                 json!({
                     "message":message,"signature":hex::encode(signature.as_ref()),
@@ -202,13 +213,21 @@ fn identity(directory: &Path, should_create: bool) -> Result<Ed25519KeyPair> {
     Ed25519KeyPair::from_pkcs8(&decoded).map_err(|_| anyhow::anyhow!("load worker signing key"))
 }
 
-async fn post(controller: &Url, route: &str, body: Value) -> Result<()> {
-    let client = reqwest_registry::Client::builder()
+fn client() -> Result<reqwest_registry::Client> {
+    Ok(reqwest_registry::Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest_registry::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
-        .build()?;
+        .build()?)
+}
+
+async fn post(
+    client: &reqwest_registry::Client,
+    controller: &Url,
+    route: &str,
+    body: Value,
+) -> Result<()> {
     let status = client
         .post(controller.join(route)?)
         .json(&body)

@@ -1934,6 +1934,20 @@ async fn worker_gateway_authenticates_pins_and_exposes_no_owner_routes() {
     let fixture = Fixture::new().await;
     fixture.register().await;
     let gateway = goblinsd::worker::router(fixture.service.workers.clone());
+    let clock = gateway
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/clock")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clock.status(), StatusCode::OK);
+    let clock: i64 =
+        serde_json::from_slice(&clock.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!((clock..=clock + 5000).contains(&now_ms()));
     let key = Ed25519KeyPair::from_seed_unchecked(&[52; 32]).unwrap();
     let invitation = json!({
         "worker_id":"worker-a", "public_key":hex::encode(key.public_key().as_ref()),
