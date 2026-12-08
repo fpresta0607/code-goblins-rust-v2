@@ -2,6 +2,7 @@ import functools
 import json
 import re
 import subprocess
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -19,6 +20,14 @@ TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
 SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
 KEYRING_TEST_PACKAGES = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin")
 WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
+PRODUCT_VERSION_FIELDS = (
+    ("Cargo.toml", ("workspace", "package", "version")),
+    ("apps/desktop/src-tauri/Cargo.toml", ("package", "version")),
+    ("apps/desktop/src-tauri/tauri.conf.json", ("version",)),
+    ("apps/web/package.json", ("version",)),
+    ("apps/web/package-lock.json", ("version",)),
+    ("apps/web/package-lock.json", ("packages", "", "version")),
+)
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -265,6 +274,22 @@ def jobs_missing_test_packages(workflow: str) -> list[str]:
             and not all(package in body for package in KEYRING_TEST_PACKAGES)]
 
 
+def product_versions(texts: dict[str, str]) -> dict[str, str | None]:
+    versions = {}
+    for path, keys in PRODUCT_VERSION_FIELDS:
+        node = tomllib.loads(texts[path]) if path.endswith(".toml") else json.loads(texts[path])
+        for key in keys:
+            node = node.get(key) if isinstance(node, dict) else None
+        versions[f"{path}#/{'/'.join(keys)}"] = node
+    return versions
+
+
+def version_disagreements(versions: dict[str, str | None]) -> list[str]:
+    if len(set(versions.values())) == 1 and None not in versions.values():
+        return []
+    return [f"{field} = {json.dumps(value)}" for field, value in versions.items()]
+
+
 def ratchet_problems(rule, recorded, found, advice):
     problems = []
     for path in sorted(recorded.keys() | found.keys()):
@@ -411,6 +436,32 @@ class RepositoryRuleTests(unittest.TestCase):
             "which the keyring tests need. Add the install step before the checks."
             for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
             for job in jobs_missing_test_packages(text)])
+
+    def test_product_version_matching(self):
+        texts = {
+            "Cargo.toml": '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "2.0.0-1"\n',
+            "apps/desktop/src-tauri/Cargo.toml": '[package]\nname = "d"\nversion = "2.0.0-1"\n\n[dependencies]\ntauri = { version = "2" }\n',
+            "apps/desktop/src-tauri/tauri.conf.json": '{"version": "2.0.0-1", "plugins": {"version": "9"}}',
+            "apps/web/package.json": '{"version": "2.0.0-1", "dependencies": {"react": "19.0.0"}}',
+            "apps/web/package-lock.json": '{"version": "2.0.0-1", "packages": {"": {"version": "2.0.0-1"}, "node_modules/react": {"version": "19.0.0"}}}',
+        }
+        self.assertEqual(version_disagreements(product_versions(texts)), [])
+        drifted = dict(texts, **{"apps/web/package.json": '{"version": "2.0.0"}',
+                                 "apps/web/package-lock.json": '{"version": "2.0.0-1", "packages": {"": {}}}'})
+        self.assertEqual(version_disagreements(product_versions(drifted)), [
+            'Cargo.toml#/workspace/package/version = "2.0.0-1"',
+            'apps/desktop/src-tauri/Cargo.toml#/package/version = "2.0.0-1"',
+            'apps/desktop/src-tauri/tauri.conf.json#/version = "2.0.0-1"',
+            'apps/web/package.json#/version = "2.0.0"',
+            'apps/web/package-lock.json#/version = "2.0.0-1"',
+            'apps/web/package-lock.json#/packages//version = null',
+        ])
+
+    def test_product_version_fields_agree(self):
+        self.assert_no_problems([
+            f"{field}, and every product version field must hold the same release version. "
+            "Set them together, and regenerate the lock files with cargo and npm."
+            for field in version_disagreements(product_versions(tracked_text()))])
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}
