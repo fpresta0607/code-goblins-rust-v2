@@ -326,6 +326,43 @@ The owner must check himself: the project mapping (9 of the catalog's 22 project
 Not established: whether each catalog digest still matches its file, whether the Windows copy and the WSL archive are identical, and whether new tables require a higher `SCHEMA_VERSION`.
 The real V1 briefs and all ruling text stay out of the V2 repository.
 
+## Design for the usage, accounts, updates, storage and compaction routes
+
+Made from the code on December 8 by a read-only design pass, for gate E11 and the acceptance text on the turn record, prices, updates and disk; none of it is built.
+What exists: each turn has a state and timestamps, and `usage.json` holds context used, context size and the agent's own cost figure, copied onto each turn (`harness/acp.rs`, `harness/service.rs`); tokens by kind exist only in the older drivers; a provider's "limit reached until" is recorded with its retry time (`agents/failure.rs`); agents already update beside the old version and roll back; the engine measures only free disk space; no file carries a price; no model name is written in any crate, but `decision_model.rs` names one provider's address; ACP has no request that asks an agent to compact.
+
+- One settings table, `owner_settings_v1`, for the price ceiling, the storage limit, the automatic-update choice and the stall limit.
+- The turn record: `turn_ledger.rs` with `turn_records_v1` keyed by chat and turn, written once at the stall or the end: agent and version, account and model, first and last event, how it stopped, tokens by kind, context, cost with its source, tool calls and tool errors, and the stall mark.
+  A cost the engine does not know is empty, never zero; rows are kept 13 months; a bridge tool `goblins_usage` gives the CEO what the Usage tile shows.
+- Prices: `providers.json` gains price per million tokens, context size, open weights and tool support, refreshed daily with the seed as fallback; with no saved choice on a per-use key the engine picks the cheapest open-weight model with tools under the ceiling, among the models the agent itself reported.
+- The update checker, `updates.rs`: agents through the life cycle that exists; the app by reading the signed manifest every six hours, with apply answering 501 until the in-app updater exists; Herdr Core moves only with an app release because it is pinned; connectors and the browser have no rows because Goblins installed none.
+- Storage, `storage.rs`: a cached walk of `worktrees/`, `agents/` and `chats/`; only agent versions that are not current, previous or candidate are regenerable and are cleared oldest first over the limit; a worktree is never cleared this way.
+- Compaction: "Compact now" sends the agent's own advertised compaction command as an ordinary turn, and the route answers 501 where the agent advertises none.
+- The web contract in `apps/web/src/settings-api.ts` changes where the engine cannot honestly fill a field: several account and usage fields become optional, storage reports regenerable bytes per kind, updates gain a needs-sign-in state and an unchecked list, and models gain the ceiling.
+
+Steps, with new routes in a new `crates/goblinsd/src/usage_api.rs` so that none touches `api.rs` or `tasks.rs`: 1 settings table and storage; 2 the turn ledger, which conflicts with work on `harness/service.rs`; 3 the usage event from the prompt reply in `acp.rs`; 4 the usage, accounts, contexts and compact routes with `goblins_usage`; 5 the catalog, the models route, the ceiling and the default pick; 6 the update checker.
+One worker takes 2, 3 and 4, another 1, 5 and 6.
+Not established, because the pinned SDK's source is not on this disk: whether the prompt reply carries token counts, and whether the agent's cost figure is cumulative.
+
+## Design for one driver, shared rules and skills, lean prompts and uploads
+
+Made from the code on December 8 by a read-only design pass, for gates B03, A01, D07 and C05; none of it is built.
+What exists: `harness/wrapper.rs` is both the Herdr per-turn entry that ACP also uses and the older native driver, and `pi_rpc.rs` runs only for one option; only the older drivers give takeover, live steering, token counts by kind and a notice when the agent wrote to stderr.
+Each stage's prompt is built once from role, goal, stage data, every frozen skill body in full and tool hints; notes are joined and silently cut at 32 KiB with no cap on their number and no author; nothing writes or links a rules file or a skills folder anywhere; ACP sends one text block per prompt, and request bodies are capped at 2 MiB.
+
+- One driver: the contract allows deleting the older drivers only after Claude Code and Codex pass qualification over ACP.
+  Keep the Herdr entry, move `Journal` to its own file, delete the native driver, `pi_rpc.rs`, `steering.rs`, `mcp_config.rs`, takeover and the native options; takeover and "send now" are dropped and the documents say so; the ratchet test ends with no exemptions.
+  Chats stored with a native kind stop loading, so the owner chooses between archiving them and refusing to start.
+- Rules and skills: `<state>/shared/AGENTS.md` and `<state>/shared/skills/<name>/SKILL.md`, and in a project its `AGENTS.md` and `.agents/skills/`.
+  Where each agent reads them is data in `catalog/agent-context.json` by registry id; a contained turn binds them read-only at those places, nothing is copied and nothing sits under an agent's version folder, so an agent update cannot touch them.
+  Before the prompt the wrapper journals a `context_pack` event with digests of the rules, skills and notes and the ids of dropped notes, which is the proof a session received them.
+- The lean first prompt, under byte budgets in this order: role; owner rules; playbook rules and the goal; stage data; one line per open quest, at most 20; one line per skill, at most 32; notes up to 16 KiB, pinned first then newest, each whole or left out and listed by id as stowed; tool hints.
+  Notes gain an author and a pin and are capped at 64 per project; a `.goblins/notes/` folder at the base commit opts a project in; a `notes_dropped` event shows on the quest's card.
+- Uploads: `POST /v2/chats/{id}/attachments` with a raw body up to 20 MiB, kept under `<state>/attachments/<project>/<sha256>` within 256 MiB and 500 files per project; an image goes as an image block where the probe recorded image support and everything else as a resource link; a paste over 8 KiB becomes a file through the same route.
+
+Steps: 1 move the tests that use native fixtures onto the stand-in ACP agent; 2 a live qualification of Claude Code and Codex over ACP, which step 3 waits on; 3 delete the drivers; 4 notes and budgets; 5 the shared folder; 6 compaction recovery, provable only live; 7 the upload engine; 8 the composer.
+Not established: each agent's own rule and skill paths, and whether adapters read a file link outside the worktree.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
@@ -369,7 +406,13 @@ The real V1 briefs and all ruling text stay out of the V2 repository.
 ## Waiting on the owner
 
 - Signing and notarisation credentials go into the protected release environment by his hand, at release time.
-  The V2 repository has no environment, secrets or releases yet.
+  On December 8 he said "signing credentials I give full permission what do you need".
+  The V2 repository now has the environment `release`, made that day: he is its required reviewer, administrators cannot bypass it, and it deploys only from tags matching `v*`.
+  `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` were copied into it from V1's `release` environment, and `SIGNING_PUBLISHER` onto the repository; these four are settings, not secrets.
+  No secret is set yet, and none is set by an agent: a private key, a password or a certificate goes in by his hand, with commands that read a file or prompt him, so the value never passes through a chat or an agent's view.
+  Still his, in this order: a federated credential on the Entra app V1 signs with, for `repo:fpresta0607/code-goblins-rust-v2:environment:release`; the three Azure ids as secrets; the engine key pair and the update key pair, generated by him, private halves into the environment and public halves into the repository variables; and the five Apple secrets with `APPLE_SIGNING_IDENTITY`.
+  He must keep the update key and its password in his password manager, because an installed app accepts updates only from that key.
+  The Azure CLI is not installed on this machine, so the federated credential is made in the Azure portal.
   The release workflow reads these names, checked against the workflow files on December 8.
   Secrets in an environment named `release`: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
   Variables: `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE` and `APPLE_SIGNING_IDENTITY` in that environment, and `ENGINE_SIGNING_PUBLIC_KEY`, `TAURI_UPDATER_PUBLIC_KEY` and `SIGNING_PUBLISHER` on the repository.
@@ -380,9 +423,9 @@ The real V1 briefs and all ruling text stay out of the V2 repository.
   He cannot approve his own pull requests, so agents need their own GitHub identity before that ruleset is turned on.
   V1 signs through Azure Trusted Signing with OIDC in an environment named `release`: secrets `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, and variables `SIGNING_ACCOUNT`, `SIGNING_ENDPOINT`, `SIGNING_PROFILE` and `SIGNING_PUBLISHER`.
   Apple needs a Developer ID certificate and a notarisation credential, and he generates the update signing key himself so that only its public half is shared.
-- The secret scanner's check on pull request 43 stays red until he marks GitGuardian incident `42894230` as a test value in his dashboard.
-  It is one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`; the scanner counts every commit whose diff shows that line, six on `7b6342f`, and nothing pushed since adds another finding.
-- Whether his Mac has Apple silicon: the release builds macOS for Apple silicon only, and an Intel Mac needs a universal build, which the release worker has described and not made.
+- On December 8 he said he marked GitGuardian incident `42894230` as a test credential; it was one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`.
+  The scanner's check on pull request 43 still read as failed on `7b6342f` minutes later; read it again after the next push.
+- His Mac has Apple silicon (he answered "Silicon" on December 8), so the Apple silicon build the release makes is the one he needs and no universal build is required for him.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
