@@ -137,17 +137,24 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .stage .pixel-heading { font-size: var(--text-hero); text-align: center; }
 .composer { display: grid; gap: var(--space-2); width: 100%; padding: var(--space-3); background: var(--color-surface); border: 2px solid var(--color-edge); border-radius: var(--radius-surface); }
 .composer .icon-btn:not(.is-send), .tile-input .icon-btn:not(.is-send) { color: var(--color-text); }
-.stage .composer { width: 720px; max-width: 100%; padding: var(--space-4) var(--space-4) var(--space-3); border-color: transparent; background: linear-gradient(var(--color-surface), var(--color-surface)) padding-box, var(--composer-hero-edge) border-box; box-shadow: var(--composer-hero-glow); }
+.composer.is-hero { width: 720px; max-width: 100%; padding: var(--space-4) var(--space-4) var(--space-3); border-color: transparent; background: linear-gradient(var(--color-surface), var(--color-surface)) padding-box, var(--composer-hero-edge) border-box; box-shadow: var(--composer-hero-glow); }
+.composer[data-mode="away"] { border-color: var(--color-waiting); }
+.composer.is-hero[data-mode="away"] { border-color: transparent; background: linear-gradient(var(--color-surface), var(--color-surface)) padding-box, linear-gradient(var(--color-waiting), var(--color-waiting)) border-box; box-shadow: 0 0 40px color-mix(in srgb, var(--color-waiting) 24%, transparent); }
+.mode { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-2); border-radius: var(--radius-control); font-weight: 500; color: var(--color-working); transition: background-color var(--dur-fast); }
+.mode:hover { background: var(--color-tint); }
+.composer[data-mode="away"] .mode { color: var(--color-waiting); }
+.modes { display: flex; flex-wrap: wrap; gap: var(--space-6); }
+.modes .composer.is-hero { width: 520px; }
 .composer-input { min-height: var(--space-6); padding: var(--space-1); font-size: var(--text-md); color: var(--color-muted); }
 .composer-input.is-typed { color: var(--color-text); font-family: var(--font-mono); }
-.stage .composer-input { min-height: 56px; font-size: var(--text-lg); }
+.composer.is-hero .composer-input { min-height: 56px; font-size: var(--text-lg); }
 .composer-foot { display: flex; align-items: center; gap: var(--space-1); }
-.stage .composer-foot { gap: var(--space-2); }
-.stage .composer-foot .icon-btn, .stage .composer-foot .pick { height: var(--control-lg); }
-.stage .composer-foot .icon-btn { width: var(--control-lg); }
-.stage .composer-foot .pick { padding: 0 var(--space-3); font-size: var(--text-md); }
-.stage .composer-foot svg { width: var(--icon-lg); height: var(--icon-lg); }
-.stage .composer-foot .keycap { height: var(--control-lg); font-size: var(--text-md); }
+.composer.is-hero .composer-foot { gap: var(--space-2); }
+.composer.is-hero .composer-foot .icon-btn, .composer.is-hero .composer-foot .mode { height: var(--control-lg); }
+.composer.is-hero .composer-foot .icon-btn { width: var(--control-lg); }
+.composer.is-hero .composer-foot .mode { padding: 0 var(--space-3); font-size: var(--text-md); }
+.composer.is-hero .composer-foot svg { width: var(--icon-lg); height: var(--icon-lg); }
+.composer.is-hero .composer-foot .keycap { height: var(--control-lg); font-size: var(--text-md); }
 
 /* Work: chat beside tiles */
 .work { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); min-width: 0; min-height: 0; }
@@ -218,6 +225,27 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .cc-question { font-size: var(--text-md); }
 .cc-notes { display: grid; gap: var(--space-1); padding-left: var(--space-4); }
 
+/* First run and install */
+.setup { width: min(520px, 100%); }
+.account { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-lg); }
+.account > svg { width: var(--icon-lg); height: var(--icon-lg); margin: 0 var(--space-1); }
+.box { display: grid; place-items: center; width: var(--space-4); height: var(--space-4); flex: none; border: 2px solid var(--color-muted); }
+.box.is-on { border-color: var(--color-action); background: var(--color-action); color: var(--color-on-action); }
+.box svg { width: var(--space-3); height: var(--space-3); stroke-width: 3; }
+.option > svg { color: var(--color-muted); }
+.option > .logo { color: var(--color-text); }
+.installers { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-8); padding: var(--space-8) var(--space-6); border: 1px solid var(--color-divider); border-radius: var(--radius-surface); background: linear-gradient(var(--color-sunk) 10%, transparent 60%), url("../src/assets/roster/backgrounds/workshop-regular.webp") center bottom / cover no-repeat, var(--color-sunk); }
+[data-theme="light"] .installers { background: var(--color-sunk); }
+.installer { display: grid; align-content: start; gap: var(--space-4); width: 400px; padding: var(--space-6); border-radius: var(--radius-surface); background: var(--color-surface); }
+.installer .wordmark { padding: 0; margin: 0; }
+.installer-done { display: flex; align-items: center; gap: var(--space-4); }
+.meter.is-wide { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+.meter.is-wide i { width: auto; height: var(--space-3); }
+.fact.is-done > svg { color: var(--color-working); }
+.fact.is-now { color: var(--color-text); font-weight: 600; }
+.installer .fact:not(.is-done):not(.is-now) { padding-left: var(--space-6); }
+.keycap[disabled] { opacity: 0.45; cursor: default; }
+
 /* The other cards */
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-6); padding: var(--space-6); background: var(--wall-tile); border: 1px solid var(--color-divider); border-radius: var(--radius-surface); }
 .cmd { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); }
@@ -257,9 +285,9 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 /* A proposed graph: stages on the left, the chosen stage's routing on the right */
 .route-card { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
 .graph { display: grid; align-content: start; justify-items: start; gap: var(--space-2); min-height: 0; overflow: auto; padding: var(--space-2) var(--space-6) var(--space-6); }
-.graph > .stage, .graph > .stage-pair, .graph > .dialogue-foot { width: 100%; }
-.stage { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-surface); background: color-mix(in srgb, var(--color-surface) 70%, transparent); text-align: left; transition: background-color var(--dur-fast); }
-.stage:hover, .stage.is-open { background: var(--color-tint); }
+.graph > .graph-stage, .graph > .stage-pair, .graph > .dialogue-foot { width: 100%; }
+.graph-stage { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-surface); background: color-mix(in srgb, var(--color-surface) 70%, transparent); text-align: left; transition: background-color var(--dur-fast); }
+.graph-stage:hover, .graph-stage.is-open { background: var(--color-tint); }
 .stage-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .stage-kit { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; font-size: var(--text-xs); color: var(--color-muted); }
 .stage-kit svg { width: var(--space-3); height: var(--space-3); }
@@ -342,7 +370,8 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .phone-home { display: grid; align-content: center; justify-items: center; gap: var(--space-4); padding: var(--space-4); background: linear-gradient(var(--color-sunk) 58%, transparent 74%), url("../src/assets/roster/backgrounds/workshop-regular.webp") right bottom / auto 62% no-repeat, var(--color-sunk); }
 [data-theme="light"] .phone-home { background: none; }
 .phone-home .pixel-heading { text-align: center; }
-.phone .composer .pick, .phone .keycap { height: var(--touch-target); }
+.phone .composer .mode, .phone .keycap { height: var(--touch-target); }
+.phone .composer.is-hero { width: 100%; }
 .phone .dock { padding: 0 var(--space-3) var(--space-4); }
 .phone .cc { padding: var(--space-4) var(--space-3); }
 .faces { display: flex; justify-content: center; gap: var(--space-2); }

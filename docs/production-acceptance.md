@@ -92,7 +92,8 @@ Preserve native session identity.
 Do not silently fall back after dispatch.
 Show that a task stalled on one harness resumes on another in the same worktree.
 No undocumented provider quota scraping or token copying.
-Harness, model and reasoning effort are chosen from the composer, before and during a conversation, and the permission mode can be stepped from the keyboard.
+The owner sees two modes, Ask first and Away, switched with Shift Tab and shown by the outline of the composer.
+The CEO's harness and model are chosen at setup and changed in Settings; goblins are routed; the composer asks for neither a model nor a project.
 Routing is on after the V1 import without hand-editing a file: every task is classed, and its card shows the lane, the model, the effort, the fallback and the reason.
 The V1 importer carries the JEV decide block; JEV stays optional, is bounded by a daily call cap, and a task routes by the built-in rules when JEV is off or over its cap.
 A stage's card shows what the stage needs against the model it was routed to.
@@ -153,7 +154,9 @@ Test single-machine operation without Redis.
 - [ ] E10 Original Goblin art, light and dark themes, and reduced-motion support.
 - [ ] E11 Onboarding, alerts, settings and What's New.
   Provide one settings surface with all supported configuration routes, system diagnostics and contextual help.
-  First launch offers guided agent, account and project setup and explicit CEO creation.
+  First launch is led by the CEO in three cards: agents, projects, and who runs the CEO.
+  Each supported agent is shown as found, signed in or not installed, and signing in or installing is one press that opens a step card.
+  A new owner reaches a working CEO without opening a terminal or editing a file.
   Later launches reopen the durable assigned CEO without duplicating turns.
   Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
 

@@ -69,6 +69,103 @@
   <main class="scenes">
 
     <section class="scene">
+      <h2 class="scene-title">Install: one window and no terminal. On Windows it sets up the Linux subsystem for you</h2>
+      <div class="installers">
+        <div class="installer">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text">Goblins</span></div>
+          <h3 class="pixel-heading">Setting up</h3>
+          <span class="meter is-wide" role="img" aria-label="7 of 12 steps done"><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i></i><i></i><i></i><i></i><i></i></span>
+          <div class="facts">
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Linux subsystem ready</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Engine installed</span>
+            <span class="fact is-now"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span>Installing the terminal service</span>
+            <span class="fact">Your shortcut</span>
+          </div>
+          <div class="dialogue-foot"><span class="spacer"></span><button type="button" class="keycap" disabled>Open Goblins</button></div>
+        </div>
+        <div class="installer">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text">Goblins</span></div>
+          <div class="installer-done"><img class="goblin lg" src="../src/assets/roster/animations/ceo/idle.webp" alt=""><h3 class="pixel-heading">Ready</h3></div>
+          <span class="meter is-wide" role="img" aria-label="All steps done"><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i></span>
+          <div class="facts">
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Linux subsystem ready</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Engine installed</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Terminal service installed</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Shortcut on your desktop</span>
+          </div>
+          <div class="dialogue-foot"><span class="spacer"></span><button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-play"/></svg>Open Goblins</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">First launch: the CEO greets you and sets up the workshop in three cards</h2>
+      <div class="app">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row crew-foot" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="stage">
+          <div class="hello">
+            <img class="goblin hero" src="../src/assets/roster/animations/ceo/idle.webp" alt="">
+            <h1 class="pixel-heading">Welcome to the workshop</h1>
+          </div>
+          <div class="dialogue setup">
+            <div class="dialogue-body">
+              <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">First, your agents</span><span class="spacer"></span><span class="tile-meta">1 of 3</span></div>
+              <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg><span class="crew-text"><span class="crew-name">Claude Code</span><span class="crew-meta">found on this computer</span></span><span class="spacer"></span><span class="is-added" role="img" aria-label="signed in"><svg aria-hidden="true"><use href="#i-check"/></svg></span></div>
+              <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg><span class="crew-text"><span class="crew-name">Codex</span><span class="crew-meta">found, not signed in</span></span><span class="spacer"></span><button type="button" class="text-btn">Sign in</button></div>
+              <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg><span class="crew-text"><span class="crew-name">Gemini CLI</span><span class="crew-meta">not installed</span></span><span class="spacer"></span><button type="button" class="text-btn">Install</button></div>
+              <div class="account"><svg aria-hidden="true"><use href="#i-pi"/></svg><span class="crew-text"><span class="crew-name">Pi</span><span class="crew-meta">found on this computer</span></span><span class="spacer"></span><span class="is-added" role="img" aria-label="signed in"><svg aria-hidden="true"><use href="#i-check"/></svg></span></div>
+              <div class="dialogue-foot">
+                <button type="button" class="text-btn">Skip</button>
+                <span class="spacer"></span>
+                <button type="button" class="keycap">Continue</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">The rest of setup: your projects, then your CEO</h2>
+      <div class="cards">
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">Next, your projects</span><span class="spacer"></span><span class="tile-meta">2 of 3</span></div>
+            <div class="options">
+              <button type="button" class="option" role="checkbox" aria-checked="true"><span class="box is-on"><svg aria-hidden="true"><use href="#i-check"/></svg></span><span>atlas<span class="option-hint">~/code/atlas</span></span></button>
+              <button type="button" class="option" role="checkbox" aria-checked="true"><span class="box is-on"><svg aria-hidden="true"><use href="#i-check"/></svg></span><span>shop-api<span class="option-hint">~/code/shop-api</span></span></button>
+              <button type="button" class="option" role="checkbox" aria-checked="false"><span class="box"></span><span>notes-site<span class="option-hint">~/code/notes-site</span></span></button>
+              <button type="button" class="option"><svg aria-hidden="true"><use href="#i-plus"/></svg>Add a folder</button>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Back</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap">Continue</button>
+            </div>
+          </div>
+        </div>
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">Last, who runs your CEO</span><span class="spacer"></span><span class="tile-meta">3 of 3</span></div>
+            <div class="options" role="radiogroup">
+              <button type="button" class="option" role="radio" aria-checked="true"><span class="radio"></span><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5<span class="option-note">recommended</span></button>
+              <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</button>
+              <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span><svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</button>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Back</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-play"/></svg>Start</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
       <h2 class="scene-title">Home</h2>
       <div class="app">
         <aside class="crew">
@@ -100,13 +197,11 @@
             <img class="goblin hero" src="../src/assets/roster/animations/ceo/idle.webp" alt="">
             <h1 class="pixel-heading">What are we building?</h1>
           </div>
-          <div class="composer">
+          <div class="composer is-hero" data-mode="ask">
             <div class="composer-input">Tell the CEO what to build</div>
             <div class="composer-foot">
               <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
-              <button type="button" class="pick" aria-label="Project" title="Project"><svg aria-hidden="true"><use href="#i-folder"/></svg>All projects</button>
-              <button type="button" class="pick" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5<span class="pick-note">high</span></button>
-              <button type="button" class="pick" aria-label="Permissions" title="Permissions"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
+              <button type="button" class="mode" aria-label="Mode: Ask first. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
               <span class="spacer"></span>
               <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
               <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
@@ -148,7 +243,6 @@
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Tell the CEO</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -248,7 +342,6 @@ test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Tell the CEO</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -359,7 +452,6 @@ running 14 tests
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Tell the CEO</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -522,7 +614,6 @@ running 14 tests
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Tell the CEO</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -611,7 +702,6 @@ running 14 tests
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Tell the CEO</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -631,12 +721,12 @@ running 14 tests
                 <div class="graph">
                   <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">The CEO proposes Checkout redesign</span></div>
                   <button type="button" class="pick" aria-label="Playbook" title="Playbook"><svg aria-hidden="true"><use href="#i-quests"/></svg>Design work<span class="pick-note">playbook</span></button>
-                  <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/researcher.png" alt=""><span class="crew-text"><span class="crew-name">Research</span><span class="crew-meta">Wren<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg>Gemini 3 Pro</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>2</span></button>
-                  <button type="button" class="stage is-open"><img class="goblin" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-text"><span class="crew-name">Design</span><span class="crew-meta">Iris<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5 high</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>2<svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
-                  <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/builder.png" alt=""><span class="crew-text"><span class="crew-name">Build</span><span class="crew-meta">Pip<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>1</span></button>
+                  <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/researcher.png" alt=""><span class="crew-text"><span class="crew-name">Research</span><span class="crew-meta">Wren<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg>Gemini 3 Pro</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>2</span></button>
+                  <button type="button" class="graph-stage is-open"><img class="goblin" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-text"><span class="crew-name">Design</span><span class="crew-meta">Iris<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5 high</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>2<svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
+                  <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/builder.png" alt=""><span class="crew-text"><span class="crew-name">Build</span><span class="crew-meta">Pip<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>1</span></button>
                   <div class="stage-pair">
-                    <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/reviewer.png" alt=""><span class="crew-text"><span class="crew-name">Review</span><span class="crew-meta">Moss<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Sonnet 5.5</span></span><span class="stage-kit"></span></button>
-                    <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="crew-text"><span class="crew-name">Test</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
+                    <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/reviewer.png" alt=""><span class="crew-text"><span class="crew-name">Review</span><span class="crew-meta">Moss<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Sonnet 5.5</span></span><span class="stage-kit"></span></button>
+                    <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="crew-text"><span class="crew-name">Test</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
                   </div>
                   <div class="dialogue-foot">
                     <button type="button" class="text-btn">Edit</button>
@@ -696,7 +786,6 @@ running 14 tests
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Tell the CEO</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -757,8 +846,7 @@ running 14 tests
               <div class="composer-input">Tell the CEO what to build</div>
               <div class="composer-foot">
                 <button type="button" class="icon-btn" aria-label="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
-                <button type="button" class="pick" aria-label="Project"><svg aria-hidden="true"><use href="#i-folder"/></svg>All projects</button>
-                <button type="button" class="icon-btn" aria-label="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
+                <button type="button" class="mode" aria-label="Mode: Ask first. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
                 <span class="spacer"></span>
                 <button type="button" class="icon-btn" aria-label="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
@@ -795,7 +883,6 @@ test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
               <div class="composer">
                 <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
                 <div class="composer-input">Message Pip</div>
-                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></button>
                 <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
               </div>
@@ -912,6 +999,31 @@ test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
             <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Security review</span><span class="crew-meta">read only</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/security.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""></span></button>
           </div>
         </div>
+        <div class="piece is-wide">
+          <h3 class="piece-title">Two modes. Shift Tab switches, and the outline of the box shows which one is on</h3>
+          <div class="modes">
+          <div class="composer is-hero" data-mode="ask">
+            <div class="composer-input">Tell the CEO what to build</div>
+            <div class="composer-foot">
+              <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+              <button type="button" class="mode" aria-label="Mode: Ask first. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            </div>
+          </div>
+          <div class="composer is-hero" data-mode="away">
+            <div class="composer-input">Tell the CEO what to build</div>
+            <div class="composer-foot">
+              <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+              <button type="button" class="mode" aria-label="Mode: Away. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-moon"/></svg>Away</button>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            </div>
+          </div>
+          </div>
+        </div>
         <div class="piece">
           <h3 class="piece-title">Buttons and marks</h3>
           <p class="pixel-heading">Quest complete</p>
@@ -920,7 +1032,6 @@ test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
             <button type="button" class="icon-btn" aria-label="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
             <button type="button" class="icon-btn" aria-label="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
             <button type="button" class="icon-btn" aria-label="Pause"><svg aria-hidden="true"><use href="#i-pause"/></svg></button>
-            <button type="button" class="pick"><svg aria-hidden="true"><use href="#i-repo"/></svg>atlas</button>
             <button type="button" class="pick"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5<span class="pick-note">high</span></button>
             <button type="button" class="pick"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>Codex</button>
             <button type="button" class="pick"><svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</button>
