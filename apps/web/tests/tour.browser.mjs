@@ -8,7 +8,10 @@ import { inspectUi } from "./inspect-ui.mjs";
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
+const SHORT_PHONE = { width: 390, height: 560 };
+const SHORT_DESKTOP = { width: 1280, height: 560 };
 const TOUR_STORAGE_KEY = "goblins-tour";
+const OFFER_TEXT = "The tour shows five ideas, one card each. Help can start it later.";
 const CARDS = [
   { title: "The CEO", text: "You talk to one CEO. Say what you want, and it decides who does the work.", press: "Open CEO" },
   { title: "Quests", text: "A quest is one piece of work, and it is checked before it lands. Open a quest to see what passed.", press: "Open quests" },
@@ -54,6 +57,25 @@ function smallTargets() {
     .map((button) => ({ button, box: button.getBoundingClientRect() }))
     .filter(({ box }) => box.width > 0 && (box.width < 44 || box.height < 44))
     .map(({ button, box }) => `${(button.getAttribute("aria-label") ?? button.textContent ?? "").trim().slice(0, 30)} ${Math.round(box.width)}x${Math.round(box.height)}`);
+}
+
+function homeReach() {
+  const scroller = document.querySelector('[data-feature="home"]');
+  const content = document.createRange();
+  content.selectNodeContents(scroller);
+  scroller.scrollTop = 0;
+  const isTopReachable = content.getBoundingClientRect().top >= scroller.getBoundingClientRect().top - 1;
+  scroller.scrollTop = scroller.scrollHeight;
+  const isBottomReachable = content.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().bottom + 1;
+  return { overflows: scroller.scrollHeight > scroller.clientHeight, isTopReachable, isBottomReachable };
+}
+
+function scrollStreamToTop() {
+  const scroller = [...document.querySelectorAll('[data-feature="ceo"] *')].find((element) => getComputedStyle(element).overflowY === "auto" && element.scrollHeight > element.clientHeight);
+  if (!scroller) return false;
+  scroller.scrollTop = 0;
+  scroller.dispatchEvent(new Event("scroll"));
+  return true;
 }
 
 const setTheme = (page, theme) =>
@@ -104,17 +126,22 @@ async function finishFirstRun(page) {
   await expect(tour).toHaveCount(0);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.getByRole("textbox", { name: /^Tell the CEO/ }).waitFor();
+  await tour.getByText("A short tour", { exact: true }).waitFor();
   return tour;
 }
 
 const storedTour = (page) => page.evaluate((key) => localStorage.getItem(key), TOUR_STORAGE_KEY);
+const box = async (locator) => {
+  const found = await locator.boundingBox();
+  assert.ok(found, "the control is on the page");
+  return found;
+};
 
 async function expectCard(tour, index) {
   const card = CARDS[index];
   await tour.getByText(card.title, { exact: true }).waitFor();
   await expect(tour.getByText(`${index + 1} of ${CARDS.length}`, { exact: true })).toBeVisible();
   await expect(tour.getByText(card.text, { exact: true })).toBeVisible();
-  await expect(tour.getByRole("button", { name: card.press, exact: true })).toBeVisible();
   await expect(tour.getByRole("button", { name: "End tour", exact: true })).toBeVisible();
   await expect(tour.getByRole("button", { name: index === CARDS.length - 1 ? "Done" : "Next", exact: true })).toBeVisible();
   await expect(tour.locator("[data-keycap]")).toHaveCount(0);
@@ -130,21 +157,26 @@ try {
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
   const questsTile = page.getByRole("region", { name: "Quests", exact: true });
   const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  const dockField = ceo.getByRole("textbox", { name: "Tell the CEO", exact: true });
+  const wayOn = (name) => tour.getByRole("button", { name, exact: true });
 
-  await tour.getByText("A short tour", { exact: true }).waitFor();
-  await expect(tour.getByText("The tour shows five ideas, one card each. Help can start it again at any time.", { exact: true })).toBeVisible();
+  await expect(tour.getByText(OFFER_TEXT, { exact: true })).toBeVisible();
   await expect(heroField).toBeVisible();
   await expect(page.locator("[data-keycap]")).toHaveText(["Send"]);
   assert.equal(await storedTour(page), "offered", "the offer is remembered as soon as it is made");
   await review(page, "tour-offer", tour);
-  await tour.getByRole("button", { name: "Start tour", exact: true }).click();
+  const startBox = await box(wayOn("Start tour"));
+  await wayOn("Start tour").dblclick();
 
   await expectCard(tour, 0);
+  await expect(heroField).toBeVisible();
+  await expect(wayOn("Next")).toBeFocused();
+  assert.ok(Math.abs((await box(wayOn("Next"))).x + (await box(wayOn("Next"))).width - (startBox.x + startBox.width)) <= 1, "the way on stays in the start's place");
   await review(page, "tour-1-ceo", tour);
   await tour.getByRole("button", { name: "Open CEO", exact: true }).click();
-  await ceo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
+  await dockField.waitFor();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
+  await wayOn("Next").click();
 
   await expectCard(tour, 1);
   await review(page, "tour-2-quests", tour);
@@ -152,7 +184,7 @@ try {
   await questsTile.getByRole("group", { name: "Quests", exact: true }).waitFor();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
   await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
+  await wayOn("Next").dblclick();
 
   await expectCard(tour, 2);
   await review(page, "tour-3-goblins", tour);
@@ -160,27 +192,47 @@ try {
   await expect(launcher.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
   await launcher.getByRole("button", { name: "Close tile", exact: true }).click();
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
+  const goblinPress = await box(tour.getByRole("button", { name: "Find goblins", exact: true }));
+  const goblinWayOn = await box(wayOn("Next"));
+  await wayOn("Next").click();
 
   await expectCard(tour, 3);
+  const cardsPress = await box(tour.getByRole("button", { name: "Open cards", exact: true }));
+  const cardsWayOn = await box(wayOn("Next"));
+  assert.ok(Math.abs(cardsPress.x - goblinPress.x) <= 1, "the press keeps its place from card to card");
+  assert.ok(Math.abs(cardsWayOn.x + cardsWayOn.width - (goblinWayOn.x + goblinWayOn.width)) <= 1, "the way on keeps its place from card to card");
   await review(page, "tour-4-command-center", tour);
   await tour.getByRole("button", { name: "Open cards", exact: true }).click();
   await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
   await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
+  await wayOn("Next").click();
 
   await expectCard(tour, 4);
   await review(page, "tour-5-away", tour);
+  const turnOn = tour.getByRole("button", { name: "Turn on", exact: true });
+  const awayOn = tour.getByRole("status").filter({ hasText: "Away is on" });
+  const turnOnBox = await box(turnOn);
+  const doneBox = await box(wayOn("Done"));
+  assert.ok(doneBox.x - (turnOnBox.x + turnOnBox.width) >= 88, "Turn on sits well away from Done");
   await expect(awayRow).toHaveAttribute("aria-pressed", "false");
-  await tour.getByRole("button", { name: "Turn on", exact: true }).click();
+  await turnOn.click();
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-mode]")).toHaveAttribute("data-mode", "away");
-  await expect(tour.getByRole("button", { name: "Turn on", exact: true })).toBeDisabled();
+  await expect(awayOn).toBeVisible();
+  await expect(turnOn).toHaveCount(0);
+  await expect(wayOn("Done")).toBeFocused();
+  await expectCard(tour, 4);
+  await review(page, "tour-5-away-on", tour);
   await awayRow.click();
-  await expect(tour.getByRole("button", { name: "Turn on", exact: true })).toBeEnabled();
-  await tour.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(turnOn).toBeVisible();
+  await expect(awayOn).toHaveCount(0);
+  await awayRow.click();
+  await expect(awayOn).toBeVisible();
+  await awayRow.click();
+  await wayOn("Done").click();
   await expect(tour).toHaveCount(0);
+  await expect(dockField).toBeFocused();
   await page.reload();
   await page.getByRole("textbox", { name: /^Tell the CEO/ }).waitFor();
   await expect(tour).toHaveCount(0);
@@ -209,23 +261,57 @@ try {
   await help.getByRole("button", { name: /^The CEO/ }).click();
   await expect(ceo).toBeVisible();
 
+  await dockField.fill("What should we build first?");
+  await dockField.press("Enter");
+  await expect(ceo.getByText("The controller and web workspace are connected.", { exact: true })).toHaveCount(2);
+  assert.ok(await page.evaluate(scrollStreamToTop), "the CEO's conversation is long enough to scroll");
+  await expect(dockField).toBeVisible();
   await help.getByRole("button", { name: /^Start tour/ }).click();
   await expectCard(tour, 0);
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(tour).toBeInViewport({ ratio: 1 });
+  await wayOn("Next").click();
   await expectCard(tour, 1);
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
+  await wayOn("Next").click();
   await expectCard(tour, 2);
   await tour.getByRole("button", { name: "End tour", exact: true }).click();
   await expect(tour).toHaveCount(0);
+  await expect(dockField).toBeFocused();
   await expect(help).toBeVisible();
   await page.reload();
   await help.getByRole("button", { name: /^Start tour/ }).waitFor();
   await expect(tour).toHaveCount(0);
   assert.equal(await storedTour(page), "offered");
 
+  await page.setViewportSize(PHONE);
+  await page.getByRole("button", { name: "New tile", exact: true }).click();
+  await page.getByRole("textbox", { name: "Search", exact: true }).fill("help");
+  await page.getByRole("button", { name: /^Help/ }).click();
+  await page.getByRole("button", { name: /^Start tour/ }).click();
+  await expectCard(tour, 0);
+  await expect(tour).toBeInViewport({ ratio: 1 });
+  for (const index of [1, 2, 3]) {
+    await wayOn("Next").click();
+    await expectCard(tour, index);
+  }
+  await tour.getByRole("button", { name: "Open cards", exact: true }).click();
+  await page.getByText("Nothing needs you", { exact: true }).waitFor();
+  await expect(tour).toHaveCount(0);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expectCard(tour, 3);
+  await expect(tour).toBeInViewport({ ratio: 1 });
+  await tour.getByRole("button", { name: "End tour", exact: true }).click();
+  await expect(heroField).toBeFocused();
+  await page.setViewportSize(DESKTOP);
+
   const untouched = await openPage(readyFixture());
   const untouchedTour = await finishFirstRun(untouched);
-  await untouchedTour.getByText("A short tour", { exact: true }).waitFor();
+  for (const viewport of [SHORT_PHONE, SHORT_DESKTOP]) {
+    await untouched.setViewportSize(viewport);
+    await expect(untouched.getByRole("complementary", { name: "Crew" })).toHaveCount(viewport === SHORT_PHONE ? 0 : 1);
+    await expect(untouchedTour).toBeVisible();
+    assert.deepEqual(await untouched.evaluate(homeReach), { overflows: true, isTopReachable: true, isBottomReachable: true }, `Home at ${viewport.width}x${viewport.height} scrolls to its top and to the card`);
+  }
+  await untouched.setViewportSize(DESKTOP);
   await untouched.reload();
   await untouched.getByRole("textbox", { name: /^Tell the CEO/ }).waitFor();
   await expect(untouchedTour).toHaveCount(0);
@@ -243,13 +329,25 @@ try {
   const decliningTour = await finishFirstRun(declining);
   await decliningTour.getByRole("button", { name: "Not now", exact: true }).click();
   await expect(decliningTour).toHaveCount(0);
+  await expect(declining.getByRole("textbox", { name: "Tell the CEO what to build", exact: true })).toBeFocused();
   await declining.reload();
   await declining.getByRole("textbox", { name: /^Tell the CEO/ }).waitFor();
   await expect(decliningTour).toHaveCount(0);
 
+  const refusing = await openPage(readyFixture());
+  await refusing.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    };
+  });
+  const refusingTour = await finishFirstRun(refusing);
+  await refusingTour.getByRole("button", { name: "Start tour", exact: true }).click();
+  await expectCard(refusingTour, 0);
+  assert.equal(await storedTour(refusing), null, "a refused write is simply not remembered");
+
   assert.deepEqual(errors, []);
   console.log(
-    "Tour browser check passed against the fixture controller: offered once at the end of the first run, five cards each opening the real control, started from Help, left on a middle card, never back after a reload, both themes at desktop and phone width.",
+    "Tour browser check passed against the fixture controller: offered once at the end of the first run, five cards each opening the real control, started from Help into view, left on a middle card, never back after a reload, focus kept, double presses harmless, short screens and refused storage, both themes at desktop and phone width.",
   );
 } catch (error) {
   for (const [index, page] of pages.entries()) {

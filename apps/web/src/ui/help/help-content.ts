@@ -52,12 +52,13 @@ export type IdeaId = (typeof IDEAS)[number]["id"];
 
 export const TOUR = {
   title: "A short tour",
-  text: "The tour shows five ideas, one card each. Help can start it again at any time.",
+  text: "The tour shows five ideas, one card each. Help can start it later.",
   start: "Start tour",
   decline: "Not now",
   leave: "End tour",
   next: "Next",
   done: "Done",
+  awayOn: "Away is on",
   detail: "five cards from the CEO",
 } as const;
 
