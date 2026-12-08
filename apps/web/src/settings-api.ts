@@ -1,4 +1,4 @@
-/** The data contract for Settings, the Usage tile and Help.
+/** The data contract for Settings, the Usage tile, the Quests tile and Help.
  *
  * Each schema below is one piece of data, and each client function names the
  * method and path that serves it. "Exists" means the engine serves it today.
@@ -17,6 +17,9 @@ import { createRequester } from "./client.ts";
 const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
 const currency = z.string().length(3);
+const commit = z.string().regex(/^[0-9a-f]{7,64}$/);
+const checkingTierSchema = z.enum(["mechanical", "standard", "deep", "critical"]);
+export type CheckingTier = z.infer<typeof checkingTierSchema>;
 /** An icon the engine serves itself: a path on this origin, never another site. */
 const sameOriginIconOrNone = z.string().regex(/^\/(?!\/)/).optional().catch(undefined);
 
@@ -284,13 +287,52 @@ export type EnvironmentScope = { kind: "all_projects" } | { kind: "project"; pro
 /** Omit value to keep the stored one. The engine refuses a plain value under a sensitive name. */
 export type VariableWrite = { is_secret: boolean; value?: string; agent_ids: readonly string[] };
 
+const checkFields = {
+  id,
+  name: z.string().min(1),
+  summary: z.string().min(1).optional(),
+  ran_by: z.discriminatedUnion("kind", [z.object({ kind: z.literal("engine") }), z.object({ kind: z.literal("goblin"), step_id: id })]),
+};
+const questCheckSchema = z.discriminatedUnion("result", [
+  z.object({
+    ...checkFields,
+    result: z.enum(["passed", "failed"]),
+    commit,
+    evidence: z.object({ receipt_id: id, command: z.array(z.string()).min(1).optional(), output: z.string().optional(), findings: z.array(z.string().min(1)) }),
+  }),
+  z.object({ ...checkFields, result: z.literal("not_run") }),
+]);
+export type QuestCheck = z.infer<typeof questCheckSchema>;
+
+export const questChecksSchema = z
+  .object({
+    tier: checkingTierSchema,
+    stages: z.array(z.object({ step_id: id, depends_on: z.array(id), checks: z.array(questCheckSchema) })),
+  })
+  .refine(({ stages }) =>
+    stages.every(
+      (stage, index) =>
+        stages.findIndex((other) => other.step_id === stage.step_id) === index &&
+        stage.depends_on.every((dependency) => stages.slice(0, index).some((earlier) => earlier.step_id === dependency)),
+    ),
+  );
+export type QuestChecks = z.infer<typeof questChecksSchema>;
+
+export const projectRuleSchema = z.object({
+  id,
+  name: z.string().min(1),
+  count: z.number().int().min(0),
+  previous_count: z.number().int().min(0),
+});
+export type ProjectRule = z.infer<typeof projectRuleSchema>;
+
 /* Served today. */
 
 export const playbookSchema = z.object({
   id,
   title: z.string().min(1),
   when_to_use: z.string(),
-  default_tier: z.enum(["mechanical", "standard", "deep", "critical"]),
+  default_tier: checkingTierSchema,
   rules: z.array(z.string()),
   stages: z.array(
     z.object({
@@ -313,6 +355,17 @@ export type Connector = z.infer<typeof connectorSchema>;
 
 export const projectSchema = z.object({ id, name: z.string().min(1) });
 export type ProjectRef = z.infer<typeof projectSchema>;
+
+export const gateReceiptSchema = z.object({
+  id,
+  status: z.enum(["dispatching", "queued", "running", "passed", "failed", "stale", "cancelling", "cancelled", "uncertain"]),
+  command: z.array(z.string()).min(1),
+  head: commit.nullable(),
+  verified_fingerprint: z.string().min(1).nullable(),
+  environment_digest: z.string().min(1),
+  error: z.string().nullable(),
+});
+export type GateReceipt = z.infer<typeof gateReceiptSchema>;
 
 function parse<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
   const result = schema.safeParse(value);
@@ -405,6 +458,12 @@ export function createSettingsClient(token: string) {
     removeVariable: async (scope: EnvironmentScope, name: string) => {
       await request(`${environmentPath(scope)}/${segment(name)}/remove`, {});
     },
+
+    questChecks: (taskId: string, signal?: AbortSignal) => read(questChecksSchema, `/tasks/${segment(taskId)}/checks`, signal),
+    projectRules: async (projectId: string, signal?: AbortSignal) =>
+      (await read(z.object({ rules: z.array(projectRuleSchema) }), `/projects/${segment(projectId)}/rules`, signal)).rules,
+    gateReceipt: async (projectId: string, gateId: string, signal?: AbortSignal) =>
+      (await read(z.object({ gate: gateReceiptSchema }), `/projects/${segment(projectId)}/gates/${segment(gateId)}`, signal)).gate,
 
     /** Exists. GET /v2/playbooks */
     playbooks: async (signal?: AbortSignal) => (await read(z.object({ playbooks: z.array(playbookSchema) }), "/playbooks", signal)).playbooks,

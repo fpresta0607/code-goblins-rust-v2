@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { z } from "zod";
 import { ApiError } from "./client.ts";
+import * as questFixtures from "./gallery/quest-fixtures.ts";
 import * as fixtures from "./gallery/settings-fixtures.ts";
 import {
   accountSchema,
@@ -11,11 +12,14 @@ import {
   connectorSchema,
   createSettingsClient,
   environmentSchema,
+  gateReceiptSchema,
   goblinContextSchema,
   installedAgentSchema,
   playbookSchema,
+  projectRuleSchema,
   projectSchema,
   providerKeySchema,
+  questChecksSchema,
   registryAgentSchema,
   storageReportSchema,
   updatesReportSchema,
@@ -57,6 +61,9 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(connectorSchema, fixtures.CONNECTORS),
   ...each(playbookSchema, fixtures.PLAYBOOKS),
   ...each(projectSchema, fixtures.PROJECTS),
+  ...each(questChecksSchema, [questFixtures.QUEST_CHECKS]),
+  ...each(gateReceiptSchema, [questFixtures.GATE_PASSED, questFixtures.GATE_FAILED, questFixtures.GATE_RUNNING]),
+  ...each(projectRuleSchema, questFixtures.RULES),
 ];
 
 test("every gallery fixture satisfies the contract unchanged", () => {
@@ -170,6 +177,56 @@ test("installing an agent sends its operation once and reads nothing back", asyn
     assert.equal(calls[0].path, "/v2/agents/opencode/install");
     assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1" });
   });
+});
+
+test("a quest's checks, a gate receipt and a project's rules are read from their own paths", async () => {
+  const engineGate = { ...questFixtures.GATE_PASSED, project_id: "task-1", session_id: "gate-session", input: { algorithm: "sha256", digest: "9c1e", paths: 3, bytes: 90 } };
+  await withResponses([{ body: questFixtures.QUEST_CHECKS }, { body: { gate: engineGate } }, { body: { rules: questFixtures.RULES } }], async (calls) => {
+    const client = createSettingsClient("token");
+    assert.deepEqual(await client.questChecks("login fix"), questFixtures.QUEST_CHECKS);
+    assert.deepEqual(await client.gateReceipt("task-1", "verify-1"), questFixtures.GATE_PASSED);
+    assert.deepEqual(await client.projectRules("atlas"), questFixtures.RULES);
+    assert.deepEqual(
+      calls.map((call) => call.path),
+      ["/v2/tasks/login%20fix/checks", "/v2/projects/task-1/gates/verify-1", "/v2/projects/atlas/rules"],
+    );
+  });
+});
+
+const stagesOf = (stages: unknown) => ({ ...questFixtures.QUEST_CHECKS, stages });
+const [PLAN_STAGE, BUILD_STAGE] = questFixtures.QUEST_CHECKS.stages;
+const PASSED_CHECK = BUILD_STAGE.checks[0];
+
+const REFUSED_QUEST_CHECKS: readonly { name: string; report: unknown }[] = [
+  { name: "a stage that waits for a stage listed after it", report: stagesOf([{ ...PLAN_STAGE, depends_on: ["build"] }, BUILD_STAGE]) },
+  { name: "a stage that waits for a stage the quest does not have", report: stagesOf([PLAN_STAGE, { ...BUILD_STAGE, depends_on: ["design"] }]) },
+  { name: "a stage listed twice", report: stagesOf([PLAN_STAGE, { ...PLAN_STAGE, depends_on: ["plan"] }]) },
+  { name: "a passed check with no evidence", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, evidence: undefined }] }]) },
+  { name: "a failed check with no commit", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, result: "failed", commit: undefined }] }]) },
+  { name: "a commit that is not a commit hash", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: "main" }] }]) },
+  { name: "a check result the screen does not know", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, result: "skipped" }] }]) },
+  { name: "a checking tier the screen does not know", report: { ...questFixtures.QUEST_CHECKS, tier: "light" } },
+];
+
+for (const { name, report } of REFUSED_QUEST_CHECKS) {
+  test(`quest checks with ${name} are refused`, () => {
+    assert.equal(questChecksSchema.safeParse(report).success, false);
+  });
+}
+
+test("a check that has not run carries no commit and no evidence to the screen", () => {
+  const notRun = { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "engine" }, commit: questFixtures.QUEST_COMMIT, evidence: { receipt_id: "stale", findings: [] } };
+  assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [notRun] }])).stages[0].checks, [
+    { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "engine" } },
+  ]);
+});
+
+test("a gate receipt with a status the engine does not write is refused", () => {
+  assert.equal(gateReceiptSchema.safeParse({ ...questFixtures.GATE_PASSED, status: "green" }).success, false);
+});
+
+test("a rule count below zero is refused", () => {
+  assert.equal(projectRuleSchema.safeParse({ ...questFixtures.RULES[0], previous_count: -1 }).success, false);
 });
 
 test("an endpoint the engine does not serve yet fails as a 404", async () => {
