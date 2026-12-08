@@ -134,6 +134,22 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .tile-meta { font-size: var(--text-xs); color: var(--color-muted); }
 .tile-close { display: grid; place-items: center; width: 24px; height: 24px; margin-left: auto; border-radius: var(--radius-control); color: var(--color-muted); }
 .tile-close:hover { background: var(--color-tint); color: var(--color-text); }
+.tile-new + .tile-close { margin-left: 0; }
+
+/* New tile launcher */
+.stage { position: relative; }
+.stage-new { position: absolute; top: var(--space-4); right: var(--space-4); display: grid; place-items: center; width: var(--space-8); height: var(--space-8); border-radius: var(--radius-control); color: var(--color-muted); }
+.stage-new:hover { background: var(--color-tint); color: var(--color-text); }
+.launcher { display: grid; align-content: start; justify-items: center; gap: var(--space-6); min-height: 0; overflow: auto; padding: var(--space-8) var(--space-6); }
+.launcher > * { width: min(440px, 100%); }
+.launcher-title { font: 400 var(--text-lg)/1.2 var(--font-display); text-align: center; }
+.launcher-search { padding: var(--space-3) var(--space-4); border: 2px solid var(--color-edge); border-radius: var(--radius-surface); font-size: var(--text-md); color: var(--color-muted); }
+.launcher-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+.launcher-cell { display: grid; justify-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-2); border-radius: var(--radius-surface); background: var(--color-tint); transition: background-color var(--dur-fast); }
+.launcher-cell:hover { background: color-mix(in srgb, var(--color-tint) 60%, var(--color-divider)); }
+.launcher-cell > svg, .launcher-cell > img { width: var(--space-6); height: var(--space-6); }
+.launcher-list { display: grid; gap: var(--space-1); }
+.launcher-label { padding: 0 var(--space-2); font-size: var(--text-xs); color: var(--color-muted); }
 .tile-input { margin: 0 var(--space-4) var(--space-4); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-divider); border-radius: var(--radius-control); color: var(--color-muted); }
 .term { min-height: 0; overflow: auto; padding: var(--space-2) var(--space-4) var(--space-4); font: 400 var(--text-xs)/1.7 var(--font-mono); white-space: pre-wrap; }
 .term .dim { color: var(--color-muted); }

@@ -38,10 +38,10 @@ A light theme ships with it through the same tokens.
 - **Home.** The CEO's greeting and one composer, centered, over a pixel night sky of moon, stars and cloud ridges. One line under the composer counts what needs you, what is working and what is queued. The sky appears on Home only, never behind a working tile.
 - **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
 - **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
-- **Tile chrome.** One thin title line: portrait, name, harness mark, close. No tab strip, no second toolbar.
+- **Tile chrome.** One thin title line: portrait, name, harness mark, new tile, close. No tab strip, no second toolbar.
 - **Stream.** One renderer for the CEO and every goblin. Tool activity folds to one line with a count and opens on click.
 - **Decisions.** One card docked above the composer, with numbered options, a recommended mark and keyboard hints.
-- **Command palette.** Settings, connections, history and every other tool open from it.
+- **New tile.** A plus opens a new tile, and an empty tile is the launcher: one search field, a short grid of tools, and suggestions from your active work. Ctrl K opens the same launcher. It is the only menu of tools; there is no tab list and no separate palette.
 - **Phone.** One focused pane, a composer that respects the safe area, and 44px touch targets. No miniature desktop.
 
 A decision card exists only for a decision the CEO cannot make under its existing authority.
