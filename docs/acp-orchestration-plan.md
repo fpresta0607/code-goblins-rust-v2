@@ -1,6 +1,6 @@
 # Rust ACP orchestration implementation plan
 
-**Baseline:** Code Goblins V2 Rust `e048de3` and the [79 production gates](production-acceptance.md). This plan defines delivery order and test evidence. Its milestones open or close no formal gate by themselves.
+**Baseline:** Code Goblins V2 Rust `e048de3` and the [v2.0 production gates](production-acceptance.md). This plan defines delivery order and test evidence. Its milestones open or close no formal gate by themselves.
 
 ## Target behavior
 
@@ -81,7 +81,7 @@ Source paths: [task stage routing](../crates/goblins-core/src/tasks.rs), [turn a
 
 - Add authenticated machine pairing and revocation, monitored host resources, fenced dispatch, and exact worktree identity and dirty-state transfer. Auto placement uses the same policy, workload constraints and cost authorization as local execution. Qualify cloud handoff only when account access and a spending policy are present.
 - Exercise network partition, controller failure, worker crash, expired lease with an uncertain write, credential revocation, out-of-order completion and reconnect. An isolated or stale worker cannot effect a second write. Retain local-only operation as a supported path.
-- Freeze the exact qualified `main` revision. Recheck all [79 acceptance gates](production-acceptance.md), verify signing and rollback artifacts, capture final README screenshots and publish `v2.0.0` after all gate evidence is recorded.
+- Freeze the exact qualified `main` revision. Recheck all [v2.0 acceptance gates](production-acceptance.md), verify signing and rollback artifacts, capture final README screenshots and publish `v2.0.0` after all gate evidence is recorded.
 
 ## Sequence and first PR
 

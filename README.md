@@ -2,7 +2,7 @@
 
 [![Source qualification](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml/badge.svg)](https://github.com/fpresta0607/code-goblins-rust-v2/actions/workflows/check.yml)
 
-Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [79-item production acceptance plan](docs/production-acceptance.md) and [release roadmap](docs/release-roadmap.md).
+Standalone repository: [fpresta0607/code-goblins-rust-v2](https://github.com/fpresta0607/code-goblins-rust-v2). This is a development build. The full 2.0 release is gated on the [production acceptance plan](docs/production-acceptance.md) and [release roadmap](docs/release-roadmap.md).
 
 A local-first, open-source agentic development workshop for coding agents. Run one Rust controller, connect your existing tools and accounts, and keep projects, conversations, resources, and decisions in one workspace. A persistent Goblin CEO coordinates your projects; the Command Center asks for human decisions only when needed. Home combines conversations, tasks, terminals, files, visual review, browser tools, verification, context, and resources.
 

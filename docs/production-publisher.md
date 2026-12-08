@@ -18,7 +18,7 @@ The present Tauri executable relies on Unix APIs and a Linux/macOS Herdr runtime
 
 ## Gate and publish in order
 
-Run `python3 scripts/production-preflight.py` for the current gate inventory. Use `--require-complete` for a fail-closed checklist check. The expected 79 IDs are frozen explicitly: deleting or duplicating a gate does not pass. A checked box alone is not evidence, and the script never authorizes signing or publication. The manual read-only workflow runs the strict check on main and is expected to fail while requirements remain open.
+Run `python3 scripts/production-preflight.py` for the current gate inventory. Use `--require-complete` for a fail-closed checklist check. The expected v2.0 gate IDs are frozen explicitly: deleting or duplicating a gate does not pass. A checked box alone is not evidence, and the script never authorizes signing or publication. The manual read-only workflow runs the strict check on main and is expected to fail while requirements remain open.
 
 Complete H12's pre-publication preparation and owner decision before closing that gate: stage a qualified draft, verify final assets and evidence, and use the owner's explicit release approval. Do not mark H12 complete before publication; the strict all-gates report is a final completeness audit, not a circular prerequisite to staging a draft. All other required gates must be supported by exact-revision evidence before creating a production tag or signing release artifacts. Actual production signing and publication require their own protected environment and reviewed workflow, not this preflight.
 

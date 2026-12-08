@@ -25,8 +25,13 @@ class ProductionPreflightTests(unittest.TestCase):
 
     def test_open_contract_cannot_pass(self):
         report = MODULE.inspect(self.plan(" "))
-        self.assertEqual(len(report["open"]), 79)
+        self.assertEqual(len(report["open"]), 43)
         self.assertFalse(report["checklist_complete"])
+
+    def test_gate_deferred_past_the_release_is_not_a_release_requirement(self):
+        self.assertNotIn("F03", MODULE.EXPECTED)
+        report = MODULE.inspect(self.plan() + "\n- [ ] F03 Deferred.")
+        self.assertEqual(report["unexpected"], ["F03"])
 
     def test_all_checked_is_not_authorization(self):
         report = MODULE.inspect(self.plan() + "\n" + self.evidence_for(MODULE.EXPECTED))
