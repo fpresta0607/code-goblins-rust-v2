@@ -17,6 +17,8 @@ import { createRequester } from "./client.ts";
 const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
 const currency = z.string().length(3);
+/** An icon the engine serves itself: a path on this origin, never another site. */
+const iconUrl = z.string().regex(/^\/(?!\/)/);
 
 /* Updates. Proposed. One checker watches the app, each agent, each connector,
    the terminal service and the browser. */
@@ -26,8 +28,8 @@ export const pendingUpdateSchema = z.object({
   /** The part's own identifier. An update is addressed by kind and id. */
   id,
   name: z.string().min(1),
-  /** A same-origin address of the part's icon. Optional: not every part has one. */
-  icon_url: z.string().min(1).optional(),
+  /** Optional: not every part has an icon. */
+  icon_url: iconUrl.optional(),
   installed_version: z.string().min(1),
   available_version: z.string().min(1),
   /** One line on what changed. Empty when the publisher gave none. */
@@ -66,7 +68,7 @@ export const installedAgentSchema = z.object({
   id,
   name: z.string().min(1),
   version: z.string().min(1),
-  icon_url: z.string().min(1).optional(),
+  icon_url: iconUrl.optional(),
   /** How the account routing would use is charged. Absent while no account is signed in. */
   billing: billingSchema.optional(),
   /** ready: passed its qualification run and has an account. signed_out: needs sign-in.
@@ -82,7 +84,7 @@ export const registryAgentSchema = z.object({
   version: z.string().min(1),
   description: z.string(),
   /** Proposed addition to the existing listing. */
-  icon_url: z.string().min(1).optional(),
+  icon_url: iconUrl.optional(),
 });
 export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 
