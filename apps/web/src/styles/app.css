@@ -343,4 +343,10 @@
     font: inherit;
     color: inherit;
   }
+
+  /* A typed secret is never shown, not even by the browser's own reveal control. */
+  .ui input[type="password"]::-ms-reveal,
+  .ui input[type="password"]::-ms-clear {
+    display: none;
+  }
 }
