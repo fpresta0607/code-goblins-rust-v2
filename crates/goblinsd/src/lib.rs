@@ -4,6 +4,7 @@ pub mod api;
 pub mod application;
 
 pub mod acp_registry;
+pub mod setup;
 
 pub mod mobile;
 pub mod worker;

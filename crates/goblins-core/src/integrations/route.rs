@@ -442,15 +442,31 @@ fn candidate(
         "The harness profile",
         &mut reasons,
     );
-    // An ACP adapter runs only when the request names it or an owner lane
-    // approves it. One this request cannot choose is not probed: a PATH miss
-    // scans every directory, and every decision would pay it for every agent.
+    // An agent installed from the registry is chosen like any other profile
+    // once a probe found it ready: its program is an absolute path, so
+    // looking at it scans nothing. A hand-added ACP adapter runs only when the
+    // request names it or an owner lane approves it, and one this request
+    // cannot choose is not looked for: a PATH miss scans every directory, and
+    // every decision would pay it for every adapter.
+    let installed_agent =
+        profile.protocol == HarnessProtocol::Acp && snapshot.agents.contains_key(&profile.id);
     let acp_unselected = profile.protocol == HarnessProtocol::Acp
+        && !installed_agent
         && match &request.selection {
             RouteSelection::Auto => !policy_profiles.contains(&profile.id),
             RouteSelection::Explicit { profile_id } => *profile_id != profile.id,
         };
-    let executable = if acp_unselected {
+    // An ACP agent runs from the absolute path its install recorded. A bare
+    // name is never looked up, so no program on PATH can stand in for one.
+    let acp_uninstalled =
+        profile.protocol == HarnessProtocol::Acp && !profile.executable.is_absolute();
+    // An agent installed from the registry gets work only after a probe of it
+    // passed. Its readiness is the probe's finding, never a declaration.
+    let acp_not_ready = snapshot
+        .agents
+        .get(&profile.id)
+        .filter(|agent| profile.protocol == HarnessProtocol::Acp && !agent.ready);
+    let executable = if acp_unselected || acp_uninstalled || acp_not_ready.is_some() {
         None
     } else {
         executable_path(&profile.executable, cwd)
@@ -462,6 +478,18 @@ fn candidate(
             &mut reasons,
             RouteReasonCode::DriverUnavailable,
             "ACP requires an explicit adapter profile or an owner-configured task lane",
+        );
+    } else if acp_uninstalled {
+        block(
+            &mut reasons,
+            RouteReasonCode::ExecutableMissing,
+            "this ACP agent has no installed program; install it from the registry",
+        );
+    } else if let Some(agent) = acp_not_ready {
+        block(
+            &mut reasons,
+            RouteReasonCode::AgentNotReady,
+            agent.reason.clone(),
         );
     } else if executable.is_none() {
         block(

@@ -19,19 +19,46 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 - Settings, Usage and Help as components with a typed contract in `apps/web/src/settings-api.ts`; most of its routes are proposed and not served yet.
 - The Windows desktop shell: compiles on Windows, sets up and starts the engine inside WSL2 and was proven on the owner's machine in scratch folders.
 - A lean development build profile, and a test that catches lock file entries dropped by npm on Windows.
-- The working goblin drawn as stepped frames with a loop for each activity. The live stream does not pass the activity to it yet; that is two call sites, the `working` item in `apps/web/src/stream-items.ts` and `WorkingLine` in `apps/web/src/shell/stream-block-view.tsx`, both using `goblinActivity` from `apps/web/src/ui/working-phase.ts`.
+- The working goblin drawn as stepped frames with a loop for each activity, and the live stream passes the turn's activity to it.
+- Shell wiring, merged as `af7604c`: new event kinds in the stream, plan approve and decline, Settings, Usage and Help as tiles, the first run walk in three cards, and the slash menu in the CEO's composer.
+  The web checks pass on the merged result; where the engine does not serve a route the tile says "not reported yet" and offers no control.
+- Agent install, merged as `39b85bb` with open review findings listed under work in flight.
 
-## Work in flight when this was written
+## Work in flight
 
-Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged, and backed up to GitHub under the `wip/` name shown.
+Status as of December 8 at 15:10 Central, written by the session that resumed this work on another account.
+That session restarted the three stopped workers on the owner's yes and started five more.
+Nothing has been pushed to `feat/v2-integration` since `2382733`; pushes are batched because each one starts the long desktop builds, and the next is due once the repository rules branch has landed and passed.
+
+Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged unless stated, and backed up to GitHub under the `wip/` name where one is shown.
 To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
-The three workers below were stopped by the owner mid-run on December 8.
-The last commit on each branch holds the unfinished edits saved at that moment and may not compile or pass, so read it before building on it.
-He then said yes to restarting them, and chose to continue on another account, so the next session resumes each one from its branch.
+A worker listed as running belongs to that session; if the session has ended, read the branch's last commits before building on it, because they may hold unfinished edits.
 
 - `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
+  Finished and merged as `39b85bb`, which passes the checks in the Linux clone.
+  A security review found nothing critical or high, and these findings are still open on this branch and block a release, not a push:
+  - Medium: `agents/failure.rs` (`redact_word`, `plain`) lets a secret in an agent's or npm's error text reach the append-only `agent_events` journal and the API, for example a sign-in link with a token in its query string, a `"api_key": "value"` pair, or a JWT.
+  - Medium: `agents/install.rs` does not pin what it installs: an archive without `sha256` is unpacked and run unchecked, and a package spec that is a web or git address is accepted in place of an exact version.
+  - Low: unpacking has no size limit and no guard against a symlink member; a manifest version named `probe` collides with the probe folder; readiness is keyed by profile id and not by the probed program; archive downloads follow redirects to any host; operation rows are written before the request is validated.
+  - The owner decided on December 8 that an update asking for a fresh sign-in keeps the working version running (acceptance document, section H); the code still switches at once and must change.
+  - The engine and the web contract disagree on two replies: the engine sends an agent's icon as an https address where the contract accepts only a same-origin path, and the sign-in reply is `{agent, sign_in}` where the contract expects `{card_id}`.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
-- `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
+  Running; the load test is what remains.
+- `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): merged as `af7604c`.
+  A second round is running on it for ten items: a code review's findings (an update that can be applied twice, a first-run CEO card that offers agents that are not ready and binds a project silently, an error lost after a partial start, a rejected reply that vanishes, a slash menu that can list nothing, merged compactions, first-run state lost on a view switch), the slash menu missing from goblin tiles, a browser test in `tests/home.browser.mjs` near line 479 that failed once, and a disclaimer line in the Usage tile that `DESIGN.md` forbids.
+- `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
+  Running; it also fixes two review findings, environment values in the sign-in command line and child processes inheriting the engine's whole environment.
+- `worktree-agent-a0b1ebf01a26b23c5`: the release workflow that turns a tag into signed installers, a signed update manifest and a draft release, in commits `0d581c5`, `9b27460` and `578efb2`.
+  Not merged: a security review found that three of its four signing jobs break the rule in `docs/production-publisher.md` that a signing job runs no repository or package code.
+  The Windows job runs the Tauri CLI and a PowerShell Gallery module with the signing identity live, the update job runs an npm package with the update key in reach, and the engine job runs a repository script with the engine key; pre-release tags also skip the `main` check, and no hashes pass between jobs.
+  A fix round is restructuring it so that a signing job has no checkout, installs nothing unpinned and signs only files whose hashes it was handed.
+  It has never run and cannot be proven until the owner has placed credentials and a pre-release tag is run.
+  As written it reads, from an environment named `release`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, the variables `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`, `SIGNING_PUBLISHER` and `APPLE_SIGNING_IDENTITY`, and the repository variables `TAURI_UPDATER_PUBLIC_KEY` and `ENGINE_SIGNING_PUBLIC_KEY`.
+  It also needs the version in `tauri.conf.json`, still 0.1.0, set to the tag's version, and the installer does not yet prepare WSL.
+- `worktree-agent-af9aa8069d499d8f7`: `scripts/test_repo_rules.py`, six rules as checks: no em dash, no unrecorded markdown file, and counts that may only go down for process creation, engine sleeps, web timers and comments in code.
+  Built in commits `11c0a45`, `bfdaa15` and `b27be14` with its records in `scripts/repo-rules.json`, and being brought up to date with the shell wiring merge before it lands.
+  An in-flight branch that adds to one of those counts fails at merge and must remove what it added; a count that fell lowers its record.
+  Nine tests in other `scripts/test_*.py` modules error on Windows because they need POSIX calls; the suite passes on Linux, where the checks run.
 - The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
 
 ## Remaining work, in order
@@ -46,11 +73,31 @@ He then said yes to restarting them, and chose to continue on another account, s
 8. Release: stable channel, signed and notarised installers on GitHub Releases, one-press updates, the installer for Ubuntu's missing tools.
 9. README with final screenshots, the update note, the website page, then publication on the owner's explicit approval.
 
+On December 8 the owner added a verification standard, to be built into that work as code and not left as prose:
+
+- A feature map: one typed list in the web app of every feature by its product name, how it is reached and what marks it on the page, checked against the tile kinds and launcher tools in code so that it cannot drift.
+- A driver that a worker calls to open a named feature against the fixture controller, run the in-page design checks in `apps/web/tests/inspect-ui.mjs` and save a picture, so that a worker verifies its own UI work without exploring the page each time.
+  Start both after the shell wiring branch merges, because that branch changes the feature set.
+- Each state machine the acceptance document names (agent install, update and rollback; CEO wakes and once-only decisions; the Away switch; the merge train) becomes an explicit transition function with a test that explores every event sequence up to a bound and asserts the contract's invariants.
+- TLA+ models, for the protocols that cross a controller restart or two clients.
+  On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
+  The branch `worktree-agent-a3d914e06530bbc2d` is writing models of CEO wakes with once-only decisions and of agent update with rollback, with `scripts/check-models.sh` and a CI job; it reports findings and changes no engine code.
+  Lean is not installed and nothing here needs it yet.
+
 ## How to work here without losing time
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
 - A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
+  To bring an unpushed merge into the clone, pack it on Windows with `git bundle create <file> <clone HEAD>..feat/v2-integration` and fetch from that file in the clone; `C:\dev\code-goblins-v2` is a worktree whose `.git` file holds a Windows path that Linux git cannot follow.
+  `~/rust_checks.sh` exits 0 whatever the checks did, so read its `fmt exit`, `clippy exit` and `test exit` lines.
+- The two engine build folders are `~/goblins-target-a` and `~/goblins-target-b`; they do not depend on the worktree path, so a new worker reuses a warm one.
+- Quoting through `wsl.exe` from PowerShell breaks on embedded double quotes and parentheses; put the commands in a script file and run `wsl -e bash <script>`.
+- Pushing: on December 8 the owner was asked whether `feat/v2-integration` may be pushed after each merge that passes its checks, and answered "Yes keep working", asking for all work to continue until a signed V2 install is available.
+  Merging to `main`, a release tag and the website deploy were not part of that question and still need his word at the time.
+- The owner's rules of December 8 for every change: no comments in code, with constraints put into names, types, tests and checks; no new markdown file without his request; no timer, sleep or retry as a fix; fix the root cause.
+  `scripts/test_repo_rules.py` enforces what can be enforced once the branch `worktree-agent-af9aa8069d499d8f7` lands, and `scripts/check.sh` runs it.
+  Existing comments, about 2,160 lines of which 1,040 are Rust doc comments, are still in the tree; removing them and turning the ones that state a rule into checks is a separate pass for a quiet tree.
 - A new worktree starts from `main`, far behind this branch; fast-forward it to the integration tip first.
 - Run at most two engine build workers at once; disk is short and each build folder costs several gigabytes.
 - Never add a web dependency from Windows without checking `npm ci` on Linux; `apps/web/src/lockfile.test.ts` names what went missing.
@@ -74,7 +121,14 @@ He then said yes to restarting them, and chose to continue on another account, s
 ## Waiting on the owner
 
 - Signing and notarisation credentials go into the protected release environment by his hand, at release time.
+  The V2 repository has no environment, secrets or releases yet.
+  V1 signs through Azure Trusted Signing with OIDC in an environment named `release`: secrets `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, and variables `SIGNING_ACCOUNT`, `SIGNING_ENDPOINT`, `SIGNING_PROFILE` and `SIGNING_PUBLISHER`.
+  Apple needs a Developer ID certificate and a notarisation credential, and he generates the update signing key himself so that only its public half is shared.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
+  He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
+  It was not saved yet at 14:05.
+- A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
+- A Mac for the clean install check, his or a friend's.
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.

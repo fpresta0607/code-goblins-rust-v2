@@ -1,0 +1,379 @@
+//! Registry agents from install to update. The package fetch, the archive
+//! download and the registry are local fixtures, and the agent is the shared
+//! fake ACP agent: no test here reaches npm, the registry, a real adapter or
+//! an account.
+#![cfg(unix)]
+
+mod failures;
+mod install;
+mod overview;
+mod probe;
+mod routing;
+mod sign_in;
+mod update;
+
+use goblins_core::{
+    agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
+    harness::{ChatCreateRequest, ChatService, TurnRecord, TurnRequest, run_wrapper},
+    integrations::{
+        Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
+        IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
+    },
+    resources::ResourcePolicy,
+    session::SessionService,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tempfile::TempDir;
+
+const FAKE_NPM: &str = include_str!("../fixtures/fake_npm.py");
+const FAKE_AGENT: &str = include_str!("../fixtures/acp_agent.py");
+const FAKE_HERDR: &str = include_str!("../fixtures/fake_herdr.py");
+const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
+const ARCHIVE_URL: &str = "https://downloads.fixture.invalid/agent.tar.gz";
+
+/// A checkout may hold the fixtures with CRLF line endings, which an
+/// interpreter line cannot carry.
+fn script(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+/// A fresh owner request: each press of a button carries its own ID.
+fn operation() -> String {
+    format!("op-{}", uuid::Uuid::new_v4())
+}
+
+/// The drivers the daemon registers, as far as an ACP agent needs them.
+fn acp_support() -> RuntimeSupport {
+    let mut support = RuntimeSupport::default();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: BTreeSet::from([
+            Capability::Coding,
+            Capability::Review,
+            Capability::StructuredChat,
+            Capability::Streaming,
+            Capability::Resume,
+            Capability::McpTools,
+        ]),
+    });
+    support.environment_profiles = true;
+    support
+}
+
+/// Serves named local files in place of the network, and remembers what was asked.
+#[derive(Default)]
+struct LocalFetch {
+    documents: Mutex<BTreeMap<String, PathBuf>>,
+    requests: Mutex<Vec<String>>,
+}
+
+impl Fetch for LocalFetch {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push(url.to_owned());
+            let source = self.documents.lock().unwrap().get(url).cloned();
+            let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
+            anyhow::ensure!(
+                fs::metadata(&source)?.len() <= limit,
+                "fixture is too large"
+            );
+            fs::copy(source, destination)?;
+            Ok(())
+        })
+    }
+}
+
+struct Fixture {
+    root: TempDir,
+    fetch: Arc<LocalFetch>,
+    sessions: Arc<SessionService>,
+    chats: Arc<ChatService>,
+    catalog: Arc<IntegrationService>,
+    service: Arc<AgentService>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(configure: impl FnOnce(&mut AgentConfig)) -> Self {
+        let root = TempDir::new().unwrap();
+        let tools = root.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        for (name, source) in [("npm", FAKE_NPM), ("hc", FAKE_HERDR)] {
+            fs::write(tools.join(name), script(source)).unwrap();
+            fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(tools.join("agent.py"), script(FAKE_AGENT)).unwrap();
+        let sessions = SessionService::open(
+            &root.path().join("state"),
+            &tools.join("hc"),
+            "goblins-agents-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(8 * 1024 * 1024 * 1024),
+                cpu_slot_budget: Some(2),
+                max_concurrent_jobs: 2,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 5_000,
+            },
+        )
+        .await
+        .unwrap();
+        let catalog = IntegrationService::open(sessions.store.clone())
+            .await
+            .unwrap();
+        catalog.set_runtime_support(acp_support()).unwrap();
+        let fetch = Arc::new(LocalFetch::default());
+        let mut config = AgentConfig {
+            npm: tools.join("npm"),
+            registry_url: REGISTRY_URL.into(),
+            fetch: fetch.clone(),
+            // A test changes the registry between two reads.
+            registry_max_age: std::time::Duration::ZERO,
+            ..AgentConfig::default()
+        };
+        configure(&mut config);
+        // The chat service needs some program as its wrapper; no test here lets Herdr run it.
+        let chats = ChatService::open(sessions.clone(), tools.join("npm"))
+            .await
+            .unwrap();
+        let service = AgentService::open(sessions.clone(), chats.clone(), catalog.clone(), config)
+            .await
+            .unwrap();
+        Self {
+            root,
+            fetch,
+            sessions,
+            chats,
+            catalog,
+            service,
+        }
+    }
+
+    /// The fake agent installed from the registry and probed, started in `mode`.
+    async fn installed(mode: &str) -> (Self, AgentStatus) {
+        let fixture = Self::new().await;
+        fixture.registry(json!([fixture.agent("fixture-agent", "1.0.0", mode)]));
+        let status = fixture.install("fixture-agent").await.unwrap();
+        (fixture, status)
+    }
+
+    /// The protocol methods the fake agent was sent, in order.
+    fn agent_requests(&self) -> Vec<String> {
+        fs::read_to_string(self.path("agent-state/requests.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The terminals the fake Herdr was asked to run.
+    fn terminals(&self) -> Vec<Value> {
+        let runtime: Value =
+            serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap_or_default())
+                .unwrap_or_else(|_| json!({"terminals": []}));
+        runtime["terminals"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// Starts one turn of a new chat on the fake agent's 1.0.0 install and
+    /// has Herdr hold its terminal. Returns the turn's launch descriptor.
+    async fn start_turn(&self, chat: &str) -> PathBuf {
+        let record = self
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap();
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.root.path(),
+            "environment": {"set": record.environment},
+            "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
+        }))
+        .unwrap();
+        self.chats.create(request).await.unwrap();
+        let turn = TurnRequest {
+            id: "turn-1".into(),
+            text: "Work".into(),
+        };
+        self.chats.turn(chat, turn).await.unwrap();
+        self.chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let terminal = self.terminals().pop().unwrap();
+        PathBuf::from(terminal["argv"][2].as_str().unwrap())
+    }
+
+    /// Runs the started turn through the real ACP wrapper, as Herdr would,
+    /// and lets the controller see how it ended.
+    async fn finish_turn(&self, chat: &str, launch: &Path) -> TurnRecord {
+        run_wrapper(launch).await.unwrap();
+        self.end_terminals().await;
+        self.chats.tick().await.unwrap();
+        self.chats.status(chat).await.unwrap().turns.remove(0)
+    }
+
+    /// Every terminal Herdr holds has ended, as when a program exits.
+    async fn end_terminals(&self) {
+        let mut runtime: Value =
+            serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap()).unwrap();
+        for terminal in runtime["terminals"].as_array_mut().unwrap() {
+            terminal["state"] = json!("finished");
+            terminal["exit_code"] = json!(0);
+            terminal["pid"] = Value::Null;
+        }
+        fs::write(self.path("runtime.json"), runtime.to_string()).unwrap();
+        self.sessions.tick().await.unwrap();
+    }
+
+    /// What a controller restart does: a new catalog service and a new agent
+    /// service over the same state.
+    async fn restart(&self) -> (Arc<IntegrationService>, Arc<AgentService>) {
+        let catalog = IntegrationService::open(self.sessions.store.clone())
+            .await
+            .unwrap();
+        catalog.set_runtime_support(acp_support()).unwrap();
+        let service = AgentService::open(
+            self.sessions.clone(),
+            self.chats.clone(),
+            catalog.clone(),
+            AgentConfig::default(),
+        )
+        .await
+        .unwrap();
+        (catalog, service)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn serve(&self, url: &str, file: PathBuf) {
+        self.fetch
+            .documents
+            .lock()
+            .unwrap()
+            .insert(url.to_owned(), file);
+    }
+
+    /// Publishes these entries as the live registry.
+    fn registry(&self, agents: Value) {
+        let file = self.path("registry.json");
+        fs::write(
+            &file,
+            json!({"version": "1.0.0", "agents": agents}).to_string(),
+        )
+        .unwrap();
+        self.serve(REGISTRY_URL, file);
+    }
+
+    /// A registry entry for the fake agent as an npm package, started in `mode`.
+    fn agent(&self, id: &str, version: &str, mode: &str) -> Value {
+        json!({
+            "id": id, "name": "Fixture Agent", "version": version, "description": "A fixture agent",
+            "distribution": {"npx": {
+                "package": format!("@fixture/{id}@{version}"),
+                "args": [mode],
+                "env": {"FAKE_AGENT_STATE": self.path("agent-state")}
+            }}
+        })
+    }
+
+    fn npx_agent(&self, id: &str, version: &str) -> Value {
+        self.agent(id, version, "agent-ready")
+    }
+
+    /// One owner request to install, under its own operation ID.
+    async fn install(&self, id: &str) -> goblins_core::agents::Result<AgentStatus> {
+        self.service.install(id, &operation()).await
+    }
+
+    /// A structured chat request for this fixture's directory.
+    fn route(&self, selection: RouteSelection) -> RouteRequest {
+        RouteRequest {
+            project_dir: self.root.path().to_owned(),
+            selection,
+            execution_target: ExecutionTarget::Auto,
+            required_capabilities: BTreeSet::from([Capability::StructuredChat]),
+            required_mcp_server_ids: Vec::new(),
+            browser_profile_id: None,
+        }
+    }
+
+    fn route_naming(&self, id: &str) -> RouteRequest {
+        self.route(RouteSelection::Explicit {
+            profile_id: id.into(),
+        })
+    }
+
+    fn npm_calls(&self) -> Vec<Vec<String>> {
+        fs::read_to_string(self.path("tools/npm.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn folder(&self, id: &str, version: &str) -> PathBuf {
+        self.path("state")
+            .canonicalize()
+            .unwrap()
+            .join("agents")
+            .join(id)
+            .join(version)
+    }
+
+    async fn harness(&self, id: &str) -> Option<HarnessProfile> {
+        let catalog = self.catalog.catalog().await.unwrap();
+        catalog
+            .document
+            .harnesses
+            .into_iter()
+            .find(|profile| profile.id == id)
+    }
+
+    /// Packs one executable agent script as the platform's binary archive.
+    fn archive(&self) -> (PathBuf, String) {
+        let payload = self.path("payload");
+        fs::create_dir_all(payload.join("bin")).unwrap();
+        let program = payload.join("bin/fixture-agent");
+        fs::write(
+            &program,
+            format!("#!/usr/bin/python3\n{}", script(FAKE_AGENT)),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let archive = self.path("agent.tar.gz");
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&payload)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let digest = hex::encode(Sha256::digest(fs::read(&archive).unwrap()));
+        (archive, digest)
+    }
+
+    fn binary_agent(&self, sha256: Option<&str>) -> Value {
+        json!({
+            "id": "binary-agent", "name": "Binary Agent", "version": "3.1.0",
+            "distribution": {"binary": {host_platform(): {
+                "archive": ARCHIVE_URL, "cmd": "./bin/fixture-agent", "args": ["agent-ready"],
+                "sha256": sha256
+            }}}
+        })
+    }
+}
