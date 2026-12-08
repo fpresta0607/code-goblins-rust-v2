@@ -131,8 +131,6 @@ impl BridgeService {
         Ok(())
     }
 
-    /// The task service holds this bridge, so the bridge keeps no strong
-    /// reference back. The most recently opened task service answers.
     pub(crate) fn attach_tasks(&self, tasks: std::sync::Weak<TaskService>) -> Result<()> {
         *self
             .tasks
@@ -149,9 +147,7 @@ impl BridgeService {
             .context("task service unavailable")
     }
 
-    /// The task a chat is a stage of, when its project is a task's worktree.
     async fn stage_owner(&self, scope: &BridgeScope) -> Result<Option<WorktreeOwner>> {
-        // Without a task service there are no tasks, so no chat is a stage.
         let tasks = self
             .tasks
             .lock()
@@ -163,9 +159,6 @@ impl BridgeService {
         }
     }
 
-    /// Whose notes a chat reads and writes. A task stage works in a private
-    /// worktree project, and its notes belong to the project the task serves.
-    /// The flag says whether the chat is such a stage.
     async fn notes_project(&self, scope: &BridgeScope) -> Result<(String, bool)> {
         Ok(match self.stage_owner(scope).await? {
             Some(owner) => (owner.project_id, true),
@@ -642,7 +635,6 @@ impl BridgeService {
                 ensure!(!scope.read_only, "review context is read-only");
                 let a: WriteContext = serde_json::from_value(args)?;
                 let (project, is_stage) = self.notes_project(scope).await?;
-                // A goblin adds to the project's notes without replacing the owner's.
                 ensure!(
                     !is_stage || a.id.starts_with("agent-"),
                     "a task stage saves project notes under an ID that begins with agent-"

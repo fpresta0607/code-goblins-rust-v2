@@ -180,9 +180,6 @@ impl CeoWake {
             .await
     }
 
-    /// The stored question the assigned CEO means by `request_id`: its own if
-    /// it asked one under that ID, otherwise the latest an earlier CEO
-    /// conversation asked, so a successor can read the answer a wake reports.
     pub(crate) async fn question_id(
         &self,
         project_id: &str,
@@ -205,9 +202,6 @@ impl CeoWake {
             .await
     }
 
-    /// Record a question a task's goblin put to the owner, so the CEO learns
-    /// that the task waits for a person. `project_id` is where the question
-    /// is stored, the stage's own worktree project.
     pub(crate) async fn track_worker_question(
         &self,
         task_id: &str,
@@ -262,8 +256,6 @@ impl CeoWake {
         if let Some(mut wake) = pending {
             if !wake.is_enqueued {
                 if let Some(ceo) = ceo.filter(|ceo| ceo.chat_id != wake.chat_id) {
-                    // The role moved to a successor before this wake could be
-                    // queued. It waits until the owner has started that chat.
                     if chats.status(&ceo.chat_id).await?.turns.is_empty() {
                         return Ok(());
                     }
@@ -459,8 +451,6 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
     // A task is reported in its present state, and only if it entered a wake
     // state in this interval and is still in one. Work that already moved on
     // is progress again, and a task archived with its project is out of view.
-    // The interval's own events select the tasks, so the cost follows what
-    // changed and not how many tasks ever finished.
     let tasks = db
         .prepare(&format!(
             "SELECT now.entity_id,json_extract(t.stored,'$.record.title'),now.project_id,now.state
@@ -551,7 +541,6 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    // A question the owner already answered no longer holds its task.
     let worker_questions = db
         .prepare(
             "SELECT w.task_id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id')

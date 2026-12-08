@@ -366,7 +366,6 @@ impl GateService {
         Ok(record)
     }
 
-    /// Whether the engine holds a completed merge receipt for this project's work.
     pub(crate) async fn has_merged(&self, project_id: &str) -> Result<bool> {
         let project_id = project_id.to_owned();
         Ok(self

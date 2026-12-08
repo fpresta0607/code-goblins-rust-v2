@@ -251,8 +251,6 @@ fn initialize(path: &Path) -> Result<Connection> {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
-    // The scheduler reads only sessions that hold a reservation or wait to be
-    // admitted, so its pass does not grow with finished sessions.
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS session_unsettled ON sessions(priority DESC,created_at_ms,id)
          WHERE json_extract(data,'$.record.reservation_held') OR json_extract(data,'$.record.launch_state')='queued';",

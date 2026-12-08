@@ -515,7 +515,6 @@ fn single_node_plan(id: &str) -> PlanSpec {
 
 #[tokio::test]
 async fn answered_proposals_do_not_count_against_the_proposal_limit() {
-    // Arrange: as many unanswered proposals as the queue holds.
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
@@ -531,7 +530,6 @@ async fn answered_proposals_do_not_count_against_the_proposal_limit() {
         propose(number).await.unwrap();
     }
 
-    // Act
     let over_the_limit = propose(64).await;
     for number in 0..64 {
         queue
@@ -545,7 +543,6 @@ async fn answered_proposals_do_not_count_against_the_proposal_limit() {
     }
     let over_the_limit_again = propose(128).await;
 
-    // Assert
     assert!(
         over_the_limit
             .unwrap_err()
@@ -566,7 +563,6 @@ async fn answered_proposals_do_not_count_against_the_proposal_limit() {
 
 #[tokio::test]
 async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answered_ones() {
-    // Arrange: more answered proposals than the listing keeps, then pending ones.
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
@@ -587,10 +583,8 @@ async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answer
             .unwrap();
     }
 
-    // Act
     let listed = queue.proposals().await.unwrap();
 
-    // Assert
     let ids: Vec<&str> = listed.iter().map(|proposal| proposal.id.as_str()).collect();
     assert_eq!(listed.len(), 67);
     for pending in ["pending-0", "pending-1", "pending-2"] {
@@ -602,7 +596,6 @@ async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answer
 
 #[tokio::test]
 async fn finished_plans_do_not_count_against_the_plan_limit() {
-    // Arrange: as many open plans as the queue holds.
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
@@ -615,7 +608,6 @@ async fn finished_plans_do_not_count_against_the_plan_limit() {
     }
     let over_the_limit = queue.submit(single_node_plan("one-more")).await;
 
-    // Act: one plan's only task becomes ready, and the owner stops another.
     let claim = queue.advance(nothing_driven()).await.unwrap().unwrap();
     let ready = seen(BTreeMap::from([(claim.task_id.clone(), TaskState::Ready)]));
     queue.advance(ready).await.unwrap();
@@ -628,7 +620,6 @@ async fn finished_plans_do_not_count_against_the_plan_limit() {
         .unwrap();
     let after_one_stopped = queue.submit(single_node_plan("two-more")).await;
 
-    // Assert
     assert!(
         over_the_limit
             .unwrap_err()
@@ -651,7 +642,6 @@ async fn finished_plans_do_not_count_against_the_plan_limit() {
 
 #[tokio::test]
 async fn a_plan_with_an_unresolved_node_stays_open_until_the_owner_stops_it() {
-    // Arrange: a claimed task that never appears.
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
@@ -659,14 +649,12 @@ async fn a_plan_with_an_unresolved_node_stays_open_until_the_owner_stops_it() {
     queue.submit(single_node_plan("plan")).await.unwrap();
     queue.advance(nothing_driven()).await.unwrap().unwrap();
 
-    // Act
     queue.advance(nothing_driven()).await.unwrap();
     let while_unresolved = queue.list().await.unwrap()[0].clone();
     queue.stop("plan".into()).await.unwrap();
     queue.advance(nothing_driven()).await.unwrap();
     let after_stop = queue.list().await.unwrap()[0].clone();
 
-    // Assert
     assert_eq!(while_unresolved.runs[0].nodes[0].phase, Phase::Uncertain);
     assert_eq!(while_unresolved.finished_at_ms, None);
     assert_eq!(after_stop.runs[0].nodes[0].phase, Phase::Uncertain);
@@ -691,7 +679,6 @@ fn follow_up_plan() -> PlanSpec {
     }
 }
 
-/// The held task in `state`, with `applied` as the follow-up claim it recorded.
 fn held(state: TaskState, applied: Option<&str>) -> Observed {
     Observed {
         tasks: BTreeMap::from([("held".to_owned(), state)]),
@@ -706,14 +693,12 @@ async fn only_node(queue: &PortfolioQueue) -> goblins_core::portfolio_queue::Nod
 
 #[tokio::test]
 async fn a_follow_up_waits_for_ready_work_is_claimed_once_and_links_when_applied() {
-    // Arrange
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
         .unwrap();
     queue.submit(follow_up_plan()).await.unwrap();
 
-    // Act
     let while_running = queue
         .advance(held(TaskState::Implementing, None))
         .await
@@ -730,7 +715,6 @@ async fn a_follow_up_waits_for_ready_work_is_claimed_once_and_links_when_applied
         .unwrap();
     let linked = only_node(&queue).await;
 
-    // Assert
     assert!(while_running.is_none());
     assert_eq!(waiting.phase, Phase::Pending);
     assert_eq!(
@@ -748,7 +732,6 @@ async fn a_follow_up_waits_for_ready_work_is_claimed_once_and_links_when_applied
 
 #[tokio::test]
 async fn a_claimed_follow_up_that_was_not_applied_is_uncertain_and_never_claimed_again() {
-    // Arrange
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
@@ -760,11 +743,9 @@ async fn a_claimed_follow_up_that_was_not_applied_is_uncertain_and_never_claimed
         .unwrap()
         .unwrap();
 
-    // Act
     let first = queue.advance(held(TaskState::Ready, None)).await.unwrap();
     let second = queue.advance(held(TaskState::Ready, None)).await.unwrap();
 
-    // Assert
     assert!(first.is_none() && second.is_none());
     let node = only_node(&queue).await;
     assert_eq!(node.phase, Phase::Uncertain);
@@ -777,18 +758,15 @@ async fn a_claimed_follow_up_that_was_not_applied_is_uncertain_and_never_claimed
 
 #[tokio::test]
 async fn a_follow_up_whose_held_task_was_not_observed_waits_and_is_not_claimed() {
-    // Arrange
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
         .unwrap();
     queue.submit(follow_up_plan()).await.unwrap();
 
-    // Act
     let tracked = queue.tracked().await.unwrap();
     let dispatch = queue.advance(nothing_driven()).await.unwrap();
 
-    // Assert
     assert_eq!(tracked.len(), 1);
     assert_eq!(tracked[0].follows.as_deref(), Some("held"));
     assert!(dispatch.is_none());
@@ -803,7 +781,6 @@ async fn a_follow_up_whose_held_task_was_not_observed_waits_and_is_not_claimed()
 
 #[tokio::test]
 async fn a_follow_up_node_must_be_a_bare_instruction_that_does_not_repeat() {
-    // Arrange
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
@@ -819,10 +796,8 @@ async fn a_follow_up_node_must_be_a_bare_instruction_that_does_not_repeat() {
     });
 
     for plan in [with_launch_profile, without_instruction, repeating] {
-        // Act
         let error = queue.submit(plan).await.unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("a follow-up names"), "{error}");
     }
     assert!(queue.list().await.unwrap().is_empty());

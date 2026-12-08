@@ -229,8 +229,6 @@ impl ProjectService {
     pub async fn get(&self, id: &str) -> Result<Project> {
         validate_id(id)?;
         let key = id.to_owned();
-        // One lookup by key: every task registers a worktree project, so
-        // reading the whole list here would grow with finished tasks.
         let project = self
             .store
             .call(move |db, _| {

@@ -211,7 +211,6 @@ impl GateService {
     }
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.mutations.lock().await;
-        // Every other gate is settled and has nothing left to advance.
         for mut gate in self
             .select(
                 "SELECT data FROM gates_v1 WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling') ORDER BY project_id,id",

@@ -349,7 +349,6 @@ impl Fixture {
         let stored: Value = serde_json::from_str(&raw).unwrap();
         PathBuf::from(stored["directory"].as_str().unwrap())
     }
-    /// The running stage's agent reports how much of its context window it used.
     async fn report_context(&self, kind: TaskStepKind, used: u64, size: u64) {
         let task = self.wait_running(kind).await;
         let step = task.steps.last().unwrap();
@@ -362,7 +361,6 @@ impl Fixture {
         )
         .unwrap();
     }
-    /// A task that passed verification and independent review, with nothing landed.
     async fn ready(&self) -> TaskRecord {
         self.through_implementation().await;
         self.finish_gate(0).await;
@@ -1695,7 +1693,6 @@ async fn task_creation_from_an_up_to_date_checkout_has_no_note() {
 
 #[tokio::test]
 async fn a_task_waiting_for_capacity_says_why_until_it_is_admitted() {
-    // Arrange: other sessions hold both concurrency slots.
     let fixture = Fixture::new().await;
     for id in ["busy-1", "busy-2"] {
         fixture
@@ -1713,7 +1710,6 @@ async fn a_task_waiting_for_capacity_says_why_until_it_is_admitted() {
     fixture.tick().await;
     fixture.start().await;
 
-    // Act
     for _ in 0..4 {
         fixture.tick().await;
     }
@@ -1723,7 +1719,6 @@ async fn a_task_waiting_for_capacity_says_why_until_it_is_admitted() {
     fixture.finish_session(busy.address.as_deref().unwrap(), 0);
     let admitted = fixture.wait_running(TaskStepKind::Plan).await;
 
-    // Assert
     assert_eq!(waiting.state, TaskState::Planning);
     let reason = waiting.waiting_reason.unwrap();
     assert!(
@@ -1757,7 +1752,6 @@ async fn agent_tool(
 
 #[tokio::test]
 async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_session() {
-    // Arrange: an assigned CEO and a goblin implementing with its stage bridge.
     let fixture = Fixture::new().await;
     let scope = |chat_id: &str| BridgeScope {
         chat_id: chat_id.into(),
@@ -1816,7 +1810,6 @@ async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_s
         .unwrap();
     let note = json!({"id":"agent-build","title":"Build","body":"Run make check before the gate."});
 
-    // Act
     let saved = agent_tool(&fixture, &goblin, "goblins_context_write", note)
         .await
         .unwrap();
@@ -1843,7 +1836,6 @@ async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_s
         )
         .unwrap();
 
-    // Assert
     assert_eq!(goblin.project_id, task.worktree_project_id);
     assert_eq!(saved["entry"]["project_id"], "source");
     assert!(
@@ -1879,12 +1871,10 @@ fn route_field(route: &FollowUpRoute, field: &str) -> String {
 
 #[tokio::test]
 async fn a_follow_up_to_ready_work_continues_the_goblins_own_conversation_and_is_verified_again() {
-    // Arrange
     let fixture = Fixture::new().await;
     let ready = fixture.ready().await;
     let implementing_chat = ready.steps[1].chat_id.clone().unwrap();
 
-    // Act
     let continued = fixture
         .tasks
         .follow_up("task", follow_up("more", "Also cover the empty input."))
@@ -1907,7 +1897,6 @@ async fn a_follow_up_to_ready_work_continues_the_goblins_own_conversation_and_is
         .finish_chat(TaskStepKind::Review, Some(APPROVED))
         .await;
 
-    // Assert
     assert_eq!(continued.state, TaskState::Implementing);
     assert_eq!(continued.steps.len(), ready.steps.len() + 1);
     assert_eq!(repeated.steps.len(), continued.steps.len());
@@ -1942,7 +1931,6 @@ async fn a_follow_up_to_ready_work_continues_the_goblins_own_conversation_and_is
 #[tokio::test]
 async fn a_follow_up_is_not_routed_across_projects_into_running_work_or_into_a_nearly_full_session()
 {
-    // Arrange: a goblin whose agent reports a nearly full context while it works.
     let fixture = Fixture::new().await;
     fixture.start().await;
     fixture
@@ -1965,7 +1953,6 @@ async fn a_follow_up_is_not_routed_across_projects_into_running_work_or_into_a_n
         .await;
     let before = fixture.active().await;
 
-    // Act
     let other_project = fixture
         .tasks
         .follow_up_route("task", "elsewhere")
@@ -1981,7 +1968,6 @@ async fn a_follow_up_is_not_routed_across_projects_into_running_work_or_into_a_n
         .follow_up("task", follow_up("more", "Add one more case."))
         .await;
 
-    // Assert
     assert_eq!(before.state, TaskState::Ready);
     assert_eq!(route_field(&while_running, "reason"), "in_progress");
     assert_eq!(route_field(&other_project, "reason"), "other_project");
@@ -1996,7 +1982,6 @@ async fn a_follow_up_is_not_routed_across_projects_into_running_work_or_into_a_n
 
 #[tokio::test]
 async fn landed_work_does_not_take_a_follow_up() {
-    // Arrange: ready work with the engine's own completed merge receipt.
     let fixture = Fixture::new().await;
     let ready = fixture.ready().await;
     Connection::open(&fixture.database)
@@ -2010,20 +1995,17 @@ async fn landed_work_does_not_take_a_follow_up() {
         )
         .unwrap();
 
-    // Act
     let route = fixture
         .tasks
         .follow_up_route("task", "source")
         .await
         .unwrap();
 
-    // Assert
     assert_eq!(route_field(&route, "reason"), "landed");
 }
 
 #[tokio::test]
 async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
-    // Arrange: an assigned CEO and ready work whose agent reported its context.
     let fixture = Fixture::new().await;
     let store = fixture.sessions.store.clone();
     let mut ceo_chat = fixture.request().worker;
@@ -2078,7 +2060,6 @@ async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
         )
     };
 
-    // Act
     let current = call("goblins_orchestration_current", json!({"portfolio":true}))
         .await
         .unwrap();
@@ -2095,7 +2076,6 @@ async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
     .await
     .unwrap();
 
-    // Assert
     assert_eq!(task.state, TaskState::Ready);
     let implementing_chat = task.steps[1].chat_id.as_deref().unwrap();
     assert_eq!(current["work"].as_array().unwrap().len(), 1);

@@ -1,7 +1,3 @@
-//! The installation has one owner-selected CEO conversation at a time. Existing
-//! task and chat services retain ownership of provider sessions and execution
-//! policy. A conversation that can take no more turns is succeeded, never
-//! extended or deleted, so its history stays readable.
 use crate::state::{Result, StateError, StateStore};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -87,10 +83,6 @@ impl Portfolio {
             .await
     }
 
-    /// Hand the CEO role to another conversation of the same project. The
-    /// caller names the conversation being replaced, so a stale request or a
-    /// second client cannot hand over twice. The earlier conversation is kept
-    /// and recorded; it holds no CEO authority afterwards.
     pub async fn succeed(
         &self,
         current: CeoBinding,
@@ -150,7 +142,6 @@ impl Portfolio {
             .await
     }
 
-    /// Earlier CEO conversations, most recently replaced first.
     pub async fn predecessors(&self) -> Result<Vec<String>> {
         self.0
             .call(|db, _| {

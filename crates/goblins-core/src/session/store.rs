@@ -15,8 +15,6 @@ pub(super) async fn all(store: &StateStore) -> Result<Vec<StoredSession>> {
     .await
 }
 
-/// Sessions the scheduler still has to act on: one that holds a reservation
-/// or one that waits to be admitted. Every other session is history.
 pub(super) async fn unsettled(store: &StateStore) -> Result<Vec<StoredSession>> {
     select(
         store,

@@ -35,10 +35,7 @@ use uuid::Uuid;
 const MAX_STAGE_TEXT: usize = 64 * 1024;
 const MAX_FRESHNESS_RESTARTS: u32 = 3;
 const MAX_STAGES: usize = 48;
-/// A follow-up needs room to work, so a conversation at or past this share of
-/// the context window its agent reported is not continued.
 const NEARLY_FULL_PERCENT: u64 = 80;
-/// A follow-up adds its own stage, a verification and an independent review.
 const FOLLOW_UP_STAGES: usize = 3;
 const MAX_LIVE_LISTED: usize = 128;
 const MAX_FINISHED_LISTED: usize = 16;
@@ -130,20 +127,14 @@ pub struct ResumeTask {
     pub reset_repair_budget: bool,
 }
 
-/// More work for a goblin whose task is ready and has not landed. It continues
-/// the conversation that last wrote in the task's worktree; verification and
-/// independent review run again before the task is ready.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FollowUp {
-    /// Stable across retries. One ID names one instruction.
     pub id: String,
-    /// The project the request is about. A follow-up never crosses projects.
     pub project_id: String,
     pub instruction: String,
 }
 
-/// The context window figures an agent last reported for a conversation.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SessionContext {
     pub used: u64,
@@ -152,11 +143,9 @@ pub struct SessionContext {
     pub reported_at_ms: i64,
 }
 
-/// The conversation a follow-up to a task would continue.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct HeldSession {
     pub chat_id: String,
-    /// None when the agent reported no context figures.
     pub context: Option<SessionContext>,
 }
 
@@ -174,8 +163,6 @@ pub enum NotRoutedReason {
     Unsettled,
 }
 
-/// Where a follow-up to held work would go. A refusal changes nothing and
-/// says what to do instead.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "route", rename_all = "snake_case")]
 pub enum FollowUpRoute {
@@ -195,14 +182,12 @@ pub(crate) struct WorktreeOwner {
     pub project_id: String,
 }
 
-/// What the CEO reads to choose between held work and a new session.
 #[derive(Debug, Clone, Serialize)]
 pub struct HeldWork {
     pub task_id: String,
     pub project_id: String,
     pub title: String,
     pub state: TaskState,
-    /// The branch checked out in the task's worktree. None while it is detached.
     pub branch: Option<String>,
     pub last_activity_at_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,7 +195,6 @@ pub struct HeldWork {
     pub session: Option<HeldSession>,
 }
 
-/// Every live task and the most recently finished ones.
 #[derive(Debug, Clone, Serialize)]
 pub struct HeldWorkList {
     pub work: Vec<HeldWork>,
@@ -233,7 +217,6 @@ pub enum TaskState {
     Cancelled,
 }
 impl TaskState {
-    /// The states in which the controller is still driving a task.
     const ACTIVE: [Self; 7] = [
         Self::Preparing,
         Self::Planning,
@@ -350,10 +333,8 @@ pub struct TaskRecord {
     pub review: Option<TaskReview>,
     pub cleanup: CleanupState,
     pub last_error: Option<String>,
-    /// Why the current stage's session has not started, as admission last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
-    /// Follow-up instructions applied to this task, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<String>,
     pub created_at_ms: i64,
@@ -382,7 +363,6 @@ struct StoredTask {
     cancel_requested: bool,
     #[serde(default)]
     acknowledged_takeovers: BTreeSet<String>,
-    /// Follow-up ID to the digest of the request it is bound to.
     #[serde(default)]
     follow_ups: BTreeMap<String, String>,
 }
@@ -600,8 +580,6 @@ impl TaskService {
         let Ok(_scheduler) = self.scheduler.try_lock() else {
             return Ok(());
         };
-        // Only tasks still being driven are read, so a pass does not grow
-        // with finished tasks.
         let active = sql_states(&TaskState::ACTIVE)?;
         let ids: Vec<String> = self
             .store
@@ -804,8 +782,6 @@ impl TaskService {
         self.get(id).await
     }
 
-    /// The task whose worktree is registered as `worktree_project_id`, with
-    /// the project that task serves. A stage keeps its notes with that project.
     pub(crate) async fn worktree_owner(
         &self,
         worktree_project_id: &str,
@@ -830,9 +806,6 @@ impl TaskService {
             .await?)
     }
 
-    /// What the portfolio queue reads on each pass: the state of every tracked
-    /// task that exists and of every task still being driven, and which
-    /// tracked follow-up claims the task they continue has recorded.
     pub async fn observe(&self, tracked: Vec<Tracked>) -> Result<Observed> {
         let session_limit = self.sessions.session_limit();
         let ids = serde_json::to_string(
@@ -881,7 +854,6 @@ impl TaskService {
             .await?)
     }
 
-    /// Where a follow-up to this task would go. Nothing is changed.
     pub async fn follow_up_route(&self, id: &str, project_id: &str) -> Result<FollowUpRoute> {
         validate_id(project_id)?;
         let _guard = self.operations.lock().await;
@@ -889,10 +861,6 @@ impl TaskService {
         self.route(&task, project_id).await
     }
 
-    /// Hand an owner-approved follow-up to the goblin that holds this work. It
-    /// becomes one more turn in the conversation that last wrote in the task's
-    /// worktree, followed by the usual verification and independent review.
-    /// A repeated identical request returns the recorded task and adds nothing.
     pub async fn follow_up(&self, id: &str, request: FollowUp) -> Result<TaskRecord> {
         validate_id(&request.id)?;
         validate_id(&request.project_id)?;
@@ -911,8 +879,6 @@ impl TaskService {
             FollowUpRoute::ExistingSession { chat_id, .. } => chat_id,
             FollowUpRoute::NotRouted { detail, .. } => bail!(detail),
         };
-        // The follow-up ends in fresh verification and review of the whole
-        // worktree, which is what a finished takeover requires.
         for (key, _) in self.takeover_states(&task).await? {
             task.acknowledged_takeovers.insert(key);
         }
@@ -1075,8 +1041,6 @@ impl TaskService {
         })
     }
 
-    /// Every live task and the most recently finished ones, with the
-    /// conversation a follow-up would continue. Archived projects are left out.
     pub async fn held_work(&self) -> Result<HeldWorkList> {
         let live = format!(
             "{},{}",
@@ -1154,7 +1118,6 @@ impl TaskService {
                         context: session_context(&chat),
                         chat_id: chat.id,
                     }),
-                    // A stage's chat is created on the tick after the stage is recorded.
                     Err(HarnessError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),
                 },
@@ -1338,7 +1301,6 @@ impl TaskService {
         Ok(())
     }
 
-    /// Why a stage's session has not started, as admission last recorded it.
     async fn queue_reason(&self, session_id: &str) -> Result<Option<String>> {
         match self.sessions.status(session_id).await {
             Ok(session)
@@ -1353,7 +1315,6 @@ impl TaskService {
                         .join("; "),
                 ))
             }
-            // The stage's own service starts its session on a later tick.
             Ok(_) | Err(SessionError::NotFound(_)) => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -2145,7 +2106,6 @@ fn follow_up_prompt(task: &StoredTask, instruction: &str) -> Result<String> {
     Ok(text)
 }
 
-/// Every turn of a task-owned chat must be one this task recorded for it.
 fn owns_every_turn(task: &StoredTask, chat: &ChatRecord) -> bool {
     chat.turns.iter().all(|existing| {
         task.actions.iter().any(|action| {
@@ -2154,7 +2114,6 @@ fn owns_every_turn(task: &StoredTask, chat: &ChatRecord) -> bool {
     })
 }
 
-/// The conversation that last wrote in the task's worktree.
 fn held_chat(record: &TaskRecord) -> Option<&str> {
     record
         .steps

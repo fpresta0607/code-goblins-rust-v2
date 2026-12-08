@@ -74,7 +74,6 @@ struct Fixture {
     proposals: PortfolioQueue,
     questions: QuestionInbox,
     wake: CeoWake,
-    // Held so a stage's bridge can resolve the task it belongs to.
     _tasks: Arc<TaskService>,
 }
 
@@ -133,8 +132,6 @@ impl Fixture {
         let gates = GateService::open(sessions.clone(), projects.clone())
             .await
             .unwrap();
-        // Task records are written directly; the service provides the task
-        // table, and the observation triggers record each committed state.
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
@@ -165,7 +162,6 @@ impl Fixture {
         fixture
     }
 
-    /// A conversation in the registered project that has no turn yet.
     async fn create_chat(&self, id: &str) {
         self.chats
             .create(ChatCreateRequest {
@@ -188,7 +184,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// The owner hands the CEO role to `chat`, a new conversation, and starts it.
     async fn succeed_with_started(&self, chat: &str) {
         self.create_chat(chat).await;
         self.portfolio
@@ -784,7 +779,6 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
             "claimed task not observed; inspect before any new plan",
         ),
     ] {
-        // Arrange: the scheduler claimed a node of an admitted plan.
         let f = Fixture::started().await;
         f.tick().await;
         f.proposals.submit(plan()).await.unwrap();
@@ -798,7 +792,6 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
             .unwrap()
             .unwrap();
 
-        // Act: creating the task is refused, or the claimed task never appears.
         if is_refused {
             f.proposals
                 .dispatch_error(claim.plan_id, claim.task_id, reason.into())
@@ -815,7 +808,6 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
             f.tick().await;
         }
 
-        // Assert
         let wakes = f.wakes().await;
         assert_eq!(wakes.len(), 1);
         let line = format!(
@@ -827,7 +819,6 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
 
 #[tokio::test]
 async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
-    // Arrange: a goblin implementing a task, and a question it already had answered.
     let f = Fixture::started().await;
     f.tick().await;
     f.task("task-1", "implementing");
@@ -840,7 +831,6 @@ async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
     f.tool(&goblin, "goblins_ask_owner", ask("answered")).await;
     f.answer_question().await;
 
-    // Act
     f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
     f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
     f.tick().await;
@@ -851,7 +841,6 @@ async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
         f.tick().await;
     }
 
-    // Assert
     let wakes = f.wakes().await;
     assert_eq!(wakes.len(), 1);
     let asked = r#"- The goblin on task task-1 "Title of task-1" in project source asked the owner a question. It waits in the owner's inbox and the answer goes to that goblin."#;
@@ -865,7 +854,6 @@ async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
 
 #[tokio::test]
 async fn a_successor_receives_the_wake_that_the_full_conversation_refused() {
-    // Arrange: a CEO conversation whose queue is full, so the owed wake is refused.
     let f = Fixture::started().await;
     f.tick().await;
     for number in 0..64 {
@@ -885,7 +873,6 @@ async fn a_successor_receives_the_wake_that_the_full_conversation_refused() {
     let refused = f.wake.status().await.unwrap();
     f.create_chat("ceo-2").await;
 
-    // Act: the owner hands the role over, and later starts the successor.
     let successor = f
         .portfolio
         .succeed(f.portfolio.ceo().await.unwrap().unwrap(), "ceo-2".into())
@@ -907,7 +894,6 @@ async fn a_successor_receives_the_wake_that_the_full_conversation_refused() {
     f.complete_turn_in("ceo-2", "start").await;
     f.tick().await;
 
-    // Assert
     assert!(refused.pending_id.is_some() && !refused.is_enqueued);
     assert_eq!(successor.chat_id, "ceo-2");
     assert_eq!(before_start.pending_id, refused.pending_id);
@@ -927,14 +913,12 @@ async fn a_successor_receives_the_wake_that_the_full_conversation_refused() {
 
 #[tokio::test]
 async fn only_the_named_current_conversation_is_succeeded_and_a_repeat_changes_nothing() {
-    // Arrange
     let f = Fixture::new().await;
     f.assign_ceo().await;
     f.create_chat("ceo-2").await;
     f.create_chat("ceo-3").await;
     let current = f.portfolio.ceo().await.unwrap().unwrap();
 
-    // Act
     let first = f
         .portfolio
         .succeed(current.clone(), "ceo-2".into())
@@ -949,7 +933,6 @@ async fn only_the_named_current_conversation_is_succeeded_and_a_repeat_changes_n
     let unknown = f.portfolio.succeed(first.clone(), "missing".into()).await;
     let itself = f.portfolio.succeed(first.clone(), "ceo-2".into()).await;
 
-    // Assert
     assert_eq!(first.chat_id, "ceo-2");
     assert_eq!(repeated, first);
     assert!(
@@ -965,7 +948,6 @@ async fn only_the_named_current_conversation_is_succeeded_and_a_repeat_changes_n
 
 #[tokio::test]
 async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() {
-    // Arrange: the first CEO conversation proposed a plan and asked a question.
     let f = Fixture::started().await;
     f.tick().await;
     f.proposals
@@ -984,7 +966,6 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
         ..f.ceo_scope()
     };
 
-    // Act: the owner answers both after the handover.
     f.proposals
         .resolve("proposal-1".into(), ProposalDecision::Approve)
         .await
@@ -999,7 +980,6 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
         )
         .await;
 
-    // Assert
     let queue = f.chats.status("ceo-2").await.unwrap().message_queue;
     assert_eq!(queue.len(), 1);
     assert!(

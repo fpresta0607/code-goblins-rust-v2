@@ -489,13 +489,10 @@ async fn setup_ceo(State(c): State<Control>, Json(r): Json<SetupCeo>) -> ApiResu
 #[serde(deny_unknown_fields)]
 struct SucceedCeo {
     project_id: String,
-    /// The conversation being replaced, so a stale request changes nothing.
     chat_id: String,
     profile_id: String,
 }
 
-/// A conversation takes a bounded number of turns. The owner hands the role
-/// to a new conversation of the same project; the earlier one stays readable.
 async fn succeed_ceo(
     State(c): State<Control>,
     Json(r): Json<SucceedCeo>,

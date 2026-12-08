@@ -12,11 +12,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// Plans the scheduler still has to look at on every pass.
 const MAX_OPEN_PLANS: usize = 64;
-/// Proposals the owner has not answered yet.
 const MAX_PENDING_PROPOSALS: usize = 64;
-/// Finished plans and answered proposals a listing returns, newest first.
 const MAX_LISTED_HISTORY: usize = 64;
 const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const MAX_DECLINE_NOTE_BYTES: usize = 512;
@@ -48,10 +45,7 @@ pub struct NodeSpec {
     pub priority: i32,
     /// TaskRequest without its id. The application validates the typed request
     /// at submission and routes it again at dispatch using current policy.
-    /// A follow-up carries only `project_id`, `title` and `instruction`.
     pub task: Value,
-    /// An existing task this node is a follow-up to. No task is created: the
-    /// goblin that holds that work continues it in its own conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows: Option<String>,
 }
@@ -76,7 +70,6 @@ pub enum Phase {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeRecord {
     pub id: String,
-    /// The task this node creates, or the claim a follow-up is applied under.
     pub task_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows: Option<String>,
@@ -105,8 +98,6 @@ pub struct PlanRecord {
     pub deadline_ms: Option<i64>,
     pub total_runs: u32,
     pub stopped: bool,
-    /// Set once nothing in the plan can still be claimed or change. A finished
-    /// plan is no longer reconciled and does not count against the plan limit.
     #[serde(default)]
     pub finished_at_ms: Option<i64>,
     pub runs: Vec<RunRecord>,
@@ -122,24 +113,19 @@ struct StoredPlan {
 pub struct Dispatch {
     pub plan_id: String,
     pub task_id: String,
-    /// The held task to continue under `task_id`, for a follow-up.
     pub follows: Option<String>,
     pub task: Value,
 }
 
-/// A node whose task the scheduler needs to see on its next pass.
 #[derive(Debug)]
 pub struct Tracked {
     pub task_id: String,
     pub follows: Option<String>,
 }
 
-/// What the task service holds for the work the queue tracks.
 #[derive(Debug, Default)]
 pub struct Observed {
-    /// Every tracked task that exists and every task still being driven.
     pub tasks: BTreeMap<String, TaskState>,
-    /// Follow-up claims recorded as applied.
     pub follow_ups: BTreeSet<String>,
     pub session_limit: usize,
 }
@@ -205,7 +191,6 @@ pub struct ProposalSummary {
     pub status: ProposalStatus,
 }
 
-/// A node that is not dispatched yet, with why it waits.
 #[derive(Clone, Debug, Serialize)]
 pub struct WaitingNode {
     pub plan_id: String,
@@ -359,9 +344,6 @@ fn open_plans(db: &Connection) -> Result<Vec<StoredPlan>> {
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
-/// Whether nothing in the plan can still be claimed or change. An unresolved
-/// node keeps a plan open until the owner stops it; after a stop only work
-/// the controller is still driving does.
 fn is_finished(record: &PlanRecord) -> bool {
     record
         .runs
@@ -396,8 +378,6 @@ fn save(db: &Connection, plan: &StoredPlan) -> Result<()> {
     Ok(())
 }
 
-/// A node that will not start by itself is recorded for the CEO wake. The
-/// caller owns the transaction that also saves the node's new phase.
 fn record_stall(db: &Connection, now: i64, plan_id: &str, node: &NodeRecord) -> Result<()> {
     db.execute(
         "INSERT INTO portfolio_stalls_v1(plan_id,node_id,project_id,title,reason,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
@@ -516,7 +496,6 @@ impl PortfolioQueue {
                     }
                     return Ok(proposal);
                 }
-                // Each resolution answers exactly one stored proposal.
                 let pending: i64 = tx.query_row(
                     "SELECT (SELECT count(*) FROM portfolio_proposals_v1)-(SELECT count(*) FROM portfolio_proposal_resolutions_v1)",
                     [],
@@ -618,8 +597,6 @@ impl PortfolioQueue {
             .await
     }
 
-    /// Every proposal the owner has not answered, and the most recently
-    /// answered ones. An older proposal is still read by its ID.
     pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
         self.0
             .call(|db, _| {
@@ -685,7 +662,6 @@ impl PortfolioQueue {
             .await
     }
 
-    /// Every open plan, then the most recently finished ones.
     pub async fn list(&self) -> Result<Vec<PlanRecord>> {
         self.0
             .call(|db, _| {
@@ -723,7 +699,6 @@ impl PortfolioQueue {
             .await
     }
 
-    /// Every node the scheduler has not claimed, with the reason it last recorded.
     pub async fn waiting(&self) -> Result<Vec<WaitingNode>> {
         self.0
             .call(|db, _| {
@@ -773,7 +748,6 @@ impl PortfolioQueue {
     /// node across plans. Caller is the sole scheduler and must await dispatch
     /// before the next advance. The cap includes observed active manual tasks;
     /// direct manual admission and actual resource reservations remain separate.
-    /// A follow-up is claimed only while the task it continues is ready.
     pub async fn advance(&self, observed: Observed) -> Result<Option<Dispatch>> {
         let Observed {
             tasks,
@@ -862,8 +836,6 @@ impl PortfolioQueue {
                         if node.phase != Phase::Pending {
                             continue;
                         }
-                        // A held task that was not observed, such as one of a
-                        // plan admitted after the caller looked, is not ready.
                         let is_held_ready = node
                             .follows
                             .as_ref()

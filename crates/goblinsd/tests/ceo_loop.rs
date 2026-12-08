@@ -442,7 +442,6 @@ impl Fixture {
         value
     }
 
-    /// The scoped bridge capability of the conversation that is the CEO now.
     async fn ceo_capability(&self) -> String {
         let ceo = self.application.portfolio.ceo().await.unwrap().unwrap();
         let descriptor: Value = serde_json::from_slice(
@@ -775,7 +774,6 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
 
 #[tokio::test]
 async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work() {
-    // Arrange: a started CEO and ready work from a plan the owner approved.
     let f = Fixture::new().await;
     f.start_ceo().await;
     let proposal = f.propose("ceo-plan").await;
@@ -807,8 +805,6 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
     let implementing_chat = ready.steps[1].chat_id.clone().unwrap();
     let chats_before = f.application.chats.list().await.unwrap().len();
 
-    // Act: the CEO proposes a follow-up, the owner approves it, and the
-    // controller hands it to the goblin through its real stages.
     let (_, proposed) = f
         .ceo_tool(
             "goblins_propose_follow_up",
@@ -839,7 +835,6 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
         f.tick().await;
     }
 
-    // Assert
     assert_eq!(ready.state, TaskState::Ready);
     assert_eq!(proposed["status"], "owner_review_required", "{proposed}");
     assert_eq!(proposed["routes"][0]["chat_id"], implementing_chat.as_str());
@@ -859,7 +854,6 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
         .unwrap();
     assert_eq!(chat.turns.len(), 2);
     assert!(chat.turns[1].text.contains("Also cover the empty input."));
-    // The only new conversation is the second independent review.
     assert_eq!(
         f.application.chats.list().await.unwrap().len(),
         chats_before + 1
@@ -875,7 +869,6 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
 
 #[tokio::test]
 async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
-    // Arrange: two approved plans that each allow one active task.
     let f = Fixture::new().await;
     f.start_ceo().await;
     for plan_id in ["plan-a", "plan-b"] {
@@ -888,7 +881,6 @@ async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
         .await;
     }
 
-    // Act
     for _ in 0..3 {
         f.tick().await;
     }
@@ -896,7 +888,6 @@ async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
         .ceo_tool("goblins_orchestration_current", json!({"portfolio":true}))
         .await;
 
-    // Assert
     assert_eq!(status, StatusCode::OK, "{current}");
     assert_eq!(current["work"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -908,13 +899,11 @@ async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
 
 #[tokio::test]
 async fn the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conversation() {
-    // Arrange
     let f = Fixture::new().await;
     f.start_ceo().await;
     let earlier_capability = f.ceo_capability().await;
     let hand_over = json!({"project_id":"project","chat_id":"ceo","profile_id":"fixture"});
 
-    // Act
     let handed = f
         .ok("POST", "/v2/portfolio/ceo/successor", hand_over.clone())
         .await;
@@ -939,7 +928,6 @@ async fn the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conve
         .await;
     let proposal = f.propose("after-handover").await;
 
-    // Assert
     assert_ne!(successor, "ceo");
     assert_eq!(handed["previous"]["chat_id"], "ceo");
     assert_eq!(stale_status, StatusCode::BAD_REQUEST);
