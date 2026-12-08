@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { FEATURES, featureIds, featureVisits, isFeatureId } from "./feature-map.ts";
 
 const SOURCE_ROOT = fileURLToPath(new URL(".", import.meta.url));
-const MARK_IN_SOURCE = /data-feature="([a-z-]+)"/g;
+const MARK_IN_SOURCE = /data-feature=(?:"([a-z-]+)"|\{`([a-z-]+)\$\{)/g;
 const SIDEBAR_ENTRY = /<(?:Wordmark|NavRow|CommandCenterButton|CrewRow)\b[\s\S]*?\/>/g;
 const SIDEBAR_MARK = /\sdata-feature="sidebar-[a-z-]+"/;
 
@@ -46,6 +46,9 @@ const ID_CASES: readonly (readonly [string, boolean])[] = [
   ["question-card", true],
   ["launcher-usage", true],
   ["first-run-agents", true],
+  ["tour-away", true],
+  ["help-idea-command-center", true],
+  ["tour-terminal", false],
   ["", false],
   ["Home", false],
   ["launcher-terminal", false],
@@ -68,9 +71,16 @@ test("feature names are unique", () => {
 });
 
 test("every mark the map names is rendered by the source", () => {
-  const rendered = new Set(sourceFiles(SOURCE_ROOT).flatMap((path) => [...readFileSync(path, "utf8").matchAll(MARK_IN_SOURCE)].map((match) => match[1])));
-  const marks = new Set(featureIds().map((id) => FEATURES[id].mark));
-  assert.deepEqual([...marks].filter((mark) => !rendered.has(mark)), []);
+  const found = sourceFiles(SOURCE_ROOT).flatMap((path) => [...readFileSync(path, "utf8").matchAll(MARK_IN_SOURCE)]);
+  const marks = new Set(found.flatMap((match) => (match[1] ? [match[1]] : [])));
+  const prefixes = found.flatMap((match) => (match[2] ? [match[2]] : []));
+  const isRendered = (mark: string) => marks.has(mark) || prefixes.some((prefix) => mark.startsWith(prefix));
+  assert.deepEqual(
+    featureIds()
+      .map((id) => FEATURES[id].mark)
+      .filter((mark) => !isRendered(mark)),
+    [],
+  );
 });
 
 test("every entry in the crew sidebar carries its mark", () => {

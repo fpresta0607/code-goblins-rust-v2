@@ -3,6 +3,7 @@ import type { FirstRunStep } from "./shell/first-run-cards";
 import type { UNAVAILABLE_TOOLS } from "./shell/launcher-tile";
 import type { TileContent } from "./shell/tile-layout";
 import type { Theme } from "./theme";
+import type { IdeaId } from "./ui/help/help-content";
 import type { LauncherToolId } from "./ui/launcher";
 
 export type Width = "desktop" | "phone";
@@ -43,6 +44,11 @@ export type FeatureId =
   | `${Decision["kind"]}-card`
   | "first-run"
   | `first-run-${FirstRunStep}`
+  | "tour-offer"
+  | "tour"
+  | `tour-${IdeaId}`
+  | "help-tour"
+  | `help-idea-${IdeaId}`
   | "gallery";
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
@@ -68,6 +74,11 @@ const searchFor = (text: string, result: Press): readonly Step[] => [NEW_TILE, {
 const ON_HOME = everywhere([]);
 const ON_DESKTOP: Reach = { desktop: [] };
 const WAITING_CARD: Reach = { desktop: [press("Command Center, 1 waiting", { within: "crew-sidebar" })], phone: [press("Command Center, 1 waiting")] };
+const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
+const IN_HELP = everywhere(OPEN_HELP);
+const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
+const tourCard = (...shown: readonly FeatureId[]): Reach =>
+  everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
 export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
@@ -101,7 +112,7 @@ export const FEATURES = {
     state: "ready",
     reach: { desktop: [press("Settings", { within: "crew-sidebar" })], phone: searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })) },
   },
-  help: { name: "Help", mark: "help", state: "ready", reach: everywhere(searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }))) },
+  help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
@@ -120,6 +131,19 @@ export const FEATURES = {
     state: "first-run",
     reach: everywhere([CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE]),
   },
+  "tour-offer": { name: "Tour offer", mark: "tour-offer", state: "first-run", reach: everywhere(FINISH_FIRST_RUN) },
+  tour: { name: "Tour", mark: "tour-ceo", state: "first-run", reach: everywhere([...FINISH_FIRST_RUN, press("Start tour", { within: "tour-offer" })]) },
+  "tour-ceo": { name: "The CEO card", mark: "tour-ceo", state: "ready", reach: tourCard() },
+  "tour-quest": { name: "Quests card", mark: "tour-quest", state: "ready", reach: tourCard("tour-ceo") },
+  "tour-goblin": { name: "Goblins card", mark: "tour-goblin", state: "ready", reach: tourCard("tour-ceo", "tour-quest") },
+  "tour-command-center": { name: "Command Center card", mark: "tour-command-center", state: "ready", reach: tourCard("tour-ceo", "tour-quest", "tour-goblin") },
+  "tour-away": { name: "Away card", mark: "tour-away", state: "ready", reach: tourCard("tour-ceo", "tour-quest", "tour-goblin", "tour-command-center") },
+  "help-tour": { name: "Start tour", mark: "help-tour", state: "ready", reach: IN_HELP },
+  "help-idea-ceo": { name: "The CEO idea", mark: "help-idea-ceo", state: "ready", reach: IN_HELP },
+  "help-idea-quest": { name: "Quests idea", mark: "help-idea-quest", state: "ready", reach: IN_HELP },
+  "help-idea-goblin": { name: "Goblins idea", mark: "help-idea-goblin", state: "ready", reach: IN_HELP },
+  "help-idea-command-center": { name: "Command Center idea", mark: "help-idea-command-center", state: "ready", reach: IN_HELP },
+  "help-idea-away": { name: "Away idea", mark: "help-idea-away", state: "ready", reach: IN_HELP },
   gallery: { name: "Gallery", mark: "gallery", state: null, reach: everywhere([{ kind: "open", address: "#gallery" }]) },
 } as const satisfies Readonly<Record<FeatureId, Feature>>;
 
