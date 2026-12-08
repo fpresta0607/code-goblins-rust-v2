@@ -126,7 +126,7 @@ function page(firstLine: string, secondLine: string): Part {
 }
 const PAGE_TURNING: Part = { x: 11, y: 9, rows: ["ee.", "eve", "eee", "eve", "eee"] };
 
-/** A terminal with a key ledge at the right. A line is three marks: d a character, e the cursor, v nothing. */
+/** A terminal with a key ledge at the right. A line is three marks: s a character, e the cursor, v nothing. */
 function terminal(typedLine: string, sentLine = "vvv"): Part {
   return { x: 10, y: 9, rows: [".ddddd", `.d${sentLine}d`, `.d${typedLine}d`, ".dvvvd", "dddddd", "..ddd."] };
 }
@@ -171,12 +171,12 @@ const POSES: Readonly<Record<GoblinActivity, { poses: readonly Pose[]; isOnce?: 
       { eyes: "right", arms: ["hang", "low"], prop: terminal("evv"), ticks: 2 },
       { eyes: "right", arms: ["hang", "low"], prop: terminal("vvv"), ticks: 2 },
       { eyes: "right", arms: ["hang", "raise"], prop: terminal("evv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "strike"], prop: terminal("dev"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "raise"], prop: terminal("dev"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "strike"], prop: terminal("dde"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "low"], ears: ["rest", "perk"], prop: terminal("dde"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "raise"], prop: terminal("ddv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "strike"], prop: terminal("evv", "ddv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("sev"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "raise"], prop: terminal("sev"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("sse"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "low"], ears: ["rest", "perk"], prop: terminal("sse"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "raise"], prop: terminal("ssv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("evv", "ssv"), ticks: 1 },
     ],
   },
   // Leans back, reaches out, pulls the find in, pockets it, and the next one drifts into view.
