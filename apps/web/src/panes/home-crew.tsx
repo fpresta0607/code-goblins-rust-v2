@@ -18,7 +18,7 @@ export function HomeCrewStrip({projectId}:{projectId:string}){
         <button type="button" className="home-crew-member" data-activity={activity}
           title={scope ? title+" · "+scope.name+" · "+activity : title+" · Scope unavailable"}
           aria-label={"Inspect "+title+" · "+(scope?.name||"Scope unavailable")+" · "+activity}
-          disabled={!scope||!connected}
+          disabled={!scope||!connected||!fresh}
           onClick={()=>{if(!scope)return;if(scope.id===projectId)open("chat",chat.id,"right");else openProject(scope.id,"chat",chat.id);}}>
           <span className="home-crew-portrait"><PixelGoblin role={role} activity={activity}/><span className="home-crew-dot" aria-hidden="true"/></span>
           <span className="home-crew-copy">

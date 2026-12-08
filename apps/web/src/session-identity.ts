@@ -49,7 +49,7 @@ export function providerLabel(kind: Chat["kind"]): string {
 
 /** V1 Home crew semantics, using the existing controller snapshot. No polling,
  * title-based role inference, fabricated progress, or cross-project grants. */
-export function homeCrew(chats: readonly Chat[], projects: Project[], ceo: CeoBinding, tasks: readonly TaskRecord[], fresh: boolean) {
+export function homeCrew(chats: readonly Chat[], projects: Project[], ceo: CeoBinding, tasks: readonly Pick<TaskRecord, "title" | "steps">[], fresh: boolean) {
   const active = new Set(["Working","Terminal active","Queued","Stopping","Needs inspection","Messages queued"]);
   return chats.filter(chat=>chat.id!==ceo.chat_id && active.has(sessionActivity(chat,true))).map(chat=>{
     const scope=projectForChat(chat,projects);

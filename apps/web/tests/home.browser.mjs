@@ -233,6 +233,7 @@ const catalog = {
   },
 };
 const tasks = [];
+let ceoFixture = null;
 const operations = [];
 const deliveryRecords = { commit: [], ship: [], merge: [] };
 let head = "abc123def456";
@@ -739,7 +740,7 @@ await page.route(`${origin}/**`, async (route) => {
         { name: "independent-review", stages: ["review"], sha256: "c".repeat(64), automatic: true },
         ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
       ] };
-    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: null };
+    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: ceoFixture };
     else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
     else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
     else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
@@ -1549,6 +1550,41 @@ try {
   await quick.getByRole("button",{name:"Code Goblins Host",exact:false}).click();
   await quick.getByText(/Neither is available in this candidate/).waitFor();
   await expect(quick.getByRole("button",{name:"Pair worker (not available)",exact:true})).toBeDisabled();
+  // V1 Home crew is a read-only projection. Inspecting a real bound session
+  // creates a view, never a second chat, turn, permission or kill operation.
+  const beforeHomeCrew=requests.length;
+  const fixtureProject=projects.find(p=>p.id==="atlas");
+  const ceoChat={id:"home-ceo-fixture",title:"CEO Home fixture",kind:"claude_code",cwd:fixtureProject.cwd,model:null,created_at_ms:1,updated_at_ms:2,turns:[],takeovers:[]};
+  const workerChat={...ceoChat,id:"home-worker-fixture",title:"Review scheduler",kind:"codex",updated_at_ms:3,turns:[{id:"home-worker-turn",session_id:"home-worker-session",state:"running",text:"Review scheduler",created_at_ms:1,updated_at_ms:2}]};
+  chats.push(ceoChat,workerChat);
+  ceoFixture={project_id:"atlas",chat_id:ceoChat.id};
+  await page.evaluate(()=>{
+    localStorage.removeItem("goblins.workspace.layout.v2.atlas");
+    localStorage.setItem("goblins.workspace.project.v2","atlas");
+    localStorage.setItem("goblins.preferences.navigation.v1","closed");
+    localStorage.setItem("goblins.preferences.ceo-on-start.v1","on");
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.reload();
+  const ceoHome=page.getByRole("region",{name:"Chat: CEO Home fixture",exact:true});
+  await ceoHome.getByRole("heading",{name:"What should the Goblins work on today?",exact:true}).waitFor();
+  const homeCrew=ceoHome.getByRole("region",{name:"Goblins at work",exact:true});
+  const inspectWorker=homeCrew.getByRole("button",{name:"Inspect Review scheduler · Atlas · Working",exact:true});
+  await inspectWorker.waitFor();
+  await expect(inspectWorker.locator(".pixel-goblin")).toHaveAttribute("data-art-pack","classic");
+  await shot("goblins-home-ceo-crew.png");
+  await inspectWorker.click();
+  const workerPane=page.getByRole("region",{name:"Chat: Review scheduler",exact:true});
+  await workerPane.waitFor();
+  assert.ok(await ceoHome.isVisible());
+  assert.ok(await page.locator(".flexlayout__splitter").count());
+  const tabsBeforeRepeat=await page.locator(".flexlayout__tab_button").count();
+  await inspectWorker.click();
+  assert.equal(await page.locator(".flexlayout__tab_button").count(),tabsBeforeRepeat);
+  assert.equal(requests.length,beforeHomeCrew);
+  await shot("goblins-home-ceo-inspect.png");
+  ceoFixture=null;
+  await page.setViewportSize({width:390,height:844});
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();
