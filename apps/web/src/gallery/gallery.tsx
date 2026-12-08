@@ -13,6 +13,7 @@ import { PlanProposalScene } from "./plan-proposal-scene";
 import { PlanReviewScene } from "./plan-review-scene";
 import { PlanSection } from "./plan-section";
 import { SessionScene } from "./session-scene";
+import { SettingsSection } from "./settings-section";
 import { StreamSection } from "./stream-section";
 import { TileSection } from "./tile-section";
 import { TokensSection } from "./tokens-section";
@@ -37,7 +38,7 @@ export function Gallery() {
   };
 
   return (
-    <div className="ui grid min-h-screen content-start gap-8 bg-canvas p-8 font-body text-sm text-text">
+    <div className="ui grid min-h-screen grid-cols-1 content-start gap-8 bg-canvas p-8 font-body text-sm text-text">
       <header className="flex items-center justify-between gap-6">
         <h1 className="font-display text-xl">Gallery</h1>
         <div className="flex gap-2" role="group" aria-label="Theme">
@@ -74,6 +75,7 @@ export function Gallery() {
         <PlanProposalScene />
         <LauncherScene />
       </GallerySection>
+      <SettingsSection />
     </div>
   );
 }

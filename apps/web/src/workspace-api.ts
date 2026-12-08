@@ -392,6 +392,7 @@ export interface OwnerQuestion {
   choices: string[];
   recommended: number | null;
   answer: OwnerAnswer | null;
+  created_at_ms: number;
 }
 export interface Approval {
   operation_id: string;

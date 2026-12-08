@@ -19,16 +19,17 @@ const LAUNCHER_TOOLS: readonly { id: LauncherToolId; label: string; icon?: IconN
 type LauncherProps = {
   query: string;
   recents: ReactNode;
+  unavailableTools?: readonly LauncherToolId[];
   onQueryChange: (query: string) => void;
   onOpenTool: (id: LauncherToolId) => void;
 };
 
-export function Launcher({ query, recents, onQueryChange, onOpenTool }: LauncherProps) {
+export function Launcher({ query, recents, unavailableTools = [], onQueryChange, onOpenTool }: LauncherProps) {
   return (
-    <div className="grid content-start justify-items-center gap-6 px-6 py-8">
-      <div className="grid w-launcher max-w-full gap-6">
+    <div className="grid grid-cols-1 content-start justify-items-center gap-6 px-6 py-8">
+      <div className="grid w-launcher max-w-full grid-cols-1 gap-6">
         <h3 className="text-center font-display text-lg leading-tight">Open what?</h3>
-        <div className="flex items-center gap-3 rounded-surface border-2 border-edge px-4 py-3 text-md text-muted">
+        <div className="field-frame flex items-center gap-3 rounded-surface border-2 border-edge px-4 py-3 text-md text-muted">
           <Icon name="search" />
           <input
             aria-label="Search"
@@ -43,8 +44,9 @@ export function Launcher({ query, recents, onQueryChange, onOpenTool }: Launcher
             <button
               key={tool.id}
               type="button"
+              disabled={unavailableTools.includes(tool.id)}
               onClick={() => onOpenTool(tool.id)}
-              className="grid content-start justify-normal justify-items-center gap-2 rounded-surface bg-tint px-2 py-4 transition-colors hover:bg-divider motion-reduce:transition-none"
+              className="grid content-start justify-normal justify-items-center gap-2 rounded-surface bg-tint px-2 py-4 transition-colors hover:bg-divider disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
             >
               {tool.icon ? <Icon name={tool.icon} className="size-6" /> : <Goblin persona="general" state="idle" size="sm" />}
               {tool.label}

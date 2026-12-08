@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, type Overview, type Session, type Workflow } from "./client";
+import { createOperationIntents } from "./operation-intents";
 import {
   createWorkspaceClient,
   type Catalog,
@@ -112,7 +113,7 @@ export function WorkspaceProvider({
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>(
     {},
   );
-  const intents = useRef(new Map<string, { payload: string; id: string }>());
+  const [intents] = useState(() => createOperationIntents(() => uniqueId("operation")));
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const updateDraft = useCallback(
     (view: string, patch: Record<string, unknown>) =>
@@ -122,17 +123,7 @@ export function WorkspaceProvider({
       })),
     [],
   );
-  const operation = useCallback((scope: string, payload: unknown) => {
-    const text = JSON.stringify(payload);
-    const existing = intents.current.get(scope);
-    if (existing?.payload === text) return existing.id;
-    const id = uniqueId("operation");
-    intents.current.set(scope, { payload: text, id });
-    return id;
-  }, []);
-  const completeOperation = useCallback((scope: string) => {
-    intents.current.delete(scope);
-  }, []);
+  const { operation, complete: completeOperation } = intents;
   useEffect(() => {
     if (!token) {
       setError("Open Home from the address printed by goblinsd.");

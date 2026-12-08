@@ -1,3 +1,92 @@
+# Current handoff: December 8, 2026
+
+This section is the place to start for anyone, human or agent, who picks this work up.
+The sections below it are older checkpoints and are kept for history.
+
+## Where things are
+
+The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 53 gates for v2.0 and the architecture decisions the owner approved.
+The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
+V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
+
+## Merged and verified on the integration branch
+
+- Two-machine delivery safety, playbooks with rules that lead every stage, and the checking tier library (not yet wired into task creation).
+- The ACP client journals every session update as a typed event, keeps usage per chat, and seeds agents from registry data; a ratchet test blocks new branches on a specific agent.
+- The CEO loop: approve or decline a proposal, one coalesced wake for the assigned CEO, and the older workflow scheduler stopped.
+- The application shell on live data as the default page, with the old workspace at `#legacy`.
+- Settings, Usage and Help as components with a typed contract in `apps/web/src/settings-api.ts`; most of its routes are proposed and not served yet.
+- The Windows desktop shell: compiles on Windows, sets up and starts the engine inside WSL2 and was proven on the owner's machine in scratch folders.
+- A lean development build profile, and a test that catches lock file entries dropped by npm on Windows.
+- The working goblin drawn as stepped frames with a loop for each activity. The live stream does not pass the activity to it yet; that is two call sites, the `working` item in `apps/web/src/stream-items.ts` and `WorkingLine` in `apps/web/src/shell/stream-block-view.tsx`, both using `goblinActivity` from `apps/web/src/ui/working-phase.ts`.
+
+## Work in flight when this was written
+
+Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged, and backed up to GitHub under the `wip/` name shown.
+To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
+The three workers below were stopped by the owner mid-run on December 8.
+The last commit on each branch holds the unfinished edits saved at that moment and may not compile or pass, so read it before building on it.
+He then said yes to restarting them, and chose to continue on another account, so the next session resumes each one from its branch.
+
+- `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
+- `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
+- `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
+- The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
+
+## Remaining work, in order
+
+1. Merge the work in flight.
+2. Away mode in the engine, ported from V1's AFK contract (rules are in the acceptance document, section A).
+3. Remove the older per-agent drivers so ACP is the only driver, then qualify each starter agent live.
+4. Wire the web contract to real routes: accounts, keys and environment in the keychain, usage and spend, updates, storage.
+5. Shared rules and skills, lean sessions and the compaction capability (acceptance document, section B).
+6. Checking tiers wired into tasks, the loop stage, and connectors as native tools through the broker.
+7. macOS: the built-in sandbox mirroring Bubblewrap, a launch service and a real run in CI.
+8. Release: stable channel, signed and notarised installers on GitHub Releases, one-press updates, the installer for Ubuntu's missing tools.
+9. README with final screenshots, the update note, the website page, then publication on the owner's explicit approval.
+
+## How to work here without losing time
+
+- The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
+- Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
+- A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
+- A new worktree starts from `main`, far behind this branch; fast-forward it to the integration tip first.
+- Run at most two engine build workers at once; disk is short and each build folder costs several gigabytes.
+- Never add a web dependency from Windows without checking `npm ci` on Linux; `apps/web/src/lockfile.test.ts` names what went missing.
+- Pushing cancels the long desktop build in CI, so batch pushes.
+- Agents in WSL: Claude Code is signed in and passed a live run over ACP through `~/.local/share/goblins-v2/agents/claude-acp/0.115.1`; Codex is signed in but its plan limit lasts until December 11.
+- Start any agent in WSL from the Linux home, never from a `/mnt/c` folder.
+- Work in `C:\dev\code-goblins-v2`.
+  The primary checkout that the worktrees hang off sits on `feature/production-publisher-preflight` with 22 modified files from before this work.
+  They are the old web shell, already preserved on the pushed branch `feat/web-shell-snapshot`; leave them alone.
+- After any push, confirm it landed with `git ls-remote origin refs/heads/feat/v2-integration`.
+  On December 8 a push that named several branches at once printed success for this branch while GitHub kept the old tip, because a backup job pushed one of the other branches at the same moment.
+- CI on `4b0ffb8` passed every job that finished, including the first Windows desktop build; the macOS desktop job was still running when this was written.
+- Pi over ACP connects through `~/.local/share/goblins-v2/agents/pi-acp/0.0.35` but has not passed a live turn: its only provider has no balance.
+- Any run through a per-use key uses a low-cost open-weight model, on the owner's instruction of December 8. On OpenRouter that day `z-ai/glm-5.3-flash` and `qwen/qwen3.8-flash` cost about 0.10 dollars per million tokens in and 0.35 out, and `z-ai/glm-5.4` and `qwen/qwen4-max` about 1.40 in and 4.40 out. Look the price up before a run and never pick a premium model.
+- The no-mistakes program, skill and daemon are removed from both Linux and Windows on the owner's instruction, and Goblins never uses them; deliver through the checks above.
+  Its gate repositories are saved as bundles in `C:\Users\fpres\Code Goblins kept\no-mistakes-windows` and in `~/goblins-v1-archive/no-mistakes-linux`.
+  Projects under `C:\dev` may still carry a `no-mistakes` remote that now points nowhere, and the user PATH still names its old program folder; both are harmless.
+- Links opened inside WSL go to the Windows browser through `~/.local/bin/open-in-windows`, set as `BROWSER` in `~/.profile` and as the default link handler.
+- Sign-in on every platform follows one rule that the owner approved into the acceptance document on December 8: the engine never opens a browser, and the link goes to the screen the owner is looking at.
+
+## Waiting on the owner
+
+- Signing and notarisation credentials go into the protected release environment by his hand, at release time.
+- An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
+- The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
+- A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
+- Raising the WSL memory limit from 12 GB was proposed and not approved.
+
+## Notes and scripts outside the repository
+
+- The last session's notes, with the owner's decisions in his own words and this machine's gotchas, are plain files in `C:\Users\fpres\.claude\projects\C--Users-fpres-Documents-Codex-2026-12-07-execution-architecture-the-existing-rust-engine-work-code-goblins-rust-v2\memory`.
+  Read `MEMORY.md` there first.
+- Helper scripts from the last session are in `C:\Users\fpres\Code Goblins kept\v2-session-scripts`: the live ACP qualification run, the engine chat check, the WSL browser change and the V1 AFK contract extract.
+- The check runner used for every merge is `~/rust_checks.sh` in WSL, run inside the clone `~/goblins-v2`.
+- V1's AFK contract, the source for Away mode, is `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md` in WSL.
+
 # Current source checkpoint: release primitives
 
 Extends `078e111` with ACP v1 single-session qualification, signed development archive installation and rollback selection, automatic private quota snapshot ingestion, six portable V2 skills and remote writer fencing primitives. See [release-checkpoint](release-checkpoint.md). 23 Python and eight dependency-free web tests passed. New Rust tests are authored, not compiled here. All production release gates and exact-history publication remain open.

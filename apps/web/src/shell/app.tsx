@@ -1,0 +1,179 @@
+import { useEffect, useMemo, useState } from "react";
+import { createDraftStore } from "../chat-drafts";
+import { createOperationIntents } from "../operation-intents";
+import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
+import { persistMode, readMode, type ComposerMode } from "../ui/composer-mode";
+import { joinClasses } from "../ui/join-classes";
+import { useDecisions } from "../use-decisions";
+import { usePhone } from "../use-phone";
+import { createWorkspaceClient } from "../workspace-api";
+import { CeoArea } from "./ceo-area";
+import { buildCrew, ceoState, type CrewSources } from "./crew-model";
+import { CrewSidebar } from "./crew-sidebar";
+import { DecisionAlert } from "./decision-alert";
+import type { HomeBlocker } from "./home-composer";
+import { ShellContext, type Shell } from "./shell-context";
+import { TileView } from "./tile-view";
+import { useShellData, type ShellData } from "./use-shell-data";
+import { useTileArea } from "./use-tile-area";
+
+const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
+const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
+
+function readInstanceToken(): string {
+  return document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')?.content ?? "";
+}
+
+/** Why the CEO cannot be talked to yet, as the one line Home shows. */
+function homeBlocker(data: ShellData, hasConversation: boolean): HomeBlocker | null {
+  if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", hasSetup: false } : { text: "Opening the workshop", tone: "muted", hasSetup: false };
+  if (!data.ceo) return { text: "No CEO yet", tone: "muted", hasSetup: true };
+  if (!hasConversation) return { text: "The CEO's conversation is missing", tone: "danger", hasSetup: false };
+  return null;
+}
+
+/** The application shell: the crew, the CEO, and the tiles opened beside it. */
+export function ShellApp() {
+  const [api] = useState(() => createWorkspaceClient(readInstanceToken()));
+  const [drafts] = useState(createDraftStore);
+  const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
+  const data = useShellData(api);
+  const decisions = useDecisions(api, intents);
+  const tiles = useTileArea();
+  const isPhone = usePhone();
+  const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
+  const [theme, setThemeState] = useState<Theme>(() => {
+    const stored = readTheme(localStorage);
+    applyTheme(stored, document.documentElement);
+    return stored;
+  });
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_STORAGE_KEY) === "collapsed");
+  // Where the owner is: Home, the CEO conversation, or the tile last asked for.
+  const [view, setView] = useState<"home" | "ceo" | "tile">("home");
+  const [focusRevision, setFocusRevision] = useState(0);
+  const [acknowledgedIds, setAcknowledgedIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  // The classic workspace and the gallery manage their own look.
+  useEffect(() => () => applyTheme("night", document.documentElement), []);
+
+  const { openLauncher, focus } = tiles;
+  useEffect(() => {
+    if (focus.revision > 0) setView("tile");
+  }, [focus.revision]);
+
+  const toggleSidebar = () => {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, isSidebarCollapsed ? "open" : "collapsed");
+    setIsSidebarCollapsed(!isSidebarCollapsed);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "k" && key !== "b") return;
+      event.preventDefault();
+      if (key === "k") openLauncher(null);
+      else toggleSidebar();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const { queue } = decisions;
+  const isCommandCenterOpen = tiles.tiles.some((tile) => tile.content.kind === "command-center");
+  useEffect(() => {
+    if (!isCommandCenterOpen) return;
+    setAcknowledgedIds((current) => (queue.every((decision) => current.has(decision.id)) ? current : new Set([...current, ...queue.map((decision) => decision.id)])));
+  }, [isCommandCenterOpen, queue]);
+
+  const waitingChatIds = useMemo(
+    () => queue.flatMap((decision) => (decision.kind === "permission" ? [decision.permission.chat_id] : decision.kind === "plan" ? [decision.proposal.chat_id] : [])),
+    [queue],
+  );
+  const { chats, tasks, projects, ceo, isFresh } = data;
+  const crewSources = useMemo<CrewSources>(
+    () => ({ chats, tasks, projects, ceo, waitingChatIds, isFresh, nowMs: Date.now() }),
+    [chats, tasks, projects, ceo, waitingChatIds, isFresh],
+  );
+  const crew = useMemo(() => buildCrew(crewSources), [crewSources]);
+  const ceoChat = chats.find((chat) => chat.id === ceo?.chat_id);
+  const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
+
+  const shell: Shell = {
+    api,
+    drafts,
+    intents,
+    isFresh,
+    refresh: data.refresh,
+    chats,
+    crew,
+    crewSources,
+    decisions,
+    mode,
+    setMode: (next) => {
+      persistMode(next, localStorage);
+      setModeState(next);
+    },
+    theme,
+    setTheme: (next) => {
+      applyTheme(next, document.documentElement);
+      persistTheme(next, localStorage);
+      setThemeState(next);
+    },
+    isPhone,
+    tiles,
+    openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
+    openCommandCenter: () => tiles.open({ kind: "command-center" }),
+    showHome: () => setView("home"),
+  };
+
+  const blocker = homeBlocker(data, ceoChat !== undefined);
+  const connectionError = data.isLoaded ? data.error : "";
+  const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
+  const alert = unseen && <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />;
+  const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
+  const ceoArea = (ceoView: "home" | "chat") => (
+    <CeoArea
+      chat={ceoChat}
+      view={ceoView}
+      ceoState={ceoGoblinState}
+      blocker={blocker}
+      connectionError={connectionError}
+      focusRevision={focusRevision}
+      alert={alert}
+      onSent={() => setView("ceo")}
+      onOpenConversation={() => setView("ceo")}
+    />
+  );
+
+  if (isPhone) {
+    return (
+      <ShellContext.Provider value={shell}>
+        <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
+          {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
+        </div>
+      </ShellContext.Provider>
+    );
+  }
+
+  return (
+    <ShellContext.Provider value={shell}>
+      <div className={joinClasses(ROOT_CLASSES, "grid", isSidebarCollapsed ? "grid-app-collapsed" : "grid-app")}>
+        <CrewSidebar
+          isCollapsed={isSidebarCollapsed}
+          ceoState={ceoGoblinState}
+          ceoDetail={ceo ? "all projects" : data.isLoaded ? "not set up" : ""}
+          isCeoOpen
+          crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
+          onToggleCollapsed={toggleSidebar}
+          onNewQuest={() => {
+            setView("home");
+            setFocusRevision((revision) => revision + 1);
+          }}
+          onOpenCeo={() => setView("ceo")}
+        />
+        <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
+      </div>
+    </ShellContext.Provider>
+  );
+}

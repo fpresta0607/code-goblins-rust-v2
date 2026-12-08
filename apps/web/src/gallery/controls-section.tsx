@@ -4,6 +4,7 @@ import { IconButton } from "../ui/icon-button";
 import { Keycap } from "../ui/keycap";
 import { Pick } from "../ui/pick";
 import { PixelHeading } from "../ui/pixel-heading";
+import { GlyphKey } from "../ui/glyph-key";
 import { StateMark } from "../ui/state-mark";
 import { TextButton } from "../ui/text-button";
 import { ALL_STATES, noop } from "./fixtures";
@@ -47,7 +48,10 @@ export function ControlsSection() {
           <IconButton icon="attach" label="Attach" onClick={noop} />
           <IconButton isStrong icon="mic" label="Dictate" onClick={noop} />
           <IconButton icon="pause" label="Pause" onClick={noop} />
-          <IconButton isSend icon="send" label="Send" onClick={noop} />
+          <GlyphKey glyph="send" label="Send" onClick={noop} />
+          <GlyphKey glyph="send" label="Send empty" disabled />
+          <GlyphKey glyph="stop" label="Stop" onClick={noop} />
+          <GlyphKey glyph="confirm" label="Save" onClick={noop} />
           <IconButton isLarge isStrong icon="attach" label="Attach large" onClick={noop} />
           <IconButton icon="close" label="Close" disabled />
         </div>

@@ -11,6 +11,10 @@ const stageRole: Record<string, CrewRole> = {
   review: "reviewer", verify: "tester", finish: "finisher",
 };
 
+export function roleForStage(kind: string): CrewRole {
+  return stageRole[kind] || "neutral";
+}
+
 /** Identity comes from controller bindings, never a provider or title guess. */
 export function roleForChat(id: string, ceo: CeoBinding | null, tasks: readonly { steps: readonly {kind:string;chat_id?:string|null}[] }[]): CrewRole {
   if (ceo?.chat_id === id) return "ceo";

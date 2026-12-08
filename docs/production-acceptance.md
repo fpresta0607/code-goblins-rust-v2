@@ -82,6 +82,9 @@ Neither needs a browser extension, and neither is treated as a security boundary
 Control of the owner's whole desktop is after 2.0.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
 A per-use key such as OpenRouter is used through an agent that accepts any provider, and is never forced into an agent that runs on a subscription.
+A per-use key never runs a model above the owner's price ceiling unless he chose that model himself.
+With no saved choice, Goblins picks a low-cost open-weight model under the ceiling, such as the GLM or Qwen families, from the price catalog and never from a model name written into the engine.
+Settings shows the ceiling, the chosen model and each model's price, and qualification and test runs through a per-use key use the cheapest model that supports tools.
 A stage that loops until its checks pass is run by the engine, never by the agent: a frozen goal and check commands, a fresh session for each pass, the engine runs the checks and decides when to stop, and every loop has a pass, token and time limit.
 Every turn leaves one record on the machine: agent, model, first and last event, tokens by kind, cost from a dated price list, tool calls and errors, why it stopped and what the checks said.
 A turn with no event past its limit is marked stalled, and nothing is exported from the machine unless the owner turns export on.
@@ -92,6 +95,8 @@ Windows builds are signed with V1's signing setup under a V2 identity, and Mac b
 The owner places signing and notarisation credentials in the protected release environment himself; no agent reads or handles them.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
+Delivery inside Goblins goes only through its own gate, which follows V1's no-mistakes delivery policy.
+Goblins does not install, call or hand a goblin the no-mistakes program or skill, so a second gate cannot act on the same work.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
 No independent cloud spend, credentials or subscription entitlements are inferred from this plan.
 
@@ -125,6 +130,13 @@ Under load nothing stalls and nothing floods: sessions beyond what the machine c
 Exercise it with fifty requests across three projects against stand-in agents: a bounded number of sessions run, every task finishes or waits with a reason, follow-ups land in their existing sessions, and never more than one wake is pending.
 Exercise child cap, independent routing, cancellation, priority and resource starvation.
 Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction.
+Away is V1's AFK mode carried forward, taken from V1's own contract and tests and not redesigned.
+Only the owner switches it, from the app or his own terminal; the CEO can switch it only when it quotes the owner's own words asking for it, and never on its own judgment.
+While Away the CEO answers every question a goblin or it would have asked and decides everything that has choices, including landing verified work, and records each decision with what it decided, the evidence and the options it weighed.
+What stays the owner's is only what a tool refuses or needs his own sign-in: credentials, sign-ins, spend his account refuses and updating Goblins itself; anything that deletes data runs only after a backup that can be restored.
+Nothing is asked of the owner and nothing is announced to him while Away; items already waiting are held, not expired.
+Turning Away off saves the return report before the switch flips: what finished, what was decided for him and for the goblins, what was spent, what still needs him and what is still under way, each decision listed with a way to change it that reaches the CEO or goblin once.
+A switch state that cannot be read is an error, never off: nothing is decided or landed until the owner resets it.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
 A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
 Each goblin gets a stable generated name, shown with its quest, its repository and its harness.
@@ -134,7 +146,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 ### B. Universal harness
 
 - [ ] B01 Production ACP driver using the official Rust SDK.
-- [ ] B02 Claude Code, Codex, Gemini CLI, and OpenCode or Pi.
+- [ ] B02 Claude Code, Codex, Gemini CLI, OpenCode and Pi.
 - [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
@@ -159,7 +171,16 @@ The qualification run is the same for every agent: start, a streamed reply, a to
 An agent's version is given work only after it passes, and an update that fails returns to the version that passed.
 Settings lists, per agent and account, the models, modes and effort levels the agent itself reported; routing never names a model the agent did not offer, and price and context size come from the cached public catalog with its date shown.
 Sign-in uses the methods the agent advertises: the engine calls the agent's own sign-in or opens its login command in a terminal tile, and an account is marked signed out when a session is refused for want of sign-in.
+The engine never opens a browser: a sign-in link is handed to the screen the owner is looking at, and that device's default browser opens it.
+On Windows the Windows app opens the link and the local callback is forwarded into WSL; on macOS and a Linux desktop the same machine opens the link and receives the callback.
+On a server with no screen the owner signs in with a key saved in Settings or with the agent's link and code opened on his own device, and an agent that supports only a local callback is shown as needing a forwarded connection.
 A connector is added from the MCP registry format through an allowlist; a remote connector signs in on its own OAuth page, and its token is kept in the system keychain.
+The owner's rules and skills are kept once and shared by every agent: a project's `AGENTS.md` and skills folder travel with its repository, and his own global rules and skills live in one Goblins folder that is linked into the place each agent reads, with that place recorded as data per agent.
+A goblin's role and the owner's global rules reach an agent through the protocol's system prompt where the agent accepts one, and nothing agent-specific is written for it.
+Sessions start lean: a goblin's agent loads only the rules, skills and connectors Goblins hands it, never the owner's personal hooks and connectors, and a skill or a CEO procedure costs one line until it is used.
+Every agent compacts its own context; Goblins tells each agent it understands compaction, shows how full a session is and when it compacted in the same way for every agent, and offers "Compact now" only through a command the agent itself advertises.
+When work moves to another agent it carries a short handoff and the project's notes, so nothing depends on one agent's private memory.
+On a new machine a project's rules and skills arrive with its repository, and the owner's global ones with his Goblins folder.
 More than one account of the same provider can be signed in on one machine, each with its own isolated sign-in, and routing moves to the next account when one reaches its limit.
 Settings groups accounts under their provider and shows for each the email or key name it reports, its plan or per-use billing, what it has used against its limit and when that resets.
 A Usage tile shows this month's spend and use in one place: each plan against its limit, each per-use key in money with its cap, and GitHub Actions minutes and cost by repository, as V1 did.
@@ -234,6 +255,8 @@ Test single-machine operation without Redis.
   A new owner reaches a working CEO without opening a terminal or editing a file.
   Accounts and provider keys are listed in Settings with their logos and what each is used for; a key is entered once, stored in the operating system's keychain, never shown again and never passed to an agent as text.
   The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
+  A provider key saved in Settings signs in every agent that reads that provider's standard variable, with no separate login inside that agent: an OpenRouter key alone is enough for Pi.
+  The variable name for each provider comes from the public model catalog and never from code that names an agent, the key's row shows which agents it signs in, and each of them is probed with the key before it is shown as ready.
   A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in, and on Windows the launcher unlocks the Linux keyring with the owner's Windows sign-in so nothing is asked at each start.
   Where no keyring is available, keys are kept in an owner-only encrypted file.
   Environment variables are edited in Settings for all projects or for one project, where a project's own value wins; a plain value is shown and editable, and a secret is shown only as a mask with the time it last changed.
@@ -339,6 +362,11 @@ When it detects a newer version the owner gets one notice that names what change
 An update never interrupts a running turn: it installs beside the current version, passes its check, switches at a quiet moment, and the previous version stays until the new one has worked.
 A failed update rolls back by itself and says why.
 Agent and connector updates can be set to apply by themselves when idle; an update to the app always asks.
+An agent can have three things to update: the adapter the registry lists, the program that adapter drives when it is installed separately, and that program's own packages and model lists.
+The checker shows each with its installed and offered version, and never reports an agent as current because only its adapter is.
+Goblins installs a starter agent's program into its own versioned folder beside the adapter, so either can be updated, probed and rolled back alone; a program the owner installed himself is shown with its version and updated through that program's own update command, recorded as data per agent.
+After any of the three changes the same probe runs, and a session that the agent refuses for want of sign-in is reported as needing sign-in, not as a failed update.
+Shared skills keep working across an agent update without being copied or reinstalled.
 
 ## After 2.0
 
@@ -415,6 +443,6 @@ Inspect the [V1 load map](https://github.com/fpresta0607/code-goblins/blob/c6c34
 2. Design system: `DESIGN.md`, tokens, art, primitives, gallery and design checks.
 3. New shell: crew sidebar, CEO chat, tiles and one stream renderer.
 4. CEO loop: approve and decline, wake, worker messages.
-5. Harnesses: Codex, Gemini CLI and OpenCode qualified over ACP.
+5. Harnesses: Claude Code, Codex, Gemini CLI, OpenCode and Pi qualified over ACP.
 6. Verified delivery: review, acceptance evidence, merge trains and risk-based escalation.
 7. Remaining v2.0 gates, then installers and publication from a frozen, qualified `main`.

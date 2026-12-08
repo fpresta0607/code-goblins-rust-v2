@@ -2,11 +2,20 @@
 
 The standalone Tauri 2.13.0 shell uses the existing controller and Home. It does not contain a second scheduler, database, browser engine, or provider driver. The crate is isolated from the headless engine dependency graph.
 
-The Workshop menu can reconnect to an existing private controller, start the bundled controller on explicit request, restart the UI, and quit without signalling Herdr or the controller. A missing or unverified connection record never grants access to another service. Only the verified loopback origin and the packaged disconnected screen can be navigated; no remote Tauri IPC capabilities or custom invoke handlers are installed.
+At launch the shell reaches the running private controller or starts it, without a menu choice.
+The window shows one line per step, then Home, or the reason and the one action to take.
+The Workshop menu reconnects, restarts the UI, and quits without signalling Herdr.
+On Linux and macOS quitting never stops the controller.
+On Windows the controller runs inside WSL2, and quitting stops one the shell installed when it has no running or queued job.
+A missing or unverified connection record never grants access to another service. Only the verified loopback origin and the packaged disconnected screen can be navigated; no remote Tauri IPC capabilities or custom invoke handlers are installed.
+The disconnected screen has no script: its Try again link is a navigation the shell intercepts.
 
-Use the Linux/macOS candidate workflow for dependencies, native icon generation, package construction and verification. The initial desktop dependency lock is generated and included as an artifact; review and commit it before the native build can be called reproducible. Production signing, real desktop clean-install and lifecycle certification, WSL2 Windows launcher, native folder picker, safe engine restart/stop, notifications and signed automatic updates remain acceptance work. Do not replace an application bundle while its engine or wrappers are active.
+Use the Linux/macOS candidate workflow for dependencies, native icon generation, package construction and verification. The initial desktop dependency lock is generated and included as an artifact; review and commit it before the native build can be called reproducible. Production signing, real desktop clean-install and lifecycle certification, the Windows installer, native folder picker, safe engine restart/stop, notifications and signed automatic updates remain acceptance work. Do not replace an application bundle while its engine or wrappers are active.
+The Windows job in the same workflow proves the Windows build and the logic that reads `wsl.exe` output against recorded output; it starts no engine and builds no installer.
+What the Windows shell does inside WSL2, and what was checked on a real machine, is in [desktop lifecycle](../../docs/desktop-lifecycle.md#windows-what-the-shell-does-today).
 
-By default the shell reads the private `$HOME/.local/state/goblins-v2` directory. Set an absolute canonical `GOBLINS_STATE_DIR` for a different local installation and `GOBLINS_HC` for an explicitly installed Herdr Core 0.1.23 executable. Missing login or tool dependencies remain visible in the existing Home Doctor.
+On Linux and macOS the shell reads the private `$HOME/.local/state/goblins-v2` directory by default. Set an absolute canonical `GOBLINS_STATE_DIR` for a different local installation and `GOBLINS_HC` for an explicitly installed Herdr Core 0.1.23 executable. Missing login or tool dependencies remain visible in the existing Home Doctor.
+On Windows the state directory is the same path inside Ubuntu, and neither variable is read.
 
 See [desktop lifecycle](../../docs/desktop-lifecycle.md) and [run guide](../../docs/RUN.md).
 

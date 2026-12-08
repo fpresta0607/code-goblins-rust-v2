@@ -57,6 +57,17 @@ See [state snapshot and recovery](state-recovery.md). Snapshot creation requires
 
 Use the Windows PowerShell commands `wsl --list --verbose` and, if needed, `wsl --install -d Ubuntu` as described in the [Microsoft WSL installation guide](https://learn.microsoft.com/en-us/windows/wsl/install). Confirm the intended distribution is version 2. If Windows requests a restart, complete it before starting the Linux shell. The controller, Herdr, Git, agent executables and their authentication must run in the same Linux user environment. Use the Linux filesystem (for example `~/projects` and `~/.local/state/goblins-v2`), not a mounted Windows drive for controller state. Follow the source or verified archive steps above inside the distribution. No production Windows installer is asserted. Do not expose the owner API to your LAN or the internet.
 
+The desktop shell on Windows takes those steps itself once WSL 2 and Ubuntu exist.
+It checks Ubuntu for Git, Python 3, Bubblewrap, Node.js with npx, and OpenSSL.
+It installs the signed engine archive shipped in its installer into `~/.local/share/code-goblins-v2` and places Herdr Core 0.1.23 beside it after checking its SHA-256.
+It starts the controller from the Linux home directory and opens Home when `127.0.0.1` answers from Windows.
+The window names each step and, when one fails, the reason and the one action to take.
+When Ubuntu lacks a tool, run `sudo apt update && sudo apt install -y git python3 bubblewrap nodejs npm openssl` in Ubuntu and choose Try again.
+When WSL or Ubuntu is missing, the window gives the `wsl --install -d Ubuntu` step, which needs an administrator PowerShell and a restart.
+Quitting the shell stops an idle engine it installed and leaves an engine with running or queued work alone.
+The engine's log is `~/.local/state/goblins-v2/desktop-engine.log` inside Ubuntu.
+No Windows installer has been built or tested yet, so today this path runs from source: see [desktop lifecycle](desktop-lifecycle.md#windows-what-the-shell-does-today) for what was checked and how.
+
 Open **Help & setup**, select the controller's execution environment and follow its prerequisites. The guide can prepare a request for the assigned CEO; copy it and send it explicitly in the coordinator conversation. It does not start an agent, install dependencies, or grant permissions. Use Connections and Doctor for actual agent readiness. Sign in using the provider's supported login process, not by pasting keys into chat.
 
 Quick Connect is reachable from Connections or a blank tile. In the SSH Terminal path, install the operating system's OpenSSH client, verify the server's host-key fingerprint through a trusted independent channel, and configure the controller user's known_hosts and default public-key identity or SSH agent. The client uses strict host-key checking, ignores arbitrary ssh_config directives, and disables password prompts and forwarding. The saved host is scoped to the selected project. Opening it requests a Herdr-owned SSH client session through the existing admission queue; a running client alone does not prove authentication succeeded. Inspect terminal output. If the admission response is lost, retry the recorded attempt rather than starting a second one. Revocation prevents new admissions; it does not terminate already admitted sessions. Remote workspace/worker pairing remains unavailable, and SSH access does not authorize automated dispatch or measure the remote machine's resources.

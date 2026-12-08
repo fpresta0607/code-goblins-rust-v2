@@ -15,9 +15,10 @@ type PlanReviewProps = {
   document: ReactNode;
   notes: readonly PlanNote[];
   draft: string;
+  isBusy?: boolean;
   onDraftChange: (draft: string) => void;
   onAddNote: () => void;
-  onDictate: () => void;
+  onDictate?: () => void;
   onApprove: () => void;
   onSendNotes: () => void;
 };
@@ -29,6 +30,7 @@ export function PlanReview({
   document,
   notes,
   draft,
+  isBusy = false,
   onDraftChange,
   onAddNote,
   onDictate,
@@ -63,9 +65,11 @@ export function PlanReview({
         </ol>
         <NoteField draft={draft} onDraftChange={onDraftChange} onSubmit={onAddNote} onDictate={onDictate} />
         <CardFoot>
-          <TextButton onClick={onApprove}>Approve</TextButton>
+          <TextButton disabled={isBusy} onClick={onApprove}>
+            Approve
+          </TextButton>
           <span className="flex-1" />
-          <Keycap icon="send" onClick={onSendNotes}>
+          <Keycap icon="send" disabled={isBusy || notes.length === 0} onClick={onSendNotes}>
             Send notes
           </Keycap>
         </CardFoot>

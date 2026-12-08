@@ -5,7 +5,7 @@ export type ReceiptLine = { label: string; value: string; isGood?: boolean };
 export function Receipt({ title, lines }: { title: string; lines: readonly ReceiptLine[] }) {
   return (
     <div className="flex items-center gap-4 font-mono text-xs leading-relaxed">
-      <WorkingGoblin isLarge isStill label={title} />
+      <WorkingGoblin activity="done" isLarge isStill label={title} />
       <div className="grid min-w-0 flex-1">
         <span className="font-display text-lg leading-snug text-working">{title}</span>
         {lines.map((line) => (

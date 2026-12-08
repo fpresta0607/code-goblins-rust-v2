@@ -7,8 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "test": "node scripts/build-registry.mjs --check && node --experimental-strip-types --test src/*.test.ts src/ui/*.test.ts",
-    "test:browser": "node tests/home.browser.mjs && node tests/offline.browser.mjs && node tests/gallery.browser.mjs",
+    "test": "node scripts/build-registry.mjs --check && node --experimental-strip-types --test src/*.test.ts src/ui/*.test.ts src/shell/*.test.ts",
+    "test:browser": "node tests/home.browser.mjs && node tests/shell.browser.mjs && node tests/offline.browser.mjs && node tests/gallery.browser.mjs",
     "registry:build": "node scripts/build-registry.mjs",
     "registry:check": "node scripts/build-registry.mjs --check"
   },
@@ -22,6 +22,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-markdown": "10.1.0",
+    "react-resizable-panels": "4.27.2",
     "zod": "3.25.76"
   },
   "devDependencies": {
