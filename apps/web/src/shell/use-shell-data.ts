@@ -2,7 +2,7 @@ import { ApiError } from "../client";
 import { usePolled } from "../use-polled";
 import type { Chat, CeoBinding, Project, TaskRecord, WorkspaceClient } from "../workspace-api";
 
-const POLL_INTERVAL_MS = 2500;
+export const POLL_INTERVAL_MS = 2500;
 const NO_PROJECTS: readonly Project[] = [];
 const NO_CHATS: readonly Chat[] = [];
 const NO_TASKS: readonly TaskRecord[] = [];

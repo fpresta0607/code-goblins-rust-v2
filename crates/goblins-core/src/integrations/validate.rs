@@ -53,6 +53,7 @@ pub fn variable(value: &str) -> Result<()> {
 struct SensitiveRules {
     name_fragments: Vec<String>,
     name_words: Vec<String>,
+    name_suffixes: Vec<String>,
     value_prefixes: Vec<String>,
     value_markers: Vec<String>,
     access_key_prefixes: Vec<String>,
@@ -78,6 +79,19 @@ pub fn secret_name(value: &str) -> bool {
         || upper
             .split('_')
             .any(|word| rules.name_words.iter().any(|listed| listed == word))
+        || rules
+            .name_suffixes
+            .iter()
+            .any(|suffix| upper.ends_with(suffix.as_str()))
+}
+
+fn starts_a_word(text: &str, prefix: &str) -> bool {
+    text.match_indices(prefix).any(|(index, _)| {
+        text[..index]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_ascii_alphanumeric())
+    })
 }
 
 pub fn loads_code(name: &str) -> bool {
@@ -134,7 +148,7 @@ pub fn looks_like_credential(value: &str) -> bool {
         || rules
             .value_prefixes
             .iter()
-            .any(|prefix| lower.starts_with(prefix.as_str()))
+            .any(|prefix| starts_a_word(&lower, prefix))
         || has_access_key_id(value)
         || has_signed_token(value)
         || has_address_password(value)
@@ -528,6 +542,10 @@ mod tests {
             "SLACK_WEBHOOK_URL",
             "SENTRY_DSN",
             "SESSION_ID",
+            "DOOR_PASSCODE",
+            "AWS_CREDS",
+            "WALLET_SEED",
+            "GHPAT",
         ] {
             assert!(secret_name(name), "{name}");
         }
@@ -538,21 +556,25 @@ mod tests {
 
     #[test]
     fn values_that_carry_a_credential_are_recognised() {
+        let access_key = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+        let signed = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
         for value in [
-            "AKIAIOSFODNN7EXAMPLE",
-            "id=ASIAIOSFODNN7EXAMPLE;region=eu",
-            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
-            "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
-            "postgres://admin:hunter2@db.internal:5432/app",
-            "https://user:pass@example.com/",
-            "sk-or-v1-0123456789",
-            "AIzaSyExample",
-            "password=hunter2",
+            access_key.clone(),
+            format!("id={};region=eu", access_key.replacen("AKIA", "ASIA", 1)),
+            signed.clone(),
+            format!("Bearer {signed}"),
+            "postgres://admin:hunter2@db.internal:5432/app".into(),
+            "https://user:pass@example.com/".into(),
+            "sk-or-v1-0123456789".into(),
+            "the key is sk-or-v1-0123456789 here".into(),
+            "AIzaSyExample".into(),
+            "password=hunter2".into(),
         ] {
-            assert!(looks_like_credential(value), "{value}");
+            assert!(looks_like_credential(&value), "{value}");
         }
         for value in [
             "debug",
+            "risk-free and task-based",
             "https://example.com/path?q=1",
             "ssh://git@github.com/owner/repo",
             "AKIA is an access key prefix",
@@ -574,6 +596,19 @@ mod tests {
             "GIT_SSH_COMMAND",
             "GIT_CONFIG_GLOBAL",
             "node_options",
+            "GIT_PAGER",
+            "GIT_EDITOR",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_PROXY_COMMAND",
+            "GLIBC_TUNABLES",
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "PYTHONBREAKPOINT",
+            "RUSTC_WRAPPER",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+            "DOTNET_STARTUP_HOOKS",
+            "PS4",
+            "ELECTRON_RUN_AS_NODE",
         ] {
             assert!(loads_code(name), "{name}");
         }

@@ -28,6 +28,7 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
 const SETTINGS_SECTION = 'section[aria-labelledby="settings-heading"]';
+const QUESTS_SECTION = 'section[aria-labelledby="quests-heading"]';
 /** A fictional key. It must never leave the field it is typed into. */
 const TYPED_SECRET = "example-value-typed-in-the-test";
 
@@ -140,7 +141,9 @@ async function assertSettingsContent(page, label) {
 
   const help = scene("Settings and Help").getByRole("region", { name: "Help", exact: true });
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
-  await assertShown(help, ["Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Stop a goblin"], label);
+  await assertShown(help, ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Stop a goblin"], label);
+  await assertShown(state("Help: no CEO to ask"), ["The CEO", "Away"], label);
+  assert.equal(await state("Help: no CEO to ask").getByText("Start tour", { exact: true }).count(), 0, `${label}: no tour while there is no CEO`);
   assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Esc"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
@@ -418,6 +421,8 @@ try {
     assert.ok(width <= 390, `${label}: the settings scenes are ${width}px wide`);
     assert.deepEqual(await phone.evaluate(overflowing, SETTINGS_SECTION), [], `${label}: nothing reaches past the edge`);
     await assertClean(phone, SETTINGS_SECTION, label);
+    assert.deepEqual(await phone.evaluate(overflowing, QUESTS_SECTION), [], `${label}: no quest state reaches past the edge`);
+    await assertClean(phone, QUESTS_SECTION, label);
     await assertSettingsContent(phone, label);
   }
   await phone.close();

@@ -2,6 +2,7 @@ import { Icon } from "../../Icon";
 import { Goblin } from "../goblin";
 import { Keycap } from "../keycap";
 import { Pick } from "../pick";
+import { StageGraph } from "../stage-graph";
 import { StageRow } from "../stage-row";
 import { TextButton } from "../text-button";
 import { CardFoot } from "./card-foot";
@@ -58,13 +59,7 @@ export function PlanProposal({
           <Pick lead={<Icon name="list" />} label="Playbook" value={playbook} note="playbook" onClick={onPickPlaybook} />
           <Pick lead={<Icon name="shield" />} label="Checking tier" value={checkingTier} note="checking" onClick={onPickCheckingTier} />
         </div>
-        {stageRows.map((row) => (
-          <div key={row.map((stage) => stage.id).join()} className={row.length > 1 ? "grid w-full grid-cols-2 gap-2" : "w-full"}>
-            {row.map((stage) => (
-              <StageRow key={stage.id} {...stage} isOpen={stage.id === selectedStageId} onSelect={() => onSelectStage(stage.id)} />
-            ))}
-          </div>
-        ))}
+        <StageGraph rows={stageRows} renderStage={(stage) => <StageRow {...stage} isOpen={stage.id === selectedStageId} onSelect={() => onSelectStage(stage.id)} />} />
         <div className="w-full">
           <CardFoot>
             <TextButton onClick={onEdit}>Edit</TextButton>

@@ -46,7 +46,7 @@ export function SettingsStates() {
         <StorageFixture />
       </StateTile>
       <StateTile isBare icon="spark" name="Help" detail="no CEO to ask">
-        <HelpPanel onStart={noop} />
+        <HelpPanel onIdea={noop} onStart={noop} />
       </StateTile>
     </StateGrid>
   );

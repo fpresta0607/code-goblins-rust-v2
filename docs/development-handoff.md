@@ -30,7 +30,13 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 ## Work in flight
 
-Status as of December 8 at 15:00 Central, written by the session that resumed this work on another account.
+CI on the pushed tip `5e93c51` is red for two reasons, both from the keys work, and a third round on that branch is fixing them: the isolated keyring test fails on the runner at `crates/goblins-core/tests/secret_service.rs:114` because `secret-tool store` fails on its private bus, and GitHub's secret scanner reports a made-up JSON Web Token in a test in `integrations/validate.rs`.
+The scanner checks every commit of the pull request, so the made-up token stays flagged in history after the fix until the owner marks that incident as a test value in his GitGuardian dashboard.
+The rule that follows: no credential-shaped literal in the source; tests build such values at run time.
+The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
+On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
+
+Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
 The TLA+ models merged locally as `010b027` after that push and are not pushed yet.
 `feat/v2-integration` was pushed on December 8 with everything up to the repository rules merge and this section; pushes are batched because each one starts the long desktop builds.
@@ -52,21 +58,35 @@ A worker listed as running belongs to that session; if the session has ended, re
   - Seen in the code by the modeller and not modelled: an existing chat keeps the agent version it was created with, so the long-lived CEO conversation never moves to an update; nothing returns to the previous version when a switched version then fails real work; a switch can wait forever for a quiet moment; and a first install points the catalog at the agent before its probe, with only the ready flag keeping work away.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
   Reported with the fifty request load test green and four engine defects fixed, the largest a chat step that read every conversation on each pass.
-  Green on `608fa9a` after its history cost test was changed from an exact SQLite step count to a fixed bound of 64 steps across 10 and 5,000 finished items.
-  Not merged: it is merging the current integration branch and passing the rules, and then fixing a code review's findings.
-  The medium ones: the cost test cannot see plan parsing and saving, which every pass does for every open plan; a follow-up whose held task can never become ready waits forever with no wake; and the list of held work is cut off at 128 live and 16 ready tasks, so a follow-up can open a new session.
+  Merged locally as `a1387d2` (tip `ddbf189`) after a fix round that the worker reports fixed all fourteen findings, each with a regression test: the code review's eight below and the model checker's five plus a launch cut off by a stop that stayed "running".
+  A quiet pass now reads each open plan once and writes none; its cost is the same for 1 or 30 waiting tasks in a plan and grows only with open plans, bounded at 64 plans of 32 nodes, and the engine still decodes each open plan's JSON, which the step counter does not see.
+  The checks on the merged result were running when this was written.
+  The review's medium findings, now reported fixed: the cost test cannot see plan parsing and saving, which every pass does for every open plan; a follow-up whose held task can never become ready waits forever with no wake; and the list of held work is cut off at 128 live and 16 ready tasks, so a follow-up can open a new session.
   The low ones: a session count read outside the claiming transaction, a session tick quadratic in queued sessions, a wake that may stick to a replaced CEO chat, no wake when a node is dropped at a plan deadline, and a load test that never checks each finished task is reported in exactly one wake.
   Its work makes these lines of `docs/portfolio-and-mobile.md` wrong, still to be corrected: 30, 54, 56, 57 and 119.
 - `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): merged as `af7604c`.
   Its second round merged as `93ec4b0`: one shared press for every engine operation (`use-operation-press.ts`), a first run that offers only ready agents and lasts until the CEO has a turn, the slash menu in goblin tiles through the one composer, a copy check in the design lint that removed four disclaimer lines, and the code review's fixes.
   Two things it could not settle in the web app, both for the engine: the CEO setup route requires a registered `project_id`, so the first run now makes the owner choose a project for the CEO, where `DESIGN.md` says the CEO works across every project; and the shell test fixture still answers `/v2/agents` with 404 by default although the engine serves it.
 - `worktree-agent-a3d373ae295daf304`: the feature map tied to the code's types, a driver command that opens a feature by id against the fixture controller and runs the design checks, a browser test that walks the whole map, and the skill `.agents/skills/goblins-verify/SKILL.md`.
-  Running.
+  Built at `e72ae4c` with 36 features and green checks; not merged, because it is merging the current integration branch and adding the tour to the map first.
+  The driver is `node tests/feature.mjs [feature] [--theme night|light] [--width desktop|phone] [--out picture.png]` in `apps/web` after a build, and the walk covers 120 views in about 35 seconds.
+  A new tile kind, launcher tool, card kind or first-run step without a map entry fails `tsc`, so the Quests tile must add its entry when it merges.
+  It found that six of the nine launcher tools in `DESIGN.md` are not in the new shell yet and show as disabled: terminal, browser, files, Git, quests and connections. Quests is in flight; the other five are remaining work for the shell, and the older workspace at `#legacy` still holds a terminal and a browser.
 - `worktree-agent-a1f44d0888f87f8e7`: the Quests tile from `DESIGN.md`: each quest as a live stage map with one block per check, the checks of a chosen stage with their evidence, and the project's rules, on typed contracts with "not reported yet" where the engine serves nothing.
-  Running; it reports the routes and fields the engine must add, which belong to step 6 of the remaining work.
-- `worktree-agent-aefd26e048cc08c73`: the five-card tour led by the CEO and the five ideas in the Help tile, with every teaching sentence in one content file that the design lint allows.
-  Running; the owner asked for it on December 8 and `DESIGN.md` has the Tour entry.
+  Merged locally as `4894707` (tip `1b052ee`); the plan card and the tile draw stages through one file, `apps/web/src/ui/stage-graph.tsx`, top to bottom with stages that run together side by side.
+  From live engine data today it shows quests, stages with their goblins and states, a verify stage's gate receipt as its check, and the reason a waiting quest waits.
+  Everything else says "not reported yet" until the engine serves two routes, which belong to step 6 of the remaining work:
+  `GET /v2/tasks/{id}/checks` returning `tier` and `stages` as a list of `{step_id, depends_on, checks}`, each check with `id`, `name`, `result` (passed, failed or not_run), an optional `summary`, `ran_by` (`{kind:"engine"}` or `{kind:"goblin", step_id}`), and for a passed or failed check `commit` and `evidence {receipt_id, command?, output?, findings}`;
+  and `GET /v2/projects/{id}/rules` returning `{rules: [{id, name, count, previous_count}]}`.
+  Known gaps: `/v2/tasks` is still read through the shell's older unvalidated reader, a task whose stage is queued still shows working pips, and the engine's waiting reasons are not written in one style.
+- `worktree-agent-aefd26e048cc08c73`: the five-card tour led by the CEO and the five ideas in the Help tile, with every teaching sentence in `apps/web/src/ui/help/help-content.ts`, the one file the design lint allows them in.
+  Merged locally as `6598665`; the owner asked for it on December 8 and `DESIGN.md` has the Tour entry.
+  Two cards say less than `DESIGN.md` intends, so that the product claims nothing it does not do yet: the quest card's press starts a new quest and leaves out "open a quest to see what passed" until the Quests tile lands, and the Away card says only that Shift Tab switches modes, because Away is a local setting until the engine work lands.
+  Help's older line "Go away: the CEO decides and reports back" makes that claim already and is true only once Away mode merges.
+  Whether the tour was offered is kept in local storage as `goblins-tour`, the way the mode and theme are kept.
 - At 15:15 the owner interrupted the session, which stopped the keys, CEO, release and feature map workers; he then said to continue, and each was resumed from its transcript with its uncommitted edits intact.
+- The agent install fix round is running on `worktree-agent-aab51f2e4aa64f90d`, from the integration branch with the keys and CEO work merged: the owner's sign-in decision, the model's findings, the security review's findings, the two replies that disagree with the web contract, and the flaky test.
+- The engine worktree for Away mode (remaining work, step 2) was started at the same time on its own branch, porting V1's AFK contract from `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md`; its branch name is in `git worktree list` as the newest `worktree-agent-` entry.
 - `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
   Merged locally as `31ec7b8` after its fix round (tip `61a707c`), which the worker reports fixed all nine findings below; a second security pass on that round and the checks on the merged result were running when this was written.
   The round added: a stream scrubber that holds back any tail that could begin a secret and matches base64, URL, JSON and hex forms; `catalog/agent-variables.json`, which says which agents read which provider variable, with `POST /v2/keys/{provider}/agents/{agent}/remove`; `catalog/sensitive.json` for sensitive and refused names; a recorded store choice in `secret-store.json` with `POST /v2/secret-store` to change it; and the secret type in its own module, cleared on drop.
@@ -100,6 +120,8 @@ A worker listed as running belongs to that session; if the session has ended, re
   A second review confirmed the signing jobs now meet the rule and found one new high problem, which a third round is fixing: the MSI is signed with only the program inside it checked, so the unprivileged bundling job could add files or an install-time action.
   The same round makes `sha256sum --check` strict, compares the publisher after signing, and re-checks the pinned minisign release and its key format.
   Running the scripts suite in WSL from a Windows worktree needs `GIT_DIR` and `GIT_WORK_TREE` set, because Linux git cannot follow the worktree's `.git` path.
+  The fourth round (commits `ae6facd`, `f798d7e`, `51b4f68`, `f9035ce`) replaced the deny-list with exact equality against `apps/desktop/src-tauri/windows-installer-content.txt`, split the content check from the signature check, and added a pull request job in `native-desktop.yml` that builds an unsigned MSI and runs the content check.
+  Most of that expected content can only be recorded from a real build, so the branch was pushed as `wip/release-pipeline` and run `48165707605` of the desktop workflow was dispatched on it; it is expected to fail and list the real tables, which the worker then reviews, records and pins, with the WiX binary's hash, before a second run and a last review.
   Windows now ships an MSI and not an NSIS installer, because the NSIS uninstaller is generated and signed inside the bundler; the MSI installs per machine with an administrator prompt, a pre-release tag must be numeric such as `v2.0.0-1`, and each run asks for five approvals.
   On December 8 the owner chose the MSI on my recommendation, for long-term maintenance; `DESIGN.md` now says the app installs from each platform's own signed package and that the first launch prepares what the machine lacks.
   The worker is moving the development build from NSIS to the same format.
@@ -117,6 +139,8 @@ A worker listed as running belongs to that session; if the session has ended, re
 
 1. Merge the work in flight.
 2. Away mode in the engine, ported from V1's AFK contract (rules are in the acceptance document, section A).
+   After it, assignment and overlap, which the owner put into 2.0 on December 8 with "Yes add it all for 2.0": one engine record of what is running, where, on what and since when; stages that name what they will touch; a wake when two running goblins edit the same file; one line per open quest at the start of a session; and the CEO's choice among adding work to the session that holds it, queueing it, or starting a new session, with the reason on the quest's card.
+   It is not started: it changes the same controller files as Away mode and waits for an engine build slot.
 3. Remove the older per-agent drivers so ACP is the only driver, then qualify each starter agent live.
 4. Wire the web contract to real routes: accounts, keys and environment in the keychain, usage and spend, updates, storage.
 5. Shared rules and skills, lean sessions and the compaction capability (acceptance document, section B).

@@ -53,6 +53,18 @@ test("lintSource allows rounded-full only in the radio file", () => {
   assert.deepEqual(rulesFor(source, "src/ui/keycap.tsx"), ["no-pill"]);
 });
 
+const TEACHING_SENTENCE = 'export const text = "Each goblin is one agent at work. Open one to watch its session.";';
+
+test("lintSource lets the one teaching content file hold a sentence", () => {
+  assert.deepEqual(rulesFor(TEACHING_SENTENCE, "src/ui/help/help-content.ts"), []);
+});
+
+for (const file of ["src/ui/help/help-panel.tsx", "src/shell/tour.tsx", "src/shell/help-content.ts", "src/ui/help/help-content.tsx", "src/ui/cards/setup-ceo-card.tsx"]) {
+  test(`lintSource flags a teaching sentence in ${file}`, () => {
+    assert.deepEqual(rulesFor(TEACHING_SENTENCE, file), ["no-helper-sentence"]);
+  });
+}
+
 test("lintSource lets fixture data in the gallery hold sentences", () => {
   assert.deepEqual(rulesFor('export const notes = [{ text: "The checkout test fails about 1 run in 12." }];', "src/gallery/card-fixtures.tsx"), []);
 });

@@ -68,6 +68,7 @@ export interface TaskRecord {
   } | null;
   cleanup: "retained" | "pending" | "removed";
   last_error?: string | null;
+  waiting_reason?: string | null;
   created_at_ms: number;
   updated_at_ms: number;
 }

@@ -3,15 +3,17 @@ use super::{
     StoredSecret,
 };
 use security_framework::{
-    item::{ItemClass, ItemSearchOptions, Limit},
+    item::{ItemClass, ItemSearchOptions, Limit, SearchResult},
     os::macos::keychain::SecKeychain,
     passwords::{delete_generic_password, get_generic_password, set_generic_password},
 };
+use std::collections::HashMap;
 use zeroize::Zeroizing;
 
 const ITEM_NOT_FOUND: i32 = -25300;
 const INTERACTION_NOT_ALLOWED: i32 = -25308;
 const STATE_ACCOUNT: &str = "keychain-state";
+const ACCOUNT_ATTRIBUTE: &str = "acct";
 
 pub(super) struct Keychain;
 
@@ -125,4 +127,34 @@ impl Keyring for Keychain {
             .await
         })
     }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async { without_prompts(listed).await })
+    }
+}
+
+fn listed() -> Result<Vec<SecretAddress>> {
+    let found = match ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(SERVICE)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search()
+    {
+        Ok(found) => found,
+        Err(error) if error.code() == ITEM_NOT_FOUND => return Ok(Vec::new()),
+        Err(error) => return Err(failure(error)),
+    };
+    Ok(found
+        .iter()
+        .filter_map(SearchResult::simplify_dict)
+        .filter_map(|attributes| {
+            let pairs: HashMap<&str, &str> = attributes
+                .get(ACCOUNT_ATTRIBUTE)?
+                .split(';')
+                .map(|pair| pair.split_once('='))
+                .collect::<Option<_>>()?;
+            SecretAddress::recognised(|name| pairs.get(name).copied())
+        })
+        .collect())
 }

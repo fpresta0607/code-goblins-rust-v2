@@ -126,6 +126,14 @@ The CEO starts a task, is woken exactly once when it finishes or asks a question
 A follow-up to work a goblin already holds goes to that goblin's session, not a new one.
 The CEO starts a new session only for a new piece of work, another project, or a session whose context is nearly full.
 Related requests for one project are grouped into one plan, and what a session learned is written to the project's notes so the next session starts from it.
+Each stage of a plan names what it will touch, as folders or as features where the project has a feature map, and two quests whose claims overlap do not run side by side: the second waits with a reason or joins the first plan.
+When two running goblins in one project edit the same file, the engine wakes the CEO once with both quests named, and the CEO decides which continues; the engine knows this from the edits each agent reports, never from the agents telling each other.
+A new session starts with one line for each open quest in its project.
+When several quests finish together the CEO's report to the owner is one message that groups them by project, and the Quests tile lists quests and rules under the name of their project.
+The engine keeps one record of what is running, where it runs, what it touches and when it started, and assignment is made from it.
+For each new piece of work the CEO chooses one of three: add it to the session that already holds the overlapping work, queue it behind that quest, or start a new session; the quest's card says which was chosen and why.
+Work added to a running session waits for that session's next safe boundary and is never typed into a turn in progress.
+These choices rest only on the engine's records and on what each agent reports through the protocol, so they are the same for every agent.
 Under load nothing stalls and nothing floods: sessions beyond what the machine can run wait in a visible queue with a reason, wakes that arrive together reach the CEO as one message, and the controller's work per tick does not grow with the number of waiting tasks.
 Exercise it with fifty requests across three projects against stand-in agents: a bounded number of sessions run, every task finishes or waits with a reason, follow-ups land in their existing sessions, and never more than one wake is pending.
 Exercise child cap, independent routing, cancellation, priority and resource starvation.
