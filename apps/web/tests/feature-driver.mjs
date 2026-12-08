@@ -115,18 +115,20 @@ function addQuest(fixture) {
   fixture.questChecks.set("login-fix", {
     tier: "standard",
     stages: [
-      { step_id: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
+      { step_id: "plan", kind: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
       {
         step_id: "build",
+        kind: "implement",
         depends_on: ["plan"],
         checks: [
           ran("type-check", "Type check", undefined, { command: ["npx", "tsc", "--noEmit"] }),
           ran("unit-tests", "Unit tests", "212 passed", { command: ["npm", "test"], output: "tests 212\npass 212\nfail 0" }),
         ],
       },
-      { step_id: "review", depends_on: ["build"], checks: [{ ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } }] },
+      { step_id: "review", kind: "review", depends_on: ["build"], checks: [{ ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } }] },
       {
         step_id: "test",
+        kind: "verify",
         depends_on: ["build"],
         checks: [
           { ...ran("acceptance-tests", "Acceptance tests", "1 of 4 failed", { command: ["npm", "run", "test:browser"], findings: ["The refresh timer starts after the token has expired"] }), result: "failed" },

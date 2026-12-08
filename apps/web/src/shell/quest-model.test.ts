@@ -6,7 +6,7 @@ import type { Loadable } from "../ui/loadable.ts";
 import type { QuestStageView } from "../ui/quests/quest-types.ts";
 import type { Project, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
-import { questDetail, questList, questProjects } from "./quest-model.ts";
+import { questDetail, questGroups, questList } from "./quest-model.ts";
 
 type Step = TaskRecord["steps"][number];
 
@@ -52,14 +52,23 @@ test("stages that run together sit side by side in the order the quest runs them
 test("each stage carries its goblin, its name and its state as the engine reports them", () => {
   const stages = detail(ready(QUEST_CHECKS)).rows.flat();
   assert.deepEqual(
-    stages.map(({ name, persona, state }) => [name, persona, state]),
+    stages.map(({ name, persona, state, isReached }) => [name, persona, state, isReached]),
     [
-      ["Plan", "planner", "done"],
-      ["Build", "builder", "done"],
-      ["Review", "reviewer", "working"],
-      ["Test", "tester", "working"],
+      ["Plan", "planner", "done", true],
+      ["Build", "builder", "done", true],
+      ["Review", "reviewer", "working", true],
+      ["Test", "tester", "working", true],
     ],
   );
+});
+
+test("stages the engine plans but has not started follow the started ones, waiting where the graph puts them", () => {
+  const started = task("Login timeout fix", { steps: LOGIN_STEPS.slice(0, 3) });
+  const rows = detail(ready(QUEST_CHECKS), LOADING, started).rows;
+  assert.deepEqual(ids(rows), [["plan"], ["build"], ["review", "test"]]);
+  const planned = stageOf(rows, "test");
+  assert.deepEqual([planned?.name, planned?.persona, planned?.state, planned?.isReached], ["Test", "tester", "idle", false]);
+  assert.deepEqual(stageOf(rows, "test")?.checks, stageOf(detail(ready(QUEST_CHECKS)).rows, "test")?.checks);
 });
 
 test("a failed check shows its result, who ran it, its commit and the evidence the engine holds", () => {
@@ -221,6 +230,23 @@ for (const [state, expected] of STEP_STATE_CASES) {
   });
 }
 
+test("the line reaches a stage once the engine reports work there, and not before", () => {
+  const states = ["pending", "queued", "running", "completed", "failed", "uncertain", "cancelled"];
+  const quest = task("every state", { steps: states.map((state) => ({ id: state, kind: "implement", state })) });
+  assert.deepEqual(
+    detail(UNAVAILABLE, LOADING, quest).rows.flat().map((stage) => [stage.id, stage.isReached]),
+    [
+      ["pending", false],
+      ["queued", false],
+      ["running", true],
+      ["completed", true],
+      ["failed", true],
+      ["uncertain", true],
+      ["cancelled", false],
+    ],
+  );
+});
+
 test("a stage of a kind this build does not know keeps the engine's word and the neutral goblin", () => {
   const quest = task("Ship it", { steps: [{ id: "deploy", kind: "deploy", state: "pending" }] });
   const [[stage]] = detail(UNAVAILABLE, LOADING, quest).rows;
@@ -292,9 +318,29 @@ test("a quest that waits says what the engine reports it waits for, and a quest 
   );
 });
 
-test("rules are read for each project a quest belongs to, once, by its name", () => {
-  assert.deepEqual(questProjects(["atlas", "studio", "atlas"], [ATLAS]), [
-    { id: "atlas", name: "Atlas" },
-    { id: "studio", name: "studio" },
-  ]);
+const STUDIO: Project = { id: "studio", name: "Studio", cwd: "/projects/studio", created_at_ms: 0 };
+
+test("quests are grouped under their project's name, each project where its newest quest falls, and a project the engine does not report goes last with no name", () => {
+  const quests = questList(
+    sources([
+      task("atlas-old", { created_at_ms: 1 }),
+      task("studio-new", { created_at_ms: 9, project_id: "studio" }),
+      task("ghost", { created_at_ms: 8, project_id: "unregistered" }),
+      task("atlas-new", { created_at_ms: 7 }),
+      task("studio-old", { created_at_ms: 2, project_id: "studio" }),
+    ]),
+    [{ ...QUEST_PLAN, runs: [{ nodes: [{ ...QUEST_PLAN.runs[0].nodes[1], project_id: "studio" }] }] }],
+  );
+  assert.deepEqual(
+    questGroups(quests, [ATLAS, STUDIO]).map((group) => [group.projectId, group.projectName, group.quests.map((quest) => quest.id)]),
+    [
+      ["studio", "Studio", ["studio-new", "studio-old", "checkout-banner"]],
+      ["atlas", "Atlas", ["atlas-new", "atlas-old"]],
+      [null, null, ["ghost"]],
+    ],
+  );
+});
+
+test("no quests make no groups", () => {
+  assert.deepEqual(questGroups([], [ATLAS]), []);
 });

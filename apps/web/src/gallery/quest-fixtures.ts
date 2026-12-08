@@ -8,6 +8,7 @@ export const QUEST_CHECKS: QuestChecks = {
   stages: [
     {
       step_id: "plan",
+      kind: "plan",
       depends_on: [],
       checks: [
         {
@@ -23,6 +24,7 @@ export const QUEST_CHECKS: QuestChecks = {
     },
     {
       step_id: "build",
+      kind: "implement",
       depends_on: ["plan"],
       checks: [
         {
@@ -55,6 +57,7 @@ export const QUEST_CHECKS: QuestChecks = {
     },
     {
       step_id: "review",
+      kind: "review",
       depends_on: ["build"],
       checks: [
         {
@@ -71,6 +74,7 @@ export const QUEST_CHECKS: QuestChecks = {
     },
     {
       step_id: "test",
+      kind: "verify",
       depends_on: ["build"],
       checks: [
         {
