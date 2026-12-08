@@ -68,8 +68,10 @@ On December 8 the owner added a verification standard, to be built into that wor
 - A driver that a worker calls to open a named feature against the fixture controller, run the in-page design checks in `apps/web/tests/inspect-ui.mjs` and save a picture, so that a worker verifies its own UI work without exploring the page each time.
   Start both after the shell wiring branch merges, because that branch changes the feature set.
 - Each state machine the acceptance document names (agent install, update and rollback; CEO wakes and once-only decisions; the Away switch; the merge train) becomes an explicit transition function with a test that explores every event sequence up to a bound and asserts the contract's invariants.
-- TLA+ models, for the protocols that cross a controller restart or two clients, need Java and the TLC checker.
-  Neither is on this machine, nor is Lean; the owner was asked on December 8 whether to download Java and TLC.
+- TLA+ models, for the protocols that cross a controller restart or two clients.
+  On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
+  The branch `worktree-agent-a3d914e06530bbc2d` is writing models of CEO wakes with once-only decisions and of agent update with rollback, with `scripts/check-models.sh` and a CI job; it reports findings and changes no engine code.
+  Lean is not installed and nothing here needs it yet.
 
 ## How to work here without losing time
 
