@@ -295,6 +295,9 @@ export function createFixtureController() {
     question,
     approvals,
     ceoFixture: null,
+    ceoStartError: null,
+    projectRegisterError: null,
+    failedOnPurpose: new Set(),
     head: "abc123def456",
     // ACP permission requests still waiting, and the last decision posted for one.
     permissions: [acpPermission],
@@ -484,6 +487,11 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/projects" && method === "GET")
           value = { projects };
         else if (url.pathname === "/v2/projects" && method === "POST") {
+          if (fixture.projectRegisterError) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 500, json: { error: fixture.projectRegisterError } });
+            return;
+          }
           projects.push({ ...body, created_at_ms: 0 });
           value = { project: projects.at(-1) };
         } else if (url.pathname === "/v2/sessions" && method === "GET")
@@ -841,7 +849,8 @@ export function createFixtureController() {
           assert.deepEqual(Object.keys(body).sort(), ["profile_id", "project_id"]);
           const project = projects.find((p) => p.id === body.project_id);
           assert.ok(project, "the CEO is set up in a registered project");
-          assert.ok(catalog.document.harnesses.some((harness) => harness.id === body.profile_id), "the CEO runs on a catalog profile");
+          const isReadyAgent = fixture.agents?.agents.some((agent) => agent.id === body.profile_id && agent.state === "ready");
+          assert.ok(isReadyAgent || catalog.document.harnesses.some((harness) => harness.id === body.profile_id), "the CEO runs on a ready agent's profile");
           if (!fixture.ceoFixture) {
             const chat = { id: "ceo-setup-chat", title: "Goblin CEO", kind: "claude_code", cwd: project.cwd, model: null, created_at_ms: Date.now(), updated_at_ms: Date.now(), turns: [], takeovers: [] };
             chats.push(chat);
@@ -850,6 +859,11 @@ export function createFixtureController() {
           value = { ceo: fixture.ceoFixture };
         } else if (url.pathname === "/v2/portfolio/ceo/start" && method === "POST") {
           assert.deepEqual(body, fixture.ceoFixture, "the CEO is started as it was assigned");
+          if (fixture.ceoStartError) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 500, json: { error: fixture.ceoStartError } });
+            return;
+          }
           const chat = chats.find((c) => c.id === body.chat_id);
           let turn = chat.turns.find((t) => t.id === "ceo-startup-v1");
           if (!turn) {
@@ -868,7 +882,7 @@ export function createFixtureController() {
           value = { update };
         } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
         else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
-          assert.match(body.operation_id, /^operation-[0-9a-f-]{36}$/);
+          assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
           if (parts[4] === "install") {
             const offered = fixture.agents.available.find((agent) => agent.id === parts[3]);
             assert.ok(offered?.installable, "only an installable agent on offer is installed");

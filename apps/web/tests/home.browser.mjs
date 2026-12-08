@@ -476,10 +476,7 @@ try {
   assert.ok(viewCount >= 6);
   await page.reload();
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
-  assert.equal(
-    await page.locator(".flexlayout__tab_button").count(),
-    viewCount,
-  );
+  await expect(page.locator(".flexlayout__tab_button")).toHaveCount(viewCount);
   assert.equal(requests.filter((r) => r.path.endsWith("/kill")).length, 0);
 
   await addTile("Context");

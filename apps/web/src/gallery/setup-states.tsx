@@ -37,6 +37,12 @@ export function SetupStates() {
         <SetupState name="no projects yet">
           <SetupProjectsFixture projects={[]} />
         </SetupState>
+        <SetupState name="nothing chosen yet">
+          <SetupProjectsFixture />
+        </SetupState>
+        <SetupState name="a folder not added">
+          <SetupProjectsFixture failure="Type the folder's whole path" />
+        </SetupState>
         <SetupState name="nothing chosen">
           <SetupCeoFixture initialId={null} />
         </SetupState>
@@ -45,6 +51,9 @@ export function SetupStates() {
         </SetupState>
         <SetupState name="start failed">
           <SetupCeoFixture failure="a CEO is already assigned to another project" />
+        </SetupState>
+        <SetupState name="set up, not started">
+          <SetupCeoFixture isSetUp initialId={null} failure="the CEO's agent did not answer" />
         </SetupState>
       </div>
     </GalleryGroup>

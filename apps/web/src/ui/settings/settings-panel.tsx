@@ -19,6 +19,7 @@ type SettingsPanelProps = {
   data: SettingsData;
   view: SettingsView;
   failures: SettingsFailures;
+  isBusy?: boolean;
   actions: SettingsActions;
   /** The time the figures are read at. */
   now: number;
@@ -27,7 +28,7 @@ type SettingsPanelProps = {
 
 /** The body of the Settings tile: one list, from the app and its updates down to what it holds on disk.
     While everything is loading, or after everything failed, the list is one line and not the same line nine times. */
-export function SettingsPanel({ data, view, failures, actions, now, children }: SettingsPanelProps) {
+export function SettingsPanel({ data, view, failures, isBusy = false, actions, now, children }: SettingsPanelProps) {
   const agents = data.agents.status === "ready" ? data.agents.data : [];
   const updates = data.updates.status === "ready" ? data.updates.data.updates : [];
   const opening = OPENING_SECTIONS.map((section) => data[section]);
@@ -54,6 +55,7 @@ export function SettingsPanel({ data, view, failures, actions, now, children }: 
         updates={data.updates}
         isAutoUpdate={data.isAutoUpdate}
         failure={failures.updates}
+        isBusy={isBusy}
         now={now}
         onApply={actions.onApplyUpdate}
         onApplyAll={actions.onApplyAllUpdates}
@@ -65,6 +67,7 @@ export function SettingsPanel({ data, view, failures, actions, now, children }: 
         models={data.models}
         openAccountId={view.openAccountId}
         failure={failures.accounts}
+        isBusy={isBusy}
         now={now}
         onOpenAccount={actions.onOpenAccount}
         onSignIn={actions.onSignInAccount}
@@ -77,6 +80,7 @@ export function SettingsPanel({ data, view, failures, actions, now, children }: 
         updates={updates}
         isRegistryOpen={view.isRegistryOpen}
         failure={failures.agents}
+        isBusy={isBusy}
         onSignIn={actions.onSignInAgent}
         onApplyUpdate={actions.onApplyUpdate}
         onInstall={actions.onInstallAgent}

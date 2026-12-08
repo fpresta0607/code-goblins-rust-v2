@@ -1,8 +1,10 @@
 import type { AgentOverview, InstalledAgent } from "../settings-api.ts";
 import type { AgentStatus } from "../ui/agent-status.ts";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
+import type { CeoChoice } from "../ui/cards/setup-ceo-card";
+import type { CeoBinding, ChatTurn } from "../workspace-api";
 
-export type FirstRunState = { step: "agents" | "projects" | "ceo"; profileId: string | null };
+export type FirstRunStep = "agents" | "projects" | "ceo";
 
 const INSTALLED_STATUS: Readonly<Record<InstalledAgent["state"], AgentStatus>> = {
   ready: "signed-in",
@@ -35,4 +37,12 @@ export function folderProject(path: string): { name: string; cwd: string } | nul
   const name = cwd.split(/[\\/]/).filter(Boolean).at(-1);
   if (!name || /^[A-Za-z]:$/.test(name)) return null;
   return { name, cwd };
+}
+
+export function ceoRunners(overview: AgentOverview): CeoChoice[] {
+  return overview.agents.filter((agent) => agent.state === "ready").map((agent) => ({ id: agent.id, name: agent.name, harness: agent.id }));
+}
+
+export function isCeoRunning(ceo: CeoBinding | null, chat: { id: string; turns: readonly ChatTurn[] } | undefined): boolean {
+  return ceo !== null && chat?.id === ceo.chat_id && chat.turns.length > 0;
 }

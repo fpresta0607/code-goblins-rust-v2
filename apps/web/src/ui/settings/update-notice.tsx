@@ -5,6 +5,7 @@ import { UpdateMark } from "./update-mark";
 
 type UpdateNoticeProps = {
   updates: readonly PendingUpdate[];
+  isApplying?: boolean;
   /** Applies the one update the notice names. */
   onApply: (update: PendingUpdate) => void;
   /** Opens Settings, where several updates are listed. */
@@ -13,7 +14,7 @@ type UpdateNoticeProps = {
 };
 
 /** The one notice for what the update checker found. */
-export function UpdateNotice({ updates, onApply, onOpen, onDismiss }: UpdateNoticeProps) {
+export function UpdateNotice({ updates, isApplying = false, onApply, onOpen, onDismiss }: UpdateNoticeProps) {
   const notice = updateNotice(updates);
   if (!notice) return null;
   const ready = readyUpdates(updates);
@@ -24,6 +25,7 @@ export function UpdateNotice({ updates, onApply, onOpen, onDismiss }: UpdateNoti
       title={notice.title}
       detail={notice.detail}
       actionLabel={notice.actionLabel}
+      isBusy={isApplying}
       onOpen={only ? () => onApply(only) : onOpen}
       onDismiss={onDismiss}
     />

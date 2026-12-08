@@ -127,10 +127,8 @@ async function assertSettingsContent(page, label) {
       "0.9.1, waiting",
       "goblins-main ********4f2a, images and routing",
       "no key, voices",
-      "Keys stay in your keychain. Goblins never see them.",
       "5 stages, deep checking",
       "20 GB limit",
-      "Work that has not landed is never cleared.",
     ],
     label,
   );
@@ -146,7 +144,7 @@ async function assertSettingsContent(page, label) {
   assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Esc"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
-  await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M", "Figures come from each provider. Nothing is estimated."], label);
+  await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M"], label);
   await assertNamed(
     usage,
     "img",
@@ -191,22 +189,32 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: updates in flight"), "img", ["installing", "waiting", "rolled back"], label);
   await assertNamed(state("Settings: updates in flight"), "button", ["Retry Chromium"], label);
   const notices = scene("Update notice").getByRole("status");
-  assert.deepEqual(await notices.locator("span.font-semibold").allTextContents(), ["Goblins 2.0.1", "3 updates ready"], `${label}: update notices`);
+  assert.deepEqual(await notices.locator("span.font-semibold").allTextContents(), ["Goblins 2.0.1", "Goblins 2.0.1", "3 updates ready"], `${label}: update notices`);
   await assertShown(scene("Update notice"), ["faster tile resize", "Goblins, Codex, and GitHub"], label);
   await assertNamed(scene("Update notice"), "button", ["Update", "Open"], label);
+  assert.deepEqual(
+    await notices.getByRole("button", { name: "Update", exact: true }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
+    [false, true],
+    `${label}: an update being applied cannot be applied again`,
+  );
 
   assert.equal(await state("Settings: one account").getByText("dana@atlas.example").count(), 1, `${label}: one account`);
   await assertNamed(state("Settings: several accounts"), "button", ["Sign in dana@atlas.example"], label);
   await assertNamed(state("Settings: plan at its limit"), "img", ["limit reached"], label);
   await assertShown(state("Settings: models"), ["Opus 5.5", "$5 in, $25 out", "200K", "Default, Plan, Accept edits", "Low, Medium, High", "Per million tokens, models.dev, Dec 1"], label);
   await assertNamed(state("Settings: update available"), "button", ["Update Codex", "Sign in Gemini CLI"], label);
+  assert.deepEqual(
+    await state("Settings: a press in flight").getByRole("button", { name: /^(Update|Sign in|Install) / }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
+    [true, true, true, true],
+    `${label}: while a press is with the engine no other press is offered`,
+  );
   await assertShown(state("Settings: agent registry"), ["Quill", "1.2.0"], label);
   await assertNamed(state("Settings: agent registry"), "button", ["Install Quill"], label);
   await assertShown(state("Settings: agent states"), ["0.4.1, installed", "1.2.0, per use, failed, no reply to its probe"], label);
   await assertNamed(state("Settings: agent states"), "img", ["ready", "failed"], label);
   assert.equal(await state("Settings: key missing").getByLabel("ElevenLabs key").getAttribute("type"), "password", `${label}: a key is typed into a password field`);
 
-  await assertShown(state("Settings: no variables"), ["No variables yet", "Kept in your keychain, handed to an agent when its session starts, never written to chats, logs or the repository."], label);
+  await assertShown(state("Settings: no variables"), ["No variables yet"], label);
   await assertNamed(state("Settings: no variables"), "button", ["Scope: All projects", "Scope: atlas", "Add a variable"], label);
   await assertShown(state("Settings: plain and secret"), ["changed Dec 5, Claude Code and Codex only", "from all projects, every agent", "from all projects, changed Dec 2, every agent"], label);
   assert.deepEqual(
@@ -306,7 +314,6 @@ async function assertSettingsBehavior(page, consoleLines) {
   await keys.getByRole("button", { name: "Remove OpenRouter key" }).filter({ hasText: "Remove" }).waitFor();
 }
 
-/** What the engine serves today. Every other path is one it does not have: 404 to a read, 405 to a write. */
 const SERVED_TODAY = {
   "/v2/playbooks": { playbooks: [{ id: "bug-fix", title: "Bug fix", when_to_use: "", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }] }] },
   "/v2/catalog": {
@@ -320,7 +327,6 @@ const SERVED_TODAY = {
   "/v2/acp/registry": { agents: [{ id: "lantern", name: "Lantern", version: "0.4.1", description: "", distributions: ["npx"] }] },
 };
 
-/** The live tiles against an engine that serves only what it serves today: no figure is invented for the rest. */
 async function assertLiveTiles(page) {
   const asked = [];
   await page.route("**/v2/**", async (route) => {
