@@ -23,7 +23,7 @@ const iconUrl = z.string().regex(/^\/(?!\/)/);
 /* Updates. Proposed. One checker watches the app, each agent, each connector,
    the terminal service and the browser. */
 
-export const pendingUpdateSchema = z.object({
+const pendingUpdateSchema = z.object({
   kind: z.enum(["app", "agent", "connector", "terminal_service", "browser"]),
   /** The part's own identifier. An update is addressed by kind and id. */
   id,
@@ -52,7 +52,7 @@ export const updatesReportSchema = z.object({
 });
 export type UpdatesReport = z.infer<typeof updatesReportSchema>;
 
-export const updatePreferenceSchema = z.object({
+const updatePreferenceSchema = z.object({
   /** Agent and connector updates apply by themselves when idle. An app update always asks. */
   is_automatic: z.boolean(),
 });
@@ -61,8 +61,7 @@ export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
 /* Agents. Proposed, except the registry listing. An agent is data: the screen
    renders what the registry and the agent report and never branches on a name. */
 
-export const billingSchema = z.enum(["plan", "per_use"]);
-export type Billing = z.infer<typeof billingSchema>;
+const billingSchema = z.enum(["plan", "per_use"]);
 
 export const installedAgentSchema = z.object({
   id,
@@ -89,12 +88,11 @@ export const registryAgentSchema = z.object({
 export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 
 /** The Command Center card that carries a sign-in step. */
-export const signInSchema = z.object({ card_id: id });
-export type SignIn = z.infer<typeof signInSchema>;
+const signInSchema = z.object({ card_id: id });
 
 /* Accounts. Proposed. More than one account of a provider can be signed in. */
 
-export const allowanceSchema = z.object({
+const allowanceSchema = z.object({
   kind: z.literal("allowance"),
   /** The window the provider meters, in its own words: "week", "5 hours". */
   window: z.string().min(1),
@@ -102,7 +100,7 @@ export const allowanceSchema = z.object({
   used_ratio: z.number().min(0),
   resets_at_ms: timestamp.optional(),
 });
-export const spendSchema = z.object({
+const spendSchema = z.object({
   kind: z.literal("spend"),
   currency,
   /** In whole units of the currency, as the provider reports it. */
@@ -125,7 +123,6 @@ export const accountSchema = z.object({
   usage: z.discriminatedUnion("kind", [allowanceSchema, spendSchema]).optional(),
 });
 export type Account = z.infer<typeof accountSchema>;
-export type AccountUsage = NonNullable<Account["usage"]>;
 
 /* Models an agent reported for one account. Proposed. Price and context size
    come from the cached public catalog, with its date. */
@@ -256,7 +253,7 @@ const variableFields = {
   /** The agents it is limited to. Empty: every agent working in the scope. */
   agent_ids: z.array(id),
 };
-export const environmentVariableSchema = z.discriminatedUnion("is_secret", [
+const environmentVariableSchema = z.discriminatedUnion("is_secret", [
   z.object({ ...variableFields, is_secret: z.literal(true) }),
   z.object({ ...variableFields, is_secret: z.literal(false), value: z.string() }),
 ]);
