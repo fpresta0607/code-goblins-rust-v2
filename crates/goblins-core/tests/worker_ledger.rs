@@ -7,6 +7,53 @@ use std::sync::{
     atomic::{AtomicI64, Ordering},
 };
 
+#[tokio::test]
+async fn inventory_preserves_project_scope_and_expired_writer_count() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
+    let ledger = WorkerLedger::open(
+        StateStore::open_with_clock(root.path().join("state.sqlite"), clock.clone()).unwrap(),
+    )
+    .await
+    .unwrap();
+    ledger
+        .register("a".into(), 2, vec!["atlas".into()])
+        .await
+        .unwrap();
+    ledger
+        .register("b".into(), 2, vec!["other".into()])
+        .await
+        .unwrap();
+    let hosts = ledger.inventory("atlas".into()).await.unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].id, "a");
+    assert!(!hosts[0].sample_fresh);
+    assert_eq!(hosts[0].active_leases, 0);
+    assert_eq!(hosts[0].uncertain_leases, 0);
+    ledger
+        .heartbeat("a".into(), sample(clock.now_ms()))
+        .await
+        .unwrap();
+    let lease = ledger.reserve(request("op", "a", "atlas")).await.unwrap();
+    ledger
+        .mark_dispatched("op".into(), "a".into(), lease.fence)
+        .await
+        .unwrap();
+    let hosts = ledger.inventory("atlas".into()).await.unwrap();
+    assert!(hosts[0].sample_fresh);
+    assert_eq!(hosts[0].active_leases, 1);
+    assert_eq!(hosts[0].uncertain_leases, 0);
+    clock.0.fetch_add(60_001, Ordering::SeqCst);
+    let hosts = ledger.inventory("atlas".into()).await.unwrap();
+    assert!(!hosts[0].sample_fresh);
+    assert_eq!(hosts[0].active_leases, 1);
+    assert_eq!(hosts[0].uncertain_leases, 1);
+    assert_eq!(
+        ledger.status("op".into()).await.unwrap().unwrap().state,
+        "uncertain"
+    );
+}
+
 struct TestClock(AtomicI64);
 impl Clock for TestClock {
     fn now_ms(&self) -> i64 {
@@ -177,52 +224,5 @@ async fn resource_grants_and_fresh_samples_are_required() {
             .reserve(request("other-op", "a", "other"))
             .await
             .is_ok()
-    );
-}
-
-#[tokio::test]
-async fn inventory_preserves_project_scope_and_expired_writer_count() {
-    let root = tempfile::tempdir().unwrap();
-    let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
-    let ledger = WorkerLedger::open(
-        StateStore::open_with_clock(root.path().join("state.sqlite"), clock.clone()).unwrap(),
-    )
-    .await
-    .unwrap();
-    ledger
-        .register("a".into(), 2, vec!["atlas".into()])
-        .await
-        .unwrap();
-    ledger
-        .register("b".into(), 2, vec!["other".into()])
-        .await
-        .unwrap();
-    let hosts = ledger.inventory("atlas".into()).await.unwrap();
-    assert_eq!(hosts.len(), 1);
-    assert_eq!(hosts[0].id, "a");
-    assert!(!hosts[0].sample_fresh);
-    assert_eq!(hosts[0].active_leases, 0);
-    assert_eq!(hosts[0].uncertain_leases, 0);
-    ledger
-        .heartbeat("a".into(), sample(clock.now_ms()))
-        .await
-        .unwrap();
-    let lease = ledger.reserve(request("op", "a", "atlas")).await.unwrap();
-    ledger
-        .mark_dispatched("op".into(), "a".into(), lease.fence)
-        .await
-        .unwrap();
-    let hosts = ledger.inventory("atlas".into()).await.unwrap();
-    assert!(hosts[0].sample_fresh);
-    assert_eq!(hosts[0].active_leases, 1);
-    assert_eq!(hosts[0].uncertain_leases, 0);
-    clock.0.fetch_add(60_001, Ordering::SeqCst);
-    let hosts = ledger.inventory("atlas".into()).await.unwrap();
-    assert!(!hosts[0].sample_fresh);
-    assert_eq!(hosts[0].active_leases, 1);
-    assert_eq!(hosts[0].uncertain_leases, 1);
-    assert_eq!(
-        ledger.status("op".into()).await.unwrap().unwrap().state,
-        "uncertain"
     );
 }

@@ -103,7 +103,10 @@ pub fn routes() -> Router<Control> {
             post(revoke_ssh),
         )
         .route("/v2/projects/{id}/quick-connect/workers", get(worker_hosts))
-        .route("/v2/quick-connect/workers/{id}/revoke", post(revoke_worker))
+        .route(
+            "/v2/quick-connect/workers/{id}/revoke",
+            post(revoke_quick_connect_worker),
+        )
         .route("/v2/projects/{id}/files", get(files))
         .route("/v2/projects/{id}/file", get(file))
         .route("/v2/projects/{id}/image", get(project_image))
@@ -226,7 +229,10 @@ async fn worker_hosts(State(c): State<Control>, Path(id): Path<String>) -> ApiRe
     ))
 }
 
-async fn revoke_worker(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn revoke_quick_connect_worker(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     c.app.workers.revoke(id).await?;
     Ok(Json(json!({"revoked":true,"process_stop_confirmed":false})))
 }
