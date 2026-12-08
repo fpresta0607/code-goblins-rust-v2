@@ -113,6 +113,11 @@ No independent cloud spend, credentials or subscription entitlements are inferre
 Acceptance: three registered projects, one builder slot, a blocked owner question and another eligible task.
 Preserve task identities, card history and exact once-only owner decisions across controller restart and two clients.
 The CEO starts a task, is woken exactly once when it finishes or asks a question, and can message the worker.
+A follow-up to work a goblin already holds goes to that goblin's session, not a new one.
+The CEO starts a new session only for a new piece of work, another project, or a session whose context is nearly full.
+Related requests for one project are grouped into one plan, and what a session learned is written to the project's notes so the next session starts from it.
+Under load nothing stalls and nothing floods: sessions beyond what the machine can run wait in a visible queue with a reason, wakes that arrive together reach the CEO as one message, and the controller's work per tick does not grow with the number of waiting tasks.
+Exercise it with fifty requests across three projects against stand-in agents: a bounded number of sessions run, every task finishes or waits with a reason, follow-ups land in their existing sessions, and never more than one wake is pending.
 Exercise child cap, independent routing, cancellation, priority and resource starvation.
 Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
@@ -314,6 +319,11 @@ Require platform-specific signing and release checks for every distributed artif
 Publication needs the owner's explicit approval at that time.
 The app checks for a signed update, and Settings offers it as one press: it waits for running quests or carries them across, keeps the previous version, and rolls back if the new one does not start.
 The installer and updater also check Herdr Core and Chrome, and offer the same one press when either is out of date.
+One checker watches everything Goblins installed: the app, each agent, each connector, Herdr Core and the browser.
+When it detects a newer version the owner gets one notice that names what changed, and Settings lists every pending update with one press to apply each or all.
+An update never interrupts a running turn: it installs beside the current version, passes its check, switches at a quiet moment, and the previous version stays until the new one has worked.
+A failed update rolls back by itself and says why.
+Agent and connector updates can be set to apply by themselves when idle; an update to the app always asks.
 
 ## After 2.0
 
