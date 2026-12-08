@@ -14,8 +14,9 @@ mod types;
 pub use types::*;
 mod validate;
 pub use validate::{
-    environment_literal as plain_variable, safe_http_url, secret_name as sensitive_variable_name,
-    validate_catalog_document, variable as variable_name,
+    environment_literal as plain_variable, loads_code as variable_loads_code,
+    looks_like_credential as value_looks_like_credential, safe_http_url,
+    secret_name as sensitive_variable_name, validate_catalog_document, variable as variable_name,
 };
 mod providers;
 pub use providers::{ExecutionProvider, HarnessProvider, LocalHerdrProvider};

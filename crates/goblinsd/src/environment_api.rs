@@ -7,7 +7,7 @@ use axum::{
 };
 use goblins_core::{
     environment::{KeyStatus, Scope, VariableWrite},
-    secrets::SecretValue,
+    secrets::{SecretValue, StoreKind},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -17,6 +17,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/keys", get(keys))
         .route("/v2/keys/{provider}", post(save_key))
         .route("/v2/keys/{provider}/remove", post(remove_key))
+        .route(
+            "/v2/keys/{provider}/agents/{agent}/remove",
+            post(take_key_away),
+        )
+        .route("/v2/secret-store", post(switch_store))
         .route("/v2/environment", get(all_projects_environment))
         .route("/v2/environment/{name}", post(set_all_projects_variable))
         .route(
@@ -52,6 +57,12 @@ struct SaveKey {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchStore {
+    store: StoreKind,
+}
+
 async fn key_row(control: &Control, key: KeyStatus) -> ApiResult<Value> {
     let mut used_for: Vec<String> = key
         .provider
@@ -86,7 +97,8 @@ async fn keys(State(c): State<Control>) -> ApiResult<Json<Value>> {
     }
     Ok(Json(json!({
         "keys": rows,
-        "keyring": c.app.environment.keyring_state().await?
+        "keyring": c.app.environment.keyring_state().await?,
+        "store": c.app.environment.store_kind().await?
     })))
 }
 
@@ -191,4 +203,26 @@ async fn remove_project_variable(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     remove_variable(&c, Scope::Project(id), &name, &bytes).await
+}
+
+async fn take_key_away(
+    State(c): State<Control>,
+    Path((provider, agent)): Path<(String, String)>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    body::<Nothing>(&bytes)?;
+    let agents = c.app.agents.clone();
+    let taken = provider.clone();
+    tokio::spawn(async move { agents.take_key_away(&taken, &agent).await }).await??;
+    let key = c.app.environment.key(&provider).await?;
+    Ok(Json(json!({"key": key_row(&c, key).await?})))
+}
+
+async fn switch_store(State(c): State<Control>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let request: SwitchStore = body(&bytes)?;
+    c.app.environment.move_secrets(request.store).await?;
+    Ok(Json(json!({
+        "keyring": c.app.environment.keyring_state().await?,
+        "store": c.app.environment.store_kind().await?
+    })))
 }

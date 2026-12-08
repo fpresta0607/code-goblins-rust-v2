@@ -71,6 +71,7 @@ impl EnvironmentService {
                     .query_map([&owned], |row| row.get(0))?
                     .collect::<std::result::Result<Vec<String>, _>>()?;
                 tx.execute("DELETE FROM provider_key_agents WHERE provider=?1", [&owned])?;
+                tx.execute("DELETE FROM provider_key_refusals WHERE provider=?1", [&owned])?;
                 tx.commit()?;
                 Ok(agents)
             })
@@ -95,6 +96,48 @@ impl EnvironmentService {
                     .collect::<std::result::Result<Vec<String>, _>>()?)
             })
             .await?)
+    }
+
+    pub async fn refused_agents(&self, provider: &str) -> Result<Vec<String>> {
+        let provider = provider.to_owned();
+        Ok(self
+            .store
+            .call(move |connection, _| {
+                Ok(connection
+                    .prepare("SELECT agent_id FROM provider_key_refusals WHERE provider=?1 ORDER BY agent_id")?
+                    .query_map([provider], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<String>, _>>()?)
+            })
+            .await?)
+    }
+
+    pub async fn take_away(&self, provider: &str, agent: &str) -> Result<()> {
+        let provider = self.provider(provider)?.id.clone();
+        agent_id(agent)?;
+        let owned = (provider.clone(), agent.to_owned());
+        let removed = self
+            .store
+            .call(move |connection, clock| {
+                let tx = connection.transaction()?;
+                let removed = tx.execute(
+                    "DELETE FROM provider_key_agents WHERE provider=?1 AND agent_id=?2",
+                    params![owned.0, owned.1],
+                )?;
+                tx.execute(
+                    "INSERT INTO provider_key_refusals(provider,agent_id,refused_at_ms) VALUES(?1,?2,?3)
+                     ON CONFLICT(provider,agent_id) DO NOTHING",
+                    params![owned.0, owned.1, clock.now_ms()],
+                )?;
+                tx.commit()?;
+                Ok(removed > 0)
+            })
+            .await?;
+        self.journal(
+            "key.taken_away",
+            provider,
+            json!({"agent_id": agent, "was_signed_in": removed}),
+        )
+        .await
     }
 
     pub(super) async fn providers_signing_in(&self, agent: &str) -> Result<Vec<String>> {

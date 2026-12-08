@@ -1,7 +1,9 @@
 use super::types::*;
+use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub(super) const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
@@ -46,39 +48,96 @@ pub fn variable(value: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn secret_name(value: &str) -> bool {
-    value.to_ascii_uppercase().split('_').any(|part| {
-        matches!(
-            part,
-            "KEY"
-                | "TOKEN"
-                | "PASSWORD"
-                | "PASSWD"
-                | "SECRET"
-                | "CREDENTIAL"
-                | "CREDENTIALS"
-                | "AUTHORIZATION"
-                | "COOKIE"
-                | "BEARER"
-        )
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SensitiveRules {
+    name_fragments: Vec<String>,
+    name_words: Vec<String>,
+    value_prefixes: Vec<String>,
+    value_markers: Vec<String>,
+    access_key_prefixes: Vec<String>,
+    code_loading_names: Vec<String>,
+    code_loading_prefixes: Vec<String>,
+}
+
+fn rules() -> &'static SensitiveRules {
+    static RULES: OnceLock<SensitiveRules> = OnceLock::new();
+    RULES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../catalog/sensitive.json"))
+            .expect("the embedded sensitive name and value rules parse")
     })
 }
 
-fn looks_like_credential(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower.contains("private key-----")
-        || lower.contains("authorization:")
-        || [
-            "bearer ",
-            "sk-",
-            "ghp_",
-            "gho_",
-            "github_pat_",
-            "xoxb-",
-            "xoxp-",
-        ]
+pub fn secret_name(value: &str) -> bool {
+    let upper = value.to_ascii_uppercase();
+    let rules = rules();
+    rules
+        .name_fragments
         .iter()
-        .any(|prefix| lower.starts_with(prefix))
+        .any(|fragment| upper.contains(fragment.as_str()))
+        || upper
+            .split('_')
+            .any(|word| rules.name_words.iter().any(|listed| listed == word))
+}
+
+pub fn loads_code(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let rules = rules();
+    rules.code_loading_names.contains(&upper)
+        || rules
+            .code_loading_prefixes
+            .iter()
+            .any(|prefix| upper.starts_with(prefix.as_str()))
+}
+
+fn has_access_key_id(value: &str) -> bool {
+    value
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|word| {
+            word.len() == 20
+                && rules()
+                    .access_key_prefixes
+                    .iter()
+                    .any(|prefix| word.starts_with(prefix.as_str()))
+                && word
+                    .chars()
+                    .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
+        })
+}
+
+fn has_signed_token(value: &str) -> bool {
+    value
+        .split(|character: char| !(character.is_ascii_alphanumeric() || "-_.=".contains(character)))
+        .any(|word| {
+            let parts: Vec<&str> = word.split('.').collect();
+            parts.len() == 3 && parts[0].starts_with("eyJ") && parts[1].len() >= 2
+        })
+}
+
+fn has_address_password(value: &str) -> bool {
+    value.match_indices("://").any(|(index, _)| {
+        value[index + 3..]
+            .split(['/', '?', '#', ' '])
+            .next()
+            .and_then(|authority| authority.rsplit_once('@'))
+            .is_some_and(|(user, _)| user.contains(':'))
+    })
+}
+
+pub fn looks_like_credential(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    let rules = rules();
+    rules
+        .value_markers
+        .iter()
+        .any(|marker| lower.contains(marker.as_str()))
+        || rules
+            .value_prefixes
+            .iter()
+            .any(|prefix| lower.starts_with(prefix.as_str()))
+        || has_access_key_id(value)
+        || has_signed_token(value)
+        || has_address_password(value)
 }
 
 fn public_literal(value: &str) -> Result<()> {
@@ -452,4 +511,74 @@ pub(super) fn runtime(support: &RuntimeSupport) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_hide_a_sensitive_word_are_still_sensitive() {
+        for name in [
+            "OPENAI_APIKEY",
+            "GITHUB_PAT",
+            "DB_PASSPHRASE",
+            "AWS_ACCESSKEY",
+            "OPENROUTER_API_KEY",
+            "SLACK_WEBHOOK_URL",
+            "SENTRY_DSN",
+            "SESSION_ID",
+        ] {
+            assert!(secret_name(name), "{name}");
+        }
+        for name in ["LOG_LEVEL", "REGION", "PATHWAY_MODE", "PATTERN"] {
+            assert!(!secret_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn values_that_carry_a_credential_are_recognised() {
+        for value in [
+            "AKIAIOSFODNN7EXAMPLE",
+            "id=ASIAIOSFODNN7EXAMPLE;region=eu",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+            "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+            "postgres://admin:hunter2@db.internal:5432/app",
+            "https://user:pass@example.com/",
+            "sk-or-v1-0123456789",
+            "AIzaSyExample",
+            "password=hunter2",
+        ] {
+            assert!(looks_like_credential(value), "{value}");
+        }
+        for value in [
+            "debug",
+            "https://example.com/path?q=1",
+            "ssh://git@github.com/owner/repo",
+            "AKIA is an access key prefix",
+        ] {
+            assert!(!looks_like_credential(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn names_that_change_which_code_a_child_runs_are_recognised() {
+        for name in [
+            "PATH",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "NODE_OPTIONS",
+            "PYTHONPATH",
+            "BASH_ENV",
+            "GIT_SSH_COMMAND",
+            "GIT_CONFIG_GLOBAL",
+            "node_options",
+        ] {
+            assert!(loads_code(name), "{name}");
+        }
+        for name in ["LOG_LEVEL", "PATHWAY", "NODE_ENV"] {
+            assert!(!loads_code(name), "{name}");
+        }
+    }
 }

@@ -51,7 +51,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicI64},
     time::{Duration, Instant},
@@ -60,6 +60,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+const AGENT_VARIABLES: &str = include_str!("../../catalog/agent-variables.json");
 pub const REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const MODULE_VERSION: i64 = 1;
@@ -144,6 +145,7 @@ pub struct AgentConfig {
     pub probe_timeout: Duration,
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
+    pub agent_variables: String,
 }
 
 impl Default for AgentConfig {
@@ -156,6 +158,7 @@ impl Default for AgentConfig {
             install_timeout: Duration::from_secs(600),
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
+            agent_variables: AGENT_VARIABLES.into(),
         }
     }
 }
@@ -247,6 +250,7 @@ pub struct AgentService {
     chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
     environment: Arc<EnvironmentService>,
+    variables_read: BTreeMap<String, BTreeSet<String>>,
     directory: PathBuf,
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
@@ -331,12 +335,17 @@ impl AgentService {
         if version != MODULE_VERSION {
             return Err(AgentError::UnsupportedSchema(version));
         }
+        let variables_read: BTreeMap<String, BTreeSet<String>> =
+            serde_json::from_str(&config.agent_variables).map_err(|error| {
+                AgentError::Invalid(format!("the agent variable catalog: {error}"))
+            })?;
         let service = Self {
             store,
             sessions,
             chats,
             catalog,
             environment,
+            variables_read,
             directory,
             config,
             mutations: Mutex::new(()),
@@ -415,6 +424,11 @@ impl AgentService {
     async fn probe_locked(&self, agent_id: &str) -> Result<AgentStatus> {
         let (status, record) = self.active(agent_id).await?;
         let outcome = self.negotiate(&record, None).await?;
+        if outcome.state == AgentState::NeedsSignIn
+            && let Some(signed) = self.sign_in_with_stored_keys(&status, &record).await?
+        {
+            return Ok(signed);
+        }
         self.apply(status, record, outcome).await
     }
 

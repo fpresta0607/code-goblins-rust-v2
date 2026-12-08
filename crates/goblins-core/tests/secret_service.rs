@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
 
 use goblins_core::secrets::{
-    KeyringState, SecretAddress, SecretError, SecretStore, SecretValue, StoreChoice, StoreLocation,
+    EncryptedFile, Keyring, KeyringState, REDACTED, Scrubber, SecretAddress, SecretError,
+    SecretStore, SecretValue, StoreChoice, StoreKind, StoreLocation,
 };
 use std::{
     fs,
@@ -119,7 +120,25 @@ fn secret(value: &str) -> SecretValue {
 }
 
 fn same(value: &SecretValue, expected: &str) -> bool {
-    value.scrub(expected) == "[redacted]"
+    Scrubber::new([value]).scrub(expected) == REDACTED
+}
+
+fn recorded(root: &Path) -> SecretStore {
+    SecretStore::new(StoreChoice::Recorded {
+        fallback: root.join("fallback"),
+        record: root.join("secret-store.json"),
+    })
+}
+
+async fn keyring_items(attributes: &[(&str, &str)]) -> usize {
+    let service = secret_service::SecretService::connect(secret_service::EncryptionType::Dh)
+        .await
+        .unwrap();
+    let found = service
+        .search_items(attributes.iter().copied().collect())
+        .await
+        .unwrap();
+    found.unlocked.len() + found.locked.len()
 }
 
 #[test]
@@ -164,9 +183,7 @@ fn the_secret_service_backend_works_against_an_isolated_keyring() {
 async fn inside_an_isolated_keyring() {
     on_private_bus();
     let root = tempfile::tempdir().unwrap();
-    let store = SecretStore::new(StoreChoice::SystemOrFile {
-        fallback: root.path().join("fallback"),
-    });
+    let store = recorded(root.path());
     let provider = SecretAddress::provider("openrouter");
     let variable = SecretAddress::variable("all_projects", "REGISTRY_TOKEN");
     secret_tool(
@@ -229,6 +246,32 @@ async fn inside_an_isolated_keyring() {
     assert_eq!(items, 1, "saving a key replaces the item saved by hand");
     assert!(store.delete(&variable).await.unwrap());
     assert!(store.read(&variable).await.unwrap().is_none());
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
+    let hand_saved = [("service", "goblins-v2"), ("provider", "openrouter")];
+
+    store
+        .switch(StoreKind::File, std::slice::from_ref(&provider))
+        .await
+        .unwrap();
+    let in_file = keyring_items(&hand_saved).await;
+    let read_from_file = store.read(&provider).await.unwrap().unwrap();
+    store
+        .switch(StoreKind::System, std::slice::from_ref(&provider))
+        .await
+        .unwrap();
+
+    assert_eq!(in_file, 0);
+    assert!(same(&read_from_file, NEW_KEY));
+    assert_eq!(keyring_items(&hand_saved).await, 1);
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
+    assert!(
+        EncryptedFile::open(root.path().join("fallback"))
+            .unwrap()
+            .read(&provider)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let service = secret_service::SecretService::connect(secret_service::EncryptionType::Dh)
         .await
@@ -251,7 +294,7 @@ async fn inside_an_isolated_keyring() {
         store.write(&variable, &secret(TOKEN)).await,
         Err(SecretError::Locked)
     ));
-    assert!(!root.path().join("fallback").exists());
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
 }
 
 #[test]
@@ -260,6 +303,7 @@ fn a_missing_keyring_falls_back_to_an_owner_only_encrypted_file() {
     let nowhere = format!("unix:path={}", root.path().join("no-bus").display());
 
     run_inside("without_a_keyring", &nowhere);
+    run_inside("a_recorded_keyring_that_is_gone", &nowhere);
 }
 
 #[tokio::test]
@@ -268,9 +312,7 @@ async fn without_a_keyring() {
     on_private_bus();
     let root = tempfile::tempdir().unwrap();
     let fallback = root.path().join("fallback");
-    let store = SecretStore::new(StoreChoice::SystemOrFile {
-        fallback: fallback.clone(),
-    });
+    let store = recorded(root.path());
     let provider = SecretAddress::provider("openrouter");
 
     store.write(&provider, &secret(OWNER_KEY)).await.unwrap();
@@ -282,6 +324,15 @@ async fn without_a_keyring() {
         })
     );
     assert_eq!(store.state().await.unwrap(), KeyringState::Missing);
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::File));
+    assert_eq!(
+        fs::metadata(root.path().join("secret-store.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     assert!(same(
         &store.read(&provider).await.unwrap().unwrap(),
         OWNER_KEY
@@ -305,4 +356,30 @@ async fn without_a_keyring() {
                 .any(|window| window == OWNER_KEY.as_bytes())
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "runs inside its outer test, with no session bus"]
+async fn a_recorded_keyring_that_is_gone() {
+    on_private_bus();
+    let root = tempfile::tempdir().unwrap();
+    let record = root.path().join("secret-store.json");
+    fs::write(&record, "{\"kind\":\"system\"}").unwrap();
+    let store = recorded(root.path());
+
+    let written = store
+        .write(&SecretAddress::provider("openrouter"), &secret(OWNER_KEY))
+        .await;
+
+    assert!(
+        matches!(written, Err(SecretError::Unreachable(_))),
+        "{written:?}"
+    );
+    assert_eq!(store.state().await.unwrap(), KeyringState::Missing);
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
+    assert!(!root.path().join("fallback").exists());
+    assert_eq!(
+        fs::read_to_string(&record).unwrap(),
+        "{\"kind\":\"system\"}"
+    );
 }

@@ -113,6 +113,31 @@ impl Fixture {
         self.finish_turn(chat, &launch).await
     }
 
+    fn streamed_text(&self) -> String {
+        let mut journals = Vec::new();
+        let mut folders = vec![self.path("state")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.file_name().is_some_and(|name| name == "events.jsonl") {
+                    journals.push(path);
+                }
+            }
+        }
+        let mut text = String::new();
+        for journal in journals {
+            for line in fs::read_to_string(journal).unwrap().lines() {
+                let event: Value = serde_json::from_str(line).unwrap();
+                if event["kind"] == "text_delta" {
+                    text.push_str(event["text"].as_str().unwrap());
+                }
+            }
+        }
+        text
+    }
+
     fn assert_stored_nowhere(&self, secrets: &[&str]) {
         for secret in secrets {
             for place in ["state", "secrets"] {
@@ -218,7 +243,95 @@ async fn a_session_gets_its_key_and_named_secret_through_its_environment_only() 
         )
         .is_empty()
     );
+    assert_eq!(
+        fixture.streamed_text(),
+        "my key is [redacted] and my token is [redacted]"
+    );
     fixture.assert_stored_nowhere(&[GOOD_KEY, TOKEN]);
+}
+
+#[tokio::test]
+async fn a_key_is_offered_only_to_agents_recorded_as_reading_its_variable() {
+    let fixture = Fixture::new().await;
+    let mut other = fixture.agent("other-agent", "1.0.0", "agent-key");
+    other["distribution"]["npx"]["env"]["FAKE_AGENT_STATE"] = json!(fixture.path("other-state"));
+    fixture.registry(json!([
+        fixture.agent("fixture-agent", "1.0.0", "agent-key"),
+        other
+    ]));
+    fixture.install("fixture-agent").await.unwrap();
+    fixture.install("other-agent").await.unwrap();
+
+    fixture.save_key(GOOD_KEY).await;
+
+    let other = fixture.service.status("other-agent").await.unwrap();
+    assert_eq!(other.state, AgentState::NeedsSignIn);
+    let launches = fs::read_to_string(fixture.path("other-state/launches.jsonl")).unwrap();
+    assert!(!launches.contains(GOOD_KEY));
+    assert_eq!(
+        fixture
+            .environment
+            .key("openrouter")
+            .await
+            .unwrap()
+            .agent_ids,
+        ["fixture-agent"]
+    );
+}
+
+#[tokio::test]
+async fn the_owner_can_take_a_key_away_from_one_agent_and_it_stays_away() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    fixture.save_key(GOOD_KEY).await;
+
+    let taken = fixture
+        .service
+        .take_key_away("openrouter", "fixture-agent")
+        .await
+        .unwrap();
+    fixture.save_key(GOOD_KEY).await;
+    let reprobed = fixture.service.probe("fixture-agent").await.unwrap();
+
+    assert_eq!(taken.state, AgentState::NeedsSignIn);
+    assert_eq!(reprobed.state, AgentState::NeedsSignIn);
+    assert!(
+        fixture
+            .environment
+            .key("openrouter")
+            .await
+            .unwrap()
+            .agent_ids
+            .is_empty()
+    );
+    assert_eq!(fixture.last_launch()["key"], "");
+}
+
+#[tokio::test]
+async fn a_key_already_stored_signs_in_an_agent_when_it_is_installed() {
+    let fixture = Fixture::new().await;
+    fixture
+        .environment
+        .save_key("openrouter", &SecretValue::new(GOOD_KEY.into()).unwrap())
+        .await
+        .unwrap();
+    fixture.registry(json!([fixture.agent(
+        "fixture-agent",
+        "1.0.0",
+        "agent-key"
+    )]));
+
+    let installed = fixture.install("fixture-agent").await.unwrap();
+
+    assert_eq!(installed.state, AgentState::Ready);
+    assert_eq!(
+        fixture
+            .environment
+            .key("openrouter")
+            .await
+            .unwrap()
+            .agent_ids,
+        ["fixture-agent"]
+    );
 }
 
 #[tokio::test]

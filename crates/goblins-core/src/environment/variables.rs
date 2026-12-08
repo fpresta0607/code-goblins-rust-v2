@@ -1,6 +1,6 @@
 use super::{EnvironmentError, EnvironmentService, Result, agent_id};
 use crate::{
-    integrations::{plain_variable, sensitive_variable_name, variable_name},
+    integrations::{plain_variable, sensitive_variable_name, variable_loads_code, variable_name},
     secrets::{SecretAddress, SecretValue},
     state::now_ms,
 };
@@ -218,6 +218,11 @@ impl EnvironmentService {
     ) -> Result<Variable> {
         self.checked_scope(scope).await?;
         variable_name(name).map_err(|error| EnvironmentError::Invalid(error.to_string()))?;
+        if variable_loads_code(name) {
+            return Err(EnvironmentError::Invalid(format!(
+                "{name} can change which program a child runs or what it loads, so it cannot be set here"
+            )));
+        }
         if !write.is_secret && sensitive_variable_name(name) {
             return Err(EnvironmentError::Invalid(format!(
                 "{name} looks sensitive, so it can only be saved as a secret"
@@ -340,5 +345,25 @@ impl EnvironmentService {
             json!({"was_secret": stored.is_secret()}),
         )
         .await
+    }
+}
+
+impl EnvironmentService {
+    pub(super) async fn secret_addresses(&self) -> Result<Vec<SecretAddress>> {
+        Ok(self
+            .store
+            .call(|connection, _| {
+                let mut statement = connection.prepare(
+                    "SELECT scope,name FROM environment_variables WHERE is_secret=1 ORDER BY scope,name",
+                )?;
+                let rows = statement
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows
+                    .into_iter()
+                    .map(|(scope, name)| SecretAddress::variable(&scope, &name))
+                    .collect())
+            })
+            .await?)
     }
 }

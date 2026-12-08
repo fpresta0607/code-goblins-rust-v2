@@ -91,8 +91,9 @@ if mode.startswith('agent-'):
                 fail(request, -32603, 'Internal error', limit.read_text())
             else:
                 if mode == 'agent-key':
-                    update('probe-session', 'my key is ' + key + ' and my token is '
-                           + os.environ.get('REGISTRY_TOKEN', 'none'))
+                    said = 'my key is ' + key + ' and my token is ' + os.environ.get('REGISTRY_TOKEN', 'none')
+                    for start in range(0, len(said), 3):
+                        update('probe-session', said[start:start + 3])
                 reply(request, stopReason='end_turn')
         else:
             fail(request, -32601, 'Method not found')

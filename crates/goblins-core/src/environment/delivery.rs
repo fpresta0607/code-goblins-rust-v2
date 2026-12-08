@@ -1,9 +1,7 @@
 use super::{EnvironmentError, EnvironmentService, Result, Scope, VariableKind};
-use crate::{
-    child_process,
-    secrets::{
-        Keyring, KeyringState, SecretAddress, SecretError, SecretStore, SecretValue, StoreLocation,
-    },
+use crate::secrets::{
+    Keyring, KeyringState, Scrubber, SecretAddress, SecretError, SecretStore, SecretValue,
+    StoreLocation,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, process::Command};
@@ -23,33 +21,32 @@ pub struct Delivery {
 pub struct ResolvedEnvironment {
     plain: BTreeMap<String, String>,
     secrets: Vec<(String, SecretValue)>,
+    scrubber: Scrubber,
 }
 
 impl ResolvedEnvironment {
+    fn new(plain: BTreeMap<String, String>, secrets: Vec<(String, SecretValue)>) -> Self {
+        let scrubber = Scrubber::new(secrets.iter().map(|(_, value)| value));
+        Self {
+            plain,
+            secrets,
+            scrubber,
+        }
+    }
+
     pub(crate) fn apply(&self, command: &mut Command) {
         command.envs(&self.plain);
         for (name, value) in &self.secrets {
-            child_process::set_secret(command, name, value);
+            value.set_in_environment(command, name);
         }
     }
 
-    pub fn secret_values(&self) -> Vec<SecretValue> {
-        self.secrets
-            .iter()
-            .map(|(_, value)| value.clone())
-            .collect()
+    pub fn scrubber(&self) -> &Scrubber {
+        &self.scrubber
     }
 
-    pub fn scrub(&self, text: &str) -> String {
-        self.secrets
-            .iter()
-            .fold(text.to_owned(), |text, (_, value)| value.scrub(&text))
-    }
-
-    pub fn scrub_json(&self, value: &mut serde_json::Value) {
-        for (_, secret) in &self.secrets {
-            secret.scrub_json(value);
-        }
+    pub fn into_secret_values(self) -> Vec<SecretValue> {
+        self.secrets.into_iter().map(|(_, value)| value).collect()
     }
 }
 
@@ -84,10 +81,7 @@ impl Delivery {
             let keyring = SecretStore::open_location(location).await?;
             secrets = read_secrets(&self.secrets, keyring.as_ref()).await?;
         }
-        Ok(ResolvedEnvironment {
-            plain: self.plain.clone(),
-            secrets,
-        })
+        Ok(ResolvedEnvironment::new(self.plain.clone(), secrets))
     }
 }
 
@@ -178,9 +172,6 @@ impl EnvironmentService {
             let keyring = self.secrets.keyring().await?;
             secrets = read_secrets(&delivery.secrets, keyring.as_ref()).await?;
         }
-        Ok(ResolvedEnvironment {
-            plain: delivery.plain,
-            secrets,
-        })
+        Ok(ResolvedEnvironment::new(delivery.plain, secrets))
     }
 }

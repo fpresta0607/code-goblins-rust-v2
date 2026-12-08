@@ -25,7 +25,7 @@ fn failure(error: ServiceError) -> SecretError {
 async fn connect() -> Result<SecretService<'static>> {
     SecretService::connect(EncryptionType::Dh)
         .await
-        .map_err(failure)
+        .map_err(|error| SecretError::Unreachable(error.to_string()))
 }
 
 fn attributes(address: &SecretAddress) -> HashMap<&str, &str> {
@@ -137,19 +137,21 @@ impl Keyring for SecretServiceKeyring {
             if !found.locked.is_empty() {
                 return Err(SecretError::Locked);
             }
-            for item in found.unlocked {
-                item.delete().await.map_err(failure)?;
-            }
-            collection
+            let created = collection
                 .create_item(
                     &address.label(),
                     attributes(address),
-                    value.reveal_to_store_or_child().as_bytes(),
+                    value.reveal().as_bytes(),
                     true,
                     "text/plain",
                 )
                 .await
                 .map_err(failure)?;
+            for item in found.unlocked {
+                if item.item_path != created.item_path {
+                    item.delete().await.map_err(failure)?;
+                }
+            }
             Ok(())
         })
     }

@@ -193,6 +193,7 @@ impl Fixture {
                 npm: path("tools/npm"),
                 registry_url: REGISTRY_URL.into(),
                 fetch,
+                agent_variables: json!({"fixture-agent": ["OPENROUTER_API_KEY"]}).to_string(),
                 ..AgentConfig::default()
             },
             store,
@@ -315,6 +316,17 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
     let (_, agent) = f.call("GET", "/v2/agents/fixture-agent", None).await;
     let received = f.last_launch();
     let (_, overview) = f.call("GET", "/v2/agents", None).await;
+    let (taken_status, taken) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter/agents/fixture-agent/remove",
+            Some(json!({})),
+        )
+        .await;
+    let (_, after_taking) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+    let (switch_status, _) = f
+        .call("POST", "/v2/secret-store", Some(json!({"store": "system"})))
+        .await;
     let refusals = [
         f.call(
             "POST",
@@ -365,6 +377,11 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
     assert_eq!(agent["agent"]["state"], "ready");
     assert_eq!(received["key"], KEY);
     assert_eq!(overview["agents"][0]["state"], "ready");
+    assert_eq!(taken_status, StatusCode::OK, "{taken}");
+    assert_eq!(taken["key"]["used_for"], json!(["sets OPENROUTER_API_KEY"]));
+    assert_eq!(after_taking["agent"]["state"], "needs_sign_in");
+    assert_eq!(switch_status, StatusCode::BAD_REQUEST);
+    assert_eq!(listed["store"], "file");
     for (status, body) in &refusals {
         assert_eq!(*status, StatusCode::BAD_REQUEST, "{body}");
     }
@@ -442,6 +459,30 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
             "POST",
             "/v2/environment/1BAD",
             Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/LD_PRELOAD",
+            Some(json!({"is_secret": false, "value": "/tmp/hook.so", "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/NODE_OPTIONS",
+            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/GITHUB_PAT",
+            Some(json!({"is_secret": false, "value": "plain", "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/HOST_NAME",
+            Some(json!({"is_secret": false, "value": "postgres://admin:hunter2@db/app", "agent_ids": []})),
         )
         .await,
         f.call(

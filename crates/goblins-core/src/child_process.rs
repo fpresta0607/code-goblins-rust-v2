@@ -1,4 +1,3 @@
-use crate::secrets::SecretValue;
 use std::process::Command;
 
 pub const BASE_ENVIRONMENT: [&str; 45] = [
@@ -55,10 +54,6 @@ pub(crate) fn inherit(command: &mut Command, names: &[impl AsRef<str>]) {
             command.env(name.as_ref(), value);
         }
     }
-}
-
-pub(crate) fn set_secret(command: &mut Command, name: &str, value: &SecretValue) {
-    command.env(name, value.reveal_to_store_or_child());
 }
 
 #[cfg(test)]

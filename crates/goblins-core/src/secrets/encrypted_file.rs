@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
     sync::Mutex,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 const KEY_FILE: &str = "file-key";
 const DATA_FILE: &str = "secrets.json";
@@ -86,25 +87,34 @@ impl EncryptedFile {
         Ok(Some(bytes))
     }
 
-    fn create_key(&self) -> Result<[u8; KEY_BYTES]> {
-        let mut key = [0_u8; KEY_BYTES];
+    fn create_key(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut key = Zeroizing::new(vec![0_u8; KEY_BYTES]);
         aws_lc_rs::rand::fill(&mut key).map_err(|_| unreadable("no random key could be made"))?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(self.directory.join(KEY_FILE))?;
-        file.write_all(&key)?;
-        file.sync_all()?;
+        let unfinished = self
+            .directory
+            .join(format!(".{KEY_FILE}-{}", uuid::Uuid::new_v4()));
+        let written = (|| {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&unfinished)?;
+            file.write_all(&key)?;
+            file.sync_all()?;
+            std::fs::hard_link(&unfinished, self.directory.join(KEY_FILE))
+        })();
+        let removed = std::fs::remove_file(&unfinished);
+        written?;
+        removed?;
         File::open(&self.directory)?.sync_all()?;
         Ok(key)
     }
 
     fn key(&self, create: bool) -> Result<Option<LessSafeKey>> {
         let bytes = match self.read_private(KEY_FILE, KEY_BYTES as u64)? {
-            Some(bytes) => bytes,
-            None if create => self.create_key()?.to_vec(),
+            Some(bytes) => Zeroizing::new(bytes),
+            None if create => self.create_key()?,
             None => return Ok(None),
         };
         if bytes.len() != KEY_BYTES {
@@ -147,17 +157,19 @@ impl EncryptedFile {
         let mut nonce = [0_u8; NONCE_LEN];
         aws_lc_rs::rand::fill(&mut nonce)
             .map_err(|_| unreadable("no random nonce could be made"))?;
-        let mut sealed = value.reveal_to_store_or_child().as_bytes().to_vec();
-        key.seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce),
-            Aad::from(Self::associated_data(address)?),
-            &mut sealed,
-        )
-        .map_err(|_| unreadable("the secret could not be sealed"))?;
+        let associated = Aad::from(Self::associated_data(address)?);
+        let mut sealed = value.reveal().as_bytes().to_vec();
+        if key
+            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), associated, &mut sealed)
+            .is_err()
+        {
+            sealed.zeroize();
+            return Err(unreadable("the secret could not be sealed"));
+        }
         Ok(SealedEntry {
             address: address.clone(),
             nonce: hex::encode(nonce),
-            sealed: hex::encode(sealed),
+            sealed: hex::encode(&sealed),
             modified_ms: now_ms(),
         })
     }
@@ -168,12 +180,12 @@ impl EncryptedFile {
             .ok()
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(tampered)?;
-        let mut sealed = hex::decode(&entry.sealed).map_err(|_| tampered())?;
+        let mut sealed = Zeroizing::new(hex::decode(&entry.sealed).map_err(|_| tampered())?);
         let opened = key
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(Self::associated_data(&entry.address)?),
-                &mut sealed,
+                sealed.as_mut_slice(),
             )
             .map_err(|_| tampered())?;
         let text = String::from_utf8(opened.to_vec()).map_err(|_| tampered())?;
@@ -282,6 +294,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_key_file_left_half_written_by_a_crash_is_never_taken_for_the_key() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("secrets");
+        let file = EncryptedFile::open(directory.clone()).unwrap();
+        let abandoned = directory.join(format!(".{KEY_FILE}-abandoned"));
+        std::fs::write(&abandoned, b"short").unwrap();
+        std::fs::set_permissions(&abandoned, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let address = SecretAddress::provider("openrouter");
+
+        file.write(&address, &secret()).await.unwrap();
+
+        assert_eq!(
+            std::fs::metadata(directory.join(KEY_FILE)).unwrap().len(),
+            KEY_BYTES as u64
+        );
+        assert!(file.read(&address).await.unwrap().is_some());
+        let unfinished: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| {
+                name.to_string_lossy().starts_with(&format!(".{KEY_FILE}-"))
+                    && *name != abandoned.file_name().unwrap()
+            })
+            .collect();
+        assert!(unfinished.is_empty(), "{unfinished:?}");
+    }
+
+    #[tokio::test]
     async fn a_saved_secret_reads_back_and_is_never_written_in_the_clear() {
         let root = tempfile::tempdir().unwrap();
         let file = EncryptedFile::open(root.path().join("secrets")).unwrap();
@@ -291,7 +331,10 @@ mod tests {
         let reopened = EncryptedFile::open(root.path().join("secrets")).unwrap();
         let read = reopened.read(&address).await.unwrap().unwrap();
 
-        assert_eq!(read.scrub(RECOGNISABLE), "[redacted]");
+        assert_eq!(
+            crate::secrets::Scrubber::new([&read]).scrub(RECOGNISABLE),
+            "[redacted]"
+        );
         assert!(
             reopened
                 .find(&address)

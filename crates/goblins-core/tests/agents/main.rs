@@ -174,6 +174,7 @@ impl Fixture {
             fetch: fetch.clone(),
             // A test changes the registry between two reads.
             registry_max_age: std::time::Duration::ZERO,
+            agent_variables: json!({"fixture-agent": ["OPENROUTER_API_KEY"]}).to_string(),
             ..AgentConfig::default()
         };
         configure(&mut config);

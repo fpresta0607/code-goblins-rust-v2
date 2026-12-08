@@ -11,7 +11,7 @@ pub use variables::{Scope, Variable, VariableKind, VariableWrite, WrittenValue};
 use crate::{
     controller::private_dir,
     projects::ProjectService,
-    secrets::{KeyringState, SecretError, SecretStore},
+    secrets::{KeyringState, SecretAddress, SecretError, SecretStore, StoreKind},
     state::{StateError, StateStore},
 };
 use rusqlite::params;
@@ -95,6 +95,7 @@ impl EnvironmentService {
                     tx.execute_batch(
                         "CREATE TABLE IF NOT EXISTS environment_variables(scope TEXT NOT NULL,name TEXT NOT NULL,is_secret INTEGER NOT NULL CHECK(is_secret IN (0,1)),value TEXT,agent_ids TEXT NOT NULL CHECK(json_valid(agent_ids)),updated_at_ms INTEGER NOT NULL,PRIMARY KEY(scope,name),CHECK((is_secret=1 AND value IS NULL) OR (is_secret=0 AND value IS NOT NULL)));
                          CREATE TABLE IF NOT EXISTS provider_key_agents(provider TEXT NOT NULL,agent_id TEXT NOT NULL,signed_in_at_ms INTEGER NOT NULL,PRIMARY KEY(provider,agent_id));
+                         CREATE TABLE IF NOT EXISTS provider_key_refusals(provider TEXT NOT NULL,agent_id TEXT NOT NULL,refused_at_ms INTEGER NOT NULL,PRIMARY KEY(provider,agent_id));
                          CREATE TABLE IF NOT EXISTS environment_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,subject TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
                          CREATE TRIGGER IF NOT EXISTS environment_events_no_update BEFORE UPDATE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS environment_events_no_delete BEFORE DELETE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;",
@@ -121,11 +122,35 @@ impl EnvironmentService {
         Ok(self.secrets.state().await?)
     }
 
+    pub async fn store_kind(&self) -> Result<Option<StoreKind>> {
+        Ok(self.secrets.kind().await?)
+    }
+
+    pub async fn move_secrets(&self, to: StoreKind) -> Result<()> {
+        let _writing = self.writes.lock().await;
+        let mut addresses: Vec<SecretAddress> = self
+            .providers
+            .iter()
+            .map(|provider| SecretAddress::provider(&provider.id))
+            .collect();
+        addresses.extend(self.secret_addresses().await?);
+        self.secrets.switch(to, &addresses).await?;
+        self.journal(
+            "store.switched",
+            match to {
+                StoreKind::System => "system".to_owned(),
+                StoreKind::File => "file".to_owned(),
+            },
+            serde_json::json!({"secrets": addresses.len()}),
+        )
+        .await
+    }
+
     pub fn providers(&self) -> &[Provider] {
         &self.providers
     }
 
-    fn provider(&self, id: &str) -> Result<&Provider> {
+    pub fn provider(&self, id: &str) -> Result<&Provider> {
         self.providers
             .iter()
             .find(|provider| provider.id == id)

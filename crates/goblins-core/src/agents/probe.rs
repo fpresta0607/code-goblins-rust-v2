@@ -426,7 +426,7 @@ pub(super) async fn negotiate(
             }
         }
     };
-    let printed = launch.owner.scrub(
+    let printed = launch.owner.scrubber().scrub_edges(
         &tokio::time::timeout(EXIT_NOTICE, printed)
             .await
             .ok()
@@ -436,11 +436,11 @@ pub(super) async fn negotiate(
     let from_agent = |error: &Error| {
         let mut data = error.data.clone();
         if let Some(data) = &mut data {
-            launch.owner.scrub_json(data);
+            launch.owner.scrubber().scrub_json(data);
         }
         failure::from_agent(
             i32::from(error.code),
-            &launch.owner.scrub(&error.message),
+            &launch.owner.scrubber().scrub(&error.message),
             data.as_ref(),
         )
     };
@@ -498,6 +498,6 @@ pub(super) async fn negotiate(
 
 fn scrubbed(report: AgentReport, owner: &ResolvedEnvironment) -> Option<AgentReport> {
     let mut value = serde_json::to_value(report).ok()?;
-    owner.scrub_json(&mut value);
+    owner.scrubber().scrub_json(&mut value);
     serde_json::from_value(value).ok()
 }

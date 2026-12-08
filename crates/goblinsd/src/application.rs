@@ -186,8 +186,9 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
-        let secrets = StoreChoice::SystemOrFile {
+        let secrets = StoreChoice::Recorded {
             fallback: sessions.state_dir.join("secrets"),
+            record: sessions.state_dir.join("secret-store.json"),
         };
         Self::open_with_agents(
             sessions,
