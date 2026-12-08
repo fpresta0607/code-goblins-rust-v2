@@ -10,10 +10,11 @@ mod overview;
 mod probe;
 mod routing;
 mod sign_in;
+mod update;
 
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
-    harness::ChatService,
+    harness::{ChatCreateRequest, ChatService, TurnRecord, TurnRequest, run_wrapper},
     integrations::{
         Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
         IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
@@ -184,6 +185,42 @@ impl Fixture {
             serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap_or_default())
                 .unwrap_or_else(|_| json!({"terminals": []}));
         runtime["terminals"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// Starts one turn of a new chat on the fake agent's 1.0.0 install and
+    /// has Herdr hold its terminal. Returns the turn's launch descriptor.
+    async fn start_turn(&self, chat: &str) -> PathBuf {
+        let record = self
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap();
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.root.path(),
+            "environment": {"set": record.environment},
+            "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
+        }))
+        .unwrap();
+        self.chats.create(request).await.unwrap();
+        let turn = TurnRequest {
+            id: "turn-1".into(),
+            text: "Work".into(),
+        };
+        self.chats.turn(chat, turn).await.unwrap();
+        self.chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let terminal = self.terminals().pop().unwrap();
+        PathBuf::from(terminal["argv"][2].as_str().unwrap())
+    }
+
+    /// Runs the started turn through the real ACP wrapper, as Herdr would,
+    /// and lets the controller see how it ended.
+    async fn finish_turn(&self, chat: &str, launch: &Path) -> TurnRecord {
+        run_wrapper(launch).await.unwrap();
+        self.end_terminals().await;
+        self.chats.tick().await.unwrap();
+        self.chats.status(chat).await.unwrap().turns.remove(0)
     }
 
     /// Every terminal Herdr holds has ended, as when a program exits.

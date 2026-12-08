@@ -60,6 +60,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/models", get(agent_models))
         .route("/v2/agents/{id}/install", post(install_agent))
         .route("/v2/agents/{id}/probe", post(probe_agent))
+        .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
@@ -358,6 +359,17 @@ async fn install_agent(
     // closed window cannot leave it half done.
     let status =
         tokio::spawn(async move { agents.install(&id, &request.operation_id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+async fn update_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    let agents = c.app.agents.clone();
+    let status =
+        tokio::spawn(async move { agents.update(&id, &request.operation_id).await }).await??;
     Ok(Json(json!({"agent": status})))
 }
 

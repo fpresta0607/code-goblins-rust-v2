@@ -743,6 +743,26 @@ impl ChatService {
         Ok(turn.record)
     }
 
+    /// The programs of conversations with a turn queued, running or being
+    /// cancelled, so nothing is switched under a turn in flight.
+    pub async fn active_executables(&self) -> Result<Vec<PathBuf>> {
+        let programs: Vec<String> = self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare(
+                    "SELECT DISTINCT json_extract(c.stored,'$.spec.executable')
+                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
+                     WHERE json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling')",
+                )?;
+                let rows = statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(programs.into_iter().map(PathBuf::from).collect())
+    }
+
     /// Finished turns that failed for a stated reason at or after a time,
     /// oldest first, so the agent service can reflect them on the agent.
     pub async fn turn_failures(&self, since_ms: i64) -> Result<Vec<TurnFailure>> {

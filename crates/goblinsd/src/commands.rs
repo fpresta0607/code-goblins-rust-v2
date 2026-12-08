@@ -188,6 +188,13 @@ pub enum AgentCommand {
         #[arg(long)]
         operation_id: Option<String>,
     },
+    /// Install the version the registry now offers beside the running one,
+    /// probe it, and switch only if the probe passes.
+    Update {
+        id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
     /// Ask the installed agent what it is: initialize and a session setup, no prompt.
     Probe { id: String },
     /// Show one agent's state and every version installed for it.
@@ -502,6 +509,11 @@ pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
             let path = format!("/v2/agents/{}/sign-in", safe_id(&id)?);
             let body = json!({"operation_id": operation(operation_id), "method_id": method});
             call(state, "POST", &path, Some(body)).await?
+        }
+        AgentCommand::Update { id, operation_id } => {
+            let path = format!("/v2/agents/{}/update", safe_id(&id)?);
+            let body = json!({"operation_id": operation(operation_id)});
+            call_within(state, "POST", &path, Some(body), AGENT_STEP).await?
         }
         AgentCommand::Probe { id } => {
             let path = format!("/v2/agents/{}/probe", safe_id(&id)?);

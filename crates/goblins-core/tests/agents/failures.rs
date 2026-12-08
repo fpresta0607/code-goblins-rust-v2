@@ -4,41 +4,16 @@
 use super::*;
 use goblins_core::{
     agents::{AgentState, FailureCategory},
-    harness::{ChatCreateRequest, TurnRecord, TurnRequest, TurnState, run_wrapper},
+    harness::{TurnRecord, TurnState},
     integrations::RouteReasonCode,
 };
 use std::time::Duration;
 
 impl Fixture {
-    /// One turn of a chat on the installed agent, run through the real ACP
-    /// wrapper as Herdr would start it, then seen by the controller.
+    /// One whole turn of a chat on the installed agent.
     async fn turn(&self, chat: &str) -> TurnRecord {
-        let record = self
-            .service
-            .install_record("fixture-agent", "1.0.0")
-            .await
-            .unwrap()
-            .unwrap();
-        let request: ChatCreateRequest = serde_json::from_value(json!({
-            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.root.path(),
-            "environment": {"set": record.environment},
-            "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
-        }))
-        .unwrap();
-        self.chats.create(request).await.unwrap();
-        let turn = TurnRequest {
-            id: "turn-1".into(),
-            text: "Work".into(),
-        };
-        self.chats.turn(chat, turn).await.unwrap();
-        self.chats.tick().await.unwrap();
-        self.sessions.tick().await.unwrap();
-        let terminal = self.terminals().pop().unwrap();
-        let launch = PathBuf::from(terminal["argv"][2].as_str().unwrap());
-        run_wrapper(&launch).await.unwrap();
-        self.end_terminals().await;
-        self.chats.tick().await.unwrap();
-        self.chats.status(chat).await.unwrap().turns.remove(0)
+        let launch = self.start_turn(chat).await;
+        self.finish_turn(chat, &launch).await
     }
 
     /// What the provider says when the fake agent is next prompted.

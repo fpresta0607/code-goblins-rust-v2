@@ -105,6 +105,8 @@ impl Fixture {
                 npm: path("tools/npm"),
                 registry_url: REGISTRY_URL.into(),
                 fetch,
+                // A test changes the registry between two requests.
+                registry_max_age: std::time::Duration::ZERO,
                 ..AgentConfig::default()
             },
         )
@@ -128,6 +130,15 @@ impl Fixture {
             app,
             application,
         }
+    }
+
+    /// Replaces what the fixture registry lists.
+    fn publish(&self, agents: Value) {
+        fs::write(
+            self.root.path().join("registry.json"),
+            json!({"version": "1.0.0", "agents": agents}).to_string(),
+        )
+        .unwrap();
     }
 
     /// One press of Install: the request the owner's button sends.
@@ -512,6 +523,62 @@ async fn the_agent_and_setup_reads_need_the_owner_token() {
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
+}
+
+#[tokio::test]
+async fn an_update_switches_to_the_newer_version_or_keeps_the_old_one_and_says_why() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+    f.install("fixture-agent", "press-1").await;
+    let newer = |mode: &str, version: &str| {
+        let mut agent = fixture_agent(mode);
+        agent["version"] = json!(version);
+        agent["distribution"]["npx"]["package"] = json!(format!("@fixture/fixture-agent@{version}"));
+        json!([agent])
+    };
+    let update = |operation: &'static str| {
+        f.call(
+            "POST",
+            "/v2/agents/fixture-agent/update",
+            Some(json!({"operation_id": operation})),
+        )
+    };
+
+    f.publish(newer("agent-crash", "1.1.0"));
+    let (refused_status, refused) = update("press-2").await;
+    f.publish(newer("agent-ready", "1.2.0"));
+    let (_, offered) = f.call("GET", "/v2/agents", None).await;
+    let (status, switched) = update("press-3").await;
+
+    assert_eq!(refused_status, StatusCode::OK, "{refused}");
+    assert_eq!(refused["agent"]["version"], "1.0.0");
+    assert_eq!(refused["agent"]["state"], "ready");
+    assert_eq!(refused["agent"]["update"]["outcome"], "rolled_back");
+    assert_eq!(refused["agent"]["update"]["reason"]["category"], "crashed");
+    assert_eq!(offered["agents"][0]["update_available"], true);
+    assert_eq!(offered["agents"][0]["offered_version"], "1.2.0");
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    assert_eq!(switched["agent"]["version"], "1.2.0");
+    assert_eq!(switched["agent"]["previous_version"], "1.0.0");
+    assert_eq!(switched["agent"]["update"]["outcome"], "switched");
+}
+
+#[tokio::test]
+async fn an_update_of_an_agent_that_is_not_installed_is_refused() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+
+    let (missing, body) = f
+        .call(
+            "POST",
+            "/v2/agents/fixture-agent/update",
+            Some(json!({"operation_id": "press-1"})),
+        )
+        .await;
+    let (unkeyed, _) = f
+        .call("POST", "/v2/agents/fixture-agent/update", Some(json!({})))
+        .await;
+
+    assert_eq!(missing, StatusCode::NOT_FOUND, "{body}");
+    assert!(unkeyed.is_client_error());
 }
 
 #[tokio::test]

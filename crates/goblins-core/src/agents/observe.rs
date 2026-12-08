@@ -195,6 +195,7 @@ impl AgentService {
         };
         self.observe_turns().await?;
         self.probe_after_limits().await?;
+        self.finish_updates().await?;
         self.finish_logins().await
     }
 }

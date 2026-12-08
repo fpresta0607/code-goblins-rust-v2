@@ -5,7 +5,7 @@
 
 use super::{
     AgentError, AgentFailure, AgentReport, AgentService, AgentState, PendingSignIn, Result,
-    install, safe_id,
+    UpdateRecord, install, safe_id,
 };
 use crate::integrations::host_platform;
 use serde::Serialize;
@@ -41,6 +41,12 @@ pub struct InstalledAgent {
     pub update_available: bool,
     pub reason: Option<AgentFailure>,
     pub sign_in: Option<PendingSignIn>,
+    /// The version that ran before the last update, still on disk.
+    pub previous_version: Option<String>,
+    /// A probed newer version waiting for a moment with no turn in flight.
+    pub pending_version: Option<String>,
+    /// What the last update did, and why when it did not take over.
+    pub update: Option<UpdateRecord>,
     /// What the running version said about itself at its last probe.
     pub report: Option<AgentReport>,
     pub probed_at_ms: Option<i64>,
@@ -114,6 +120,12 @@ impl AgentService {
                 update_available: listed.is_some_and(|agent| agent.version != *version),
                 reason: status.reason.clone(),
                 sign_in: status.sign_in.clone(),
+                previous_version: status.previous_version.clone(),
+                pending_version: status
+                    .pending_update
+                    .as_ref()
+                    .map(|pending| pending.version.clone()),
+                update: status.update.clone(),
                 report: record.as_ref().and_then(|record| record.report.clone()),
                 probed_at_ms: record.and_then(|record| record.probed_at_ms),
             });

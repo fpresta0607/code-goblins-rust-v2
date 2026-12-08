@@ -17,6 +17,7 @@ mod observe;
 mod overview;
 mod probe;
 mod sign_in;
+mod update;
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
@@ -29,6 +30,7 @@ pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
 pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
+pub use update::{PendingUpdate, UpdateOutcome, UpdateRecord};
 
 use crate::{
     controller::private_dir,
@@ -213,6 +215,15 @@ pub struct AgentStatus {
     /// The login terminal that is open for this agent, if one is.
     #[serde(default)]
     pub sign_in: Option<PendingSignIn>,
+    /// The version that ran before the last update. Its folder is kept.
+    #[serde(default)]
+    pub previous_version: Option<String>,
+    /// A probed newer version waiting for a moment with no turn in flight.
+    #[serde(default)]
+    pub pending_update: Option<PendingUpdate>,
+    /// What the last update did.
+    #[serde(default)]
+    pub update: Option<UpdateRecord>,
     pub updated_at_ms: i64,
 }
 
@@ -443,15 +454,15 @@ impl AgentService {
         .await)
     }
 
-    /// Keep what a probe found: the report on the version, the state on the agent.
-    async fn apply(
+    /// Keep what a probe found about one version: its report, when it was
+    /// probed, and one typed event when it failed.
+    async fn keep_probe(
         &self,
-        mut status: AgentStatus,
         mut record: InstallRecord,
-        outcome: probe::Negotiation,
-    ) -> Result<AgentStatus> {
+        outcome: &probe::Negotiation,
+    ) -> Result<()> {
         if outcome.report.is_some() {
-            record.report = outcome.report;
+            record.report = outcome.report.clone();
         }
         record.probed_at_ms = Some(now_ms());
         self.save_install(&record, "probe", json!({"state": outcome.state}))
@@ -460,6 +471,17 @@ impl AgentService {
             self.journal_failure(&record.agent_id, &record.version, failure, None)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Keep what a probe found: the report on the version, the state on the agent.
+    async fn apply(
+        &self,
+        mut status: AgentStatus,
+        record: InstallRecord,
+        outcome: probe::Negotiation,
+    ) -> Result<AgentStatus> {
+        self.keep_probe(record, &outcome).await?;
         status.state = outcome.state;
         status.reason = outcome.failure;
         status.updated_at_ms = now_ms();
@@ -811,6 +833,9 @@ impl AgentService {
                 version: None,
                 reason: Some(AgentFailure::new(FailureCategory::InstallFailed, message)),
                 sign_in: None,
+                previous_version: None,
+                pending_update: None,
+                update: None,
                 updated_at_ms: now_ms(),
             })
             .await?;
@@ -818,8 +843,8 @@ impl AgentService {
         Ok(())
     }
 
-    /// Point the catalog at a finished install.
-    async fn activate(&self, record: &InstallRecord) -> Result<AgentStatus> {
+    /// Make the catalog profile run a finished install.
+    async fn point_catalog_at(&self, record: &InstallRecord) -> Result<()> {
         let program = record
             .program
             .as_ref()
@@ -833,6 +858,12 @@ impl AgentService {
             &record.environment,
         )?;
         self.catalog.merge_agent(profile, environment).await?;
+        Ok(())
+    }
+
+    /// Point the catalog at an agent's first finished install.
+    async fn activate(&self, record: &InstallRecord) -> Result<AgentStatus> {
+        self.point_catalog_at(record).await?;
         let status = AgentStatus {
             id: record.agent_id.clone(),
             name: record.name.clone(),
@@ -840,6 +871,9 @@ impl AgentService {
             version: Some(record.version.clone()),
             reason: None,
             sign_in: None,
+            previous_version: None,
+            pending_update: None,
+            update: None,
             updated_at_ms: now_ms(),
         };
         self.save_status(&status).await?;
