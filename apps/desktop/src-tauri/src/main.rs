@@ -10,13 +10,21 @@ mod engine;
 mod engine;
 #[cfg(unix)]
 mod record;
+// The Windows host logic is built on other platforms only so its tests run
+// there too.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod status;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod wsl;
 
 use std::{
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     thread,
 };
 use tauri::{
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
     menu::{MenuBuilder, SubmenuBuilder},
     tray::TrayIconBuilder,
     webview::NewWindowResponse,
@@ -95,7 +103,7 @@ fn main() {
                 .text("reconnect", "Reconnect")
                 .text("reload", "Restart UI")
                 .separator()
-                .text("quit", "Quit desktop (leave engine running)")
+                .text("quit", engine::QUIT_LABEL)
                 .build()?;
             app.set_menu(MenuBuilder::new(app).item(&workshop).build()?)?;
             let tray_menu = MenuBuilder::new(app)
@@ -131,10 +139,16 @@ fn main() {
             } else if event.id() == "reconnect" || event.id() == "reload" {
                 refresh(app, false);
             } else if event.id() == "quit" {
-                // Do not signal the controller or any Herdr job.
+                // Never signals a Herdr job. What becomes of the controller
+                // is each platform's `shell_exited`.
                 app.exit(0);
             }
         })
-        .run(tauri::generate_context!())
-        .expect("native Goblins shell failed");
+        .build(tauri::generate_context!())
+        .expect("native Goblins shell failed")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Shell>().engine.shell_exited();
+            }
+        });
 }

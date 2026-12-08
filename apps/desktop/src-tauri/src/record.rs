@@ -1,6 +1,6 @@
 //! The controller's private connection record, read where it is written.
 //! Ownership and mode checks need a Unix filesystem.
-use crate::connection::Result;
+use crate::connection::{self, Result};
 use serde::Deserialize;
 use std::{
     fs::{self, DirBuilder, OpenOptions},
@@ -8,7 +8,6 @@ use std::{
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
-    time::Duration,
 };
 use tauri::Url;
 
@@ -79,27 +78,8 @@ pub fn read_connection(path: &Path) -> Result<Connection> {
 pub fn connect(path: &Path) -> Result<Url> {
     let record = read_connection(path)?;
     let origin = format!("http://{}", record.address);
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(1500))
-        .build()?;
-    let response = client
-        .get(format!("{origin}/v2/health"))
-        .send()?
-        .error_for_status()?;
-    let mut health = Vec::new();
-    response.take(4097).read_to_end(&mut health)?;
-    if health.len() > 4096 {
-        return Err("oversized controller health response".into());
-    }
-    let health: serde_json::Value = serde_json::from_slice(&health)?;
-    if health["protocol_version"] != 1
-        || health["api"] != "goblins_v2"
-        || health["status"] != "ready"
-    {
-        return Err("unsupported controller health response".into());
-    }
+    let client = connection::client()?;
+    connection::health(&client, &origin)?;
     let protected = client
         .get(format!("{origin}/v2/resources"))
         .header("x-goblins-token", &record.instance)

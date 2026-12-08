@@ -1,0 +1,2 @@
+goblins-host=1
+engine=stopped

@@ -1,8 +1,39 @@
 //! Native shell trust boundary. No credentials in URLs, logs or WebView IPC.
+use std::{io::Read, time::Duration};
 use tauri::Url;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Failure>;
+
+pub fn client() -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(1500))
+        .build()?)
+}
+
+/// The public protocol check. It shows that a Goblins controller answers at
+/// this origin, not which one: identity also needs the instance token.
+pub fn health(client: &reqwest::blocking::Client, origin: &str) -> Result<()> {
+    let response = client
+        .get(format!("{origin}/v2/health"))
+        .send()?
+        .error_for_status()?;
+    let mut health = Vec::new();
+    response.take(4097).read_to_end(&mut health)?;
+    if health.len() > 4096 {
+        return Err("oversized controller health response".into());
+    }
+    let health: serde_json::Value = serde_json::from_slice(&health)?;
+    if health["protocol_version"] != 1
+        || health["api"] != "goblins_v2"
+        || health["status"] != "ready"
+    {
+        return Err("unsupported controller health response".into());
+    }
+    Ok(())
+}
 
 // WebView2 has no custom schemes, so on Windows Tauri serves the packaged
 // disconnected screen from an http origin instead of tauri://localhost.

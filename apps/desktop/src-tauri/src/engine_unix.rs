@@ -11,6 +11,8 @@ use std::{
 };
 use tauri::Url;
 
+pub const QUIT_LABEL: &str = "Quit desktop (leave engine running)";
+
 pub struct Engine {
     state: PathBuf,
     resources: PathBuf,
@@ -118,4 +120,7 @@ impl Engine {
         thread::spawn(move || { let _ = child.wait(); });
         Err("engine startup not confirmed; reconnect or inspect private diagnostics before trying again".into())
     }
+
+    /// The controller is this user's own process here and outlives the shell.
+    pub fn shell_exited(&self) {}
 }
