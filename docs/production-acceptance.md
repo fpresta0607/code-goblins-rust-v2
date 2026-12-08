@@ -82,6 +82,9 @@ Neither needs a browser extension, and neither is treated as a security boundary
 Control of the owner's whole desktop is after 2.0.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
 A per-use key such as OpenRouter is used through an agent that accepts any provider, and is never forced into an agent that runs on a subscription.
+A per-use key never runs a model above the owner's price ceiling unless he chose that model himself.
+With no saved choice, Goblins picks a low-cost open-weight model under the ceiling, such as the GLM or Qwen families, from the price catalog and never from a model name written into the engine.
+Settings shows the ceiling, the chosen model and each model's price, and qualification and test runs through a per-use key use the cheapest model that supports tools.
 A stage that loops until its checks pass is run by the engine, never by the agent: a frozen goal and check commands, a fresh session for each pass, the engine runs the checks and decides when to stop, and every loop has a pass, token and time limit.
 Every turn leaves one record on the machine: agent, model, first and last event, tokens by kind, cost from a dated price list, tool calls and errors, why it stopped and what the checks said.
 A turn with no event past its limit is marked stalled, and nothing is exported from the machine unless the owner turns export on.
@@ -93,7 +96,7 @@ The owner places signing and notarisation credentials in the protected release e
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
 Delivery inside Goblins goes only through its own gate, which follows V1's no-mistakes delivery policy.
-The no-mistakes program and skill stay installed for the owner's own use and are never handed to a goblin, so two gates cannot act on the same work.
+Goblins does not install, call or hand a goblin the no-mistakes program or skill, so a second gate cannot act on the same work.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
 No independent cloud spend, credentials or subscription entitlements are inferred from this plan.
 
