@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, FOLD_MIN_TOOLS, formatDuration, streamBlocks, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
+import { describeTool, FOLD_MIN_TOOLS, formatDuration, helperState, reportedCommands, streamBlocks, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
 import type { ChatEvent } from "./workspace-api";
 
 const TURN: StreamTurn = { id: "turn", text: "Fix the login tests", state: "completed", error: null };
@@ -263,4 +263,274 @@ for (const [durationMs, expected] of DURATION_CASES) {
 test("toWords turns an identifier into a sentence-case phrase", () => {
   assert.equal(toWords("search_issues"), "Search issues");
   assert.equal(toWords("browser-tools"), "Browser tools");
+});
+
+const RUNNING: StreamTurn = { ...TURN, state: "running" };
+
+test("thinking is one item with its text and how long it took", () => {
+  const items = turnStreamItems(
+    TURN,
+    journal([
+      { kind: "thought_delta", text: "The timer starts ", at: 1000 },
+      { kind: "thought_delta", text: "too late.", at: 3000 },
+      { kind: "text_delta", text: "Found it.", at: 7000 },
+    ]),
+  );
+  assert.deepEqual(reply(items), [
+    { kind: "thought", id: "turn:1", text: "The timer starts too late.", attachments: [], durationMs: 6000, isStreaming: false },
+    { kind: "text", id: "turn:3:0", text: "Found it." },
+  ]);
+});
+
+test("thinking still arriving has no duration, and the working line says so", () => {
+  const items = turnStreamItems(RUNNING, journal([{ kind: "thought_delta", text: "Hm", at: 1000 }, { kind: "thought_delta", text: "m", at: 2000 }]));
+  assert.deepEqual(reply(items), [
+    { kind: "thought", id: "turn:1", text: "Hmm", attachments: [], isStreaming: true },
+    { kind: "working", id: "turn:working", phase: { kind: "working", word: "Thinking" } },
+  ]);
+});
+
+test("a block inside a thought is listed with it, and a block in a message is a row of its own", () => {
+  const items = reply(
+    turnStreamItems(
+      TURN,
+      journal([
+        { kind: "thought_delta", text: "Look at this." },
+        { kind: "thought_content", data: { block: { type: "image", mime_type: "image/png", encoded_bytes: 4 } } },
+        { kind: "message_content", data: { block: { type: "resource_link", uri: "file:///project/report.md", name: "report.md" } } },
+        { kind: "message_content", data: { block: { type: "unhandled", kind: "video_clip" } } },
+      ]),
+    ),
+  );
+  assert.deepEqual(items[0].kind === "thought" && items[0].attachments, [{ icon: "image", label: "Image", detail: "image/png" }]);
+  assert.deepEqual(items.slice(1), [
+    { kind: "attachment", id: "turn:3", attachment: { icon: "file", label: "report.md", detail: "file:///project/report.md" } },
+    { kind: "attachment", id: "turn:4", attachment: { icon: "question", label: "Video clip", detail: "" } },
+  ]);
+});
+
+test("a tool row opens to the output its call reported", () => {
+  const [row] = reply(
+    turnStreamItems(
+      RUNNING,
+      journal([
+        { kind: "tool_start", data: { id: "a", name: "`cargo test login`", kind: "execute", tool: "bash", status: "pending" }, at: 1000 },
+        { kind: "tool_end", data: { id: "a", status: "completed", content: [{ type: "text", text: "running 14 tests\ntest result: ok" }] }, at: 4400 },
+      ]),
+    ),
+  );
+  assert.deepEqual(row, {
+    kind: "action",
+    id: "turn:1",
+    icon: "terminal",
+    verb: "Run",
+    target: "cargo test login",
+    status: "done",
+    durationMs: 3400,
+    detail: { command: "cargo test login", content: [{ kind: "text", text: "running 14 tests\ntest result: ok" }], locations: [], isTruncated: false },
+  });
+});
+
+test("an edit carries its diff, and a later update replaces the content before it", () => {
+  const [row] = reply(
+    turnStreamItems(
+      RUNNING,
+      journal([
+        { kind: "tool_start", data: { id: "a", name: "Edit src/auth/session.rs", kind: "edit", content: [{ type: "text", text: "Preparing" }] } },
+        {
+          kind: "tool_end",
+          data: {
+            id: "a",
+            status: "completed",
+            content: [{ type: "diff", path: "src/auth/session.rs", old_text: "start();\nexpire();\n", new_text: "start();\nrefresh();\nexpire();\n" }],
+            locations: [{ path: "src/auth/session.rs", line: 2 }],
+            truncated: true,
+          },
+        },
+      ]),
+    ),
+  );
+  assert.equal(row.kind === "action" && row.verb, "Edit");
+  assert.equal(row.kind === "action" && row.target, "src/auth/session.rs");
+  assert.deepEqual(row.kind === "action" && row.detail, {
+    content: [
+      {
+        kind: "diff",
+        path: "src/auth/session.rs",
+        rows: [
+          { tone: "context", text: "start();" },
+          { tone: "add", text: "refresh();" },
+          { tone: "context", text: "expire();" },
+        ],
+        added: 1,
+        removed: 0,
+      },
+    ],
+    locations: [{ path: "src/auth/session.rs", line: 2 }],
+    isTruncated: true,
+  });
+});
+
+test("tool content the journal holds by reference is named, never invented", () => {
+  const [row] = reply(
+    turnStreamItems(
+      TURN,
+      journal([
+        {
+          kind: "tool_end",
+          data: {
+            id: "a",
+            name: "Run the suite",
+            kind: "execute",
+            status: "failed",
+            content: [
+              { type: "terminal", terminal_id: "term-1" },
+              { type: "resource_link", uri: "https://example.org/log", title: "Build log" },
+              { type: "resource", uri: "file:///a", text: "body" },
+              { type: "session", session_id: "child" },
+              { type: "diff", path: "", old_text: "", new_text: "" },
+            ],
+          },
+        },
+      ]),
+    ),
+  );
+  assert.equal(row.kind === "action" && row.status, "failed");
+  assert.deepEqual(row.kind === "action" && row.detail?.content, [
+    { kind: "terminal", terminalId: "term-1" },
+    { kind: "attachment", attachment: { icon: "file", label: "Build log", detail: "https://example.org/log" } },
+    { kind: "attachment", attachment: { icon: "file", label: "file:///a", detail: "" } },
+    { kind: "text", text: "body" },
+    { kind: "attachment", attachment: { icon: "comment", label: "Helper session", detail: "child" } },
+  ]);
+});
+
+test("a call with nothing reported has nothing to open, and one location is its target", () => {
+  const [row] = reply(turnStreamItems(TURN, journal([{ kind: "tool_end", data: { id: "a", name: "Read", kind: "read", locations: [{ path: "src/main.rs" }] } }])));
+  assert.deepEqual(row, { kind: "action", id: "turn:1", icon: "file", verb: "Read", target: "src/main.rs", status: "done" });
+});
+
+const HINTED_TOOL_CASES: readonly { name: string | undefined; hints: { kind?: string; tool?: string; path?: string }; expected: ReturnType<typeof describeTool> }[] = [
+  { name: "Write file", hints: { kind: "edit", tool: "write" }, expected: { kind: "action", icon: "edit", verb: "Write", target: "file" } },
+  { name: "Summon familiar", hints: { kind: "think" }, expected: { kind: "action", icon: "spark", verb: "Think", target: "Summon familiar" } },
+  { name: "Tidy imports", hints: { kind: "edit", path: "src/app.ts" }, expected: { kind: "action", icon: "edit", verb: "Edit", target: "src/app.ts" } },
+  { name: "Summon familiar", hints: { kind: "other" }, expected: { kind: "action", icon: "wrench", verb: "Summon familiar", target: "" } },
+  { name: "Search issues", hints: { tool: "mcp__github__search_issues" }, expected: { kind: "connector", server: "github", tool: "Search issues" } },
+  { name: undefined, hints: { kind: "fetch", path: "notes.md" }, expected: { kind: "action", icon: "globe", verb: "Fetch", target: "notes.md" } },
+];
+
+for (const { name, hints, expected } of HINTED_TOOL_CASES) {
+  test(`describeTool reads ${JSON.stringify(name)} with ${JSON.stringify(hints)}`, () => {
+    assert.deepEqual(describeTool(name, undefined, hints), expected);
+  });
+}
+
+test("a plan entry keeps the priority its agent gave it", () => {
+  const [plan] = reply(turnStreamItems(RUNNING, journal([{ kind: "agent_plan", data: { entries: [{ content: "Fix", status: "pending", priority: "high" }, { content: "Tidy", status: "pending", priority: "urgent" }] } }])));
+  assert.deepEqual(plan.kind === "plan" && plan.steps, [
+    { label: "Fix", status: "pending", priority: "high" },
+    { label: "Tidy", status: "pending" },
+  ]);
+});
+
+test("a named plan updates in place, as a checklist or as written text, and can be removed", () => {
+  const rows = [
+    { kind: "agent_plan_update", data: { plan_id: "p1", format: "items", entries: [{ content: "Read", status: "pending" }], truncated: false } },
+    { kind: "agent_plan_update", data: { plan_id: "p2", format: "markdown", path: "plans/retry.md", content: "# Retry\n\nTwice." } },
+    { kind: "agent_plan_update", data: { plan_id: "p1", format: "items", entries: [{ content: "Read", status: "completed" }], truncated: false } },
+  ];
+  assert.deepEqual(reply(turnStreamItems(TURN, journal(rows))), [
+    { kind: "plan", id: "turn:1", steps: [{ label: "Read", status: "done" }], hasMoreSteps: false },
+    { kind: "plan-text", id: "turn:2", text: "# Retry\n\nTwice.", path: "plans/retry.md" },
+  ]);
+  const removed = reply(turnStreamItems(TURN, journal([...rows, { kind: "agent_plan_removed", data: { plan_id: "p2" } }])));
+  assert.deepEqual(removed[1], { kind: "note", id: "turn:2", tone: "muted", text: "Plan removed" });
+});
+
+const HELPER_CASES: readonly { state: string | undefined; isActive: boolean; expected: string }[] = [
+  { state: "running", isActive: true, expected: "working" },
+  { state: "running", isActive: false, expected: "idle" },
+  { state: "completed", isActive: true, expected: "done" },
+  { state: "failed", isActive: false, expected: "failed" },
+  { state: "cancelled", isActive: true, expected: "idle" },
+  { state: "a state this build does not know", isActive: true, expected: "idle" },
+  { state: undefined, isActive: true, expected: "idle" },
+];
+
+for (const { state, isActive, expected } of HELPER_CASES) {
+  test(`a helper reported as ${JSON.stringify(state)} in ${isActive ? "a running" : "a settled"} turn is ${expected}`, () => {
+    assert.equal(helperState(state, isActive), expected);
+  });
+}
+
+test("a helper is one row that follows the state its agent reports", () => {
+  const items = reply(
+    turnStreamItems(
+      RUNNING,
+      journal([
+        { kind: "subagent", data: { session_id: "child", title: "Scout", description: "Find tests that assume the old order", state: "running" } },
+        { kind: "text_delta", text: "Waiting on Scout." },
+        { kind: "subagent", data: { session_id: "child", state: "completed", stop_reason: "end_turn" } },
+      ]),
+    ),
+  );
+  assert.deepEqual(items[0], { kind: "helper", id: "turn:1", name: "Scout", task: "Find tests that assume the old order", state: "done" });
+  assert.deepEqual(kinds(items), ["helper", "text", "working"]);
+});
+
+test("a notice is one row with its severity, title and description", () => {
+  const items = reply(turnStreamItems(TURN, journal([{ kind: "notice", data: { severity: "warning", title: "Rate limited", description: "Retrying in 20 seconds" } }, { kind: "notice", data: { severity: "loud", title: "Heads up" } }])));
+  assert.deepEqual(items, [
+    { kind: "notice", id: "turn:1", severity: "warning", title: "Rate limited", description: "Retrying in 20 seconds" },
+    { kind: "notice", id: "turn:2", severity: "info", title: "Heads up", description: "" },
+  ]);
+});
+
+test("a compaction is one row that follows its status and keeps its summary", () => {
+  const started = [{ kind: "compaction", data: { id: "c1", status: "in_progress" } }];
+  const running = turnStreamItems(RUNNING, journal(started));
+  assert.deepEqual(reply(running), [
+    { kind: "compaction", id: "turn:1", status: "running", summary: "" },
+    { kind: "working", id: "turn:working", phase: { kind: "compacting" } },
+  ]);
+  const finished = turnStreamItems(
+    RUNNING,
+    journal([...started, { kind: "compaction_summary_delta", text: "Kept the login ", data: { id: "c1" } }, { kind: "compaction_summary_delta", text: "fix.", data: { id: "c1" } }, { kind: "compaction", data: { id: "c1", status: "completed" } }]),
+  );
+  assert.deepEqual(reply(finished), [
+    { kind: "compaction", id: "turn:1", status: "done", summary: "Kept the login fix." },
+    { kind: "working", id: "turn:working", phase: { kind: "working", word: "Working" } },
+  ]);
+  const failed = reply(turnStreamItems(TURN, journal([{ kind: "compaction", data: { id: "c2", status: "failed", error: "Out of room", summary: [{ type: "text", text: "Partial." }] } }])));
+  assert.deepEqual(failed, [{ kind: "compaction", id: "turn:1", status: "failed", summary: "Partial.", error: "Out of room" }]);
+});
+
+test("a mode change is one plain row", () => {
+  assert.deepEqual(reply(turnStreamItems(TURN, journal([{ kind: "current_mode", data: { mode_id: "plan_mode" } }]))), [{ kind: "note", id: "turn:1", tone: "muted", text: "Mode: Plan mode" }]);
+});
+
+test("an update the engine could not project is a visible row naming that update", () => {
+  const items = reply(turnStreamItems(TURN, journal([{ kind: "unhandled_update", data: { kind: "elicitation_request", parsed: false } }, { kind: "unhandled_update", data: { kind: "elicitation_request", parsed: true } }, { kind: "unhandled_update", data: { kind: null } }])));
+  assert.deepEqual(items, [
+    { kind: "unknown", id: "turn:1", eventKind: "elicitation_request", count: 2, text: "" },
+    { kind: "unknown", id: "turn:3", eventKind: "unhandled_update", count: 1, text: "" },
+  ]);
+});
+
+test("session details, the owner's echoed words and the command list add no rows", () => {
+  const silent = ["session_info", "available_commands", "user_delta", "user_content"].map((kind) => ({ kind, text: "echo" }));
+  assert.deepEqual(kinds(reply(turnStreamItems(TURN, journal([...silent, { kind: "message", text: "Done." }])))), ["text"]);
+});
+
+test("the slash menu reads the newest command list a journal holds", () => {
+  const rows = journal([
+    { kind: "available_commands", data: { commands: [{ name: "old" }] } },
+    { kind: "text_delta", text: "Hi" },
+    { kind: "available_commands", data: { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact" }, { description: "no name" }] } },
+  ]);
+  assert.deepEqual(reportedCommands(rows), [
+    { name: "review", description: "Check the current changes", inputHint: "path" },
+    { name: "compact", description: "", inputHint: "" },
+  ]);
+  assert.equal(reportedCommands(journal([{ kind: "text_delta", text: "Hi" }])), null);
 });
