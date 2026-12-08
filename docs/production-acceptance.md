@@ -249,6 +249,8 @@ Test single-machine operation without Redis.
   A new owner reaches a working CEO without opening a terminal or editing a file.
   Accounts and provider keys are listed in Settings with their logos and what each is used for; a key is entered once, stored in the operating system's keychain, never shown again and never passed to an agent as text.
   The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
+  A provider key saved in Settings signs in every agent that reads that provider's standard variable, with no separate login inside that agent: an OpenRouter key alone is enough for Pi.
+  The variable name for each provider comes from the public model catalog and never from code that names an agent, the key's row shows which agents it signs in, and each of them is probed with the key before it is shown as ready.
   A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in, and on Windows the launcher unlocks the Linux keyring with the owner's Windows sign-in so nothing is asked at each start.
   Where no keyring is available, keys are kept in an owner-only encrypted file.
   Environment variables are edited in Settings for all projects or for one project, where a project's own value wins; a plain value is shown and editable, and a secret is shown only as a mask with the time it last changed.
