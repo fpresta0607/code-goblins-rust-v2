@@ -15,6 +15,179 @@ LOCK_FILES = ("Cargo.lock", "package-lock.json")
 PROCESS_CREATION = re.compile(r"\bCommand::new\(")
 ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
+TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
+
+RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
+RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
+RUST_CHAR = re.compile(r"'(?:\\.[^'\n]*|[^'\\\n])'")
+SCRIPT_TOKEN = re.compile("|".join([r"//", r"/\*", r"[\"'`/{}]"]))
+SCRIPT_STRING = re.compile("|".join([r'"(?:\\.|[^"\\\n])*"?', r"'(?:\\.|[^'\\\n])*'?"]), re.S)
+SCRIPT_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
+SCRIPT_REGEX_FOLLOWS = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%~^>])$|\b(?:return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$")
+TEMPLATE_TOKEN = re.compile(r"\\.|`|\$\{", re.S)
+CSS_TOKEN = re.compile("|".join([r"/\*", r'"(?:\\.|[^"\\\n])*"?', r"'(?:\\.|[^'\\\n])*'?"]), re.S)
+PYTHON_TOKEN = re.compile("|".join([
+    r"#",
+    r'"""(?:\\.|[^\\])*?(?:"""|\Z)',
+    r"'''(?:\\.|[^\\])*?(?:'''|\Z)",
+    r'"(?:\\.|[^"\\\n])*"?',
+    r"'(?:\\.|[^'\\\n])*'?",
+]), re.S)
+SHELL_TOKEN = re.compile("|".join([
+    r"(?:^|(?<=[\s;&|()]))#",
+    r"\\.",
+    r"'[^']*'?",
+    r'"(?:\\.|[^"\\])*"?',
+    r"(?<!<)<<-?[ \t]*([\"']?)([A-Za-z_]\w*)\1",
+    r"\n",
+]), re.M | re.S)
+
+
+def line_end(source, index):
+    end = source.find("\n", index)
+    return len(source) if end == -1 else end
+
+
+def block_end(source, index):
+    end = source.find("*/", index + 2)
+    return len(source) if end == -1 else end + 2
+
+
+def rust_comments(source):
+    spans, index = [], 0
+    while match := RUST_TOKEN.search(source, index):
+        start, token = match.start(), match.group()
+        if token == "//":
+            index = line_end(source, start)
+            spans.append((start, index))
+        elif token == "/*":
+            index, depth = start + 2, 1
+            while depth and index < len(source):
+                if source.startswith("/*", index):
+                    index, depth = index + 2, depth + 1
+                elif source.startswith("*/", index):
+                    index, depth = index + 2, depth - 1
+                else:
+                    index += 1
+            spans.append((start, index))
+        elif token == '"':
+            index = RUST_STRING.match(source, start).end()
+        elif token.endswith('"'):
+            close = source.find('"' + match.group(1), match.end())
+            index = len(source) if close == -1 else close + 1 + len(match.group(1))
+        else:
+            char = RUST_CHAR.match(source, start)
+            index = char.end() if char else start + 1
+    return spans
+
+
+def script_comments(source):
+    spans = []
+    scan_script(source, 0, spans, False)
+    return spans
+
+
+def scan_script(source, index, spans, inside_template):
+    depth = 0
+    while match := SCRIPT_TOKEN.search(source, index):
+        start, token = match.start(), match.group()
+        index = start + 1
+        if token == "//":
+            index = line_end(source, start)
+            spans.append((start, index))
+        elif token == "/*":
+            index = block_end(source, start)
+            spans.append((start, index))
+        elif token in "'\"":
+            index = SCRIPT_STRING.match(source, start).end()
+        elif token == "`":
+            index = scan_template(source, index, spans)
+        elif token == "/":
+            regex = SCRIPT_REGEX.match(source, start)
+            before = start
+            while before and source[before - 1].isspace():
+                before -= 1
+            if regex and SCRIPT_REGEX_FOLLOWS.search(source, max(0, before - 12), before):
+                index = regex.end()
+        elif token == "{":
+            depth += 1
+        elif token == "}" and inside_template and depth == 0:
+            return index
+        elif token == "}":
+            depth -= 1
+    return len(source)
+
+
+def scan_template(source, index, spans):
+    while match := TEMPLATE_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "`":
+            return index
+        if match.group() == "${":
+            index = scan_script(source, index, spans, True)
+    return len(source)
+
+
+def css_comments(source):
+    spans, index = [], 0
+    while match := CSS_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "/*":
+            index = block_end(source, match.start())
+            spans.append((match.start(), index))
+    return spans
+
+
+def python_comments(source):
+    spans, index = [], 0
+    while match := PYTHON_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "#":
+            index = line_end(source, match.start())
+            spans.append((match.start(), index))
+    return spans
+
+
+def shell_comments(source):
+    spans, heredocs, index = [], [], 0
+    while match := SHELL_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "#":
+            index = line_end(source, match.start())
+            spans.append((match.start(), index))
+        elif match.group(2):
+            heredocs.append(match.group(2))
+        elif match.group() == "\n":
+            for delimiter in heredocs:
+                close = re.compile(rf"^[ \t]*{re.escape(delimiter)}[ \t]*$", re.M).search(source, index)
+                index = len(source) if close is None else close.end()
+            heredocs = []
+    return spans
+
+
+COMMENT_SCANNERS = {
+    ".rs": rust_comments,
+    ".ts": script_comments,
+    ".tsx": script_comments,
+    ".js": script_comments,
+    ".mjs": script_comments,
+    ".cjs": script_comments,
+    ".py": python_comments,
+    ".sh": shell_comments,
+    ".css": css_comments,
+}
+
+
+def comment_lines(path, source):
+    lines = set()
+    for start, end in COMMENT_SCANNERS[Path(path).suffix](source):
+        if source.startswith(TOOL_DIRECTIVES, start) or (start == 0 and source.startswith("#!")):
+            continue
+        first = source.count("\n", 0, start)
+        for offset, text in enumerate(source[start:end].split("\n")):
+            if text.strip():
+                lines.add(first + offset)
+    return len(lines)
 
 
 @functools.cache
@@ -57,6 +230,12 @@ def web_source(path):
 
 def call_counts(texts, in_scope, pattern):
     counts = {path: len(pattern.findall(text)) for path, text in texts.items() if in_scope(path)}
+    return {path: count for path, count in counts.items() if count}
+
+
+def comment_counts(texts):
+    counts = {path: comment_lines(path, text) for path, text in texts.items()
+              if Path(path).suffix in COMMENT_SCANNERS}
     return {path: count for path, count in counts.items() if count}
 
 
@@ -144,6 +323,33 @@ class RepositoryRuleTests(unittest.TestCase):
         found = call_counts(tracked_text(), web_source, WEB_TIMER)
         self.assert_no_problems(ratchet_problems("web_timers", RECORD["web_timers"], found,
             "The web app must not add timers; react to state or events instead, or raise the record only with the owner's approval."))
+
+    def test_comment_scanners_skip_literals_and_count_real_comments(self):
+        cases = [
+            ("a.rs", 'let url = "https://example.com";\nlet x = 1; // real', 1),
+            ("a.rs", 'let raw = r#"// not "quoted" /* not */"#; let quote = \'"\'; let slash = \'/\';', 0),
+            ("a.rs", "fn f<'a>(x: &'a str) -> &'a str { x } // real", 1),
+            ("a.rs", "/* outer /* inner */\nstill\n*/ let x = 1;\n/// doc\n//! inner doc", 5),
+            ("a.rs", "// SAFETY: no arguments.\nunsafe { f() }", 0),
+            ("a.ts", "const url = 'https://example.com'; const hex = \"#fff\";", 0),
+            ("a.ts", "const t = `// not ${value} /* not */`;\nconst u = `${value /* real */}`;", 1),
+            ("a.ts", "const re = /\\/*[\"'`]/g;\nconst half = total / 2; /* real */", 1),
+            ("a.ts", "/** doc\n * more\n */\nexport const a = 1;", 3),
+            ("a.d.ts", '/// <reference types="vite/client" />', 0),
+            ("a.tsx", 'const a = <div className="p-2">{/* real */}</div>;', 1),
+            ("a.css", "a { background: url('//cdn/x.png'); content: \"/* not */\"; }\nb { color: red; } /* real */", 1),
+            ("a.py", "#!/usr/bin/env python3\nhex = '#fff'\nx = 1  # real", 1),
+            ("a.py", 's = """\n# not\n"""\nt = "#" + \'#\'', 0),
+            ("a.sh", "#!/bin/sh\necho \"#not\" '#not' $# ${#x} ${x#y} a#b\nls # real", 1),
+            ("a.sh", "cat <<'EOF' > out\n# not\nEOF\n# real", 1),
+        ]
+        for path, source, expected in cases:
+            with self.subTest(path=path, source=source):
+                self.assertEqual(comment_lines(path, source), expected)
+
+    def test_code_comments_do_not_grow(self):
+        self.assert_no_problems(ratchet_problems("comment_lines", RECORD["comment_lines"], comment_counts(tracked_text()),
+            "Do not add comments to code; express the constraint as a name, a type, a test or a static rule, or raise the record only with the owner's approval."))
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}
