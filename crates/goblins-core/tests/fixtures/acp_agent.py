@@ -79,6 +79,12 @@ if mode.startswith('agent-'):
                 fail(request, -32000, 'Authentication required', 'Run the fixture login first')
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
+        elif method == 'session/prompt':
+            limit = state / 'usage-limit'
+            if limit.exists():
+                fail(request, -32603, 'Internal error', limit.read_text())
+            else:
+                reply(request, stopReason='end_turn')
         else:
             fail(request, -32601, 'Method not found')
     sys.exit(0)
@@ -112,6 +118,11 @@ if mode in ('resume', 'config-resume'):
 else:
     initial = {'configOptions': options()} if configured and mode != 'config-missing' else {}
     new = read('session/new')
+    if mode == 'auth-required':
+        send(id=new['id'], error={'code': -32000, 'message': 'Authentication required', 'data': {
+            'details': 'Run the fixture login first, or set FIXTURE_API_KEY=sk-fixture-secret'}})
+        assert sys.stdin.readline() == ''
+        sys.exit(0)
     Path('mcp-servers.json').write_text(json.dumps(new['params']['mcpServers']))
     reply(new, sessionId='saved-acp', **initial)
 
@@ -140,6 +151,11 @@ assert prompt['params']['sessionId'] == 'saved-acp'
 assert prompt['params']['prompt'][0]['text'] == 'private prompt\nwith a second line'
 Path('submitted').write_text(mode)
 if mode == 'disconnect':
+    sys.exit(0)
+if mode == 'limit':
+    send(id=prompt['id'], error={'code': -32603, 'message': 'Internal error', 'data': {
+        'details': "You've hit your usage limit. Try again in 2 hours 5 minutes."}})
+    assert sys.stdin.readline() == ''
     sys.exit(0)
 if mode == 'cancel':
     assert read('session/cancel')['params']['sessionId'] == 'saved-acp'

@@ -1382,6 +1382,95 @@ async fn acp_distinguishes_rejected_resume_confirmed_cancel_and_lost_reply() {
     assert!(run_wrapper(&disconnected).await.is_err());
 }
 
+fn failure_events(path: &Path) -> Vec<Value> {
+    events(path)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["kind"] == "agent_failure")
+        .collect()
+}
+
+#[tokio::test]
+async fn acp_journals_a_refusal_for_want_of_sign_in_in_the_agents_own_words() {
+    let (_root, path) = acp_fixture("auth-required", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+
+    assert_eq!(receipt["state"], "failed");
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0]["data"];
+    assert_eq!(failure["category"], "not_signed_in");
+    assert_eq!(failure["retry_at_ms"], Value::Null);
+    let words = failure["message"].as_str().unwrap();
+    assert!(words.contains("Run the fixture login first"), "{words}");
+    // A credential-looking value in the agent's words is never written down.
+    assert!(!events(&path).contains("sk-fixture-secret"));
+    let shown = receipt["error"].as_str().unwrap();
+    assert!(shown.starts_with("The agent is not signed in: "), "{shown}");
+    assert!(!shown.contains("sk-fixture-secret"));
+    let kept: Value =
+        serde_json::from_slice(&fs::read(path.parent().unwrap().join("failure.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["turn_id"], "t1");
+    assert_eq!(kept["category"], "not_signed_in");
+}
+
+#[tokio::test]
+async fn acp_journals_a_usage_limit_with_the_time_the_provider_stated() {
+    let (root, path) = acp_fixture("limit", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+
+    // The agent answered the prompt with an error: an outcome, not a lost reply.
+    assert_eq!(receipt["state"], "failed");
+    assert!(root.path().join("submitted").exists());
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0];
+    assert_eq!(failure["data"]["category"], "usage_limit");
+    let wait = failure["data"]["retry_at_ms"].as_i64().unwrap()
+        - failure["created_at_ms"].as_i64().unwrap();
+    assert!((7_490_000..=7_500_000).contains(&wait), "{wait}");
+    let shown = receipt["error"].as_str().unwrap();
+    assert!(
+        shown.contains("usage limit") && shown.contains("Try again in 2 hours 5 minutes"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn acp_says_so_when_the_agents_program_is_missing_or_it_stops_mid_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = descriptor(root.path(), "acp", json!({}));
+    modify(&missing, |value| {
+        value["executable"] = json!("/nonexistent/goblins-fixture-agent");
+    });
+    run_wrapper(&missing).await.unwrap();
+    let (_root, stopped) = acp_fixture("disconnect", false).await;
+
+    let not_installed = failure_events(&missing);
+    let crashed = failure_events(&stopped);
+
+    assert_eq!(result(&missing)["state"], "failed");
+    assert_eq!(not_installed.len(), 1);
+    assert_eq!(not_installed[0]["data"]["category"], "not_installed");
+    // A reply that never came leaves the turn uncertain, and says the agent stopped.
+    assert_eq!(result(&stopped)["state"], "uncertain");
+    assert_eq!(crashed.len(), 1);
+    assert_eq!(crashed[0]["data"]["category"], "crashed");
+}
+
+#[tokio::test]
+async fn acp_journals_no_failure_for_a_turn_that_completed_or_was_cancelled() {
+    for mode in ["new", "cancel"] {
+        let (_root, path) = acp_fixture(mode, false).await;
+
+        assert!(failure_events(&path).is_empty(), "{mode}");
+        assert!(!path.parent().unwrap().join("failure.json").exists());
+    }
+}
+
 const PI_RPC_FIXTURE: &str = r#"#!/usr/bin/python3
 import json, sys
 from pathlib import Path
