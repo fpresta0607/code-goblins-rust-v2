@@ -233,6 +233,7 @@ const catalog = {
   },
 };
 const tasks = [];
+let ceoFixture = null;
 const operations = [];
 const deliveryRecords = { commit: [], ship: [], merge: [] };
 let head = "abc123def456";
@@ -542,7 +543,7 @@ await page.route(`${origin}/**`, async (route) => {
         .takeovers.find((item) => item.operation_id === parts[5]);
       takeover.state = "cancelled";
       value = { takeover };
-    } else if (parts[2] === "chats" && parts.at(-1) === "events") {
+    } else if (parts[2] === "chats" && ["events","agui"].includes(parts.at(-1))) {
       const all = [
         {
           seq: 1,
@@ -569,6 +570,16 @@ await page.route(`${origin}/**`, async (route) => {
           created_at_ms: 0,
         },
       ];
+      if (parts.at(-1)==="agui") {
+        const after=Number(url.searchParams.get("journal_after"));
+        const frames=[
+          {type:"RUN_STARTED",threadId:parts[3],runId:parts[5]},
+          {type:"CUSTOM",name:"goblins.journal_ready",value:{version:1,threadId:parts[3],runId:parts[5],after}},
+          {type:"CUSTOM",name:"goblins.journal_page",value:{threadId:parts[3],runId:parts[5],rows:all.filter(event=>event.seq>after).slice(0,1)}},
+        ].filter(frame=>frame.name!=="goblins.journal_page"||frame.value.rows.length);
+        await route.fulfill({contentType:"text/event-stream",body:frames.map(frame=>"data: "+JSON.stringify(frame)+"\n\n").join("")});
+        return;
+      }
       value = {
         events: all.filter(
           (event) => event.seq > Number(url.searchParams.get("after_seq")),
@@ -739,7 +750,7 @@ await page.route(`${origin}/**`, async (route) => {
         { name: "independent-review", stages: ["review"], sha256: "c".repeat(64), automatic: true },
         ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
       ] };
-    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: null };
+    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: ceoFixture };
     else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
     else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
     else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
@@ -862,7 +873,13 @@ const addTile = async (name, placement = "New tab") => {
 try {
   await page.goto(origin);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
+  await page.locator(".chat-welcome .goblin-welcome[data-art-pack=classic]").waitFor();
+  assert.equal(await page.locator(".flexlayout__tab_button").count(),1,"fresh workspace starts with only chat");
+  assert.equal(await page.getByRole("region",{name:"Board",exact:true}).count(),0);
+  assert.equal(await page.getByRole("region",{name:"Terminal",exact:true}).count(),0);
+  assert.ok(await page.locator(".app-shell.sidebar-collapsed").count(),"fresh Home has no permanent sidebar");
   await shot("goblins-home-start.png");
+  await page.getByRole("button",{name:"Toggle project navigation",exact:true}).click();
   // The V1-inspired candidate tour is a read-only, keyboard-operable dialog.
   const beforeTour = requests.filter(request => request.method === "POST").length;
   const tourButton = page.getByRole("button", {name: "What\u0027s New", exact: true});
@@ -912,6 +929,14 @@ try {
   await settings.getByLabel("Appearance",{exact:true}).selectOption("minimal");
   assert.equal(await page.locator("html").getAttribute("data-appearance"),"minimal");
   await settings.getByLabel("Appearance",{exact:true}).selectOption("arcade");
+  const characterPack=settings.getByLabel("Character pack",{exact:true});
+  await expect(characterPack).toHaveValue("classic");
+  await characterPack.selectOption("workshop");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("goblins.preferences.art-pack.v1")),"workshop");
+  await expect(page.locator(".chat-welcome .goblin-welcome")).toHaveAttribute("data-art-pack","workshop");
+  await characterPack.selectOption("classic");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("goblins.preferences.art-pack.v1")),"classic");
+  await expect(page.locator(".chat-welcome .goblin-welcome")).toHaveAttribute("data-art-pack","classic");
   const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
   assert.equal(await restore.isChecked(), true);
   await restore.uncheck();
@@ -926,6 +951,7 @@ try {
   await page.getByRole("button", { name: "Open project tools", exact: true }).click();
   const composerMenu = page.getByRole("menu", { name: "Project tools", exact: true });
   await composerMenu.getByRole("menuitem", { name: "Files", exact: true }).waitFor();
+  await composerMenu.getByRole("menuitem", { name: "Connections", exact: true }).waitFor();
   const beforeMenuRequests = requests.filter((request) => request.method === "POST").length;
   await page.keyboard.press("Escape");
   assert.equal(await composerMenu.count(), 0);
@@ -966,6 +992,9 @@ try {
   await dockedReview.getByRole("img", { name: "diagram.png", exact: true }).waitFor();
   await expect(dockedReview.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
   assert.equal(requests.filter(r => r.path === "/v2/projects/atlas/context" && r.body?.title === "Visual review: diagram.png").length, 1);
+  // The workbench is built on demand, not a permanent startup dashboard.
+  await addTile("Board");
+  await addTile("Terminal","Split below");
   await page.locator(".flexlayout__tab_button").filter({ hasText: "Board" }).first().click();
   await page
     .getByLabel("Message", { exact: true })
@@ -1032,10 +1061,10 @@ try {
     const css = getComputedStyle(node);
     return {background:css.backgroundImage,shadow:css.boxShadow,border:css.borderTopLeftRadius};
   });
-  assert.ok(keyStyle.background.includes("linear-gradient"),"active dock uses a full raised surface");
-  assert.ok(!keyStyle.shadow.includes("0px 2px 0px rgb(120, 189, 146)"),"remove old top accent");
-  assert.equal(keyStyle.border,"7px");
-  await shot("goblins-home-arcade-keycaps.png");
+  assert.equal(keyStyle.background,"none","active dock uses quiet IDE chrome");
+  assert.equal(keyStyle.shadow,"none","no raised tab banner");
+  assert.equal(keyStyle.border,"5px");
+  await shot("goblins-home-quiet-dock.png");
   if (output) {
     const measurements = await page.evaluate(() => {
       const rect = (selector) => {
@@ -1207,6 +1236,7 @@ try {
   await newChat
     .getByLabel("Message", { exact: true })
     .fill("A separate conversation draft");
+  await page.locator(".sidebar-project-settings > summary").click();
   await page.getByRole("button", { name: "Studio", exact: true }).click();
   await page.getByRole("button", { name: "Atlas", exact: true }).click();
   assert.equal(
@@ -1486,7 +1516,12 @@ try {
   assert.ok(await rosterEntry.getAttribute("data-role"));
   assert.ok(await rosterEntry.getAttribute("data-activity"));
   assert.ok(await rosterEntry.locator(".crew-role-ribbon").innerText());
-  await rosterEntry.locator(".crew-portrait-frame").waitFor();
+  const portrait=rosterEntry.locator(".crew-portrait-frame .pixel-goblin");
+  await portrait.waitFor();
+  assert.equal(await portrait.getAttribute("data-art-pack"),"classic");
+  await rosterEntry.locator(".crew-session-title strong").waitFor();
+  await rosterEntry.locator(".workshop-metadata").waitFor();
+  await rosterEntry.locator(".workshop-provider-mark").waitFor();
   assert.ok(await rosterEntry.getAttribute("aria-describedby"));
   await page.emulateMedia({reducedMotion:"reduce"});
   await expect(rosterEntry).toHaveCSS("transition-duration","0s");
@@ -1525,6 +1560,41 @@ try {
   await quick.getByRole("button",{name:"Code Goblins Host",exact:false}).click();
   await quick.getByText(/Neither is available in this candidate/).waitFor();
   await expect(quick.getByRole("button",{name:"Pair worker (not available)",exact:true})).toBeDisabled();
+  // V1 Home crew is a read-only projection. Inspecting a real bound session
+  // creates a view, never a second chat, turn, permission or kill operation.
+  const beforeHomeCrew=requests.length;
+  const fixtureProject=projects.find(p=>p.id==="atlas");
+  const ceoChat={id:"home-ceo-fixture",title:"CEO Home fixture",kind:"claude_code",cwd:fixtureProject.cwd,model:null,created_at_ms:1,updated_at_ms:2,turns:[],takeovers:[]};
+  const workerChat={...ceoChat,id:"home-worker-fixture",title:"Review scheduler",kind:"codex",updated_at_ms:3,turns:[{id:"home-worker-turn",session_id:"home-worker-session",state:"running",text:"Review scheduler",created_at_ms:1,updated_at_ms:2}]};
+  chats.push(ceoChat,workerChat);
+  ceoFixture={project_id:"atlas",chat_id:ceoChat.id};
+  await page.evaluate(()=>{
+    localStorage.removeItem("goblins.workspace.layout.v2.atlas");
+    localStorage.setItem("goblins.workspace.project.v2","atlas");
+    localStorage.setItem("goblins.preferences.navigation.v1","closed");
+    localStorage.setItem("goblins.preferences.ceo-on-start.v1","on");
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.reload();
+  const ceoHome=page.getByRole("region",{name:"Chat: CEO Home fixture",exact:true});
+  await ceoHome.getByRole("heading",{name:"What should the Goblins work on today?",exact:true}).waitFor();
+  const homeCrew=ceoHome.getByRole("region",{name:"Goblins at work",exact:true});
+  const inspectWorker=homeCrew.getByRole("button",{name:"Inspect Review scheduler · Atlas · Working",exact:true});
+  await inspectWorker.waitFor();
+  await expect(inspectWorker.locator(".pixel-goblin")).toHaveAttribute("data-art-pack","classic");
+  await shot("goblins-home-ceo-crew.png");
+  await inspectWorker.click();
+  const workerPane=page.getByRole("region",{name:"Chat: Review scheduler",exact:true});
+  await workerPane.waitFor();
+  assert.ok(await ceoHome.isVisible());
+  assert.ok(await page.locator(".flexlayout__splitter").count());
+  const tabsBeforeRepeat=await page.locator(".flexlayout__tab_button").count();
+  await inspectWorker.click();
+  assert.equal(await page.locator(".flexlayout__tab_button").count(),tabsBeforeRepeat);
+  assert.equal(requests.length,beforeHomeCrew);
+  await shot("goblins-home-ceo-inspect.png");
+  ceoFixture=null;
+  await page.setViewportSize({width:390,height:844});
   // First-run help remains accessible before any project exists, at phone width.
   projects.length = 0;
   await page.reload();

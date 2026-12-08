@@ -4,6 +4,7 @@ import type { AcpPermission, DecisionAnnotation, OwnerAnswer, OwnerDecision, Own
 import { message, useViewState } from "../workspace-state";
 import type { AnnotationTarget } from "../visual-schema";
 import { GoblinPortrait } from "../GoblinArt";
+import { MetadataLine, QuietStatus } from "../design-system/primitives";
 import { Icon } from "../Icon";
 import { useRemote, useWorkspace } from "../workspace-state";
 import { ErrorText, IconButton, Status, Toolbar } from "./shared";
@@ -150,6 +151,7 @@ export function CommandCenterPane() {
   const answered = (questions.value || []).filter(card => card.answer);
   const attention = (tasks.value || []).filter((task) => ["uncertain", "needs_attention"].includes(task.state)).sort((a, b) => Number(b.state === "uncertain") - Number(a.state === "uncertain") || a.updated_at_ms - b.updated_at_ms || a.id.localeCompare(b.id));
   const pending = (approvals.value || []).filter((approval) => approval.state === "awaiting_approval").sort((a, b) => a.created_at_ms - b.created_at_ms || a.operation_id.localeCompare(b.operation_id));
+  const count=pendingQuestions.length+pendingPermissions.length+pending.length+attention.length;
   const name = (id: string) => projects.find((project) => project.id === id)?.name || id;
   const registered = (id: string) => projects.some((project) => project.id === id);
   const stale = !connected || !!tasks.error || !!approvals.error || !!questions.error || !!permissions.error;
@@ -157,7 +159,7 @@ export function CommandCenterPane() {
     <section className="pane attention-pane" aria-label="Command Center">
       <Toolbar><strong>Command Center</strong><span className="toolbar-spacer" /><IconButton icon="refresh" title="Refresh attention" onClick={() => { tasks.refresh(); approvals.refresh(); questions.refresh(); permissions.refresh(); }} /></Toolbar>
       <div className="scroll-pane attention-content">
-        <header className="attention-heading"><GoblinPortrait role="ceo" motion={!stale && (pendingQuestions.length || pendingPermissions.length || pending.length || attention.length) ? "attention" : undefined} /><div><h2>Decisions for you</h2><p>Only questions, authorization requests and blocked work requiring your intervention. Routine progress stays in the project board.</p></div></header>
+        <header className="attention-heading"><GoblinPortrait role="ceo" motion={!stale && (pendingQuestions.length || pendingPermissions.length || pending.length || attention.length) ? "attention" : undefined} /><div><h2>Decisions for you</h2><p><MetadataLine items={[stale?"Last reported":count===0?"All clear":count+" "+(count===1?"item":"items"),!stale&&count>0?<QuietStatus tone="attention">Needs your attention</QuietStatus>:null]}/></p></div></header>
         {stale && <p role="status" className="callout">Attention feed unavailable or stale. Reconnect before taking action.</p>}
         <ErrorText>{tasks.error || approvals.error}</ErrorText>
         <ErrorText>{questions.error || permissions.error}</ErrorText>

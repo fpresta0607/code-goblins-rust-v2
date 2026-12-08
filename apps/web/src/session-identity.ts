@@ -1,5 +1,5 @@
 import type { GoblinRole } from "./GoblinArt";
-import type { Chat, CeoBinding, Project } from "./workspace-api";
+import type { Chat, CeoBinding, Project, TaskRecord } from "./workspace-api";
 
 export type CrewRole = GoblinRole | "neutral";
 export const ROLE_LABEL: Record<CrewRole, string> = {
@@ -45,4 +45,16 @@ export function sessionActivity(chat: Chat, fresh: boolean): string {
 
 export function providerLabel(kind: Chat["kind"]): string {
   return { claude_code: "Claude Code", codex: "Codex", pi: "Pi", acp: "ACP" }[kind] || "Agent";
+}
+
+/** V1 Home crew semantics, using the existing controller snapshot. No polling,
+ * title-based role inference, fabricated progress, or cross-project grants. */
+export function homeCrew(chats: readonly Chat[], projects: Project[], ceo: CeoBinding, tasks: readonly Pick<TaskRecord, "title" | "steps">[], fresh: boolean) {
+  const active = new Set(["Working","Terminal active","Queued","Stopping","Needs inspection","Messages queued"]);
+  return chats.filter(chat=>chat.id!==ceo.chat_id && active.has(sessionActivity(chat,true))).map(chat=>{
+    const scope=projectForChat(chat,projects);
+    const related=tasks.filter(task=>task.steps.some(step=>step.chat_id===chat.id));
+    const title=chat.title || (related.length===1 ? related[0].title : "") || "Untitled conversation";
+    return {chat,scope,title,role:roleForChat(chat.id,ceo,tasks),activity:sessionActivity(chat,fresh)};
+  }).sort((a,b)=>Number(b.activity==="Needs inspection")-Number(a.activity==="Needs inspection") || b.chat.updated_at_ms-a.chat.updated_at_ms || a.chat.id.localeCompare(b.chat.id));
 }

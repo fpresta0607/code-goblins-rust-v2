@@ -19,7 +19,7 @@ Resource reservations are admission estimates; only report hard limits when the 
 
 ## Product and design
 
-**Required for every Goblins UI contributor, regardless of harness:** read [the canonical Workshop design system](docs/design-system/README.md) and [the repository UI skill](.agents/skills/goblins-ui/SKILL.md) before editing React, UI schemas, desktop/mobile, artwork or motion. Use the existing component system and role-backed character identity. These rules apply to Codex, Claude Code, Pi, ACP and external contributors; they do not apply Goblins branding to client projects.
+**Required for every Goblins UI contributor, regardless of harness:** read [the canonical Workshop design system](docs/design-system/README.md) and [the repository UI skill](.agents/skills/goblins-ui/SKILL.md) before editing React, UI schemas, desktop/mobile, artwork or motion. Use the existing component system and role-backed character identity. The canonical Home and anti-clutter rules are release requirements: one CEO conversation by default, optional utility navigation and active crew, contextual full-bleed tools, short titles and dot-separated metadata, no redundant text or generic AI dashboard chrome. Use provider-reported options rather than hard-coded model lists. These rules apply to Codex, Claude Code, Pi, ACP and external contributors; they do not apply Goblins branding to client projects.
 
 Read `DESIGN.md`, `docs/native-command-center.md`, and `docs/desktop-lifecycle.md` before changing the UI, CEO orchestration, browser, native shell or ACP integration. These documents describe the next build requirements, not completed functionality.
 

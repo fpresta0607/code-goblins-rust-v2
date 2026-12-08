@@ -1,0 +1,54 @@
+@font-face{font-family:"Pixelify Sans";src:url("../assets/pixelify-sans.woff2") format("woff2");font-display:swap;}
+@font-face{font-family:Nunito;src:url("../assets/nunito.woff2") format("woff2");font-display:swap;font-weight:400 800;}
+*{box-sizing:border-box}
+body{margin:0;color:var(--workshop-text);background:var(--workshop-canvas);font:14px/1.6 var(--workshop-font-body);}
+main{height:100dvh;display:flex;flex-direction:column;min-height:0;}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:transparent;border:0;border-radius:6px;padding:8px 10px}
+button:hover:not(:disabled),button[aria-pressed=true]{background:var(--workshop-hover)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--workshop-focus)}
+.preview-nav,.preview-chat>header{display:flex;align-items:center;gap:7px;padding:7px 14px;border-bottom:1px solid var(--workshop-divider);min-height:43px;}
+.preview-nav>strong{font-size:20px;white-space:nowrap}
+.preview-spacer{flex:1}
+.preview-layout{flex:1;min-height:0;display:flex}
+.preview-layout.is-split>.preview-chat{flex:1;min-width:0}
+.preview-layout.is-split>.preview-chat+.preview-chat{border-left:1px solid var(--workshop-divider)}
+.preview-chat{display:flex;flex-direction:column;flex:1;min-height:0}
+.preview-chat>header>.workshop-character,.preview-agent>.workshop-character{width:28px;height:28px}
+.preview-chat>header small,small,footer{color:var(--workshop-muted)}
+.preview-welcome{flex:1;display:grid;place-items:end center;padding:24px}
+.preview-welcome .workshop-gradient-heading{font-size:clamp(26px,4vw,42px);margin:0}
+.preview-composer{width:min(740px,calc(100% - 24px));margin:16px auto 32px;background:var(--workshop-surface);border:1px solid var(--workshop-divider);border-radius:14px;padding:10px;}
+.preview-composer textarea{display:block;width:100%;background:transparent;border:0;resize:vertical;min-height:56px;outline:none}
+.preview-composer>div{display:flex;align-items:center;gap:8px}
+.preview-composer .icon,.preview-session .icon,.preview-tools .icon{width:18px;height:18px}
+.preview-transcript{flex:1;overflow:auto;width:min(660px,100%);padding:20px;margin:auto}
+.preview-user{margin-left:auto;width:fit-content;background:var(--workshop-hover);padding:10px 14px;border-radius:12px}
+.preview-agent,.preview-session{display:flex;align-items:center;gap:10px}
+.preview-session{width:100%;text-align:left;border-bottom:1px solid var(--workshop-divider)}
+.preview-session>.workshop-character{width:46px;height:46px}
+.preview-session>span{flex:1;display:grid;gap:2px}
+.preview-art{flex:1;overflow:auto;padding:24px;text-align:center}
+.preview-art>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:24px;max-width:900px;margin:24px auto}
+.preview-art figure{margin:0}.preview-art .workshop-character{width:min(100%,140px);height:auto;margin:auto}.preview-art figcaption{text-transform:capitalize}
+.preview-launcher>div{margin:auto;padding:16px;text-align:center;width:min(440px,100%)}
+.preview-launcher input{width:100%;padding:12px;border:1px solid var(--workshop-divider);border-radius:12px;background:var(--workshop-surface)}
+.preview-tools{display:flex;justify-content:center;gap:6px;padding-top:12px}
+footer{font-size:11px;padding:4px 12px;border-top:1px solid var(--workshop-divider)}
+@media(max-width:600px){.preview-nav{flex-wrap:wrap}.preview-layout.is-split>.preview-chat:first-child{display:none}.preview-layout.is-split>.preview-chat+.preview-chat{border:0}}
+
+/* Isolated fixture shares the actual local art pack; no remote assets. */
+.preview-nav select,.preview-art select {background:var(--workshop-surface);color:var(--workshop-text);border:1px solid var(--workshop-divider);border-radius:6px;padding:4px 7px;font:inherit;}
+.goblin-portrait {display:inline-block;flex:none;aspect-ratio:1;background-image:url("../assets/goblin-personas.webp");background-size:300% 200%;background-repeat:no-repeat;}
+.goblin-ceo{background-position:0 0}.goblin-builder{background-position:50% 0}.goblin-reviewer{background-position:100% 0}.goblin-tester{background-position:0 100%}.goblin-planner{background-position:50% 100%}.goblin-finisher{background-position:100% 100%}
+.goblin-portrait[data-art-pack="workshop"]{background:none}
+.goblin-welcome{display:block;object-fit:contain;aspect-ratio:1}
+.goblin-welcome>.goblin-portrait,.goblin-welcome>.workshop-character{width:100%;height:100%;display:block}
+.preview-chat>header .goblin-welcome,.preview-agent .goblin-welcome{width:30px;height:30px}
+.preview-session .goblin-portrait{width:46px;height:46px}
+.preview-welcome .goblin-welcome{width:110px;height:110px}
+.preview-art figure .goblin-welcome,.preview-art figure .goblin-portrait{width:112px;height:112px;max-width:100%;margin:auto}
+.goblin-motion-working{animation:preview-goblin-working 800ms steps(3,end) 3}
+@keyframes preview-goblin-working{50%{transform:translateY(-2px)}}
+@media(prefers-reduced-motion:reduce){.goblin-motion-working{animation:none}}

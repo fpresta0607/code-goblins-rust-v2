@@ -1,0 +1,292 @@
+{
+  "schemaVersion": 1,
+  "defaultPack": "classic",
+  "packs": [
+    {
+      "id": "classic",
+      "label": "Original Goblins",
+      "kind": "builtin",
+      "origin": "Owner-approved V1 project artwork",
+      "sourceCommit": "c6c3449e321b7509906d52c9c83b48bb6b7c21e8",
+      "files": [
+        "src/assets/goblin-mark.svg",
+        "src/assets/goblin-app.png",
+        "src/assets/goblin-personas.webp",
+        "src/assets/goblin-workshop.webp"
+      ],
+      "roles": [
+        "ceo",
+        "builder",
+        "reviewer",
+        "tester",
+        "planner",
+        "finisher"
+      ],
+      "motion": "Existing CSS state animation; reduced-motion fallback."
+    },
+    {
+      "id": "workshop",
+      "label": "Pixel Workshop",
+      "kind": "builtin-optional",
+      "origin": "Original editable SVG pixel art created for V2",
+      "files": [
+        "src/design-system/pixel-character.tsx",
+        "src/design-system/workshop.css"
+      ],
+      "roles": [
+        "neutral",
+        "ceo",
+        "builder",
+        "reviewer",
+        "tester",
+        "planner",
+        "finisher"
+      ],
+      "motion": "Bounded CSS state animation; reduced-motion fallback."
+    }
+  ],
+  "typography": [
+    {
+      "family": "Pixelify Sans",
+      "file": "src/assets/pixelify-sans.woff2",
+      "license": "SIL OFL 1.1",
+      "use": "Display headings"
+    },
+    {
+      "family": "Nunito",
+      "file": "src/assets/nunito.woff2",
+      "license": "SIL OFL 1.1",
+      "use": "Interface and chat"
+    },
+    {
+      "family": "JetBrains Mono",
+      "file": "src/assets/jetbrains-mono.woff2",
+      "license": "SIL OFL 1.1",
+      "use": "Code and terminal"
+    }
+  ],
+  "providers": {
+    "origin": "Unmodified local V1 connector marks",
+    "sourceCommit": "c6c3449e321b7509906d52c9c83b48bb6b7c21e8",
+    "notice": "NOTICE.md",
+    "files": [
+      {
+        "id": "anthropic",
+        "path": "src/design-system/art/providers/anthropic.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "chrome",
+        "path": "src/design-system/art/providers/chrome.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "cloudflare",
+        "path": "src/design-system/art/providers/cloudflare.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "context7",
+        "path": "src/design-system/art/providers/context7.svg",
+        "license": "MIT",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "digitalocean",
+        "path": "src/design-system/art/providers/digitalocean.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "elevenlabs",
+        "path": "src/design-system/art/providers/elevenlabs.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "fly",
+        "path": "src/design-system/art/providers/fly.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "gemini",
+        "path": "src/design-system/art/providers/gemini.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "github",
+        "path": "src/design-system/art/providers/github.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "gmail",
+        "path": "src/design-system/art/providers/gmail.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "google-calendar",
+        "path": "src/design-system/art/providers/google-calendar.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "google-drive",
+        "path": "src/design-system/art/providers/google-drive.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "google",
+        "path": "src/design-system/art/providers/google.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "home-assistant",
+        "path": "src/design-system/art/providers/home-assistant.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "hubspot",
+        "path": "src/design-system/art/providers/hubspot.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "ionos",
+        "path": "src/design-system/art/providers/ionos.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "moonshot",
+        "path": "src/design-system/art/providers/moonshot.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "neon",
+        "path": "src/design-system/art/providers/neon.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "notion",
+        "path": "src/design-system/art/providers/notion.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "openai",
+        "path": "src/design-system/art/providers/openai.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "openrouter",
+        "path": "src/design-system/art/providers/openrouter.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "postgres",
+        "path": "src/design-system/art/providers/postgres.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "precisiondocs",
+        "path": "src/design-system/art/providers/precisiondocs.svg",
+        "license": "Original project art",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "qdrant",
+        "path": "src/design-system/art/providers/qdrant.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "railway",
+        "path": "src/design-system/art/providers/railway.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "redis",
+        "path": "src/design-system/art/providers/redis.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "resend",
+        "path": "src/design-system/art/providers/resend.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "runpod",
+        "path": "src/design-system/art/providers/runpod.svg",
+        "license": "Runpod brand kit",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "sentry",
+        "path": "src/design-system/art/providers/sentry.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "spotify",
+        "path": "src/design-system/art/providers/spotify.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "stripe",
+        "path": "src/design-system/art/providers/stripe.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "supabase",
+        "path": "src/design-system/art/providers/supabase.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "tailscale",
+        "path": "src/design-system/art/providers/tailscale.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "upstash",
+        "path": "src/design-system/art/providers/upstash.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "upwork",
+        "path": "src/design-system/art/providers/upwork.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      },
+      {
+        "id": "vercel",
+        "path": "src/design-system/art/providers/vercel.svg",
+        "license": "CC0-1.0",
+        "trademark": "Respective owner"
+      }
+    ]
+  },
+  "extensionPolicy": "Only reviewed bundled packs in this version. No unsigned executable mods or generated remote asset URLs. Art selection changes presentation only."
+}

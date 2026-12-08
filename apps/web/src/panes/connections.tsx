@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
+import { ProviderMark } from "../design-system/provider-mark";
 import type {
   AcpDoctorReport,
   AcpListing,
@@ -426,9 +427,8 @@ export function ConnectionsPane({ view, project }: PaneProps) {
               className={state.selected === row.id ? "selected" : ""}
               onClick={() => select(row)}
             >
-              <span
-                className={`connection-dot ${row.enabled ? "enabled" : ""}`}
-              />
+              <ProviderMark name={String(row.vendor || row.id)} fallback={String(row.label || row.id)}/>
+              <span className={`connection-dot ${row.enabled ? "enabled" : ""}`} title={row.enabled?"Enabled":"Disabled"}/>
               <span>
                 {row.label || row.id}
                 <small>
