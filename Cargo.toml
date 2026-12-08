@@ -28,6 +28,14 @@ tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 
+# Debug builds dominate disk use across worktrees; dependencies need no debug
+# information and the workspace keeps only what a backtrace needs.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 strip = true
 lto = "thin"
