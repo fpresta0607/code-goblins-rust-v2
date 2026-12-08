@@ -26,10 +26,10 @@ const TORSO: Part = { x: 6, y: 10, rows: ["ddd", "ddd", "ddd"] };
 
 // The left ear. The right ear is its mirror.
 const EARS = {
-  perk: { x: 1, y: 4, rows: ["s..", "ss.", ".ss", "..s"] },
-  rest: { x: 1, y: 5, rows: ["ss.", ".ss", "..s"] },
-  flat: { x: 1, y: 6, rows: ["sss", "..s"] },
-  down: { x: 1, y: 6, rows: ["..s", ".ss", "ss."] },
+  perk: { x: 1, y: 4, rows: ["s..", "ss.", ".ss", ".ss"] },
+  rest: { x: 1, y: 5, rows: ["s..", "sss", ".ss"] },
+  flat: { x: 1, y: 6, rows: ["sss", ".ss"] },
+  down: { x: 1, y: 6, rows: [".ss", "sss", "s.."] },
 } as const satisfies Record<string, Part>;
 type Ear = keyof typeof EARS;
 
@@ -54,6 +54,7 @@ const ARMS = {
   raise: { x: 9, y: 9, rows: [".s", "s."] },
   cheer: { x: 9, y: 8, rows: ["..s", ".s.", "s.."] },
   low: { x: 9, y: 10, rows: ["s.", ".s"] },
+  strike: { x: 9, y: 10, rows: ["s.", ".s", ".s"] },
   pull: { x: 9, y: 10, rows: ["sss"] },
   reach: { x: 9, y: 10, rows: ["ssss"] },
 } as const satisfies Record<string, Part>;
@@ -127,7 +128,7 @@ const PAGE_TURNING: Part = { x: 11, y: 8, rows: ["ee.", "eve", "eee", "eve", "ee
 
 /** A terminal on a stand at the right. A line is five marks: d a character, e the cursor, v nothing. */
 function terminal(typedLine: string, sentLine = "vvvvv"): Part {
-  return { x: 10, y: 8, rows: [".ddddd", `.${sentLine}`, `.${typedLine}`, ".vvvvv", "dddddd", "...d..", "..ddd."] };
+  return { x: 10, y: 9, rows: [".ddddd", `.${sentLine}`, `.${typedLine}`, ".vvvvv", "dddddd", "..ddd."] };
 }
 
 /** The thing the goblin reaches for, as one lit cell. */
@@ -167,15 +168,15 @@ const POSES: Readonly<Record<GoblinActivity, { poses: readonly Pose[]; isOnce?: 
   running: {
     still: 3,
     poses: [
-      { eyes: "right", arms: ["hang", "out"], prop: terminal("evvvv"), ticks: 2 },
-      { eyes: "right", arms: ["hang", "out"], prop: terminal("vvvvv"), ticks: 2 },
+      { eyes: "right", arms: ["hang", "low"], prop: terminal("evvvv"), ticks: 2 },
+      { eyes: "right", arms: ["hang", "low"], prop: terminal("vvvvv"), ticks: 2 },
       { eyes: "right", arms: ["hang", "raise"], prop: terminal("evvvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "low"], prop: terminal("devvv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("devvv"), ticks: 1 },
       { eyes: "right", arms: ["hang", "raise"], prop: terminal("devvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "low"], prop: terminal("ddevv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "out"], ears: ["rest", "perk"], prop: terminal("ddevv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("ddevv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "low"], ears: ["rest", "perk"], prop: terminal("ddevv"), ticks: 1 },
       { eyes: "right", arms: ["hang", "raise"], prop: terminal("ddvvv"), ticks: 1 },
-      { eyes: "right", arms: ["hang", "low"], prop: terminal("evvvv", "ddvvv"), ticks: 1 },
+      { eyes: "right", arms: ["hang", "strike"], prop: terminal("evvvv", "ddvvv"), ticks: 1 },
     ],
   },
   // Leans back, reaches out, pulls the find in, pockets it, and the next one drifts into view.
@@ -221,16 +222,17 @@ const POSES: Readonly<Record<GoblinActivity, { poses: readonly Pose[]; isOnce?: 
       { arms: ["hang", "cheer"], ticks: 1 },
     ],
   },
-  // Startles, then the ears fall and the head sinks, and it rests slumped.
+  // Startles, then the ears fall, the head sinks, and it rests slumped after one slow blink.
   failed: {
     isOnce: true,
-    still: 5,
+    still: 6,
     poses: [
       { ticks: 1 },
       { eyes: "up", ears: "perk", ticks: 1 },
       { ears: "flat", ticks: 1 },
-      { sink: 1, ears: "flat", eyes: "down", isLidded: true, ticks: 1 },
-      { sink: 2, ears: "down", eyes: "down", isLidded: true, ticks: 2 },
+      { ears: "down", eyes: "down", ticks: 1 },
+      { sink: 1, ears: "down", eyes: "down", isLidded: true, ticks: 3 },
+      { sink: 1, ears: "down", eyes: "shut", isLidded: true, ticks: 2 },
       { sink: 1, ears: "down", eyes: "down", isLidded: true, ticks: 1 },
     ],
   },
