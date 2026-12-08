@@ -22,24 +22,7 @@ pub struct AgentManifest {
     pub version: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub icon: Option<String>,
     pub distribution: AgentDistribution,
-}
-
-impl AgentManifest {
-    /// The registry's icon, passed on only as a credential-free HTTPS address
-    /// and never as inline content.
-    pub fn icon_url(&self) -> Option<String> {
-        let icon = self.icon.as_deref()?;
-        let url = url::Url::parse(icon).ok()?;
-        (url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && icon.len() <= 2048)
-            .then(|| url.to_string())
-    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -1494,6 +1494,19 @@ async fn acp_says_so_when_a_turn_ends_without_an_answer() {
     assert_eq!(kept["category"], "no_answer");
 }
 
+#[tokio::test]
+async fn acp_keeps_what_the_agent_says_right_after_its_session_reply_every_time() {
+    for _ in 0..10 {
+        let (_root, path) = acp_fixture("greeting", false).await;
+
+        let journal = events(&path);
+
+        assert_eq!(result(&path)["state"], "completed");
+        assert!(journal.contains("hello after setup"), "{journal}");
+        assert!(failure_events(&path).is_empty(), "{journal}");
+    }
+}
+
 const PI_RPC_FIXTURE: &str = r#"#!/usr/bin/python3
 import json, sys
 from pathlib import Path

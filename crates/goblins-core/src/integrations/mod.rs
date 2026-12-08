@@ -190,10 +190,20 @@ impl IntegrationService {
                 }
                 merged.enabled = previous.enabled;
                 merged.rank = previous.rank;
-                merged.project_roots = previous.project_roots;
-                merged.auth_profile_id = previous.auth_profile_id;
-                merged.mcp_server_ids = previous.mcp_server_ids;
-                merged.browser_profile_id = previous.browser_profile_id;
+                merged.project_roots = previous.project_roots.clone();
+                merged.auth_profile_id = previous.auth_profile_id.clone();
+                merged.mcp_server_ids = previous.mcp_server_ids.clone();
+                merged.browser_profile_id = previous.browser_profile_id.clone();
+                let kept_environment = document
+                    .environments
+                    .iter()
+                    .find(|existing| existing.id == environment_id);
+                if serde_json::to_value(&previous)? == serde_json::to_value(&merged)?
+                    && serde_json::to_value(kept_environment)?
+                        == serde_json::to_value(environment.as_ref())?
+                {
+                    return self.catalog().await;
+                }
             }
             document.harnesses.push(merged);
             document.environments.retain(|e| e.id != environment_id);

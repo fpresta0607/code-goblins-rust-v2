@@ -14,9 +14,6 @@ pub struct AgentListing {
     version: String,
     description: String,
     distributions: Vec<&'static str>,
-    /// The registry's icon address, when it is a plain HTTPS one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    icon_url: Option<String>,
 }
 
 pub async fn discover() -> Result<Vec<AgentListing>> {
@@ -43,7 +40,6 @@ fn parse(body: &[u8]) -> Result<Vec<AgentListing>> {
         .into_iter()
         .map(|agent| AgentListing {
             distributions: agent.distribution.kinds(),
-            icon_url: agent.icon_url(),
             id: agent.id,
             name: agent.name,
             version: agent.version,
@@ -67,22 +63,19 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_is_passed_through_only_as_an_https_address() {
+    fn an_icon_on_another_site_is_never_passed_on() {
         let entry = |id: &str, icon: &str| serde_json::json!({"id": id, "name": id, "version": "1", "icon": icon, "distribution": {}});
         let document = serde_json::json!({"version": "1.0.0", "agents": [
             entry("a-linked", "https://cdn.example.invalid/a.svg"),
             entry("b-inline", "data:image/svg+xml;base64,PHN2Zy8+"),
-            entry("c-plain", "http://cdn.example.invalid/c.svg"),
-            entry("d-keyed", "https://user:secret@cdn.example.invalid/d.svg"),
-            {"id": "e-none", "name": "e-none", "version": "1", "distribution": {}}
         ]});
 
         let listing =
             serde_json::to_value(parse(document.to_string().as_bytes()).unwrap()).unwrap();
 
-        assert_eq!(listing[0]["icon_url"], "https://cdn.example.invalid/a.svg");
-        for unlinked in 1..5 {
-            assert!(listing[unlinked].get("icon_url").is_none(), "{unlinked}");
+        for index in 0..2 {
+            assert!(listing[index].get("icon_url").is_none(), "{listing}");
         }
+        assert!(!listing.to_string().contains("cdn.example.invalid"));
     }
 }
