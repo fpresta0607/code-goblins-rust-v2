@@ -6,6 +6,7 @@ pub mod application;
 pub mod acp_registry;
 
 pub mod mobile;
+pub mod worker;
 
 pub mod acp_qualification;
 

@@ -10,6 +10,8 @@ description = "Local Goblins daemon, HTTP API, and CLI"
 [dependencies]
 goblins-core = { path = "../goblins-core" }
 anyhow.workspace = true
+aws-lc-rs = { version = "1", default-features = false }
+hex.workspace = true
 axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true

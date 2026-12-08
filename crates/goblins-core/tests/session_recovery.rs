@@ -929,3 +929,116 @@ async fn identifiers_that_normalize_to_other_http_paths_are_rejected() {
     assert!(service.list().await.unwrap().is_empty());
     assert!(fixture.requests("terminal.run").is_empty());
 }
+
+#[tokio::test]
+async fn remote_and_local_writers_share_admission_through_recovery() {
+    use goblins_core::{
+        projects::{ProjectService, RegisterProject},
+        state::now_ms,
+        worker_ledger::{Demand, HostSample, LeaseRequest},
+    };
+
+    let fixture = Fixture::new(json!({}));
+    let sessions = fixture.service().await;
+    let projects = ProjectService::open(sessions.store.clone(), fixture.state_dir.clone())
+        .await
+        .unwrap();
+    projects
+        .register(RegisterProject {
+            id: "atlas".into(),
+            name: "Atlas".into(),
+            cwd: fixture.project.clone(),
+        })
+        .await
+        .unwrap();
+    let checkout = fixture.project.join("src");
+    fs::create_dir(&checkout).unwrap();
+    let worker = &sessions.workers;
+    worker
+        .register("remote-a".into(), 1, vec!["atlas".into()])
+        .await
+        .unwrap();
+    worker
+        .heartbeat(
+            "remote-a".into(),
+            HostSample {
+                observed_at_ms: now_ms(),
+                free_memory_mib: 4096,
+                free_disk_mib: 4096,
+                free_cpu_slots: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let remote = LeaseRequest {
+        operation_id: "remote-first".into(),
+        project_id: "atlas".into(),
+        worker_id: "remote-a".into(),
+        request_digest: "a".repeat(64),
+        source_commit: "b".repeat(40),
+        demand: Demand {
+            memory_mib: 1,
+            disk_mib: 1,
+            cpu_slots: 1,
+        },
+    };
+    let mut local = fixture.request("local-writer");
+    local.cwd = checkout;
+    sessions.start(local).await.unwrap();
+
+    let lease = worker.reserve(remote).await.unwrap();
+    worker
+        .mark_dispatched("remote-first".into(), "remote-a".into(), lease.fence)
+        .await
+        .unwrap();
+    worker.revoke("remote-a".into()).await.unwrap();
+    drop(sessions);
+
+    let sessions = fixture.service().await;
+    let worker = &sessions.workers;
+    sessions.tick().await.unwrap();
+    let queued = sessions.status("local-writer").await.unwrap();
+    assert_eq!(queued.launch_state, "queued");
+    assert_eq!(queued.queue_reasons[0].code, WaitCode::ProjectWriter);
+    assert!(fixture.requests("terminal.run").is_empty());
+
+    worker
+        .reconcile_stopped(
+            "remote-first".into(),
+            "remote-a".into(),
+            lease.fence,
+            "test stop observed".into(),
+        )
+        .await
+        .unwrap();
+    worker
+        .register("remote-b".into(), 1, vec!["atlas".into()])
+        .await
+        .unwrap();
+    worker
+        .heartbeat(
+            "remote-b".into(),
+            HostSample {
+                observed_at_ms: now_ms(),
+                free_memory_mib: 4096,
+                free_disk_mib: 4096,
+                free_cpu_slots: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let second = LeaseRequest {
+        operation_id: "remote-second".into(),
+        worker_id: "remote-b".into(),
+        ..lease.request
+    };
+    sessions.tick().await.unwrap();
+    let running = sessions.status("local-writer").await.unwrap();
+    assert!(running.reservation_held);
+    assert!(worker.reserve(second.clone()).await.is_err());
+    fixture.finish(running.address.as_deref().unwrap());
+    sessions.tick().await.unwrap();
+    let second_lease = worker.reserve(second).await.unwrap();
+    assert!(second_lease.fence > lease.fence);
+    assert_eq!(fixture.requests("terminal.run").len(), 1);
+}

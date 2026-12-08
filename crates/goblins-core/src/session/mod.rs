@@ -14,6 +14,7 @@ use crate::{
     herdr::{self, Herdr, ListRequest, RunRequest, SubscribeRequest, Terminal},
     resources::{self, EnforcementMode, ResourceMonitor, ResourcePolicy, ResourceRequest},
     state::{StateStore, now_ms},
+    worker_ledger::WorkerLedger,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -31,6 +32,7 @@ use uuid::Uuid;
 pub struct SessionService {
     pub state_dir: PathBuf,
     pub store: StateStore,
+    pub workers: WorkerLedger,
     controller: Controller,
     herdr: Herdr,
     policy: ResourcePolicy,
@@ -50,6 +52,7 @@ impl SessionService {
         policy.validate()?;
         let controller = Controller::open(state_dir)?;
         let store = StateStore::open(controller.state_dir.join("state.sqlite3"))?;
+        let workers = WorkerLedger::open(store.clone()).await?;
         let hc_path = executable_path(
             hc_path,
             &std::env::current_dir().map_err(anyhow::Error::from)?,
@@ -64,6 +67,7 @@ impl SessionService {
         Ok(Arc::new(Self {
             state_dir: controller.state_dir.clone(),
             store,
+            workers,
             controller,
             herdr,
             policy,
@@ -316,7 +320,9 @@ impl SessionService {
             value.record.updated_at_ms = now_ms();
             value.run = Some(run.clone());
             // Once this intent is durable, only reconciliation may recover it.
-            store::save(&self.store, &value, "session.launch_intent").await?;
+            if !store::claim_launch(&self.store, &value).await? {
+                continue;
+            }
             match self.herdr.run(&run).await {
                 Ok(snapshot) => self.apply_terminal(&mut value, &snapshot.terminal).await?,
                 Err(error) => {

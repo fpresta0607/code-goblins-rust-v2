@@ -226,3 +226,136 @@ async fn resource_grants_and_fresh_samples_are_required() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn enrollment_pins_identity_and_rejects_replay_after_restart() {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use goblins_core::{
+        projects::{ProjectService, RegisterProject},
+        worker_ledger::{WorkerEnrollment, WorkerMessage, WorkerUpdate, enrollment_challenge},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("state.sqlite");
+    let store = StateStore::open(&path).unwrap();
+    let projects = ProjectService::open(store.clone(), root.path().to_owned())
+        .await
+        .unwrap();
+    projects
+        .register(RegisterProject {
+            id: "atlas".into(),
+            name: "Atlas".into(),
+            cwd: root.path().to_owned(),
+        })
+        .await
+        .unwrap();
+    let ledger = WorkerLedger::open(store).await.unwrap();
+    let key = Ed25519KeyPair::from_seed_unchecked(&[19; 32]).unwrap();
+    let wrong_key = Ed25519KeyPair::from_seed_unchecked(&[20; 32]).unwrap();
+    let enrollment = WorkerEnrollment {
+        worker_id: "worker-a".into(),
+        public_key: hex::encode(key.public_key().as_ref()),
+        project_ids: vec!["atlas".into()],
+        max_jobs: 2,
+    };
+    let ticket = ledger.issue_enrollment(enrollment).await.unwrap();
+    let challenge = enrollment_challenge(&ticket.enrollment_id, &ticket.code);
+    assert!(
+        ledger
+            .redeem_enrollment(
+                ticket.enrollment_id.clone(),
+                ticket.code.clone(),
+                hex::encode(wrong_key.sign(&challenge).as_ref()),
+            )
+            .await
+            .is_err()
+    );
+    ledger
+        .redeem_enrollment(
+            ticket.enrollment_id.clone(),
+            ticket.code.clone(),
+            hex::encode(key.sign(&challenge).as_ref()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        ledger
+            .redeem_enrollment(
+                ticket.enrollment_id.clone(),
+                ticket.code,
+                hex::encode(key.sign(&challenge).as_ref()),
+            )
+            .await
+            .is_err()
+    );
+
+    let mut message = WorkerMessage {
+        enrollment_id: ticket.enrollment_id,
+        sequence: 1,
+        update: WorkerUpdate::Heartbeat(sample(goblins_core::state::now_ms())),
+    };
+    let proof = hex::encode(key.sign(&message.signing_bytes().unwrap()).as_ref());
+    let wrong_proof = hex::encode(wrong_key.sign(&message.signing_bytes().unwrap()).as_ref());
+    assert!(
+        ledger
+            .apply_signed_update(message.clone(), wrong_proof)
+            .await
+            .is_err()
+    );
+    assert!(
+        ledger
+            .reserve(request("op", "worker-a", "atlas"))
+            .await
+            .is_err()
+    );
+    ledger
+        .apply_signed_update(message.clone(), proof.clone())
+        .await
+        .unwrap();
+    let lease = ledger
+        .reserve(request("op", "worker-a", "atlas"))
+        .await
+        .unwrap();
+    assert!(
+        ledger
+            .reserve(request("out-of-scope", "worker-a", "other"))
+            .await
+            .is_err()
+    );
+
+    drop(ledger);
+    let ledger = WorkerLedger::open(StateStore::open(path).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        ledger
+            .apply_signed_update(message.clone(), proof)
+            .await
+            .is_err()
+    );
+    ledger
+        .mark_dispatched("op".into(), "worker-a".into(), lease.fence)
+        .await
+        .unwrap();
+    message.sequence = 2;
+    message.update = WorkerUpdate::Complete {
+        operation_id: "op".into(),
+        fence: lease.fence,
+        receipt_digest: "c".repeat(64),
+    };
+    let proof = hex::encode(key.sign(&message.signing_bytes().unwrap()).as_ref());
+    let mut tampered = message.clone();
+    tampered.sequence = 3;
+    assert!(
+        ledger
+            .apply_signed_update(tampered, proof.clone())
+            .await
+            .is_err()
+    );
+    ledger.revoke("worker-a".into()).await.unwrap();
+    assert!(ledger.apply_signed_update(message, proof).await.is_err());
+    assert_eq!(
+        ledger.status("op".into()).await.unwrap().unwrap().state,
+        "uncertain"
+    );
+}
