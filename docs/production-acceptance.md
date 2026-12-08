@@ -171,6 +171,9 @@ The qualification run is the same for every agent: start, a streamed reply, a to
 An agent's version is given work only after it passes, and an update that fails returns to the version that passed.
 Settings lists, per agent and account, the models, modes and effort levels the agent itself reported; routing never names a model the agent did not offer, and price and context size come from the cached public catalog with its date shown.
 Sign-in uses the methods the agent advertises: the engine calls the agent's own sign-in or opens its login command in a terminal tile, and an account is marked signed out when a session is refused for want of sign-in.
+The engine never opens a browser: a sign-in link is handed to the screen the owner is looking at, and that device's default browser opens it.
+On Windows the Windows app opens the link and the local callback is forwarded into WSL; on macOS and a Linux desktop the same machine opens the link and receives the callback.
+On a server with no screen the owner signs in with a key saved in Settings or with the agent's link and code opened on his own device, and an agent that supports only a local callback is shown as needing a forwarded connection.
 A connector is added from the MCP registry format through an allowlist; a remote connector signs in on its own OAuth page, and its token is kept in the system keychain.
 The owner's rules and skills are kept once and shared by every agent: a project's `AGENTS.md` and skills folder travel with its repository, and his own global rules and skills live in one Goblins folder that is linked into the place each agent reads, with that place recorded as data per agent.
 A goblin's role and the owner's global rules reach an agent through the protocol's system prompt where the agent accepts one, and nothing agent-specific is written for it.
