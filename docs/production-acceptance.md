@@ -157,6 +157,7 @@ Test single-machine operation without Redis.
   First launch is led by the CEO in three cards: agents, projects, and who runs the CEO.
   Each supported agent is shown as found, signed in or not installed, and signing in or installing is one press that opens a step card.
   A new owner reaches a working CEO without opening a terminal or editing a file.
+  Sign-in state is checked, not declared: a login is shown as ready only after the engine has seen it work, and when a provider reports an expired or missing login the engine marks it not ready and raises a sign-in step card.
   Later launches reopen the durable assigned CEO without duplicating turns.
   Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
 
