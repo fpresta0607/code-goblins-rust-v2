@@ -754,6 +754,25 @@ fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
     Ok(())
 }
 
+/// `main` and `master` are always protected; the remote's own default branch
+/// is protected too when `origin/HEAD` is known.
+pub(crate) async fn is_default_branch(cwd: &Path, branch: &str) -> Result<bool> {
+    if ["main", "master"].contains(&branch) {
+        return Ok(true);
+    }
+    let remote_head = git_read(
+        cwd,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        4096,
+    )
+    .await?;
+    Ok(remote_head.status == 0
+        && String::from_utf8_lossy(&remote_head.stdout)
+            .trim()
+            .strip_prefix("origin/")
+            == Some(branch))
+}
+
 pub(crate) struct CommandOutput {
     pub status: i32,
     pub stdout: Vec<u8>,

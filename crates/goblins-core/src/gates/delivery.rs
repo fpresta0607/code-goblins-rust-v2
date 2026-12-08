@@ -72,8 +72,9 @@ impl GateService {
         validate_id(&request.operation_id)?;
         bounded_text(&request.branch, 256, false)?;
         bounded_text(&request.message, 64 * 1024, false)?;
+        let project = self.projects.get(project_id).await?;
         ensure!(
-            !["main", "master"].contains(&request.branch.as_str()),
+            !is_default_branch(&project.cwd, &request.branch).await?,
             "use a task branch for the commit"
         );
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
@@ -88,7 +89,6 @@ impl GateService {
             );
             return Ok(serde_json::from_value(data)?);
         }
-        let project = self.projects.get(project_id).await?;
         self.ensure_writers_idle(&project.cwd, None).await?;
         self.assert_content(&project.cwd, &request.expected_fingerprint)
             .await?;

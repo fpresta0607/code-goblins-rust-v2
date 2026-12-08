@@ -9,7 +9,7 @@ pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
 pub struct OperationNotFound;
 
 use crate::{
-    projects::{ProjectService, bounded_text, git_read, run_read, validate_id},
+    projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
     state::{StateError, StateStore, now_ms},
@@ -420,7 +420,7 @@ impl GateService {
             .branch
             .context("create a named branch before shipping this detached worktree")?;
         ensure!(
-            !["main", "master"].contains(&branch.as_str()),
+            !is_default_branch(&project.cwd, &branch).await?,
             "shipping requires a task branch, not the default branch"
         );
         let clean = git_read(

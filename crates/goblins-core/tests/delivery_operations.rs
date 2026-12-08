@@ -6,7 +6,7 @@
 //! process, so these cases can run beside the rest of the workspace suite.
 
 use goblins_core::{
-    gates::{GateService, MergeRequest, RunGate, ShipRequest},
+    gates::{CommitRequest, GateService, MergeRequest, RunGate, ShipRequest},
     projects::{ProjectService, RegisterProject},
     resources::{EnforcementMode, ResourcePolicy, ResourceRequest},
     session::SessionService,
@@ -631,6 +631,43 @@ async fn run_case(name: &str, root: PathBuf) {
             );
             assert_eq!(fixture.effects(), before);
         }
+        "remote_default_branch_is_refused_by_commit_and_ship" => {
+            git(&fixture.repo, &["branch", "--move", "trunk"]);
+            git(
+                &fixture.repo,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/trunk",
+                ],
+            );
+            let commit = fixture
+                .gates
+                .commit(
+                    "project",
+                    CommitRequest {
+                        operation_id: "commit".into(),
+                        branch: "trunk".into(),
+                        message: "Direct to default".into(),
+                        expected_fingerprint: "unused".into(),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(commit.to_string().contains("task branch"), "{commit:#}");
+            let ship = fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap_err();
+            assert!(ship.to_string().contains("default branch"), "{ship:#}");
+            let pushes = fixture
+                .calls("git")
+                .into_iter()
+                .filter(|call| call["argv"].as_array().unwrap().contains(&json!("push")))
+                .count();
+            assert_eq!(pushes, 0);
+        }
         _ => panic!("unknown isolated delivery case"),
     }
 }
@@ -663,4 +700,9 @@ fn queued_merge_head_change_is_observed_without_repeating_merge() {
 #[test]
 fn lost_merge_reply_does_not_repeat_ready_or_merge() {
     isolated_case("lost_merge_reply_does_not_repeat_ready_or_merge");
+}
+
+#[test]
+fn remote_default_branch_is_refused_by_commit_and_ship() {
+    isolated_case("remote_default_branch_is_refused_by_commit_and_ship");
 }
