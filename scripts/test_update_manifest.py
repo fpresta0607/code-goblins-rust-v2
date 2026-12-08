@@ -98,7 +98,7 @@ class UpdateManifestTests(unittest.TestCase):
         return MANIFEST.write(self.folder, version, f"v{version}", REPOSITORY, self.signer.public, NOW)
 
     def test_manifest_offers_each_bundle_under_both_updater_keys_on_its_channel(self):
-        for version, channel in (("2.0.0", "latest.json"), ("2.0.0-rc.1", "preview.json")):
+        for version, channel in (("2.0.0", "latest.json"), ("2.0.0-1", "preview.json")):
             with self.subTest(version=version):
                 for path in self.folder.iterdir():
                     path.unlink()
@@ -164,17 +164,21 @@ class UpdateManifestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.write()
 
-    def test_rejects_a_missing_or_extra_bundle_and_a_missing_signature(self):
+    def test_rejects_a_missing_or_misnamed_bundle_and_a_missing_signature(self):
         def remove_bundle():
             self.bundles("2.0.0")[0].unlink()
 
-        def add_bundle():
-            (self.folder / "Code-Goblins_2.0.1_x64-setup.exe").write_bytes(b"second installer")
+        def rename_bundle():
+            self.bundles("2.0.0")[1].rename(self.folder / "Code-Goblins_2.0.1_x64.msi")
 
         def remove_signature():
             self.bundles("2.0.0")[2].with_name("Code-Goblins_2.0.0_aarch64.app.tar.gz.sig").unlink()
 
-        cases = {"found 0": remove_bundle, "found 2": add_bundle, "has no signature": remove_signature}
+        cases = {
+            "Code-Goblins_2.0.0_amd64.deb is missing": remove_bundle,
+            "Code-Goblins_2.0.0_x64.msi is missing": rename_bundle,
+            "has no signature": remove_signature,
+        }
         for message, change in cases.items():
             with self.subTest(message=message):
                 for path in self.folder.iterdir():

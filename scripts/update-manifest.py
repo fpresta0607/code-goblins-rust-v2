@@ -9,10 +9,12 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import quote
 
+BUNDLE_PREFIX = "Code-Goblins_"
 PLATFORMS = (
     ("_amd64.deb", ("linux-x86_64-deb", "linux-x86_64")),
-    ("_x64-setup.exe", ("windows-x86_64-nsis", "windows-x86_64")),
+    ("_x64.msi", ("windows-x86_64-msi", "windows-x86_64")),
     ("_aarch64.app.tar.gz", ("darwin-aarch64-app", "darwin-aarch64")),
 )
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?")
@@ -97,10 +99,10 @@ def file_digest(path):
     return digest.digest()
 
 
-def bundle(folder, suffix):
-    found = sorted(path for path in folder.iterdir() if path.is_file() and path.name.endswith(suffix))
-    require(len(found) == 1, f"expected one *{suffix} update bundle in {folder}, found {len(found)}")
-    return found[0]
+def bundle(folder, version, suffix):
+    path = folder / f"{BUNDLE_PREFIX}{version}{suffix}"
+    require(path.is_file(), f"the update bundle {path.name} is missing from {folder}")
+    return path
 
 
 def write(folder, version, tag, repository, encoded_key, now):
@@ -109,20 +111,21 @@ def write(folder, version, tag, repository, encoded_key, now):
     require(REPOSITORY.fullmatch(repository), "the repository must be owner/name")
     key = public_key(encoded_key)
     platforms = {}
+    release = f"https://github.com/{repository}/releases"
     for suffix, names in PLATFORMS:
-        path = bundle(folder, suffix)
+        path = bundle(folder, version, suffix)
         signature_path = path.with_name(path.name + ".sig")
         require(signature_path.is_file(), f"{path.name} has no signature")
         encoded = signature_path.read_text(encoding="ascii").strip()
         fields = signed_fields(verified_comment(encoded, file_digest(path), key))
         require(fields.get("file") == path.name, f"the signature of {path.name} names another file")
         require(fields.get("version") == version, f"the signature of {path.name} is not bound to version {version}")
-        entry = {"signature": encoded, "url": f"https://github.com/{repository}/releases/download/{tag}/{path.name}"}
+        entry = {"signature": encoded, "url": f"{release}/download/{quote(tag, safe='')}/{quote(path.name, safe='')}"}
         for name in names:
             platforms[name] = entry
     manifest = {
         "version": version,
-        "notes": f"https://github.com/{repository}/releases/tag/{tag}",
+        "notes": f"{release}/tag/{quote(tag, safe='')}",
         "pub_date": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": platforms,
     }
