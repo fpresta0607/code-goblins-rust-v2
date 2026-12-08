@@ -463,6 +463,66 @@ async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_w
 }
 
 #[tokio::test]
+async fn cleanup_preserves_clean_detached_commits_until_the_source_contains_them() {
+    let fixture = Fixture::new().await;
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let root = &fixture.project;
+    git(root, &["init", "--initial-branch=main", "-q"]);
+    git(root, &["config", "user.name", "Fixture"]);
+    git(root, &["config", "user.email", "fixture@example.invalid"]);
+    git(root, &["commit", "--allow-empty", "-qm", "base"]);
+
+    let worktree = fixture
+        .projects
+        .create_worktree("project", "task", "HEAD")
+        .await
+        .unwrap();
+    fs::write(worktree.path.join("unlanded.txt"), "retained work\n").unwrap();
+    git(&worktree.path, &["add", "unlanded.txt"]);
+    git(&worktree.path, &["commit", "-qm", "detached task result"]);
+    let head = git(&worktree.path, &["rev-parse", "HEAD"]);
+    assert!(git(&worktree.path, &["status", "--porcelain"]).is_empty());
+
+    let retained = fixture
+        .projects
+        .remove_worktree("project", "task")
+        .await
+        .unwrap();
+    assert_eq!(retained.state, "cleanup_pending");
+    assert_eq!(git(&worktree.path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("unlanded.txt")).unwrap(),
+        "retained work\n"
+    );
+
+    git(root, &["merge", "--no-ff", "--no-edit", &head]);
+    let removed = fixture
+        .projects
+        .remove_worktree("project", "task")
+        .await
+        .unwrap();
+    assert_eq!(removed.state, "removed");
+    assert!(!worktree.path.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("unlanded.txt")).unwrap(),
+        "retained work\n"
+    );
+}
+
+#[tokio::test]
 async fn raster_preview_is_bounded_content_addressed_and_project_scoped() {
     let f = Fixture::new().await;
     let mut png = vec![

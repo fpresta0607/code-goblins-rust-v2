@@ -629,6 +629,26 @@ impl ProjectService {
         if record.state == "removed" {
             return Ok(record);
         }
+        let tip = git_read(
+            &record.path,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+            4096,
+        )
+        .await?
+        .checked()?;
+        let tip = std::str::from_utf8(&tip)?.trim();
+        let ancestry = git_read(
+            &project.cwd,
+            &["merge-base", "--is-ancestor", tip, "HEAD"],
+            4096,
+        )
+        .await?;
+        if ancestry.status == 1 {
+            record.state = "cleanup_pending".into();
+            self.save_worktree(&record).await?;
+            return Ok(record);
+        }
+        ancestry.checked()?;
         let output = git_read(
             &project.cwd,
             &[
