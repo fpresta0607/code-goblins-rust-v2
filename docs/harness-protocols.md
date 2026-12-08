@@ -133,8 +133,19 @@ A sign-in is keyed by its operation ID like an install, and a repeat starts no s
 One login terminal per agent can be open at a time.
 An `account_id` is refused, because this build signs an agent in as one account.
 
+An installed agent moves to the version the registry offers with `POST /v2/agents/{id}/update` and an `operation_id`, or `goblinsd agent update <id>`.
+The newer version is installed into its own folder beside the running one and given the same probe there, while the catalog still runs the current version.
+It takes over when its probe passed, and also when the only thing it refused was a session for want of sign-in: that is the account's to fix, not a fault of the version, so the agent then shows `needs_sign_in` and the owner's sign-in works on the version that runs.
+It takes over only when no turn of the agent is queued, running or being cancelled; until then the agent's `pending_update` names it, and the controller switches at its next look once the agent is quiet.
+A conversation created before the switch keeps the program it was created with, so its turns stay on the older version.
+A version that cannot be fetched or fails its probe never takes over: the agent keeps running what it ran, and the update record says `rolled_back` with the reason in plain words.
+The version that ran before is named `previous_version`, and no version folder is removed.
+The agent's `update` record keeps the last update's version, the version it came from, its outcome, `switched`, `waiting_for_turn` or `rolled_back`, and the reason when it did not take over.
+An update is keyed by its operation ID like an install, and a repeat installs nothing again.
+When the registry offers the version that runs, an update does nothing.
+
 One read serves the first-run screen and Settings: `GET /v2/agents`, or `goblinsd agent list`.
-It lists every installed agent with its state, its version, the version the registry offers now, whether those differ, its reason, an open login terminal and what it reported.
+It lists every installed agent with its state, its version, the version the registry offers now, whether those differ, its reason, an open login terminal, the version before its last update, a version waiting to take over, the last update's record and what it reported.
 It also lists every registry agent that is not installed, with whether this build can install it and why not when it cannot.
 Both lists keep the registry's own order, so the first starter agent is shown first.
 The registry is fetched at most every fifteen minutes; when it cannot be fetched the starter set is listed and the reply says so.
