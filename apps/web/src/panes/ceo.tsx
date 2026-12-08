@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { GoblinPortrait } from "../GoblinArt";
+import { PixelGoblin } from "../ArcadeUI";
 import { message, uniqueId, useRemote, useWorkspace } from "../workspace-state";
 import type { PortfolioSpec } from "../workspace-api";
 import { ErrorText, Toolbar } from "./shared";
@@ -97,7 +97,7 @@ export function CeoPane() {
         {chats.some(chat => chat.id === ceo.chat_id && !chat.turns.length) && <button disabled={!connected || busy} onClick={() => void initialize()}>Start CEO session</button>}
       </article>
         : !binding.loading && !binding.error && <div className="compact-form">
-          <div className="setup-title"><GoblinPortrait role="ceo" /><div><h3>Meet your CEO</h3><p>Coordinate the workshop, delegate authorized work and surface decisions only when needed.</p></div></div>
+          <div className="setup-title"><PixelGoblin role="ceo" /><div><h3>Meet your CEO</h3><p>Choose the agent who leads your workshop.</p></div></div>
           <label>Home project<select value={projectId} disabled={busy} onChange={e => setSetupProject(e.target.value)}>{projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label>CEO agent profile<select value={profileId} disabled={busy} onChange={e => setSetupProfile(e.target.value)}>{profiles.length ? profiles.map(item => <option key={item.id} value={item.id}>{item.label || item.name || item.id}</option>) : <option value="">Configure an agent first</option>}</select></label>
           <button className="primary" disabled={!connected || busy || !projectId || !profileId} onClick={() => void initialize()}>Create and start CEO</button>

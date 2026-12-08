@@ -36,7 +36,7 @@ export function TilePicker({ projectId, select }: { projectId: string; select: (
     .sort((a,b) => b.updated_at_ms-a.updated_at_ms || a.id.localeCompare(b.id)).slice(0, search ? 8 : 3);
   return <section className="pane tile-picker arcade-launcher" aria-label="Choose a workspace tile">
     <div className="tile-picker-content">
-      <header className="tile-picker-heading"><GoblinWelcome /><h2>What are we exploring?</h2></header>
+      <div className="tile-picker-heading"><GoblinWelcome /></div>
       <label className="tile-picker-search"><Icon name="search" />
         <input aria-label="Search workspace tools" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a tool or conversation…" />
       </label>
@@ -47,7 +47,7 @@ export function TilePicker({ projectId, select }: { projectId: string; select: (
         </button>)}
       </div>
       {!!suggestions.length && <section className="launcher-suggestions" aria-label="Recent conversations">
-        <h3>{search ? "Matching conversations" : "Continue working"}</h3>
+        <h3>{search ? "Conversations" : "Recent"}</h3>
         {suggestions.map(chat => <CrewSessionRow key={chat.id} chat={chat} role={roleForChat(chat.id,ceoBinding,taskRecords)}
           project={projects.find(project => project.id === projectId)?.name || ""} fresh={connected && crewFresh}
           disabled={!connected} onOpen={() => select("chat", chat.id, chat.title || "Chat")} />)}

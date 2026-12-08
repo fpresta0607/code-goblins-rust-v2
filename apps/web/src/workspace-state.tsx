@@ -35,6 +35,7 @@ interface WorkspaceState {
   workflows: Workflow[];
   chats: Chat[];
   ceoBinding: CeoBinding | null;
+  isCeoFresh: boolean;
   taskRecords: TaskRecord[];
   crewFresh: boolean;
   catalog: Catalog | null;
@@ -76,6 +77,7 @@ export function WorkspaceProvider({
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
   const [ceoBinding, setCeoBinding] = useState<CeoBinding | null>(null);
+  const [isCeoFresh, setCeoFresh] = useState(false);
   const [taskRecords, setTaskRecords] = useState<TaskRecord[]>([]);
   const [crewFresh, setCrewFresh] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -171,6 +173,7 @@ export function WorkspaceProvider({
         if (result.status === "fulfilled")
           (setters[index] as (value: unknown) => void)(result.value);
       });
+      setCeoFresh(results[6].status === "fulfilled");
       setCrewFresh([3, 6, 7].every(index => results[index].status === "fulfilled"));
       const failed = results.slice(0, 6).find((result) => result.status === "rejected");
       const unavailable = failed?.status === "rejected" ? failed.reason : null;
@@ -199,6 +202,7 @@ export function WorkspaceProvider({
     workflows,
     chats,
     ceoBinding,
+    isCeoFresh,
     taskRecords,
     crewFresh,
     catalog,

@@ -10,6 +10,8 @@ The unmodified files in `src/assets` are copied from the same Code Goblins basel
 
 - `goblin-app.png` and `goblin-personas.webp`: original artwork generated for Code Goblins and approved on September 22, 2026. The atlas was resized per cell by its original project on October 6, 2026. Home displays only the uncrowned builder, reviewer, tester, planner, and finisher portraits as decoration beside actual reported state.
 - `goblin-workshop.webp`: original workshop artwork generated and approved September 23, 2026, then regenerated in the project's palette and approved September 30, 2026. It appears only behind welcome/empty states.
+- `goblins-pixel-crew.webp` is a new original seven-portrait atlas generated for Goblins on December 7, 2026, using the original role sheet as character reference.
+  The transparent 768 by 384 WebP is used for conversation and crew portraits, while the original artwork remains packaged and used elsewhere.
 - `goblin-mark.svg`: the original `frontend/public/favicon.svg`, drawn for Code Goblins after its approved app icon and approved September 30, 2026.
 - `pixelify-sans.woff2`: unmodified local Latin subset of Pixelify Sans, Copyright 2021 The Pixelify Sans Project Authors. The SIL Open Font License 1.1 is included in `src/assets/pixelify-sans-OFL.txt`. Pixelify is used only for the brand and short welcome heading; interface and code text keep system fonts.
 

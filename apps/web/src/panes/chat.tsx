@@ -59,10 +59,10 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         <p>{turn.text}</p>
       </div>
       <div className="assistant-message">
-        <div className="message-author">
+        <div className="message-author" data-role={role}>
           <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
           <strong>{ROLE_LABEL[role]}</strong><small className="muted agent-provider">{agent}</small>
-          <Status value={turn.state} />
+          {turn.state !== "completed" && <Status value={turn.state} />}
         </div>
         {entries.length > 0 && (
           <details className="tool-activity" open={turn.state === "running"}>
@@ -358,8 +358,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       aria-label={chat?.title ? `Chat: ${chat.title}` : "New chat"}
     >
       <Toolbar>
-        <PixelGoblin role={role} />
-        <select
+        {chat && <PixelGoblin role={role} />}
+        {projectChats.length > 0 && <select
           aria-label="Chat conversation"
           value={chat?.id || ""}
           onChange={(event) =>
@@ -378,7 +378,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               {chat.title || chat.id}
             </option>
           ))}
-        </select>
+        </select>}
         <span className="toolbar-spacer" />
         {takeover ? (
           <button
@@ -458,9 +458,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           </>
         ) : (
           <div className="chat-welcome">
-            <GoblinWelcome />
-            <div className="welcome-project"><Icon name="folder" />{project.name}</div>
-            <h2>What are we building?</h2>
+            {role === "ceo" ? <><PixelGoblin role="ceo" /><h2>Workshop journal</h2></>
+              : <><GoblinWelcome /><h2>What are we building?</h2></>}
           </div>
         )}
       </div>
