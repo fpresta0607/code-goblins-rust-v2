@@ -27,6 +27,7 @@ Each of these is a local branch in its own worktree under the main checkout's `.
 To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
 The three workers below were stopped by the owner mid-run on December 8.
 The last commit on each branch holds the unfinished edits saved at that moment and may not compile or pass, so read it before building on it.
+He then said yes to restarting them, and chose to continue on another account, so the next session resumes each one from its branch.
 
 - `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
@@ -64,38 +65,19 @@ The last commit on each branch holds the unfinished edits saved at that moment a
 - CI on `4b0ffb8` passed every job that finished, including the first Windows desktop build; the macOS desktop job was still running when this was written.
 - Pi over ACP connects through `~/.local/share/goblins-v2/agents/pi-acp/0.0.35` but has not passed a live turn: its only provider has no balance.
 - Any run through a per-use key uses a low-cost open-weight model, on the owner's instruction of December 8. On OpenRouter that day `z-ai/glm-5.3-flash` and `qwen/qwen3.8-flash` cost about 0.10 dollars per million tokens in and 0.35 out, and `z-ai/glm-5.4` and `qwen/qwen4-max` about 1.40 in and 4.40 out. Look the price up before a run and never pick a premium model.
-- The no-mistakes program, skill and daemon are removed from the Linux side, and Goblins never uses them; deliver through the checks above.
+- The no-mistakes program, skill and daemon are removed from both Linux and Windows on the owner's instruction, and Goblins never uses them; deliver through the checks above.
+  Its gate repositories are saved as bundles in `C:\Users\fpres\Code Goblins kept\no-mistakes-windows` and in `~/goblins-v1-archive/no-mistakes-linux`.
+  Projects under `C:\dev` may still carry a `no-mistakes` remote that now points nowhere, and the user PATH still names its old program folder; both are harmless.
+- Links opened inside WSL go to the Windows browser through `~/.local/bin/open-in-windows`, set as `BROWSER` in `~/.profile` and as the default link handler.
+- Sign-in on every platform follows one rule that the owner approved into the acceptance document on December 8: the engine never opens a browser, and the link goes to the screen the owner is looking at.
 
 ## Waiting on the owner
 
 - Signing and notarisation credentials go into the protected release environment by his hand, at release time.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
-- Whether to restart the three stopped workers.
-  Do not restart them unasked.
-- His word to delete what is left of no-mistakes on Windows.
-  It is stopped, its scheduled tasks are gone, and the rule that named it is out of his global rules.
-  Its 38 gate repositories, settings and state are saved in `C:\Users\fpres\Code Goblins kept\no-mistakes-windows`.
-  Still on disk: `D:\CodeGoblins\no-mistakes`, `C:\Users\fpres\.no-mistakes`, `C:\Users\fpres\AppData\Local\no-mistakes`, and the skill folder `C:\Users\fpres\.agents\skills\no-mistakes` with a junction to it at `C:\Users\fpres\.claude\skills\no-mistakes`.
-  Remove the junction itself, never through it.
-- His yes to point links opened in a WSL terminal at his Windows browser.
-  A Linux Chrome opens them today and is slow to draw; the change is `install_windows_browser.sh` in the session scripts folder named below.
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.
-
-## Proposed and not yet in the contract
-
-The owner asked how sign-in stays maintainable on Windows, macOS, a Linux desktop and a Linux server.
-This is the answer he was given; he has not yet approved it into `docs/production-acceptance.md`, so ask before writing it there.
-
-- The engine never opens a browser.
-  It hands the sign-in link to the screen the owner is looking at, and that device's default browser opens it.
-- Windows: the Windows app opens the link, and Windows forwards the local callback into WSL.
-- macOS and a Linux desktop: the same machine opens the link and receives the callback.
-- A Linux server with no screen: a key saved in Settings, or the agent's link and code sign-in opened on the owner's own device.
-  An agent that only supports a local callback needs a forwarded connection, and Goblins must say so plainly.
-- Each agent runs its own sign-in.
-  Goblins reads the methods the agent advertises over ACP and carries only the link or the key.
 
 ## Notes and scripts outside the repository
 
