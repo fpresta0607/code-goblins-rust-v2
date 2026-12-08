@@ -53,6 +53,7 @@ pub struct MergeRecord {
 pub(super) async fn initialize(store: &StateStore) -> Result<()> {
     store.call(|db,_| {
         db.execute_batch("CREATE TABLE IF NOT EXISTS delivery_operations_v1(kind TEXT NOT NULL,project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(kind,project_id,operation_id));")?;
+        crate::away::create_schema(db)?;
         let mut statement=db.prepare("SELECT kind,project_id,operation_id,data FROM delivery_operations_v1 WHERE json_extract(data,'$.state')='pending'")?;
         let values=statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         drop(statement);
@@ -238,6 +239,9 @@ impl GateService {
             );
             return Ok(serde_json::from_value(data)?);
         }
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let project = self.projects.get(project_id).await?;
         let gate = self.assert_fresh(project_id, &request.gate_id).await?;
         let ship = self

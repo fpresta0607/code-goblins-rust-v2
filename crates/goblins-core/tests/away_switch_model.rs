@@ -149,16 +149,18 @@ impl World {
                     self.is_saving_report = true;
                 }
             }
-            Ok(Transition::Write(next)) => {
-                if let Switch::On { stretch } = &next {
-                    let waiting = (0..self.durable.items.len())
-                        .filter(|index| self.is_owner_card(*index))
-                        .collect();
-                    self.durable.started.push(stretch.id.clone());
-                    self.durable.held.insert(stretch.id.clone(), waiting);
-                }
-                self.is_saving_report = matches!(next, Switch::TurningOff { .. });
-                self.durable.stored = encode(&next);
+            Ok(Transition::TurnOn { stretch }) => {
+                let waiting = (0..self.durable.items.len())
+                    .filter(|index| self.is_owner_card(*index))
+                    .collect();
+                self.durable.started.push(stretch.id.clone());
+                self.durable.held.insert(stretch.id.clone(), waiting);
+                self.is_saving_report = false;
+                self.durable.stored = encode(&Switch::On { stretch });
+            }
+            Ok(Transition::BeginTurningOff { stretch, ending }) => {
+                self.is_saving_report = true;
+                self.durable.stored = encode(&Switch::TurningOff { stretch, ending });
             }
             Ok(Transition::SaveReportThenWriteOff { stretch, .. }) => {
                 self.durable.reports.insert(stretch.id);

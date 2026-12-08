@@ -64,9 +64,10 @@ pub struct Moment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transition {
     Unchanged,
-    Write(Switch),
+    TurnOn { stretch: Stretch },
+    BeginTurningOff { stretch: Stretch, ending: Ending },
     SaveReportThenWriteOff { stretch: Stretch, ending: Ending },
-    ResetToOff { ending: Ending },
+    ResetToOff { ending: Ending, unreadable: String },
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -119,13 +120,13 @@ pub fn transition(switch: &Switch, event: Event, moment: Moment) -> Result<Trans
         Event::TurnOn(requester) => {
             let by = switcher(requester)?;
             match switch {
-                Switch::Off => Ok(Transition::Write(Switch::On {
+                Switch::Off => Ok(Transition::TurnOn {
                     stretch: Stretch {
                         id: moment.new_stretch_id,
                         since_ms: moment.now_ms,
                         turned_on_by: by,
                     },
-                })),
+                }),
                 Switch::On { .. } => Ok(Transition::Unchanged),
                 Switch::TurningOff { .. } => Err(Refusal::TurningOff),
                 Switch::Unreadable { reason } => Err(Refusal::Unreadable {
@@ -141,14 +142,17 @@ pub fn transition(switch: &Switch, event: Event, moment: Moment) -> Result<Trans
             };
             match switch {
                 Switch::Off | Switch::TurningOff { .. } => Ok(Transition::Unchanged),
-                Switch::On { stretch } => Ok(Transition::Write(Switch::TurningOff {
+                Switch::On { stretch } => Ok(Transition::BeginTurningOff {
                     stretch: stretch.clone(),
                     ending,
-                })),
-                Switch::Unreadable { .. }
+                }),
+                Switch::Unreadable { reason }
                     if matches!(ending.turned_off_by, Switcher::Owner { .. }) =>
                 {
-                    Ok(Transition::ResetToOff { ending })
+                    Ok(Transition::ResetToOff {
+                        ending,
+                        unreadable: reason.clone(),
+                    })
                 }
                 Switch::Unreadable { reason } => Err(Refusal::Unreadable {
                     reason: reason.clone(),
