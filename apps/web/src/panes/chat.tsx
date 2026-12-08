@@ -29,7 +29,7 @@ import {
   type PaneProps,
 } from "./shared";
 
-function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
+function Turn({ chatId, projectId, turn, agent, role, fresh, onChoice }: { chatId: string; projectId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
   const { api, open } = useWorkspace();
   const {events,error} = useTurnObservation(api,chatId,turn);
   const text = assistantText(events);
@@ -119,7 +119,7 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         )}
         {text ? (
           <>
-            <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
+            <VisualMessage projectId={projectId} text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
             {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><ActivityPips live={true}>Receiving response…</ActivityPips></p>}
           </>
         ) : ["queued", "running"].includes(turn.state) ? (
@@ -479,7 +479,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           <>
             {chat.turns.length > historyWindow && <button className="history-earlier" onClick={() => setHistoryWindow(count => count + 30)}>Show earlier messages ({chat.turns.length - historyWindow})</button>}
             {chat.turns.slice(-historyWindow).map((turn) => (
-            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
+            <Turn key={turn.id} chatId={chat.id} projectId={project.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
           ))}
           </>
         ) : (

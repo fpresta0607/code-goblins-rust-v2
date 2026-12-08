@@ -33,3 +33,9 @@ The branch now starts with collapsed utility navigation (a saved preference), re
 Added pure tests for active crew, exact scope, stable title and stale observations; updated browser fixtures for default collapsed navigation and an assigned CEO with a live worker. The browser fixture is simulated, not actual provider qualification. No additional production gate is closed by this continuation.
 
 Provider configuration: Rust projects bounded reported ACP model/mode/effort selections and choices into the existing journal and AG-UI telemetry. Modern Chat renders this observation read-only. Native provider capability discovery, authoritative effective profile projection, live config operations and direct React AG-UI transport are still unqualified. See modern-chat-rust.md. No new gate is closed.
+
+## Consolidated production candidate
+
+PR #42 brings the exact source heads of #38, #39, #40 and #41 into one independent candidate, retaining all historical acceptance records, original art, guided Home, authenticated worker pairing/admission, preserved worktrees, A2UI quest catalog, Redis and verification improvements and release preflight. Original branches remain unchanged. Source qualification, native/mobile/package qualification and independent review must be rerun for the combined revision.
+
+The shared VisualMessage renderer now supports pointer/keyboard selection in charts, node/relationship inspection in diagrams and a bounded drawing zoom viewport. Chat passes the registered project ID to the existing content-hash-checked image evidence renderer. The browser fixture checks inspection without controller mutation; a fixture is not live provider evidence. No additional gate is marked passed by this implementation.

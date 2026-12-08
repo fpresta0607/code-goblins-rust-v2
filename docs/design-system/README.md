@@ -121,3 +121,7 @@ Review every added component and every visible state for unnecessary copy before
 5. Review actual desktop, narrow split, phone, keyboard, focus, contrast, zoom, empty, busy, stale/error and reduced-motion states. Opening or closing a view must not send a prompt, grant a permission, stop an agent or replay an uncertain action. Measure render/event cost; no extra polling solely for the crew strip.
 
 Reference: V1 `frontend/src/home-crew.tsx`, `home-starts.tsx`, Modern Chat composer and owner-provided Home mockup. The mockup is a visual reference, not a requirement to copy its generic portrait, neon chrome or project-heavy navigation.
+
+## Shared artifact inspection
+
+Keep one bounded VisualMessage renderer for Chat, Command Center, and future Scroll surfaces. Charts support local selection by pointer and keyboard, diagrams expose the selected node and its reported relationships, and drawings support zoom and scroll. Use the existing data/source disclosures. These controls are presentation state, never tool calls or approvals. Scoped image evidence uses the existing controller image endpoint and exact SHA-256 binding; do not introduce an arbitrary agent URL fetch or a second image API. No new visualization framework is required.
