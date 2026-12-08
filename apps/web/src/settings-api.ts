@@ -59,23 +59,45 @@ const updatePreferenceSchema = z.object({
 export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
 
 /* Agents. Proposed, except the registry listing. An agent is data: the screen
-   renders what the registry and the agent report and never branches on a name. */
+   renders what the registry and the agent report and never branches on a name.
+   One read serves the first run and Settings; its shape is the engine's agent
+   overview, which is not merged yet. */
 
 const billingSchema = z.enum(["plan", "per_use"]);
+
+/** Why an agent failed or needs a sign-in, in the words of the agent, its provider or the installer. */
+const agentFailureSchema = z.object({ message: z.string() });
 
 export const installedAgentSchema = z.object({
   id,
   name: z.string().min(1),
   version: z.string().min(1),
-  icon_url: iconUrl.optional(),
-  /** How the account routing would use is charged. Absent while no account is signed in. */
+  /** How the account routing would use is charged. Proposed: the overview does not report it yet. */
   billing: billingSchema.optional(),
-  /** ready: passed its qualification run and has an account. signed_out: needs sign-in.
-      checking: the qualification run is in progress. failed: did not pass; see reason. */
-  state: z.enum(["ready", "signed_out", "checking", "failed"]),
-  reason: z.string().min(1).optional(),
+  /** ready: passed its probe and is signed in. needs_sign_in: passed and needs a sign-in.
+      installed: on disk, its probe has not passed yet. failed: did not pass; see reason. */
+  state: z.enum(["installed", "needs_sign_in", "ready", "failed"]),
+  reason: agentFailureSchema.nullable(),
 });
 export type InstalledAgent = z.infer<typeof installedAgentSchema>;
+
+/** A registry agent that is not installed. */
+export const availableAgentSchema = z.object({
+  id,
+  name: z.string().min(1),
+  version: z.string().min(1),
+  /** failed: its last install did not finish; see reason. */
+  state: z.enum(["not_installed", "failed"]),
+  /** Whether this build can install it on this machine, and why not when it cannot. */
+  installable: z.boolean(),
+  unavailable_reason: z.string().min(1).nullable(),
+  reason: agentFailureSchema.nullable(),
+});
+export type AvailableAgent = z.infer<typeof availableAgentSchema>;
+
+/** Installed agents and the ones that could be, both in the registry's own order. */
+export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
+export type AgentOverview = z.infer<typeof agentOverviewSchema>;
 
 export const registryAgentSchema = z.object({
   id,
@@ -341,12 +363,13 @@ export function createSettingsClient(token: string) {
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
     /** Proposed. GET /v2/agents */
-    agents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(installedAgentSchema) }), "/agents", signal)).agents,
+    agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
     /** Exists. GET /v2/acp/registry */
     registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
-    /** Proposed. POST /v2/agents/{id}/install {operation_id}. The agent is probed before its first quest. */
-    installAgent: async (agentId: string, operation_id: string) =>
-      (await write(z.object({ agent: installedAgentSchema }), `/agents/${segment(agentId)}/install`, { operation_id })).agent,
+    /** Proposed. POST /v2/agents/{id}/install {operation_id}. The agent is probed before its first quest; read the overview again for its state. */
+    installAgent: async (agentId: string, operation_id: string) => {
+      await request(`/agents/${segment(agentId)}/install`, { operation_id });
+    },
     /** Proposed. POST /v2/agents/{id}/sign-in {operation_id, account_id?}. Without account_id it adds an account. */
     signInAgent: (agentId: string, operation_id: string, account_id?: string) =>
       write(signInSchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(account_id ? { account_id } : {}) }),

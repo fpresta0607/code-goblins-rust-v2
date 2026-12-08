@@ -316,7 +316,7 @@ export function createFixtureController() {
     // The public agent registry listing, and the saved playbooks.
     registry: [],
     playbooks: [],
-    // Set to serve a route the engine does not serve yet: the update report, and the installed agents.
+    // Set to serve a route the engine does not serve yet: the update report, and the agent overview.
     updates: null,
     agents: null,
     install,
@@ -873,7 +873,7 @@ export function createFixtureController() {
           assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
           update.state = "applying";
           value = { update };
-        } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = { agents: fixture.agents };
+        } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
         else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
         else if (url.pathname === "/v2/portfolio/plans" && method === "GET") value = { plans: fixture.plans };
         else if (url.pathname === "/v2/portfolio/plans" && method === "POST") {
