@@ -129,6 +129,7 @@ Related requests for one project are grouped into one plan, and what a session l
 Each stage of a plan names what it will touch, as folders or as features where the project has a feature map, and two quests whose claims overlap do not run side by side: the second waits with a reason or joins the first plan.
 When two running goblins in one project edit the same file, the engine wakes the CEO once with both quests named, and the CEO decides which continues; the engine knows this from the edits each agent reports, never from the agents telling each other.
 A new session starts with one line for each open quest in its project.
+When several quests finish together the CEO's report to the owner is one message that groups them by project, and the Quests tile lists quests and rules under the name of their project.
 The engine keeps one record of what is running, where it runs, what it touches and when it started, and assignment is made from it.
 For each new piece of work the CEO chooses one of three: add it to the session that already holds the overlapping work, queue it behind that quest, or start a new session; the quest's card says which was chosen and why.
 Work added to a running session waits for that session's next safe boundary and is never typed into a turn in progress.

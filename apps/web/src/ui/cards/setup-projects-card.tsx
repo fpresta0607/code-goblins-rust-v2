@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type HTMLAttributes } from "react";
 import { Icon } from "../../Icon";
 import { DialogueFrame } from "../dialogue-frame";
 import { Keycap } from "../keycap";
@@ -10,7 +10,7 @@ import { RadioOption } from "./radio-option";
 
 export type SetupProject = { id: string; name: string; path: string };
 
-type SetupProjectsCardProps = {
+type SetupProjectsCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   projects: readonly SetupProject[];
   selectedId: string | null;
   folder: string | null;
@@ -23,10 +23,22 @@ type SetupProjectsCardProps = {
   onContinue: () => void;
 };
 
-export function SetupProjectsCard({ projects, selectedId, folder, isBusy = false, failure, onSelect, onFolderChange, onAddFolder, onBack, onContinue }: SetupProjectsCardProps) {
+export function SetupProjectsCard({
+  projects,
+  selectedId,
+  folder,
+  isBusy = false,
+  failure,
+  onSelect,
+  onFolderChange,
+  onAddFolder,
+  onBack,
+  onContinue,
+  "data-feature": feature,
+}: SetupProjectsCardProps) {
   const labelId = useId();
   return (
-    <DialogueFrame className="w-setup max-w-full">
+    <DialogueFrame data-feature={feature} className="w-setup max-w-full">
       <CardHeader persona="ceo" title="Next, your projects" meta="2 of 3" />
       <div className="grid gap-1">
         {projects.length === 0 ? (

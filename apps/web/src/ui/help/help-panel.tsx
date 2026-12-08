@@ -41,10 +41,11 @@ export function HelpPanel({ onAsk, onTour, onIdea, onStart, keys = HELP_KEYS }: 
         />
       </form>
       <ListGroup label="Ideas">
-        {onTour && <AccountLine lead={<Icon name="play" className="mx-1 size-icon-lg text-muted" />} name={TOUR.start} detail={TOUR.detail} onSelect={onTour} />}
+        {onTour && <AccountLine data-feature="help-tour" lead={<Icon name="play" className="mx-1 size-icon-lg text-muted" />} name={TOUR.start} detail={TOUR.detail} onSelect={onTour} />}
         {IDEAS.map((idea) => (
           <AccountLine
             key={idea.id}
+            data-feature={`help-idea-${idea.id}`}
             lead={<Icon name={idea.icon} className="mx-1 size-icon-lg text-muted" />}
             name={idea.name}
             detail={idea.detail}

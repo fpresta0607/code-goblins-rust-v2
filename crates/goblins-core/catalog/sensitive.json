@@ -16,9 +16,12 @@
     "SALT",
     "CERT",
     "WEBHOOK",
-    "DSN"
+    "DSN",
+    "PASSCODE",
+    "GHPAT"
   ],
-  "name_words": ["PAT", "PASS", "PWD", "PW", "PIN", "OTP", "SID"],
+  "name_words": ["PAT", "PASS", "PWD", "PW", "PIN", "OTP", "SID", "CREDS"],
+  "name_suffixes": ["_CREDS", "_SEED"],
   "value_prefixes": [
     "sk-",
     "sk_",
@@ -104,7 +107,26 @@
     "TMPDIR",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
-    "XDG_RUNTIME_DIR"
+    "XDG_RUNTIME_DIR",
+    "GIT_PAGER",
+    "GIT_EDITOR",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PROXY_COMMAND",
+    "GLIBC_TUNABLES",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "PYTHONBREAKPOINT",
+    "RUSTC",
+    "RUSTDOC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTDOC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "DOTNET_STARTUP_HOOKS",
+    "PS4",
+    "ELECTRON_RUN_AS_NODE"
   ],
-  "code_loading_prefixes": ["LD_", "DYLD_", "GIT_CONFIG"]
+  "code_loading_prefixes": ["LD_", "DYLD_", "GIT_CONFIG", "CARGO_TARGET_"]
 }

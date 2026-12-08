@@ -18,6 +18,7 @@ export function PermissionDecisionCard({ decision, pager }: PermissionDecisionCa
   const summary = summarizeDecision(decision, crewSources);
   return (
     <RunCard
+      data-feature="permission-card"
       persona={summary.persona}
       asker={summary.title}
       command={permission.title}

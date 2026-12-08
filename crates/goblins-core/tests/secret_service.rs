@@ -2,7 +2,7 @@
 
 use goblins_core::secrets::{
     EncryptedFile, Keyring, KeyringState, REDACTED, Scrubber, SecretAddress, SecretError,
-    SecretStore, SecretValue, StoreChoice, StoreKind, StoreLocation,
+    SecretStore, SecretValue, StoreChoice, StoreKind, StoreLocation, Switched,
 };
 use std::{
     fs,
@@ -13,13 +13,14 @@ use std::{
 };
 
 const PRIVATE_BUS: &str = "GOBLINS_TEST_PRIVATE_BUS";
-const OWNER_KEY: &str = "sk-or-owner-recognisable-3301";
-const NEW_KEY: &str = "sk-or-new-recognisable-3302";
+const OWNER_KEY: &str = "or-owner-recognisable-3301";
+const NEW_KEY: &str = "or-new-recognisable-3302";
 const TOKEN: &str = "token-recognisable-3303";
-const TOOLS: [&str; 3] = [
+const TOOLS: [&str; 4] = [
     "/usr/bin/dbus-daemon",
     "/usr/bin/gnome-keyring-daemon",
     "/usr/bin/secret-tool",
+    "/usr/bin/gdbus",
 ];
 const BUS_CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -50,6 +51,14 @@ fn private_directory(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+fn reported(what: &str, status: std::process::ExitStatus, errors: &[u8]) {
+    assert!(
+        status.success(),
+        "{what} exited with {status}: {}",
+        String::from_utf8_lossy(errors).trim()
+    );
+}
+
 fn private_bus(root: &Path) -> PrivateBus {
     let config = root.join("bus.conf");
     fs::write(
@@ -57,24 +66,104 @@ fn private_bus(root: &Path) -> PrivateBus {
         BUS_CONFIG.replace("SOCKET", root.join("bus").to_str().unwrap()),
     )
     .unwrap();
+    let errors = root.join("bus.err");
     let mut daemon = Command::new(TOOLS[0])
         .arg(format!("--config-file={}", config.display()))
         .args(["--nofork", "--nopidfile", "--print-address=1"])
         .env_clear()
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(fs::File::create(&errors).unwrap())
         .spawn()
         .unwrap();
     let mut address = String::new();
     BufReader::new(daemon.stdout.take().unwrap())
         .read_line(&mut address)
         .unwrap();
+    if address.trim().is_empty() {
+        let status = daemon.wait().unwrap();
+        reported("dbus-daemon", status, &fs::read(&errors).unwrap());
+        panic!("dbus-daemon printed no address");
+    }
     PrivateBus {
         daemon,
         address: address.trim().to_owned(),
     }
 }
 
+fn on_bus(program: &str, arguments: &[&str], address: &str) -> String {
+    let output = Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    reported(
+        &format!("{program} {arguments:?}"),
+        output.status,
+        &output.stderr,
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn isolated_keyring(root: &Path, address: &str) {
+    let keyrings = root.join("data/keyrings");
+    private_directory(&keyrings);
+    fs::write(keyrings.join("default"), "login").unwrap();
+    fs::set_permissions(keyrings.join("default"), fs::Permissions::from_mode(0o600)).unwrap();
+    let errors = root.join("keyring.err");
+    let mut keyring = Command::new(TOOLS[1])
+        .args(["--unlock", "--components=secrets"])
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env("HOME", root.join("home"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&errors).unwrap())
+        .spawn()
+        .unwrap();
+    let mut password = keyring.stdin.take().unwrap();
+    password.write_all(b"isolated-test-password").unwrap();
+    drop(password);
+    let status = keyring.wait().unwrap();
+    reported(
+        "gnome-keyring-daemon --unlock",
+        status,
+        &fs::read(&errors).unwrap(),
+    );
+    on_bus(
+        TOOLS[3],
+        &[
+            "wait",
+            "--session",
+            "--timeout",
+            "30",
+            "org.freedesktop.secrets",
+        ],
+        address,
+    );
+    let default = on_bus(
+        TOOLS[3],
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.secrets",
+            "--object-path",
+            "/org/freedesktop/secrets",
+            "--method",
+            "org.freedesktop.Secret.Service.ReadAlias",
+            "default",
+        ],
+        address,
+    );
+    assert!(
+        !default.contains("'/'"),
+        "the isolated keyring has no default collection: {default}"
+    );
+}
 fn run_inside(test: &str, address: &str) {
     let status = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -102,7 +191,7 @@ fn secret_tool(arguments: &[&str], input: Option<&str>) -> String {
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -111,7 +200,11 @@ fn secret_tool(arguments: &[&str], input: Option<&str>) -> String {
     }
     drop(stdin);
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "secret-tool {arguments:?} failed");
+    reported(
+        &format!("secret-tool {arguments:?}"),
+        output.status,
+        &output.stderr,
+    );
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -145,7 +238,7 @@ async fn keyring_items(attributes: &[(&str, &str)]) -> usize {
 fn the_secret_service_backend_works_against_an_isolated_keyring() {
     if let Some(missing) = TOOLS.iter().find(|tool| !Path::new(tool).exists()) {
         panic!(
-            "{missing} is not installed; this test needs the dbus-daemon, gnome-keyring and libsecret-tools packages"
+            "{missing} is not installed; this test needs the dbus-daemon, gnome-keyring, libsecret-tools and libglib2.0-bin packages"
         );
     }
     let root = tempfile::tempdir().unwrap();
@@ -153,29 +246,88 @@ fn the_secret_service_backend_works_against_an_isolated_keyring() {
         private_directory(&root.path().join(folder));
     }
     let bus = private_bus(root.path());
-    let started = Command::new(TOOLS[1])
-        .args(["--unlock", "--components=secrets"])
-        .env_clear()
-        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-        .env("HOME", root.path().join("home"))
-        .env("XDG_DATA_HOME", root.path().join("data"))
-        .env("XDG_RUNTIME_DIR", root.path().join("runtime"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut keyring| {
-            keyring
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"isolated-test-password")?;
-            keyring.wait()
-        })
-        .unwrap();
-    assert!(started.success());
+    isolated_keyring(root.path(), &bus.address);
 
+    run_inside("a_switch_that_fails_partway", &bus.address);
     run_inside("inside_an_isolated_keyring", &bus.address);
+}
+
+fn moved_cleanly(moved: usize) -> Switched {
+    Switched {
+        moved,
+        left_in_previous_store: Vec::new(),
+    }
+}
+
+fn corrupt_entry(directory: &Path, name: &str) {
+    let path = directory.join("secrets.json");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let entry = document["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["address"]["variable"] == name)
+        .unwrap();
+    entry["sealed"] = serde_json::Value::from("00".repeat(32));
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "runs inside its outer test, on a private bus"]
+async fn a_switch_that_fails_partway() {
+    on_private_bus();
+    let root = tempfile::tempdir().unwrap();
+    let fallback = root.path().join("fallback");
+    let store = recorded(root.path());
+    let provider = SecretAddress::provider("openrouter");
+    let variable = SecretAddress::variable("all_projects", "REGISTRY_TOKEN");
+    let goblins_items = [("service", "goblins-v2")];
+    assert_eq!(
+        store.switch(StoreKind::File).await.unwrap(),
+        moved_cleanly(0)
+    );
+    store.write(&provider, &secret(NEW_KEY)).await.unwrap();
+    store.write(&variable, &secret(TOKEN)).await.unwrap();
+    corrupt_entry(&fallback, "REGISTRY_TOKEN");
+
+    let failed = store.switch(StoreKind::System).await;
+
+    assert!(matches!(failed, Err(SecretError::Corrupt(_))), "{failed:?}");
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::File));
+    assert_eq!(keyring_items(&goblins_items).await, 0);
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        NEW_KEY
+    ));
+
+    assert!(store.delete(&variable).await.unwrap());
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o500)).unwrap();
+    let switched = store.switch(StoreKind::System).await;
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(
+        switched.unwrap(),
+        Switched {
+            moved: 1,
+            left_in_previous_store: vec![provider.clone()],
+        }
+    );
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        NEW_KEY
+    ));
+    assert!(
+        EncryptedFile::open(fallback)
+            .unwrap()
+            .read(&provider)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(store.delete(&provider).await.unwrap());
+    assert_eq!(keyring_items(&goblins_items).await, 0);
 }
 
 #[tokio::test]
@@ -249,17 +401,13 @@ async fn inside_an_isolated_keyring() {
     assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
     let hand_saved = [("service", "goblins-v2"), ("provider", "openrouter")];
 
-    store
-        .switch(StoreKind::File, std::slice::from_ref(&provider))
-        .await
-        .unwrap();
+    let to_file = store.switch(StoreKind::File).await.unwrap();
     let in_file = keyring_items(&hand_saved).await;
     let read_from_file = store.read(&provider).await.unwrap().unwrap();
-    store
-        .switch(StoreKind::System, std::slice::from_ref(&provider))
-        .await
-        .unwrap();
+    let to_system = store.switch(StoreKind::System).await.unwrap();
 
+    assert_eq!(to_file, moved_cleanly(1));
+    assert_eq!(to_system, moved_cleanly(1));
     assert_eq!(in_file, 0);
     assert!(same(&read_from_file, NEW_KEY));
     assert_eq!(keyring_items(&hand_saved).await, 1);
@@ -365,6 +513,7 @@ async fn a_recorded_keyring_that_is_gone() {
     let root = tempfile::tempdir().unwrap();
     let record = root.path().join("secret-store.json");
     fs::write(&record, "{\"kind\":\"system\"}").unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
     let store = recorded(root.path());
 
     let written = store

@@ -8,8 +8,8 @@ use goblins_core::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const GOOD_KEY: &str = "sk-or-good-recognisable-7731";
-const BAD_KEY: &str = "sk-or-bad-recognisable-7731";
+const GOOD_KEY: &str = "or-good-recognisable-7731";
+const BAD_KEY: &str = "or-bad-recognisable-7731";
 const TOKEN: &str = "registry-token-recognisable-5512";
 
 #[derive(Default)]
@@ -75,6 +75,13 @@ impl Keyring for MemoryKeyring {
         Box::pin(async move {
             self.unlocked()?;
             Ok(self.items.lock().unwrap().remove(address).is_some())
+        })
+    }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async {
+            self.unlocked()?;
+            Ok(self.items.lock().unwrap().keys().cloned().collect())
         })
     }
 }
@@ -302,6 +309,32 @@ async fn the_owner_can_take_a_key_away_from_one_agent_and_it_stays_away() {
             .unwrap()
             .agent_ids
             .is_empty()
+    );
+    assert_eq!(fixture.last_launch()["key"], "");
+}
+
+#[tokio::test]
+async fn a_key_taken_away_stays_away_after_the_key_is_removed_and_saved_again() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    fixture.save_key(GOOD_KEY).await;
+    fixture
+        .service
+        .take_key_away("openrouter", "fixture-agent")
+        .await
+        .unwrap();
+
+    fixture.environment.remove_key("openrouter").await.unwrap();
+    fixture.save_key(GOOD_KEY).await;
+    let reprobed = fixture.service.probe("fixture-agent").await.unwrap();
+
+    assert_eq!(reprobed.state, AgentState::NeedsSignIn);
+    assert_eq!(
+        fixture
+            .environment
+            .refused_agents("openrouter")
+            .await
+            .unwrap(),
+        ["fixture-agent"]
     );
     assert_eq!(fixture.last_launch()["key"], "");
 }

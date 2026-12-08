@@ -8,6 +8,7 @@ export function FirstRun() {
   if (firstRun.step === "agents") {
     return (
       <SetupAgentsCard
+        data-feature="first-run-agents"
         agents={firstRun.agents}
         isBusy={firstRun.isBusy}
         failure={firstRun.failureOn("agents")}
@@ -20,6 +21,7 @@ export function FirstRun() {
   if (firstRun.step === "projects") {
     return (
       <SetupProjectsCard
+        data-feature="first-run-projects"
         projects={firstRun.projects}
         selectedId={firstRun.projectId}
         folder={firstRun.folder}
@@ -35,6 +37,7 @@ export function FirstRun() {
   }
   return (
     <SetupCeoCard
+      data-feature="first-run-ceo"
       choices={firstRun.runners}
       selectedId={firstRun.runnerId}
       isSetUp={firstRun.isSetUp}

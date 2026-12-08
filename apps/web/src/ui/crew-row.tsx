@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { Goblin } from "./goblin";
 import type { GoblinState } from "./goblin-art";
 import { joinClasses } from "./join-classes";
 import { StateMark } from "./state-mark";
 
-type CrewRowProps = {
+type CrewRowProps = Pick<HTMLAttributes<HTMLButtonElement>, "data-feature"> & {
   persona: string;
   state: GoblinState;
   title: string;
@@ -16,10 +16,11 @@ type CrewRowProps = {
   onSelect?: () => void;
 };
 
-export function CrewRow({ persona, state, title, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect }: CrewRowProps) {
+export function CrewRow({ persona, state, title, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect, "data-feature": feature }: CrewRowProps) {
   return (
     <button
       type="button"
+      data-feature={feature}
       onClick={onSelect}
       aria-current={isOpen ? "true" : undefined}
       aria-expanded={isExpanded}

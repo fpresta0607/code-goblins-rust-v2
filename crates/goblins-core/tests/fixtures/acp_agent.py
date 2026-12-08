@@ -81,7 +81,7 @@ if mode.startswith('agent-'):
         elif method == 'session/new':
             if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
                 fail(request, -32000, 'Authentication required', 'Run the fixture login first')
-            elif mode == 'agent-key' and not key.startswith('sk-or-good'):
+            elif mode == 'agent-key' and not key.startswith('or-good'):
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
