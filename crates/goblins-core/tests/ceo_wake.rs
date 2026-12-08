@@ -475,6 +475,46 @@ async fn a_tick_with_nothing_new_commits_no_write() {
     }
 }
 
+async fn steps_of_a_quiet_pass_after_reporting(history: usize) -> u64 {
+    let f = Fixture::started().await;
+    f.tick().await;
+    let mut sql = f.sql();
+    let tx = sql.transaction().unwrap();
+    for number in 0..history {
+        let stored = json!({"record":{
+            "project_id":PROJECT,"title":"Finished","state":"ready","updated_at_ms":1,
+            "worktree_project_id":format!("worktree-{number}"),"steps":[]}});
+        tx.execute(
+            "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+            params![format!("task-{number}"), stored.to_string()],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO ceo_wake_questions_v1(project_id,question_id,request_id,is_settled) VALUES(?1,?2,?2,1)",
+            params![PROJECT, format!("question-{number}")],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    f.tick().await;
+    let wake = f.dispatch_wake().await;
+    f.complete_turn(&wake).await;
+    f.tick().await;
+    assert_eq!(f.wake.status().await.unwrap().pending_id, None);
+
+    let before = f.sessions.store.steps();
+    f.tick().await;
+    f.sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn a_quiet_pass_does_the_same_work_behind_ten_or_a_thousand_reported_items() {
+    let short = steps_of_a_quiet_pass_after_reporting(10).await;
+    let long = steps_of_a_quiet_pass_after_reporting(1000).await;
+
+    assert_eq!(long, short, "SQLite steps of one pass");
+}
+
 #[tokio::test]
 async fn a_wake_reports_state_names_its_tools_and_claims_no_authority() {
     let f = Fixture::started().await;

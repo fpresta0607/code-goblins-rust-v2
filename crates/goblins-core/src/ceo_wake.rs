@@ -464,10 +464,10 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
     let tasks = db
         .prepare(&format!(
             "SELECT now.entity_id,json_extract(t.stored,'$.record.title'),now.project_id,now.state
-             FROM (SELECT DISTINCT e.entity_id FROM orchestration_events_v1 e
+             FROM (SELECT DISTINCT e.entity_id FROM orchestration_events_v1 e NOT INDEXED
                    WHERE e.seq>?1 AND e.seq<=?2 AND e.kind='task' AND e.parent_id=''
                      AND e.baseline=0 AND e.state IN ({states})) entered
-             JOIN orchestration_current_v1 c
+             CROSS JOIN orchestration_current_v1 c
                ON c.kind='task' AND c.parent_id='' AND c.entity_id=entered.entity_id
              JOIN orchestration_events_v1 now ON now.seq=c.seq
              JOIN autonomous_tasks_v1 t ON t.id=c.entity_id
@@ -503,7 +503,8 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
           AND q.answer IS NOT NULL)";
     let answered_questions = db
         .prepare(&format!(
-            "SELECT request_id FROM ceo_wake_questions_v1 WHERE {ANSWERED} ORDER BY rowid"
+            "SELECT request_id FROM ceo_wake_questions_v1 INDEXED BY ceo_wake_open_questions_v1
+             WHERE {ANSWERED} ORDER BY rowid"
         ))?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
