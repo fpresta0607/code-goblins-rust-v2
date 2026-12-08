@@ -19,8 +19,8 @@ export const IDEAS = [
     icon: "task",
     name: "Quests",
     detail: "work, checked before it lands",
-    text: "A quest is one piece of work, and it is checked before it lands.",
-    press: "New quest",
+    text: "A quest is one piece of work, and it is checked before it lands. Open a quest to see what passed.",
+    press: "Open quests",
   },
   {
     id: "goblin",

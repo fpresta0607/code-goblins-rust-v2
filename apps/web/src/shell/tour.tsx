@@ -6,6 +6,7 @@ import { IDEAS, TOUR } from "../ui/help/help-content";
 import { IconButton } from "../ui/icon-button";
 import { TextButton } from "../ui/text-button";
 import { useShell } from "./shell-context";
+import { IDEA_TARGETS } from "./tour-model";
 
 const CARD_CLASSES = "w-setup max-w-full text-sm";
 
@@ -28,6 +29,7 @@ export function Tour() {
   const index = IDEAS.findIndex((idea) => idea.id === tour.idea);
   const idea = IDEAS[index];
   const isLast = index === IDEAS.length - 1;
+  const target = IDEA_TARGETS[idea.id];
   return (
     <DialogueFrame role="group" aria-label="Tour" className={CARD_CLASSES}>
       <CardHeader persona="ceo" title={idea.name} meta={pagerText(index, IDEAS.length)} />
@@ -35,7 +37,7 @@ export function Tour() {
       <CardFoot>
         <TextButton onClick={() => moveTour("leave")}>{TOUR.leave}</TextButton>
         <span className="flex-1" />
-        <TextButton disabled={idea.id === "away" && mode === "away"} onClick={() => openIdea(idea.id)}>
+        <TextButton disabled={target.kind === "mode" && target.mode === mode} onClick={() => openIdea(idea.id)}>
           {idea.press}
         </TextButton>
         <IconButton isStrong icon={isLast ? "check" : "next"} label={isLast ? TOUR.done : TOUR.next} onClick={() => moveTour("next")} />

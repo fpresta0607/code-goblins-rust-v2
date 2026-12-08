@@ -11,7 +11,7 @@ const PHONE = { width: 390, height: 844 };
 const TOUR_STORAGE_KEY = "goblins-tour";
 const CARDS = [
   { title: "The CEO", text: "You talk to one CEO. Say what you want, and it decides who does the work.", press: "Open CEO" },
-  { title: "Quests", text: "A quest is one piece of work, and it is checked before it lands.", press: "New quest" },
+  { title: "Quests", text: "A quest is one piece of work, and it is checked before it lands. Open a quest to see what passed.", press: "Open quests" },
   { title: "Goblins", text: "Each goblin is one agent at work. Open one to watch its session.", press: "Find goblins" },
   { title: "Command Center", text: "When something needs you, it waits in the Command Center as one card.", press: "Open cards" },
   { title: "Away", text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.", press: "Turn on" },
@@ -128,6 +128,7 @@ try {
   const awayRow = crew.getByRole("button", { name: "Away", exact: true });
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
+  const questsTile = page.getByRole("region", { name: "Quests", exact: true });
   const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
 
   await tour.getByText("A short tour", { exact: true }).waitFor();
@@ -147,8 +148,10 @@ try {
 
   await expectCard(tour, 1);
   await review(page, "tour-2-quests", tour);
-  await tour.getByRole("button", { name: "New quest", exact: true }).click();
-  await expect(heroField).toBeFocused();
+  await tour.getByRole("button", { name: "Open quests", exact: true }).click();
+  await questsTile.getByRole("group", { name: "Quests", exact: true }).waitFor();
+  await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
+  await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await tour.getByRole("button", { name: "Next", exact: true }).click();
 
   await expectCard(tour, 2);
@@ -201,7 +204,8 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
   await help.getByRole("button", { name: /^Quests/ }).click();
-  await expect(ceo.getByRole("textbox", { name: "Tell the CEO", exact: true })).toBeFocused();
+  await questsTile.getByRole("group", { name: "Quests", exact: true }).waitFor();
+  await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await help.getByRole("button", { name: /^The CEO/ }).click();
   await expect(ceo).toBeVisible();
 

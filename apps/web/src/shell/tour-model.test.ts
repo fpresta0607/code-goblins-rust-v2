@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { persistMode, readMode } from "../ui/composer-mode.ts";
 import { IDEAS } from "../ui/help/help-content.ts";
-import { nextTourState, persistTour, readTour, TOUR_STORAGE_KEY, type TourEvent, type TourState } from "./tour-model.ts";
+import { listTiles, readTileLayout, serializeTileLayout } from "./tile-layout.ts";
+import { IDEA_TARGETS, nextTourState, persistTour, readTour, TOUR_STORAGE_KEY, type IdeaTarget, type TourEvent, type TourState } from "./tour-model.ts";
 
 type Step = TourEvent | "reload";
 type Walked = { paths: number; cardsShown: number; finished: number };
@@ -30,6 +32,17 @@ function check(isKept: boolean, promise: string, path: readonly Step[]): void {
   if (!isKept) assert.fail(`${promise} after: ${path.join(" ")}`);
 }
 
+function targetExists(target: IdeaTarget): boolean {
+  if (target.kind === "ceo") return true;
+  if (target.kind === "mode") {
+    const stored = new Map<string, string>();
+    persistMode(target.mode, { setItem: (key, value) => void stored.set(key, value) });
+    return readMode({ getItem: (key) => stored.get(key) ?? null }) === target.mode;
+  }
+  const layout = readTileLayout(serializeTileLayout({ root: { type: "tile", tile: { id: "press", content: target.content } }, maximizedId: null }));
+  return JSON.stringify(listTiles(layout).map((tile) => tile.content)) === JSON.stringify([target.content]);
+}
+
 const isClosed = (state: TourState) => state.kind === "left" || state.kind === "finished";
 
 function walk(state: TourState, stored: string | null, offers: number, isClosedSinceStart: boolean, path: readonly Step[], walked: Walked): void {
@@ -46,6 +59,7 @@ function walk(state: TourState, stored: string | null, offers: number, isClosedS
       const shown = next.state.idea;
       const idea = IDEAS.find((candidate) => candidate.id === shown);
       check(idea !== undefined && idea.press.trim().length > 0, "a card's press opens nothing Help lists", taken);
+      check(targetExists(IDEA_TARGETS[shown]), "a card's press opens something the shell cannot show", taken);
       walked.cardsShown += 1;
     }
     if (next.state.kind === "finished") walked.finished += 1;
@@ -69,6 +83,10 @@ test("the tour shows the five ideas in order, one card each, then finishes", () 
   }
   assert.deepEqual(shown, ["ceo", "quest", "goblin", "command-center", "away"]);
   assert.equal(state.kind, "finished");
+});
+
+test("the quest card's press opens the Quests tile on its list", () => {
+  assert.deepEqual(IDEA_TARGETS.quest, { kind: "tile", content: { kind: "quests", questId: null } });
 });
 
 test("the end of the first run offers the tour", () => {
