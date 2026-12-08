@@ -304,6 +304,7 @@ jobs:
       artifact: windows-installer-development
       file: Code-Goblins_${{ needs.windows-installer.outputs.version }}_x64.msi
       sha256: ${{ needs.windows-installer.outputs.installer_sha256 }}
+      signed: false
       msi-version: ${{ needs.windows-installer.outputs.msi_version }}
       program-sha256: ${{ needs.windows-installer.outputs.program_sha256 }}
       archive: ${{ needs.windows-installer.outputs.archive }}

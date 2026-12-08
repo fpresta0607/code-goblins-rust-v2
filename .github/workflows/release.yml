@@ -538,6 +538,7 @@ jobs:
       artifact: windows-installer-unsigned
       file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
       sha256: ${{ needs.windows-bundle.outputs.installer_sha256 }}
+      signed: false
       msi-version: ${{ needs.gate.outputs.msi_version }}
       program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
       archive: ${{ needs.engine.outputs.archive }}
@@ -573,6 +574,7 @@ jobs:
       artifact: windows-installer
       file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
       sha256: ${{ needs.windows-sign-installer.outputs.sha256 }}
+      signed: true
       msi-version: ${{ needs.gate.outputs.msi_version }}
       program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
       archive: ${{ needs.engine.outputs.archive }}
