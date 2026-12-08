@@ -148,3 +148,45 @@ jobs:
             ${{ runner.temp }}/native-evidence/
           if-no-files-found: error
           retention-days: 30
+
+  # A hosted Windows runner is not relied on for WSL2. This job proves that the
+  # shell builds for Windows and that the logic which reads wsl.exe output is
+  # right for recorded output. It starts no engine and builds no installer.
+  windows-shell:
+    name: Windows shell build and recorded-output tests (no WSL2, no installer)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare what the build embeds (offline page assets, icons, a runtime folder with no engine)
+        run: |
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          mkdir -p apps/desktop/src-tauri/runtime
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cd apps/desktop
+          npx --yes @tauri-apps/cli@2.13.0 icon ../web/src/assets/goblin-app.png
+      - name: Resolve candidate desktop lock
+        working-directory: apps/desktop/src-tauri
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          sha256sum Cargo.lock
+      - name: Build the Windows shell (build only, no installer bundle, no code signing)
+        working-directory: apps/desktop/src-tauri
+        run: cargo build --locked
+      - name: Test the WSL logic against recorded output (no WSL2 here, no live engine start)
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
