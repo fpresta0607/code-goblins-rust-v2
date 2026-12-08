@@ -1,0 +1,895 @@
+// Fixture controller for the browser contract tests. It serves the built app
+// from dist and answers the controller API from explicit fixtures: no live
+// provider, engine or Herdr daemon is involved.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+const root = path.resolve(import.meta.dirname, "../dist");
+export const origin = "http://127.0.0.1:49000";
+const gib = 1024 ** 3;
+
+export function createFixtureController() {
+  const requests = [],
+    frames = [];
+  const projects = [
+    { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 },
+    { id: "studio", name: "Studio", cwd: "/projects/studio", created_at_ms: 0 },
+  ];
+  const sessions = ["api-cleanup", "tests-watch"].map((id) => ({
+    id,
+    cwd: projects[0].cwd,
+    core_id: "fixture-core",
+    address: `terminal-${id}`,
+    launch_state: "running",
+    resources: {
+      memory_bytes: 2 * gib,
+      cpu_slots: 1,
+      disk_bytes: 256 * 1024 ** 2,
+      max_processes: 512,
+      enforcement: "admission_only",
+    },
+    priority: 0,
+    queue_reasons: [],
+    terminal: {},
+    verification: "not_run",
+    reservation_held: true,
+    last_error: null,
+    unresolved_operations: [],
+    created_at_ms: 0,
+    updated_at_ms: 0,
+  }));
+  sessions.push({
+    ...sessions[0],
+    id: "docs-update",
+    launch_state: "queued",
+    core_id: null,
+    address: null,
+    reservation_held: false,
+    queue_reasons: [
+      {
+        code: "memory_budget",
+        message: "Waiting for 2 GiB of available capacity.",
+      },
+    ],
+  });
+  sessions.push({
+    ...sessions[0],
+    id: "format-check",
+    launch_state: "finished",
+    reservation_held: false,
+    terminal: { exit_code: 0 },
+  });
+  const resources = {
+    snapshot: {
+      measured_at_ms: Date.now(),
+      total_memory_bytes: 16 * gib,
+      available_memory_bytes: 10 * gib,
+      logical_cpus: 8,
+      cpu_usage_percent: 12,
+      disk_available_bytes: 120 * gib,
+      disk_path: "/state",
+      measurement_scope: "linux_container",
+      notes: [],
+    },
+    policy: { max_concurrent_jobs: 4 },
+    budget: {
+      host_memory_reserve_bytes: 4 * gib,
+      memory_budget_bytes: 12 * gib,
+      memory_reserved_bytes: 4 * gib,
+      memory_available_for_jobs_bytes: 8 * gib,
+      cpu_slot_budget: 8,
+      cpu_slots_reserved: 2,
+      disk_reserved_bytes: 512 * 1024 ** 2,
+    },
+    active_jobs: 2,
+    queued_jobs: 1,
+    enforcement: {
+      available: false,
+      backend: null,
+      reason: "No delegated hard-limit boundary is available.",
+    },
+  };
+  const workflows = [
+    {
+      id: "release-plan",
+      title: "Release review",
+      state: "waiting_approval",
+      verification: "not_run",
+      nodes: [
+        {
+          id: "independent-review",
+          depends_on: [],
+          session_id: null,
+          state: "awaiting_approval",
+          exit_code: null,
+          last_error: null,
+          approval_message: "Continue with the reviewed changes?",
+        },
+      ],
+    },
+  ];
+  const catalog = {
+    schema_version: 1,
+    revision: 0,
+    document: {
+      harnesses: [
+        {
+          id: "claude-code",
+          label: "Claude Code",
+          vendor: "claude_code",
+          enabled: true,
+          executable: "claude",
+          arguments: [],
+          protocol: "json_lines",
+          capabilities: ["coding", "structured_chat", "streaming", "resume"],
+          rank: 0,
+          project_roots: [],
+          mcp_server_ids: [],
+          environment_id: "local",
+          auth_profile_id: "claude-login",
+        },
+        {
+          id: "codex",
+          label: "Codex",
+          vendor: "codex",
+          enabled: true,
+          executable: "codex",
+          arguments: [],
+          protocol: "json_lines",
+          capabilities: ["coding", "structured_chat", "streaming", "resume"],
+          rank: 0,
+          project_roots: [],
+          mcp_server_ids: [],
+        },
+        {
+          id: "acp-fixture",
+          label: "Fixture ACP",
+          vendor: "custom",
+          enabled: false,
+          executable: "/fixture/adapter",
+          arguments: [],
+          protocol: "acp",
+          capabilities: ["structured_chat", "streaming"],
+          rank: 0,
+          project_roots: [],
+          mcp_server_ids: [],
+        },
+      ],
+      auth_profiles: [
+        {
+          id: "claude-login",
+          label: "Claude login",
+          enabled: true,
+          kind: "external_login",
+          readiness: "declared_ready",
+          project_roots: [],
+        },
+      ],
+      environments: [
+        {
+          id: "local",
+          label: "Local",
+          enabled: true,
+          backend: "local_herdr",
+          mode: "inherit_core",
+          inherit: [],
+          unset: [],
+          set: {},
+          project_roots: [],
+        },
+      ],
+      mcp_servers: [
+        {
+          id: "browser-tools",
+          label: "Browser tools",
+          enabled: true,
+          transport: {
+            kind: "stdio",
+            executable: "playwright-mcp",
+            arguments: [],
+          },
+          allowed_tools: [
+            "browser_snapshot",
+            "browser_navigate",
+            "browser_take_screenshot",
+          ],
+          approval_required: true,
+          project_roots: [],
+        },
+      ],
+      browsers: [
+        {
+          id: "local-preview",
+          label: "Atlas preview",
+          enabled: true,
+          kind: "preview",
+          url: "http://localhost:3000",
+          project_roots: [],
+        },
+        {
+          id: "controlled",
+          label: "Controlled browser",
+          enabled: true,
+          kind: "controlled",
+          control_protocol: "mcp",
+          mcp_server_id: "browser-tools",
+          url: "https://example.org",
+          project_roots: [],
+        },
+      ],
+    },
+    runtime: {
+      harness_drivers: [
+        {
+          vendor: "claude_code",
+          protocol: "json_lines",
+          capabilities: ["structured_chat", "streaming", "resume"],
+        },
+      ],
+      mcp_transports: ["stdio"],
+      browser_controls: ["mcp"],
+    },
+  };
+  const tasks = [];
+  const operations = [];
+  const deliveryRecords = { commit: [], ship: [], merge: [] };
+  const chats = [],
+    context = [
+      {
+        id: "conventions",
+        title: "Project conventions",
+        body: "Use Rust for the controller. Keep view state separate from job state.",
+        updated_at_ms: 1,
+      },
+    ],
+    gates = [],
+    approvals = [];
+  const a2uiPreview = [
+    { version: "v0.9.1", createSurface: { surfaceId: "fixture", catalogId: "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json" } },
+    { version: "v0.9.1", updateComponents: { surfaceId: "fixture", components: [{ id: "root", component: "Text", text: { path: "/summary" } }] } },
+    { version: "v0.9.1", updateDataModel: { surfaceId: "fixture", path: "/summary", value: "A2UI verification details" } },
+    { version: "v0.9.1", createSurface: { surfaceId: "quest-fixture", catalogId: "https://codegoblins.local/a2ui/quest/v0_9_1" } },
+    { version: "v0.9.1", updateComponents: { surfaceId: "quest-fixture", components: [{id:"root",component:"QuestPanel",title:"Workshop quest",child:"body"},{id:"body",component:"Text",text:"Review the reported test evidence."}] } },
+  ].map(value => JSON.stringify(value)).join("\n");
+  const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?\n\n```goblin-ui\n"+JSON.stringify({version:1,kind:"bar",title:"Decision evidence",unit:"minutes",items:[{label:"Checks",value:2},{label:"Review",value:5}]})+"\n```", choices: ["Run checks", "Review changes"], recommended: 0, answer: null, created_at_ms: Date.now() };
+  const acpPermission = {
+    id: "11111111-1111-4111-8111-111111111111",
+    chat_id: "fixture-acp",
+    turn_id: "fixture-turn",
+    title: "Run scoped tests",
+    tool_kind: "execute",
+    options: [{index: 0, kind: "allow_once", label: "Run tests"}, {index: 1, kind: "reject_once", label: "Deny"}],
+    created_at_ms: Date.now(),
+    expires_at_ms: Date.now() + 300000,
+  };
+  const sshProfiles = new Map();
+  const fixture = {
+    requests,
+    frames,
+    projects,
+    sessions,
+    tasks,
+    operations,
+    chats,
+    context,
+    question,
+    approvals,
+    ceoFixture: null,
+    head: "abc123def456",
+    // ACP permission requests still waiting, and the last decision posted for one.
+    permissions: [acpPermission],
+    permissionChoice: undefined,
+    // The state a turn starts in. The default is a turn that has already finished.
+    nextTurnState: "completed",
+    // Journal rows by turn ID. A turn with no entry replays the stock journal,
+    // unless isScriptingTurns says every journal comes from this map.
+    turnEvents: new Map(),
+    isScriptingTurns: false,
+    proposals: [],
+    proposalSpecs: new Map(),
+    plans: [],
+    install,
+  };
+  async function install(page) {
+    await page.routeWebSocket(
+      /ws:\/\/127\.0\.0\.1:49000\/v2\/sessions\/[^/]+\/terminal\/ws/,
+      (ws) => {
+        const id = new URL(ws.url()).pathname.split("/")[3];
+        frames.push({ type: "attached", url: ws.url() });
+        ws.onMessage((data) => {
+          const frame = JSON.parse(String(data));
+          frames.push({ id, ...frame });
+        });
+        ws.send(JSON.stringify({ type: "ready" }));
+        ws.send(
+          Buffer.from(
+            `\x1b[32m${id}\x1b[0m ~/projects/atlas\r\n$ cargo check\r\n    Checking atlas v0.1.0\r\n    Finished dev profile in 0.42s\r\n$ `,
+          ),
+        );
+      },
+    );
+    await page.route("http://localhost:3000/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: '<html><body style="font:16px system-ui;padding:30px;background:#eff5f1;color:#164633"><h2>Atlas preview</h2><p>Project preview fixture</p></body></html>',
+      }),
+    );
+    await page.route(`${origin}/**`, async (route) => {
+      const request = route.request(),
+        url = new URL(request.url()),
+        method = request.method();
+      if (url.pathname.startsWith("/v2/")) {
+        assert.equal(request.headers()["x-goblins-token"], "browser-test-token");
+        assert.ok(!url.search.includes("token"));
+        const body = method === "POST" ? request.postDataJSON() : undefined;
+        if (body) requests.push({ path: url.pathname, body });
+        let value;
+        const parts = url.pathname.split("/");
+        if (parts[2] === "projects" && parts[4] === "quick-connect") {
+          const project = projects.find(p => p.id === parts[3]);
+          assert.ok(project, "Quick Connect must be project scoped");
+          if (parts[5] === "workers") {
+            assert.equal(method,"GET");
+            value={workers:[],transport_available:false};
+          } else {
+            assert.equal(parts[5],"ssh");
+            const hosts=sshProfiles.get(project.id) || [];
+            if (parts.length===6 && method==="GET") value={hosts};
+            else if(parts.length===6 && method==="POST") {
+              assert.deepEqual(Object.keys(body).sort(),["hostname","id","label","port","username"]);
+              assert.ok(!hosts.some(h=>h.profile.id===body.id));
+              hosts.push({profile:body,enabled:true,attempts:[]});
+              sshProfiles.set(project.id,hosts);
+              value={hosts};
+            } else {
+              const host=hosts.find(h=>h.profile.id===parts[6]);
+              assert.ok(host);
+              assert.equal(method,"POST");
+              if(parts[7]==="open") {
+                assert.match(body.operation_id,/^ssh-[0-9a-f-]{36}$/);
+                assert.equal(host.enabled,true);
+                let session=sessions.find(s=>s.id===body.operation_id);
+                if(!session) {
+                  session={...sessions[0],id:body.operation_id,cwd:project.cwd,launch_state:"queued",address:null,reservation_held:false,terminal:null};
+                  sessions.push(session);
+                  host.attempts.unshift({id:session.id,state:"queued",session_exists:true});
+                }
+                value={session};
+              } else {
+                assert.equal(parts[7],"revoke");
+                host.enabled=false;
+                value={revoked:true,running_sessions_changed:false};
+              }
+            }
+          }
+        }
+        else if (url.pathname === "/v2/acp/permissions") value = { permissions: fixture.permissions };
+        else if (parts[2] === "chats" && parts[4] === "turns" && parts[6] === "permissions" && method === "POST") {
+          const permission = fixture.permissions.find(p => p.chat_id === parts[3] && p.turn_id === parts[5] && p.id === parts[7]);
+          assert.ok(permission, "permission decisions must name a waiting request");
+          if (permission === acpPermission) assert.deepEqual(body, {option_index: 0});
+          fixture.permissions = fixture.permissions.filter(p => p !== permission);
+          fixture.permissionChoice = body;
+          value = {decision: body, provider_execution_confirmed: false};
+        }
+        else if (url.pathname === "/v2/projects/atlas/speech") {
+          assert.equal(method,"GET");
+          value={status:{configuration_ready:false,engine:"sherpa-onnx-offline",message:"Local speech model is not configured."},
+            entries:[{id:"11111111-1111-4111-8111-111111111111",text:"Check the test suite",created_at_ms:1000}]};
+        }
+        else if (url.pathname === "/v2/mcp/operations")
+          value = {
+            operations: operations.filter(
+              (operation) =>
+                operation.project_id === url.searchParams.get("project_id"),
+            ),
+          };
+        else if (parts[2] === "mcp" && parts[5] === "operations")
+          value = {
+            operation: operations.find(
+              (operation) => operation.operation_id === parts[6],
+            ),
+          };
+        else if (url.pathname === "/v2/tasks" && method === "GET")
+          value = { tasks };
+        else if (url.pathname === "/v2/tasks" && method === "POST") {
+          const task = {
+            id: body.id,
+            project_id: body.project_id,
+            title: body.title,
+            state: "preparing",
+            worktree: null,
+            worktree_project_id: "atlas-worktree",
+            steps: [],
+            repairs_used: 0,
+            repairs_by_signature: {},
+            freshness_restarts: 0,
+            gate_id: null,
+            verified_fingerprint: null,
+            plan: null,
+            review: null,
+            cleanup: "retained",
+            last_error: null,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+          };
+          tasks.push(task);
+          value = { task };
+        } else if (parts[2] === "tasks" && parts[4] === "cancel") {
+          const task = tasks.find((t) => t.id === parts[3]);
+          task.state = "cancelled";
+          value = { task };
+        } else if (parts[2] === "tasks" && parts[4] === "cleanup") {
+          const task = tasks.find((t) => t.id === parts[3]);
+          task.cleanup = "removed";
+          value = { task };
+        } else if (parts[2] === "tasks" && parts[4] === "resume") {
+          const task = tasks.find((t) => t.id === parts[3]);
+          assert.equal(task.state, "needs_attention");
+          task.state = body.instruction ? "repairing" : "verifying";
+          if (body.reset_repair_budget)
+            task.repair_epoch = (task.repair_epoch || 0) + 1;
+          value = { task };
+        } else if (url.pathname === "/v2/projects" && method === "GET")
+          value = { projects };
+        else if (url.pathname === "/v2/projects" && method === "POST") {
+          projects.push({ ...body, created_at_ms: 0 });
+          value = { project: projects.at(-1) };
+        } else if (url.pathname === "/v2/sessions" && method === "GET")
+          value = { sessions };
+        else if (url.pathname === "/v2/sessions" && method === "POST") {
+          const session = {
+            ...sessions[0],
+            ...body,
+            launch_state: "queued",
+            address: null,
+            reservation_held: false,
+          };
+          sessions.push(session);
+          value = { session };
+        } else if (url.pathname === "/v2/resources") value = resources;
+        else if (url.pathname === "/v2/workflows" && method === "GET")
+          value = { workflows };
+        else if (url.pathname === "/v2/workflows" && method === "POST") {
+          value = { workflow: { id: body.id, ...body.spec } };
+        } else if (url.pathname.endsWith("/approve")) {
+          workflows[0].state = "succeeded";
+          workflows[0].nodes[0].state = "approved";
+          value = { workflow: workflows[0] };
+        } else if (url.pathname === "/v2/catalog" && method === "GET")
+          value = catalog;
+        else if (url.pathname === "/v2/doctor") value = {
+          catalog_revision: catalog.revision,
+          harnesses: [{
+            project_id: "atlas",
+            acp_catalog_revision: catalog.revision,
+            acp_qualification: "configuration_only",
+            acp_profiles: [{
+              profile_id: "acp-fixture", label: "Fixture ACP", vendor: "custom", protocol: "acp",
+              eligible: false, rank: 0, declared_capabilities: ["structured_chat"],
+              effective_capabilities: [],
+              reasons: [{code: "disabled", severity: "blocker", message: "Profile is disabled."}],
+            }],
+            acp_error: null,
+          }],
+        };
+        else if (url.pathname === "/v2/catalog" && method === "POST") {
+          assert.equal(body.expected_revision, catalog.revision);
+          catalog.document = body.document;
+          catalog.revision++;
+          value = catalog;
+        } else if (url.pathname === "/v2/chats" && method === "GET")
+          value = { chats };
+        else if (url.pathname === "/v2/chats" && method === "POST") {
+          const chat = {
+            id: body.id,
+            title: body.title,
+            kind: "claude_code",
+            cwd: projects.find((p) => p.id === body.project_id).cwd,
+            model: null,
+            created_at_ms: 0,
+            updated_at_ms: Date.now(),
+            turns: [],
+            takeovers: [],
+          };
+          chats.push(chat);
+          value = { chat };
+        } else if (parts[2] === "chats" && parts[4] === "queue" && method === "POST") {
+          const chat = chats.find(c => c.id === parts[3]);
+          chat.message_queue ||= [];
+          if (parts.length === 5) {
+            const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
+            if (chat.turns.some(t => ["running","queued","cancelling","uncertain"].includes(t.state)) ||
+                chat.takeovers.some(t => ["running","queued","cancelling","uncertain"].includes(t.state))) {
+              message.blocked_reason = "Waiting for the current invocation to finish.";
+              chat.message_queue.push(message);
+            } else {
+              chat.turns.push({...message,state:fixture.nextTurnState,session_id:"api-cleanup",provider_session_id:"fixture-provider-session"});
+              message.state = "dispatched";
+            }
+            value = {message};
+          } else {
+            const message = chat.message_queue.find(m => m.id === parts[5]);
+            assert.equal(body.expected_revision,message.revision);
+            message.revision++;
+            if (body.action === "edit") message.text = body.text;
+            if (body.action === "send_next") message.priority++;
+            if (body.action === "cancel") {
+              message.state = "cancelled";
+              chat.message_queue = chat.message_queue.filter(m => m.id !== message.id);
+            }
+            value = {message};
+          }
+        } else if (parts[2] === "chats" && parts[4] === "turns" && parts[6] === "cancel" && method === "POST") {
+          const turn = chats.find((c) => c.id === parts[3]).turns.find((t) => t.id === parts[5]);
+          assert.ok(["queued", "running"].includes(turn.state), "only an active turn can be cancelled");
+          turn.state = "cancelled";
+          value = { turn };
+        } else if (
+          parts[2] === "chats" &&
+          parts[4] === "turns" &&
+          parts.length === 5 &&
+          method === "POST"
+        ) {
+          const chat = chats.find((c) => c.id === parts[3]);
+          const turn = {
+            id: body.id,
+            text: body.text,
+            session_id: "api-cleanup",
+            state: "completed",
+            provider_session_id: "fixture-provider-session",
+            created_at_ms: 0,
+            updated_at_ms: 0,
+          };
+          chat.turns.push(turn);
+          value = { turn };
+        } else if (parts[2] === "chats" && parts[4] === "takeover") {
+          const chat = chats.find((c) => c.id === parts[3]);
+          const takeover = {
+            operation_id: body.operation_id,
+            session_id: "interactive-takeover",
+            provider_session_id: "fixture-provider-session",
+            state: "running",
+            exit_code: null,
+            error: null,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+          };
+          chat.takeovers.push(takeover);
+          sessions.push({
+            ...sessions[0],
+            id: takeover.session_id,
+            unresolved_operations: [],
+          });
+          value = { takeover };
+        } else if (
+          parts[2] === "chats" &&
+          parts[4] === "takeovers" &&
+          parts[6] === "cancel"
+        ) {
+          const takeover = chats
+            .find((chat) => chat.id === parts[3])
+            .takeovers.find((item) => item.operation_id === parts[5]);
+          takeover.state = "cancelled";
+          value = { takeover };
+        } else if (parts[2] === "chats" && ["events","agui"].includes(parts.at(-1))) {
+          const stock = [
+            {
+              seq: 1,
+              turn_id: parts[5],
+              kind: "text_delta",
+              text: "I checked the project. ",
+              data: {},
+              created_at_ms: 0,
+            },
+            {
+              seq: 2,
+              turn_id: parts[5],
+              kind: "tool_end",
+              text: "cargo check",
+              data: { exit_code: 0 },
+              created_at_ms: 0,
+            },
+            {
+              seq: 3,
+              turn_id: parts[5],
+              kind: "message",
+              text: "I checked the project.\n\nThe controller and web workspace are connected.\n\n### Next steps\n\n- Review the pending changes.\n- Run the project's verification command.\n- Create a draft pull request when you're ready.\n\nThe active terminal is available in its own tile.\n\n```goblin-ui\n{\"version\":1,\"kind\":\"metrics\",\"title\":\"Verification summary\",\"items\":[{\"label\":\"Fixture tests\",\"value\":\"203\",\"note\":\"Sample data\"}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"choice\",\"title\":\"Choose next step\",\"options\":[\"Inspect the diff\",\"Run checks\"]}\n```" + "\n\n```a2ui\n" + a2uiPreview + "\n```" + "\n\n" + "```goblin-ui\n{\"version\":1,\"kind\":\"bar\",\"title\":\"Verification timings\",\"unit\":\"seconds\",\"items\":[{\"label\":\"Build\",\"value\":8},{\"label\":\"Review\",\"value\":12}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"diagram\",\"title\":\"Execution map\",\"nodes\":[{\"id\":\"controller\",\"label\":\"Controller\",\"x\":5,\"y\":40},{\"id\":\"worker\",\"label\":\"Worker\",\"x\":85,\"y\":40}],\"edges\":[{\"from\":\"controller\",\"to\":\"worker\"}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"drawing\",\"title\":\"Workflow sketch\",\"strokes\":[{\"tone\":\"accent\",\"points\":[{\"x\":10,\"y\":10},{\"x\":90,\"y\":90}]}]}\n```",
+              data: {},
+              created_at_ms: 0,
+            },
+          ];
+          const all = fixture.turnEvents.get(parts[5]) ?? (fixture.isScriptingTurns ? [] : stock);
+          if (parts.at(-1)==="agui") {
+            const after=Number(url.searchParams.get("journal_after"));
+            const frames=[
+              {type:"RUN_STARTED",threadId:parts[3],runId:parts[5]},
+              {type:"CUSTOM",name:"goblins.journal_ready",value:{version:1,threadId:parts[3],runId:parts[5],after}},
+              {type:"CUSTOM",name:"goblins.journal_page",value:{threadId:parts[3],runId:parts[5],rows:all.filter(event=>event.seq>after).slice(0,1)}},
+            ].filter(frame=>frame.name!=="goblins.journal_page"||frame.value.rows.length);
+            await route.fulfill({contentType:"text/event-stream",body:frames.map(frame=>"data: "+JSON.stringify(frame)+"\n\n").join("")});
+            return;
+          }
+          value = {
+            events: all.filter(
+              (event) => event.seq > Number(url.searchParams.get("after_seq")),
+            ),
+          };
+        } else if (url.pathname.endsWith("/terminal/ticket"))
+          value = {
+            ticket: `fixture-ticket-${requests.length}`,
+            protocol: "goblins-terminal",
+            path: `/v2/sessions/${parts[3]}/terminal/ws`,
+            observe: body.observe,
+          };
+        else if (url.pathname.endsWith("/read"))
+          value = {
+            text: `Snapshot of ${parts[3]}`,
+            complete: true,
+            how: "history",
+          };
+        else if (
+          url.pathname.endsWith("/send") ||
+          url.pathname.endsWith("/interrupt")
+        )
+          value = { status: "idle" };
+        else if (url.pathname.endsWith("/acknowledge")) {
+          sessions.find((s) => s.id === parts[3]).unresolved_operations = [];
+          value = { session: sessions.find((s) => s.id === parts[3]) };
+        } else if (parts[2] === "projects" && parts[4] === "files")
+          value = {
+            files: [
+              { path: "README.md", kind: "file" },
+              { path: "diagram.png", kind: "file" },
+              { path: "src/main.rs", kind: "file" },
+              { path: "Cargo.toml", kind: "file" },
+            ],
+            truncated: false,
+          };
+        else if (parts[2] === "projects" && parts[4] === "image") {
+          const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64");
+          await route.fulfill({ status:200, body:bytes, headers: {
+            "content-type":"image/png", "x-goblins-sha256":createHash("sha256").update(bytes).digest("hex"),
+            "x-goblins-image-width":"1","x-goblins-image-height":"1",
+          }});
+          return;
+        }
+        else if (parts[2] === "projects" && parts[4] === "file")
+          value = {
+            path: url.searchParams.get("path"),
+            content: "# Atlas\n\nA local project connected to Goblins.\n",
+            sha256: "fixture-sha",
+          };
+        else if (parts[2] === "projects" && parts[4] === "changes")
+          value = {
+            head: fixture.head,
+            branch: "feature/workspace",
+            summary: " M src/main.rs",
+            diff: "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn workspace() {}",
+            truncated: false,
+          };
+        else if (
+          parts[2] === "projects" &&
+          parts[4] === "context" &&
+          method === "GET"
+        )
+          value = { entries: context };
+        else if (
+          parts[2] === "projects" &&
+          parts[4] === "context" &&
+          method === "POST"
+        ) {
+          const existing = context.findIndex((e) => e.id === body.id);
+          const entry = { ...body, updated_at_ms: Date.now() };
+          if (existing >= 0) context[existing] = entry;
+          else context.push(entry);
+          value = { entry };
+        } else if (
+          parts[2] === "projects" &&
+          parts[4] === "gates" &&
+          method === "GET"
+        )
+          value = { gates };
+        else if (
+          parts[2] === "projects" &&
+          parts[4] === "gates" &&
+          method === "POST"
+        ) {
+          const gate = {
+            id: body.id,
+            project_id: parts[3],
+            session_id: "format-check",
+            status: "passed",
+            command: body.argv,
+            verified_fingerprint: "fixture-tree",
+            head: fixture.head,
+            created_at_ms: Date.now(),
+            updated_at_ms: Date.now(),
+            error: null,
+          };
+          gates.push(gate);
+          value = { gate };
+        } else if (
+          parts[2] === "projects" &&
+          ["commit", "ship", "merge"].includes(parts[4])
+        ) {
+          const kind = parts[4];
+          if (method === "GET") {
+            const record = deliveryRecords[kind].find(
+              (record) => record.operation_id === parts[5],
+            );
+            if (!record) {
+              await route.fulfill({
+                status: 404,
+                json: { error: "operation not found" },
+              });
+              return;
+            }
+            value = { [kind]: record };
+          } else {
+            let record;
+            if (kind === "commit") {
+              fixture.head = "committed456789";
+              gates.forEach((gate) => {
+                gate.status = "stale";
+              });
+              record = {
+                operation_id: body.operation_id,
+                project_id: parts[3],
+                branch: body.branch,
+                state: "committed",
+                head: fixture.head,
+                fingerprint: body.expected_fingerprint,
+                error: null,
+                fence: 1,
+                created_at_ms: Date.now(),
+              };
+            } else if (kind === "ship")
+              record = {
+                operation_id: body.operation_id,
+                project_id: parts[3],
+                gate_id: body.gate_id,
+                head: fixture.head,
+                state: "created",
+                url: "https://example.org/pull/42",
+                error: null,
+                created_at_ms: Date.now(),
+                fence: 2,
+              };
+            else
+              record = {
+                operation_id: body.operation_id,
+                project_id: parts[3],
+                gate_id: body.gate_id,
+                head: body.expected_head,
+                state: "merged",
+                url: "https://example.org/pull/42",
+                auto: body.auto,
+                error: null,
+                fence: 3,
+                created_at_ms: Date.now(),
+              };
+            deliveryRecords[kind].push(record);
+            value = { [kind]: record };
+          }
+        } else if (parts[2] === "projects" && parts[4] === "task-skills" && method === "GET") {
+          assert.ok(projects.some((project) => project.id === parts[3]));
+          value = { skills: [
+            { name: "project-check", stages: ["plan"], sha256: "a".repeat(64), automatic: true },
+            { name: "implementation-hygiene", stages: ["implement", "repair"], sha256: "b".repeat(64), automatic: true },
+            { name: "independent-review", stages: ["review"], sha256: "c".repeat(64), automatic: true },
+            ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
+          ] };
+        } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: fixture.ceoFixture };
+        else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
+        else if (url.pathname === "/v2/portfolio/plans" && method === "GET") value = { plans: fixture.plans };
+        else if (url.pathname === "/v2/portfolio/plans" && method === "POST") {
+          const plan = { id: body.id, title: body.title, max_active: body.max_active, deadline_ms: null, total_runs: 1, stopped: false, runs: [] };
+          fixture.plans.push(plan);
+          value = { plan };
+        }
+        else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: fixture.proposals };
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 5) {
+          const summary = fixture.proposals.find(p => p.id === parts[4]);
+          assert.ok(summary, "a proposal must be listed before it is opened");
+          value = { proposal: { id: summary.id, chat_id: summary.chat_id, created_at_ms: summary.created_at_ms, spec: fixture.proposalSpecs.get(summary.id) } };
+        }
+        else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
+        else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
+        else if (url.pathname === "/v2/questions") value = { questions: [question] };
+        else if (url.pathname === "/v2/projects/atlas/questions/release-order/answer") {
+          question.answer = body;
+          value = { recorded: true };
+        } else if (url.pathname === "/v2/approvals") value = { approvals };
+        else if (url.pathname.endsWith("/decide")) {
+          const approval = approvals.find((a) => a.operation_id === parts[3]);
+          approval.state = "complete";
+          value = {
+            ...approval,
+            state: body.approve ? "complete" : "denied",
+            result: {
+              content: [{ type: "text", text: "Approved fixture operation" }],
+            },
+            error: null,
+          };
+        } else if (parts[2] === "mcp" && parts[5] === "tools" && method === "GET") {
+          assert.equal(url.searchParams.get("project_id"), "atlas");
+          value = {
+            tools: [
+              {
+                name: "browser_snapshot",
+                description: "Read the browser accessibility tree.",
+                inputSchema: { type: "object", properties: {} },
+              },
+            ],
+          };
+        } else if (
+          (parts[2] === "mcp" && method === "POST") ||
+          (parts[2] === "browser" && method === "POST")
+        ) {
+          assert.equal(body.project_id, "atlas");
+          const result = {
+            operation_id: body.operation_id,
+            project_id: body.project_id,
+            server_id: "browser-tools",
+            tool: parts[2] === "browser" ? `browser_${body.action}` : parts[6],
+            state: body.approved ? "complete" : "awaiting_approval",
+            result: body.approved
+              ? {
+                  content: [
+                    {
+                      type: "text",
+                      text: "# Browser snapshot\nMain: Atlas preview",
+                    },
+                  ],
+                }
+              : null,
+            error: null,
+          };
+          operations.push(result);
+          if (!body.approved)
+            approvals.push({
+              ...result,
+              arguments: body.arguments || {},
+              created_at_ms: Date.now(),
+            });
+          value = result;
+        } else throw new Error(`Unexpected fixture API: ${method} ${url.pathname}`);
+        await route.fulfill({ json: value });
+        return;
+      }
+      const relative = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+      let content = await readFile(path.join(root, relative));
+      if (relative === "index.html")
+        content = Buffer.from(
+          content
+            .toString()
+            .replace(
+              "</head>",
+              '<meta name="goblins-instance" content="browser-test-token"></head>',
+            ),
+        );
+      await route.fulfill({
+        body: content,
+        contentType: relative.endsWith(".html")
+          ? "text/html"
+          : relative.endsWith(".js")
+            ? "text/javascript"
+            : relative.endsWith(".css")
+              ? "text/css"
+              : relative.endsWith(".webp")
+                ? "image/webp"
+                : relative.endsWith(".png")
+                  ? "image/png"
+                  : relative.endsWith(".svg")
+                    ? "image/svg+xml"
+                    : relative.endsWith(".woff2")
+                      ? "font/woff2"
+                      : "text/plain",
+      });
+    });
+  }
+  return fixture;
+}
