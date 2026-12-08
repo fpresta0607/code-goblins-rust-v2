@@ -12,35 +12,6 @@ impl Fixture {
         assert_eq!(status.state, AgentState::NeedsSignIn);
         fixture
     }
-
-    fn agent_requests(&self) -> Vec<String> {
-        fs::read_to_string(self.path("agent-state/requests.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-
-    /// The terminals the fake Herdr was asked to run.
-    fn terminals(&self) -> Vec<Value> {
-        let runtime: Value =
-            serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap_or_default())
-                .unwrap_or_else(|_| json!({"terminals": []}));
-        runtime["terminals"].as_array().cloned().unwrap_or_default()
-    }
-
-    /// The owner's login program exits: the terminal Herdr holds is finished.
-    async fn end_terminals(&self) {
-        let mut runtime: Value =
-            serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap()).unwrap();
-        for terminal in runtime["terminals"].as_array_mut().unwrap() {
-            terminal["state"] = json!("finished");
-            terminal["exit_code"] = json!(0);
-            terminal["pid"] = Value::Null;
-        }
-        fs::write(self.path("runtime.json"), runtime.to_string()).unwrap();
-        self.sessions.tick().await.unwrap();
-    }
 }
 
 #[tokio::test]

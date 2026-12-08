@@ -129,6 +129,24 @@ A sign-in is keyed by its operation ID like an install, and a repeat starts no s
 One login terminal per agent can be open at a time.
 An `account_id` is refused, because this build signs an agent in as one account.
 
+A failure is told in plain words.
+When a probe, a sign-in or a turn fails for a reason the agent or its provider states, the engine journals one typed failure: a category, the agent's own words, and the time to try again when one is stated.
+The categories are `not_signed_in`, `usage_limit`, `not_installed`, `crashed`, `timed_out`, `no_answer`, `install_failed` and `other`.
+The words are cut to one line of at most 480 characters, and text that looks like a credential is replaced before anything is stored.
+The protocol's authentication-required error means `not_signed_in`; every other category is read from words providers commonly use, never from which agent it is.
+A retry time is kept only when it is stated and can be placed: a number of seconds or a timestamp the error carries, an RFC 3339 time, a wait such as "in 2 hours 5 minutes", or seconds since 1970 written out.
+A clock time without a date or a zone is left in the provider's words and is not guessed.
+For a turn the journal event is `agent_failure`, the turn record carries the same failure, and the turn's error is one sentence built from it.
+An error the agent gives in reply to the prompt makes the turn `failed`; a reply that never arrives leaves it `uncertain` as before, with a `crashed` or `timed_out` failure beside it.
+A turn that ends normally with the agent having said and done nothing after the prompt stays `completed` and carries a `no_answer` failure.
+An adapter can end a turn that way when its provider refused the request, and the engine then has no reason to show beyond that.
+Text an agent sends before it has the prompt is not taken as the answer.
+The controller copies a turn's failure onto the agent once: `not_signed_in` makes the agent `needs_sign_in`, and `usage_limit` or `not_installed` makes it `failed`, unless a probe has passed since.
+Other categories are journaled on the agent and leave its state alone.
+An agent failed for a usage limit is probed once when the stated time has passed; with no stated time it stays failed until the owner probes it.
+`GET /v2/agents/{id}` returns the agent's latest journal entries under `events`, where a failure is the kind `agent.failure` with its `source`, `probe` or `turn`.
+The turn wrapper still discards an adapter's standard error, so a crash during a turn is described by its exit status only.
+
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
 `loadSession`. Replayed history from loading does not become output of the new

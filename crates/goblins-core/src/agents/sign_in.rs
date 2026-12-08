@@ -262,14 +262,9 @@ impl AgentService {
         }))
     }
 
-    /// The controller's periodic step: once an agent's login terminal has
-    /// ended, the agent is probed again, so its state is what it now reports.
-    pub async fn tick(&self) -> Result<()> {
-        // An install or a sign-in holds the lock for a while; the next tick
-        // looks again.
-        let Ok(_guard) = self.mutations.try_lock() else {
-            return Ok(());
-        };
+    /// Once an agent's login terminal has ended, the agent is probed again,
+    /// so its state is what it now reports.
+    pub(super) async fn finish_logins(&self) -> Result<()> {
         for waiting in self.statuses().await? {
             let Some(pending) = &waiting.sign_in else {
                 continue;

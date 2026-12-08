@@ -297,6 +297,32 @@ async fn a_sign_in_the_engine_cannot_perform_is_refused() {
 }
 
 #[tokio::test]
+async fn an_agent_that_cannot_start_shows_why_in_its_state_and_its_journal() {
+    let f = Fixture::new(json!([fixture_agent("agent-crash")])).await;
+
+    let (status, installed) = f.install("fixture-agent", "press-1").await;
+    let (_, shown) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    assert_eq!(installed["agent"]["state"], "failed");
+    assert_eq!(installed["agent"]["reason"]["category"], "crashed");
+    let failures: Vec<&Value> = shown["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "agent.failure")
+        .collect();
+    assert_eq!(failures.len(), 1, "{shown}");
+    assert_eq!(failures[0]["data"]["source"], "probe");
+    assert!(
+        failures[0]["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("its runtime is missing")
+    );
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     let f = Fixture::new(json!([{
         "id": "python-agent", "name": "Python Agent", "version": "3.0.0",

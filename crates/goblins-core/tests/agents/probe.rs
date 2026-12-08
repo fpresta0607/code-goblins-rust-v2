@@ -7,24 +7,6 @@ use goblins_core::{
 };
 use std::time::Duration;
 
-impl Fixture {
-    async fn installed(mode: &str) -> (Self, AgentStatus) {
-        let fixture = Self::new().await;
-        fixture.registry(json!([fixture.agent("fixture-agent", "1.0.0", mode)]));
-        let status = fixture.install("fixture-agent").await.unwrap();
-        (fixture, status)
-    }
-
-    /// The protocol methods the fake agent was sent, in order.
-    fn requests(&self) -> Vec<String> {
-        fs::read_to_string(self.path("agent-state/requests.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-}
-
 #[tokio::test]
 async fn a_newly_installed_agent_is_probed_and_ready_with_what_it_reported() {
     let (fixture, status) = Fixture::installed("agent-ready").await;
@@ -94,7 +76,7 @@ async fn a_probe_starts_the_installed_program_and_never_sends_a_prompt() {
 
     let launches = fs::read_to_string(fixture.path("agent-state/launches.jsonl")).unwrap();
 
-    assert_eq!(fixture.requests(), ["initialize", "session/new"]);
+    assert_eq!(fixture.agent_requests(), ["initialize", "session/new"]);
     let launch: Value = serde_json::from_str(launches.lines().next().unwrap()).unwrap();
     assert_eq!(launch["argv"], json!(["agent-ready"]));
 }
@@ -198,7 +180,7 @@ async fn an_agent_that_was_never_installed_cannot_be_probed() {
     let error = fixture.service.probe("fixture-agent").await.unwrap_err();
 
     assert!(matches!(error, AgentError::NotFound(_)), "{error}");
-    assert!(fixture.requests().is_empty());
+    assert!(fixture.agent_requests().is_empty());
 }
 
 #[tokio::test]
@@ -233,7 +215,7 @@ async fn an_installed_agent_is_given_work_only_once_a_probe_has_passed() {
 #[tokio::test]
 async fn readiness_is_known_again_after_a_restart_without_another_probe() {
     let (fixture, _) = Fixture::installed("agent-ready").await;
-    let probes = fixture.requests().len();
+    let probes = fixture.agent_requests().len();
 
     let (catalog, _service) = fixture.restart().await;
     let decision = catalog
@@ -245,5 +227,5 @@ async fn readiness_is_known_again_after_a_restart_without_another_probe() {
         decision.selected_profile_id.as_deref(),
         Some("fixture-agent")
     );
-    assert_eq!(fixture.requests().len(), probes);
+    assert_eq!(fixture.agent_requests().len(), probes);
 }

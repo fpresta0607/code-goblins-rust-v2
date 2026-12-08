@@ -4,12 +4,14 @@
 //! an account.
 #![cfg(unix)]
 
+mod failures;
 mod install;
 mod probe;
 mod sign_in;
 
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
+    harness::ChatService,
     integrations::{
         Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
         IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
@@ -91,6 +93,7 @@ struct Fixture {
     root: TempDir,
     fetch: Arc<LocalFetch>,
     sessions: Arc<SessionService>,
+    chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
     service: Arc<AgentService>,
 }
@@ -116,7 +119,7 @@ impl Fixture {
             ResourcePolicy {
                 host_memory_reserve_bytes: 0,
                 host_memory_reserve_percent: 0,
-                memory_budget_bytes: Some(1024 * 1024 * 1024),
+                memory_budget_bytes: Some(8 * 1024 * 1024 * 1024),
                 cpu_slot_budget: Some(2),
                 max_concurrent_jobs: 2,
                 disk_floor_bytes: 0,
@@ -137,16 +140,59 @@ impl Fixture {
             ..AgentConfig::default()
         };
         configure(&mut config);
-        let service = AgentService::open(sessions.clone(), catalog.clone(), config)
+        // The chat service needs some program as its wrapper; no test here lets Herdr run it.
+        let chats = ChatService::open(sessions.clone(), tools.join("npm"))
+            .await
+            .unwrap();
+        let service = AgentService::open(sessions.clone(), chats.clone(), catalog.clone(), config)
             .await
             .unwrap();
         Self {
             root,
             fetch,
             sessions,
+            chats,
             catalog,
             service,
         }
+    }
+
+    /// The fake agent installed from the registry and probed, started in `mode`.
+    async fn installed(mode: &str) -> (Self, AgentStatus) {
+        let fixture = Self::new().await;
+        fixture.registry(json!([fixture.agent("fixture-agent", "1.0.0", mode)]));
+        let status = fixture.install("fixture-agent").await.unwrap();
+        (fixture, status)
+    }
+
+    /// The protocol methods the fake agent was sent, in order.
+    fn agent_requests(&self) -> Vec<String> {
+        fs::read_to_string(self.path("agent-state/requests.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The terminals the fake Herdr was asked to run.
+    fn terminals(&self) -> Vec<Value> {
+        let runtime: Value =
+            serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap_or_default())
+                .unwrap_or_else(|_| json!({"terminals": []}));
+        runtime["terminals"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// Every terminal Herdr holds has ended, as when a program exits.
+    async fn end_terminals(&self) {
+        let mut runtime: Value =
+            serde_json::from_slice(&fs::read(self.path("runtime.json")).unwrap()).unwrap();
+        for terminal in runtime["terminals"].as_array_mut().unwrap() {
+            terminal["state"] = json!("finished");
+            terminal["exit_code"] = json!(0);
+            terminal["pid"] = Value::Null;
+        }
+        fs::write(self.path("runtime.json"), runtime.to_string()).unwrap();
+        self.sessions.tick().await.unwrap();
     }
 
     /// What a controller restart does: a new catalog service and a new agent
@@ -158,6 +204,7 @@ impl Fixture {
         catalog.set_runtime_support(acp_support()).unwrap();
         let service = AgentService::open(
             self.sessions.clone(),
+            self.chats.clone(),
             catalog.clone(),
             AgentConfig::default(),
         )

@@ -13,11 +13,13 @@
 
 mod failure;
 mod install;
+mod observe;
 mod probe;
 mod sign_in;
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
+pub use observe::AgentEvent;
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
@@ -25,6 +27,7 @@ pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
 
 use crate::{
     controller::private_dir,
+    harness::{ChatService, HarnessError},
     integrations::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
         host_platform, parse_registry, seeded_agents,
@@ -38,7 +41,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicI64},
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -80,6 +83,8 @@ pub enum AgentError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error(transparent)]
+    Harness(#[from] HarnessError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -214,12 +219,15 @@ struct RegistryView {
 pub struct AgentService {
     store: StateStore,
     sessions: Arc<SessionService>,
+    chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
     directory: PathBuf,
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
+    /// The finish time of the newest failed turn the controller has looked at.
+    turns_seen_until: AtomicI64,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -256,6 +264,7 @@ fn safe_version(value: &str) -> Result<()> {
 impl AgentService {
     pub async fn open(
         sessions: Arc<SessionService>,
+        chats: Arc<ChatService>,
         catalog: Arc<IntegrationService>,
         config: AgentConfig,
     ) -> Result<Arc<Self>> {
@@ -298,12 +307,18 @@ impl AgentService {
         let service = Self {
             store,
             sessions,
+            chats,
             catalog,
             directory,
             config,
             mutations: Mutex::new(()),
             registry: Mutex::new(None),
+            turns_seen_until: AtomicI64::new(0),
         };
+        let seen = service.journaled_turns_until().await?;
+        service
+            .turns_seen_until
+            .store(seen, std::sync::atomic::Ordering::Release);
         service.fail_interrupted_installs().await?;
         service.publish().await?;
         Ok(Arc::new(service))
@@ -432,12 +447,12 @@ impl AgentService {
             record.report = outcome.report;
         }
         record.probed_at_ms = Some(now_ms());
-        self.save_install(
-            &record,
-            "probe",
-            json!({"state": outcome.state, "failure": outcome.failure}),
-        )
-        .await?;
+        self.save_install(&record, "probe", json!({"state": outcome.state}))
+            .await?;
+        if let Some(failure) = &outcome.failure {
+            self.journal_failure(&record.agent_id, &record.version, failure, None)
+                .await?;
+        }
         status.state = outcome.state;
         status.reason = outcome.failure;
         status.updated_at_ms = now_ms();
@@ -920,7 +935,7 @@ impl AgentService {
     async fn save_status(&self, status: &AgentStatus) -> Result<()> {
         let encoded = serde_json::to_string(status)?;
         let (agent_id, version) = (status.id.clone(), status.version.clone());
-        let data = json!({"state": status.state, "reason": status.reason}).to_string();
+        let data = json!({"state": status.state}).to_string();
         self.store
             .call(move |connection, clock| {
                 let tx = connection.transaction()?;

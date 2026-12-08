@@ -302,7 +302,8 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
 async fn agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
         "agent": c.app.agents.status(&id).await?,
-        "installs": c.app.agents.installs(&id).await?
+        "installs": c.app.agents.installs(&id).await?,
+        "events": c.app.agents.events(&id, 50).await?
     })))
 }
 
