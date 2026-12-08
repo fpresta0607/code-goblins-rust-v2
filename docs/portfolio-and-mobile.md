@@ -27,7 +27,7 @@ The controller fills in the project and the objective and stores the result exac
 The built-in playbooks are design work, bug fix, new feature and security review; Home reads the same list from `GET /v2/playbooks`.
 A stage's skills must be approved for the project before its task can be dispatched, and its connectors are written into the task instruction with their free fallback.
 
-A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold is advisory scheduling admission, not a machine-wide hard limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A missing task after a durable claim is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
+A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold limits that plan's claims, and no task is claimed beyond the machine's session limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A claim whose task row never appeared is dispatched again under its own task id, because creating the task is repeatable by that id. A linked task that is no longer observed is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
 
 ## Limits apply to what is open
 
@@ -51,10 +51,10 @@ There is one CEO conversation at a time, and the role moves only by this owner r
 
 ## What a controller pass reads
 
-Each pass of the controller reads what is still open, not what ever existed: sessions that hold a reservation or wait for admission, verification gates that have not settled, tasks still being driven, open plans with the tasks their nodes name, and the changes since the last wake.
+Each pass of the controller reads what is still open, not what ever existed: sessions that hold a reservation or wait for admission, verification gates that have not settled, tasks still being driven, open plans, and the changes since the last wake.
 Partial indexes over the stored records keep those reads proportional to the open work.
-A fixture test times a pass with one task in an agent turn and one in its verification command, behind ten and behind five thousand finished tasks, proposals, plans and wakes, and requires about the same cost.
-That measurement leaves out the chat service's step of the pass, which still reads every conversation and its turns and so grows with the number of conversations ever created.
+A fixture test counts the SQLite steps of a pass with one task in an agent turn and one in its verification command, behind ten and behind five thousand finished tasks, proposals, plans and wakes, and requires about the same cost.
+A quiet pass reads each open plan once and looks up only claimed nodes and waiting follow-ups, and the chat service's step reads only conversations with open work.
 
 ## Follow-ups to held work
 
@@ -116,7 +116,7 @@ Fixture tests cover these rules; no live agent has received a wake.
 ## Work that waits
 
 Nothing that waits is silent: each layer records why, in a field the owner and the CEO can read.
-A plan node that is not claimed yet carries `reason` in `GET /v2/portfolio/plans`, such as its schedule, its dependencies, the task it follows up or the plan's active-task limit.
+A plan node that is not claimed yet carries `reason` in `GET /v2/portfolio/plans`, such as its schedule, its dependencies, the task it follows up, the plan's active-task limit or the machine's session limit.
 A session that admission has not started carries `queue_reasons` in `GET /v2/sessions`, such as the concurrency limit or the memory budget.
 A task whose current stage waits for such a session copies those messages into `waiting_reason`, shown in `GET /v2/tasks` and cleared when the session starts.
 With `portfolio=true`, `goblins_orchestration_current` gives the CEO the same facts: `waiting_reason` on each entry of `work`, and `queued`, the unclaimed plan nodes with their reasons.
