@@ -13,6 +13,7 @@ const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 #[derive(Clone, Default)]
 pub struct Scrubber {
     forms: Vec<Zeroizing<String>>,
+    longest: usize,
 }
 
 #[derive(Default)]
@@ -86,6 +87,71 @@ fn encodings(value: &str) -> Vec<String> {
     forms
 }
 
+fn failure_table(pattern: &[u8]) -> Zeroizing<Vec<usize>> {
+    let mut failure = Zeroizing::new(vec![0; pattern.len()]);
+    let mut matched = 0;
+    for index in 1..pattern.len() {
+        while matched > 0 && pattern[index] != pattern[matched] {
+            matched = failure[matched - 1];
+        }
+        if pattern[index] == pattern[matched] {
+            matched += 1;
+        }
+        failure[index] = matched;
+    }
+    failure
+}
+
+fn longest_overlap(text: &[u8], pattern: &[u8]) -> usize {
+    let window = &text[text.len().saturating_sub(pattern.len().saturating_sub(1))..];
+    let failure = failure_table(pattern);
+    let mut matched = 0;
+    for byte in window {
+        while matched > 0 && pattern[matched] != *byte {
+            matched = failure[matched - 1];
+        }
+        if pattern[matched] == *byte {
+            matched += 1;
+        }
+    }
+    matched
+}
+
+fn longest_reversed_overlap(text: &[u8], pattern: &[u8]) -> usize {
+    let window: Zeroizing<Vec<u8>> = Zeroizing::new(
+        text[..text.len().min(pattern.len().saturating_sub(1))]
+            .iter()
+            .rev()
+            .copied()
+            .collect(),
+    );
+    let reversed: Zeroizing<Vec<u8>> = Zeroizing::new(pattern.iter().rev().copied().collect());
+    longest_overlap(&window, &reversed)
+}
+
+fn spanning_end(earlier: &[u8], text: &[u8], pattern: &[u8]) -> usize {
+    let failure = failure_table(pattern);
+    let reach = text.len().min(pattern.len().saturating_sub(1));
+    let mut matched = 0;
+    let mut end = 0;
+    for (index, byte) in earlier.iter().chain(&text[..reach]).enumerate() {
+        while matched > 0 && pattern[matched] != *byte {
+            matched = failure[matched - 1];
+        }
+        if pattern[matched] == *byte {
+            matched += 1;
+        }
+        if matched == pattern.len() {
+            let finish = index + 1;
+            if finish > earlier.len() && finish - pattern.len() < earlier.len() {
+                end = finish - earlier.len();
+            }
+            matched = failure[matched - 1];
+        }
+    }
+    end
+}
+
 impl Scrubber {
     pub fn new<'a>(secrets: impl IntoIterator<Item = &'a SecretValue>) -> Self {
         let mut forms: Vec<String> = secrets
@@ -96,6 +162,7 @@ impl Scrubber {
         forms.sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
         forms.dedup();
         Self {
+            longest: forms.first().map_or(0, String::len),
             forms: forms.into_iter().map(Zeroizing::new).collect(),
         }
     }
@@ -120,16 +187,8 @@ impl Scrubber {
         {
             return REDACTED.into();
         }
-        let tail = self.longest_edge(&scrubbed, |form, length| {
-            form.get(..length)
-                .filter(|prefix| scrubbed.ends_with(prefix))
-                .is_some()
-        });
-        let head = self.longest_edge(&scrubbed, |form, length| {
-            form.get(form.len() - length..)
-                .filter(|suffix| scrubbed.starts_with(suffix))
-                .is_some()
-        });
+        let tail = self.longest_edge(|form| longest_overlap(scrubbed.as_bytes(), form));
+        let head = self.longest_edge(|form| longest_reversed_overlap(scrubbed.as_bytes(), form));
         if head + tail >= scrubbed.len() && head + tail > 0 {
             return REDACTED.into();
         }
@@ -144,18 +203,13 @@ impl Scrubber {
         edged
     }
 
-    fn longest_edge(&self, text: &str, matches: impl Fn(&str, usize) -> bool) -> usize {
-        let mut longest = 0;
-        for form in &self.forms {
-            let limit = form.len().min(text.len() + 1);
-            for length in (EDGE_MINIMUM_BYTES.max(longest + 1)..limit).rev() {
-                if matches(form, length) {
-                    longest = length;
-                    break;
-                }
-            }
-        }
-        longest
+    fn longest_edge(&self, overlap: impl Fn(&[u8]) -> usize) -> usize {
+        self.forms
+            .iter()
+            .map(|form| overlap(form.as_bytes()))
+            .filter(|length| *length >= EDGE_MINIMUM_BYTES)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn scrub_json(&self, value: &mut Value) {
@@ -168,15 +222,34 @@ impl Scrubber {
     }
 
     fn pending(&self, text: &str) -> usize {
-        let mut keep = 0;
-        for form in &self.forms {
-            for (length, _) in form.char_indices().skip(1) {
-                if length > keep && length <= text.len() && text.ends_with(&form[..length]) {
-                    keep = length;
-                }
-            }
+        self.forms
+            .iter()
+            .map(|form| longest_overlap(text.as_bytes(), form.as_bytes()))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn continue_text(&self, earlier: &mut HeldText, text: &str) -> (String, usize) {
+        let head = self
+            .forms
+            .iter()
+            .map(|form| spanning_end(earlier.0.as_bytes(), text.as_bytes(), form.as_bytes()))
+            .max()
+            .unwrap_or(0);
+        let mut window = std::mem::take(&mut earlier.0);
+        window.push_str(text);
+        let mut start = window.len().saturating_sub(self.longest.saturating_sub(1));
+        while !window.is_char_boundary(start) {
+            start += 1;
         }
-        keep
+        earlier.0 = Zeroizing::new(window[start..].to_owned());
+        let mut whole = String::new();
+        if head > 0 {
+            whole.push_str(REDACTED);
+        }
+        whole.push_str(&self.scrub(&text[head..]));
+        let pending = self.pending(&whole);
+        (whole, pending)
     }
 
     pub fn push(&self, held: &mut HeldText, chunk: &str) -> String {
@@ -301,6 +374,44 @@ mod tests {
             let middle = scrubber.scrub_edges(&KEY[first..second]);
             assert_eq!(middle, REDACTED);
         }
+    }
+
+    #[test]
+    fn a_record_that_finishes_a_value_begun_in_the_last_record_is_cut_where_it_ends() {
+        let scrubber = scrubber(&[KEY]);
+
+        for split in 1..KEY.len() {
+            let mut earlier = HeldText::default();
+            let (first, pending) =
+                scrubber.continue_text(&mut earlier, &format!("tool says {}", &KEY[..split]));
+            let (second, _) =
+                scrubber.continue_text(&mut earlier, &format!("{} then more", &KEY[split..]));
+
+            assert_eq!(pending, split, "split at {split}");
+            assert_eq!(&first[..first.len() - pending], "tool says ");
+            assert_eq!(second, "[redacted] then more", "split at {split}");
+        }
+        let mut earlier = HeldText::default();
+        scrubber.continue_text(&mut earlier, "a whole record");
+        assert_eq!(
+            scrubber.continue_text(&mut earlier, "-or-recognisable starts plainly"),
+            ("-or-recognisable starts plainly".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn the_longest_value_in_repeated_text_is_scrubbed_in_linear_work() {
+        let longest = "a".repeat(crate::secrets::value::MAX_SECRET_BYTES);
+        let scrubber = scrubber(&[&longest]);
+        let mut held = HeldText::default();
+
+        let written = scrubber.push(&mut held, &"a".repeat(2 * longest.len() + 7));
+        let mut earlier = HeldText::default();
+        let (whole, pending) = scrubber.continue_text(&mut earlier, &"a".repeat(longest.len() - 1));
+
+        assert_eq!(written, REDACTED.repeat(2));
+        assert_eq!(scrubber.flush(&mut held), "aaaaaaa");
+        assert_eq!(pending, whole.len());
     }
 
     #[test]
