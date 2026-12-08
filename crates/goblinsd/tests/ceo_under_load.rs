@@ -433,6 +433,30 @@ impl Fixture {
             .clone()
     }
 
+    fn sql(&self, script: &str) -> String {
+        let output = std::process::Command::new("/usr/bin/python3")
+            .arg("-c")
+            .arg("import sqlite3,sys; db=sqlite3.connect(sys.argv[1],timeout=30); rows=[r for statement in sys.argv[2].split(';;') for r in db.execute(statement).fetchall()]; db.commit(); print(rows[-1][0] if rows else '')")
+            .arg(self.root.path().join("state/state.sqlite3"))
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn count_plan_writes(&self) {
+        self.sql("CREATE TABLE plan_writes(n INTEGER NOT NULL);;INSERT INTO plan_writes VALUES(0);;CREATE TRIGGER count_plan_writes AFTER UPDATE ON portfolio_plans_v1 BEGIN UPDATE plan_writes SET n=n+1; END");
+    }
+
+    fn plan_writes(&self) -> u64 {
+        self.sql("SELECT n FROM plan_writes").parse().unwrap()
+    }
+
     fn seed_history(&self, count: usize) {
         let output = std::process::Command::new("/usr/bin/python3")
             .arg("-c")
@@ -494,6 +518,28 @@ fn answer_turn(directory: &Path, launch: &Value, prompt: &str) -> Launch {
         resumed,
         session,
     }
+}
+
+const UNAPPROVED_SKILL: &str = "unapproved-skill";
+
+fn stalls_reported(wake: &str) -> usize {
+    let mut count = 0;
+    let mut is_after_a_stall = false;
+    for line in wake.lines() {
+        if line.starts_with("- Plan ") {
+            count += 1;
+            is_after_a_stall = true;
+        } else if let Some(more) = line
+            .strip_prefix("- And ")
+            .and_then(|rest| rest.strip_suffix(" more of the same kind."))
+            .filter(|_| is_after_a_stall)
+        {
+            count += more.parse::<usize>().unwrap();
+        } else {
+            is_after_a_stall = false;
+        }
+    }
+    count
 }
 
 fn reported_changes(wake: &str) -> usize {
@@ -561,9 +607,12 @@ async fn a_pass_does_not_grow_behind_ten_or_five_thousand_finished_items() {
 const MACHINE_FULL: &str =
     "waiting for a running task to finish: this machine runs 2 sessions at once";
 
-const PLANS_OF_WAITING_WORK: usize = 8;
+struct QuietPass {
+    steps: u64,
+    plan_writes: u64,
+}
 
-async fn sqlite_steps_of_a_pass_with_tasks_waiting(waiting_per_plan: usize) -> u64 {
+async fn a_quiet_pass_with_waiting_work(plans: usize, waiting_per_plan: usize) -> QuietPass {
     let f = Fixture::new(2).await;
     let waiting_work = |plan: usize| -> Vec<Value> {
         (0..waiting_per_plan)
@@ -579,7 +628,7 @@ async fn sqlite_steps_of_a_pass_with_tasks_waiting(waiting_per_plan: usize) -> u
     ];
     held.extend(waiting_work(0));
     f.approved_plan("live-0", 32, json!(held)).await;
-    for plan in 1..PLANS_OF_WAITING_WORK {
+    for plan in 1..plans {
         f.approved_plan(&format!("live-{plan}"), 32, json!(waiting_work(plan)))
             .await;
     }
@@ -588,6 +637,7 @@ async fn sqlite_steps_of_a_pass_with_tasks_waiting(waiting_per_plan: usize) -> u
         Step::Command => true,
     })
     .await;
+    f.count_plan_writes();
 
     let steps = f.sqlite_steps_of_one_pass().await;
 
@@ -603,24 +653,43 @@ async fn sqlite_steps_of_a_pass_with_tasks_waiting(waiting_per_plan: usize) -> u
         .collect();
     assert_eq!(
         reasons,
-        vec![Some(MACHINE_FULL.to_owned()); waiting_per_plan * PLANS_OF_WAITING_WORK]
+        vec![Some(MACHINE_FULL.to_owned()); waiting_per_plan * plans]
     );
-    steps
+    QuietPass {
+        steps,
+        plan_writes: f.plan_writes(),
+    }
 }
 
 #[tokio::test]
-async fn a_pass_does_not_grow_with_eight_or_two_hundred_forty_tasks_waiting() {
+async fn a_pass_reads_each_waiting_plan_once_writes_none_and_never_looks_at_a_waiting_task() {
     let _serial = SERIAL.lock().await;
 
-    let few = sqlite_steps_of_a_pass_with_tasks_waiting(1).await;
-    let many = sqlite_steps_of_a_pass_with_tasks_waiting(30).await;
+    let one_each = a_quiet_pass_with_waiting_work(8, 1).await;
+    let thirty_each = a_quiet_pass_with_waiting_work(8, 30).await;
+    let two_plans = a_quiet_pass_with_waiting_work(2, 30).await;
+    let sixteen_plans = a_quiet_pass_with_waiting_work(16, 30).await;
 
+    let steps_per_added_plan = thirty_each.steps.saturating_sub(two_plans.steps) / 6;
     println!(
-        "one pass with two tasks running: {few} SQLite steps with 8 tasks waiting, {many} with 240"
+        "SQLite steps of a quiet pass: {} with 8 plans of 1 waiting task, {} with 8 plans of 30, {} with 2 plans of 30, {} with 16 plans of 30; {steps_per_added_plan} for each added plan",
+        one_each.steps, thirty_each.steps, two_plans.steps, sixteen_plans.steps
+    );
+    for pass in [&one_each, &thirty_each, &two_plans, &sixteen_plans] {
+        assert_eq!(pass.plan_writes, 0);
+    }
+    assert!(
+        thirty_each.steps.abs_diff(one_each.steps) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+        "8 or 240 waiting tasks in 8 plans: {} and {} steps",
+        one_each.steps,
+        thirty_each.steps
     );
     assert!(
-        many.abs_diff(few) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
-        "{many} SQLite steps with 240 tasks waiting, {few} with 8"
+        sixteen_plans.steps.saturating_sub(thirty_each.steps)
+            <= 8 * steps_per_added_plan + STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+        "8 or 16 waiting plans: {} and {} steps",
+        thirty_each.steps,
+        sixteen_plans.steps
     );
 }
 
@@ -747,8 +816,13 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
                 } else {
                     "Change the fixture."
                 };
-                json!({"id":format!("work-{number}"),"priority":100 - number,
-                    "task":task(project, &format!("{project} work {number}"), instruction)})
+                let mut work = task(project, &format!("{project} work {number}"), instruction);
+                let mut priority = 100 - number;
+                if project == "beta" && number == 1 {
+                    work["skills"] = json!([UNAPPROVED_SKILL]);
+                    priority = 100;
+                }
+                json!({"id":format!("work-{number}"),"priority":priority,"task":work})
             })
             .collect();
         let plan = f
@@ -940,11 +1014,23 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
     let created: BTreeSet<&String> = tasks.iter().map(|task| &task.id).collect();
     let applied: BTreeSet<&String> = tasks.iter().flat_map(|task| &task.follow_ups).collect();
     let mut waiting = 0;
+    let mut refused = 0;
     for node in &nodes {
         match node.phase {
             Phase::Pending => {
                 assert!(node.reason.is_some(), "{} waits silently", node.id);
                 waiting += 1;
+            }
+            Phase::Uncertain => {
+                assert!(
+                    node.reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains("unknown owner-approved skill")),
+                    "{}: {:?}",
+                    node.id,
+                    node.reason
+                );
+                refused += 1;
             }
             Phase::Dispatching | Phase::Linked => {
                 let work = match &node.follows {
@@ -960,7 +1046,33 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
             phase => panic!("node {} is {phase:?}: {:?}", node.id, node.reason),
         }
     }
-    assert_eq!(nodes.len() - waiting, tasks.len() + applied.len());
+    assert_eq!(refused, 1);
+    assert_eq!(nodes.len() - waiting - refused, tasks.len() + applied.len());
+
+    for plan in plans.iter().filter(|plan| plan.finished_at_ms.is_none()) {
+        f.ok(
+            "POST",
+            &format!("/v2/portfolio/plans/{}/stop", plan.id),
+            json!({}),
+        )
+        .await;
+    }
+    while !(f.is_settled().await && f.live_terminals() == 0) {
+        watch.pass(&f).await;
+    }
+    let stopped = f
+        .application
+        .portfolio_queue
+        .list()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|plan| &plan.runs)
+        .flat_map(|run| &run.nodes)
+        .filter(|node| node.phase == Phase::Stopped)
+        .count();
+    let finished = f.application.tasks.list().await.unwrap();
+    let launches: Vec<Launch> = launches.into_iter().chain(f.launches.take()).collect();
 
     let wakes: Vec<&str> = launches
         .iter()
@@ -973,6 +1085,28 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
         .count();
     assert_eq!(approvals, 3, "{}", wakes[0]);
     let reported: usize = wakes.iter().map(|wake| reported_changes(wake)).sum();
+    for task in &finished {
+        assert_eq!(task.state, TaskState::Ready, "{}", task.id);
+        let ready_line = format!("- Task {} ", task.id);
+        let reports: Vec<usize> = wakes
+            .iter()
+            .map(|wake| {
+                wake.lines()
+                    .filter(|line| line.starts_with(&ready_line) && line.contains(" is ready"))
+                    .count()
+            })
+            .filter(|count| *count > 0)
+            .collect();
+        assert!(reports.iter().all(|count| *count == 1), "{}", task.id);
+        assert!(
+            (1..=1 + task.follow_ups.len()).contains(&reports.len()),
+            "{} was reported ready in {} wakes",
+            task.id,
+            reports.len()
+        );
+    }
+    let stalls_reported: usize = wakes.iter().map(|wake| stalls_reported(wake)).sum();
+    assert_eq!(stalls_reported, stopped + refused);
 
     println!(
         "{} passes, {} tasks, {} sessions, {} wakes reporting {reported} changes, {waiting} nodes still waiting, waits seen: {} session, {} task, {} node",
