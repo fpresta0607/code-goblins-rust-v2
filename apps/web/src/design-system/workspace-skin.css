@@ -79,3 +79,46 @@
   :root[data-appearance] .brand strong,
   :root[data-appearance] .chat-welcome .workshop-gradient-heading {background:none;color:CanvasText;}
 }
+
+/* Classic portraits are default; the optional pack uses the same footprint. */
+.goblin-portrait[data-art-pack="workshop"] {background:none;}
+.goblin-welcome[data-art-pack] {display:block;}
+.goblin-welcome > .goblin-portrait,.goblin-welcome > .workshop-character {display:block;width:100%;height:100%;}
+:root[data-appearance] .workshop-welcome > .goblin-welcome {width:clamp(76px,17vw,120px);height:auto;aspect-ratio:1;object-fit:contain;}
+:root[data-appearance] .crew-heading > .goblin-welcome,
+:root[data-appearance] .tile-picker-heading > .goblin-welcome {width:38px;height:38px;object-fit:contain;}
+.workshop-provider-mark {display:inline-block;flex:none;width:16px;height:16px;object-fit:contain;}
+.provider-initial {display:inline-grid;place-items:center;color:var(--workshop-muted);font:600 11px/1 var(--workshop-font-body);}
+.provider-inline {display:inline-flex;align-items:center;gap:5px;white-space:nowrap;min-width:0;}
+:root[data-appearance] .crew-session-title {display:flex;align-items:baseline;gap:7px;max-width:100%;min-width:0;}
+:root[data-appearance] .crew-session-title > strong {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;}
+:root[data-appearance] .crew-role-ribbon {flex:none;white-space:nowrap;font-size:12px;}
+:root[data-appearance] .crew-session-details .workshop-metadata {font-size:11px;gap:3px 6px;}
+:root[data-appearance] .session-author-copy {display:flex;flex-direction:column;gap:3px;min-width:0;}
+:root[data-appearance] .session-author-copy > strong {font-size:13px;}
+:root[data-appearance] .chat-pane .message-author .status,
+:root[data-appearance] .chat-pane .tool-activity .status {border:0;background:none;box-shadow:none;padding:0;border-radius:0;}
+:root[data-appearance] .composer-controls > select {border:0;background-color:transparent;box-shadow:none;min-width:0;}
+:root[data-appearance] .composer-controls {align-items:center;gap:6px;flex-wrap:wrap;}
+:root[data-appearance="arcade"] .composer-controls .send-button,
+:root[data-appearance="arcade"] .composer-controls .stop-button {clip-path:none;border-radius:9px;box-shadow:none;transform:none;}
+:root[data-appearance] .composer-controls .send-button:not(:disabled) {background:var(--workshop-jade);color:#102c26;border-color:transparent;}
+:root[data-appearance] .composer-controls .visual-toggle {border:0;background:transparent;box-shadow:none;}
+:root[data-appearance] .composer-controls .visual-toggle[aria-pressed="true"] {color:var(--workshop-jade);}
+:root[data-appearance] .chat-compose {padding-bottom:clamp(12px,3vw,24px);}
+:root[data-appearance] .connection-list .workshop-provider-mark {width:18px;height:18px;}
+:root[data-appearance] .connection-list .connection-dot {order:2;margin-left:auto;}
+:root[data-appearance] .attention-content .attention-heading {background:none;box-shadow:none;border:0;padding:0;clip-path:none;margin-bottom:12px;}
+:root[data-appearance] .attention-heading h2 {margin:0;font:500 22px/1.2 var(--workshop-font-display);color:var(--workshop-text);}
+:root[data-appearance] .attention-heading p {margin:4px 0 0;color:var(--workshop-muted);font-size:12px;}
+:root[data-appearance] .attention-content .attention-card {border:0;border-bottom:1px solid var(--workshop-divider);border-radius:0;background:transparent;box-shadow:none;clip-path:none;padding:14px 0;margin:0;}
+:root[data-appearance] .attention-content .decision-card-heading {border:0;background:none;}
+:root[data-appearance] .attention-content .decision-card-heading h3 {font-family:var(--workshop-font-body);font-size:15px;color:var(--workshop-text);text-shadow:none;}
+:root[data-appearance] .attention-content .decision-card-heading .status {background:none;border:0;padding:0;box-shadow:none;}
+@media(max-width:760px){
+  :root[data-appearance] .composer-controls > :is(button,select,.composer-tools) {min-height:44px;}
+  :root[data-appearance] .workshop-welcome > .goblin-welcome {width:76px;}
+}
+@media(forced-colors:active) {
+  .workshop-status,.workshop-metadata,.metadata-dot {color:CanvasText;}
+}

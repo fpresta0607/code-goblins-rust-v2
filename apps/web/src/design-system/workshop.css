@@ -55,3 +55,12 @@
   .workshop-gradient-heading {background:none;color:CanvasText;}
   .workshop-launcher-choice:focus-visible {outline-color:Highlight;}
 }
+
+/* Name, goal and secondary metadata use typography, not badge chrome. */
+.workshop-metadata {display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 7px;min-width:0;max-width:100%;color:var(--workshop-muted);font-size:12px;line-height:1.4;}
+.metadata-item {display:inline-flex;align-items:center;gap:7px;min-width:0;overflow-wrap:anywhere;}
+.metadata-dot {color:var(--workshop-muted);flex:none;}
+.workshop-status {font:inherit;color:var(--workshop-muted);overflow-wrap:anywhere;}
+.workshop-status[data-tone="live"] {color:var(--workshop-jade);}
+.workshop-status[data-tone="attention"] {color:var(--workshop-gold);}
+.workshop-status[data-tone="error"] {color:#ffaaa5;}

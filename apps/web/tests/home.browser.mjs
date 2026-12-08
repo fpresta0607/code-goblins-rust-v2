@@ -862,7 +862,7 @@ const addTile = async (name, placement = "New tab") => {
 try {
   await page.goto(origin);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
-  await page.locator(".chat-welcome .workshop-character").waitFor();
+  await page.locator(".chat-welcome .goblin-welcome[data-art-pack=classic]").waitFor();
   assert.equal(await page.locator(".flexlayout__tab_button").count(),1,"fresh workspace starts with only chat");
   assert.equal(await page.getByRole("region",{name:"Board",exact:true}).count(),0);
   assert.equal(await page.getByRole("region",{name:"Terminal",exact:true}).count(),0);
@@ -916,6 +916,12 @@ try {
   await settings.getByLabel("Appearance",{exact:true}).selectOption("minimal");
   assert.equal(await page.locator("html").getAttribute("data-appearance"),"minimal");
   await settings.getByLabel("Appearance",{exact:true}).selectOption("arcade");
+  const characterPack=settings.getByLabel("Character pack",{exact:true});
+  await expect(characterPack).toHaveValue("classic");
+  await characterPack.selectOption("workshop");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("goblins.preferences.art-pack.v1")),"workshop");
+  await characterPack.selectOption("classic");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("goblins.preferences.art-pack.v1")),"classic");
   const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
   assert.equal(await restore.isChecked(), true);
   await restore.uncheck();
@@ -930,6 +936,7 @@ try {
   await page.getByRole("button", { name: "Open project tools", exact: true }).click();
   const composerMenu = page.getByRole("menu", { name: "Project tools", exact: true });
   await composerMenu.getByRole("menuitem", { name: "Files", exact: true }).waitFor();
+  await composerMenu.getByRole("menuitem", { name: "Connections", exact: true }).waitFor();
   const beforeMenuRequests = requests.filter((request) => request.method === "POST").length;
   await page.keyboard.press("Escape");
   assert.equal(await composerMenu.count(), 0);
@@ -1493,8 +1500,12 @@ try {
   assert.ok(await rosterEntry.getAttribute("data-role"));
   assert.ok(await rosterEntry.getAttribute("data-activity"));
   assert.ok(await rosterEntry.locator(".crew-role-ribbon").innerText());
-  await rosterEntry.locator(".crew-portrait-frame .workshop-character").waitFor();
-  assert.equal(await rosterEntry.locator(".workshop-character").getAttribute("data-character"),await rosterEntry.getAttribute("data-role"));
+  const portrait=rosterEntry.locator(".crew-portrait-frame .pixel-goblin");
+  await portrait.waitFor();
+  assert.equal(await portrait.getAttribute("data-art-pack"),"classic");
+  await rosterEntry.locator(".crew-session-title strong").waitFor();
+  await rosterEntry.locator(".workshop-metadata").waitFor();
+  await rosterEntry.locator(".workshop-provider-mark").waitFor();
   assert.ok(await rosterEntry.getAttribute("aria-describedby"));
   await page.emulateMedia({reducedMotion:"reduce"});
   await expect(rosterEntry).toHaveCSS("transition-duration","0s");
