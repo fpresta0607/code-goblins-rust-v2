@@ -312,7 +312,9 @@ async fn decide_acp_permission(
 }
 
 async fn ceo(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"ceo":c.app.portfolio.ceo().await?})))
+    Ok(Json(
+        json!({"ceo":c.app.portfolio.ceo().await?,"wake":c.app.ceo_wake.status().await?}),
+    ))
 }
 async fn bind_ceo(
     State(c): State<Control>,

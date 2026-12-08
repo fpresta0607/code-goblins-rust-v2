@@ -69,6 +69,7 @@ pub struct BridgeService {
     mcp: Arc<McpService>,
     questions: crate::questions::QuestionInbox,
     task_messages: TaskMessages,
+    ceo_wake: crate::ceo_wake::CeoWake,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
     root: PathBuf,
     origin: String,
@@ -95,9 +96,11 @@ impl BridgeService {
         }).await?;
         let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
         let task_messages = TaskMessages::open(store.clone()).await?;
+        let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;
         let service = Arc::new(Self {
             questions,
             task_messages,
+            ceo_wake,
             orchestration: std::sync::OnceLock::new(),
             store,
             projects,
@@ -303,6 +306,24 @@ impl BridgeService {
         Ok(())
     }
 
+    /// Reading an answer in a turn settles it, so no wake repeats it later.
+    async fn owner_decision(
+        &self,
+        scope: &BridgeScope,
+        question_id: String,
+    ) -> Result<Option<crate::questions::Answer>> {
+        let answer = self
+            .questions
+            .decision(scope.project_id.clone(), question_id.clone())
+            .await?;
+        if answer.is_some() {
+            self.ceo_wake
+                .settle_question(&scope.project_id, &question_id)
+                .await?;
+        }
+        Ok(answer)
+    }
+
     async fn propose_plan(
         &self,
         scope: &BridgeScope,
@@ -395,10 +416,15 @@ impl BridgeService {
                         recommended: a.recommended,
                     })
                     .await?;
-                let answer = self
-                    .questions
-                    .decision(scope.project_id.clone(), id)
-                    .await?;
+                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+                if portfolio.ceo().await?.is_some_and(|ceo| {
+                    ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id
+                }) {
+                    self.ceo_wake
+                        .track_question(&scope.project_id, &id, &a.id)
+                        .await?;
+                }
+                let answer = self.owner_decision(scope, id).await?;
                 Ok(json!({"id":a.id, "answer":answer}))
             }
             "goblins_owner_decision" => {
@@ -409,9 +435,7 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let id = scoped_question_id(&scope.chat_id, &a.id)?;
-                Ok(
-                    json!({"id":a.id,"answer":self.questions.decision(scope.project_id.clone(),id).await?}),
-                )
+                Ok(json!({"id":a.id,"answer":self.owner_decision(scope, id).await?}))
             }
             "goblins_task_message_send" => Ok(serde_json::to_value(
                 self.task_messages

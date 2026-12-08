@@ -35,6 +35,7 @@ pub struct Application {
     pub projects: Arc<ProjectService>,
     pub portfolio: goblins_core::portfolio::Portfolio,
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
+    pub ceo_wake: goblins_core::ceo_wake::CeoWake,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
     pub mobile_origin: std::sync::OnceLock<String>,
@@ -282,6 +283,7 @@ impl Application {
             goblins_core::orchestration::Orchestration::open(sessions.store.clone()).await?,
         );
         bridge.attach_orchestration(orchestration.clone())?;
+        let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
@@ -289,6 +291,7 @@ impl Application {
             projects,
             portfolio,
             portfolio_queue,
+            ceo_wake,
             questions,
             mobile,
             mobile_origin: std::sync::OnceLock::new(),
@@ -423,7 +426,9 @@ impl Application {
                     .await?;
             }
         }
-        Ok(())
+        self.ceo_wake
+            .tick(&self.chats, self.portfolio.ceo().await?.as_ref())
+            .await
     }
 
     /// Auto routing is optional and owner-managed. Resolve all stages before

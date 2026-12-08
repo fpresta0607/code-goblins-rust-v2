@@ -8,7 +8,14 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use goblins_core::{resources::ResourcePolicy, session::SessionService, workflow::WorkflowService};
+use goblins_core::{
+    ceo_wake::WAKE_ID_PREFIX,
+    controller::write_json,
+    resources::ResourcePolicy,
+    session::SessionService,
+    tasks::{TaskState, TaskStepKind, TaskStepRecord},
+    workflow::WorkflowService,
+};
 use goblinsd::{
     application::Application,
     control::{ConnectionInfo, Control, router},
@@ -89,13 +96,14 @@ fn plan(id: &str) -> Value {
 
 struct Fixture {
     root: TempDir,
+    service: Arc<SessionService>,
+    application: Arc<Application>,
     app: Router,
 }
 
 impl Fixture {
     /// A registered Git project with an assigned CEO conversation.
     async fn new() -> Self {
-        let hc = peer_executable();
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join("runtime.json"),
@@ -122,43 +130,7 @@ impl Fixture {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        let service = SessionService::open(
-            &root.path().join("state"),
-            &hc,
-            "goblins-ceo-loop-test",
-            ResourcePolicy {
-                host_memory_reserve_bytes: 0,
-                host_memory_reserve_percent: 0,
-                memory_budget_bytes: Some(64 * 1024 * 1024),
-                cpu_slot_budget: Some(4),
-                max_concurrent_jobs: 4,
-                disk_floor_bytes: 0,
-                max_snapshot_age_ms: 60_000,
-            },
-        )
-        .await
-        .unwrap();
-        let application = Application::open(
-            service.clone(),
-            std::env::current_exe().unwrap(),
-            format!("http://{HOST}"),
-        )
-        .await
-        .unwrap();
-        let app = router(Control {
-            app: application,
-            sessions: service.clone(),
-            workflows: WorkflowService::open(service).await.unwrap(),
-            connection: ConnectionInfo {
-                protocol_version: 1,
-                address: HOST.parse().unwrap(),
-                instance: OWNER_TOKEN.into(),
-                pid: 1,
-            },
-            stopping: Arc::new(AtomicBool::new(false)),
-            ui_dist: None,
-        });
-        let fixture = Self { root, app };
+        let fixture = Self::open(root).await;
         fixture
             .ok(
                 "POST",
@@ -190,6 +162,236 @@ impl Fixture {
             )
             .await;
         fixture
+    }
+
+    /// The controller's services over whatever the state directory holds.
+    async fn open(root: TempDir) -> Self {
+        let service = SessionService::open(
+            &root.path().join("state"),
+            &peer_executable(),
+            "goblins-ceo-loop-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(64 * 1024 * 1024),
+                cpu_slot_budget: Some(4),
+                max_concurrent_jobs: 4,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 60_000,
+            },
+        )
+        .await
+        .unwrap();
+        let application = Application::open(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            format!("http://{HOST}"),
+        )
+        .await
+        .unwrap();
+        let app = router(Control {
+            app: application.clone(),
+            sessions: service.clone(),
+            workflows: WorkflowService::open(service.clone()).await.unwrap(),
+            connection: ConnectionInfo {
+                protocol_version: 1,
+                address: HOST.parse().unwrap(),
+                instance: OWNER_TOKEN.into(),
+                pid: 1,
+            },
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        Self {
+            root,
+            service,
+            application,
+            app,
+        }
+    }
+
+    /// Stops every service and opens new ones over the same state directory.
+    async fn restart(self) -> Self {
+        let Self {
+            root,
+            service,
+            application,
+            app,
+        } = self;
+        drop((app, application, service));
+        Self::open(root).await
+    }
+
+    /// One pass of the serving loop.
+    async fn tick(&self) {
+        self.service.tick().await.unwrap();
+        self.application.tick().await.unwrap();
+    }
+
+    /// The same pass, stopped before the step that wakes the CEO.
+    async fn tick_stopping_before_the_wake(&self) {
+        self.service.tick().await.unwrap();
+        self.application.chats.tick().await.unwrap();
+        self.application.gates.tick().await.unwrap();
+        self.application.tasks.tick().await.unwrap();
+    }
+
+    fn exit_terminal(&self, address: &str) {
+        let path = self.root.path().join("runtime.json");
+        let mut runtime: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let terminal = runtime["terminals"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|terminal| terminal["address"] == address)
+            .unwrap();
+        terminal["state"] = json!("finished");
+        terminal["exit_code"] = json!(0);
+        terminal["pid"] = Value::Null;
+        terminal["reason"] = json!("exit");
+        fs::write(path, runtime.to_string()).unwrap();
+    }
+
+    /// Ends a launched turn the way a finished wrapper does: a private receipt
+    /// with the final message, and a terminal that exited. The caller ticks.
+    async fn settle_turn(&self, chat_id: &str, turn_id: &str, message: &str) {
+        let mut launched = None;
+        for _ in 0..20 {
+            self.tick().await;
+            let chat = self.application.chats.status(chat_id).await.unwrap();
+            let turn = chat.turns.iter().find(|turn| turn.id == turn_id).unwrap();
+            if let Ok(session) = self.service.status(&turn.session_id).await
+                && let Some(address) = session.address
+            {
+                launched = Some((turn.session_id.clone(), address));
+                break;
+            }
+        }
+        let (session_id, address) = launched.expect("the turn never reached a fixture terminal");
+        let directory = fs::read_dir(self.root.path().join("state/chats"))
+            .unwrap()
+            .map(|chat| {
+                chat.unwrap()
+                    .path()
+                    .join(session_id.strip_prefix("chat-").unwrap())
+            })
+            .find(|turn| turn.is_dir())
+            .unwrap();
+        write_json(
+            &directory.join("result.json"),
+            &json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":format!("provider-{chat_id}"),"exit_code":0,"error":null}),
+        )
+        .unwrap();
+        let journal = directory.join("events.jsonl");
+        let event = json!({"seq":1,"turn_id":turn_id,"kind":"message","text":message,"data":{},"created_at_ms":0});
+        fs::write(&journal, format!("{event}\n")).unwrap();
+        fs::set_permissions(journal, fs::Permissions::from_mode(0o600)).unwrap();
+        self.exit_terminal(&address);
+    }
+
+    /// Ticks until the task's newest stage is `kind` and returns that stage.
+    async fn stage(&self, task_id: &str, kind: TaskStepKind) -> TaskStepRecord {
+        for _ in 0..20 {
+            self.tick().await;
+            if let Ok(task) = self.application.tasks.get(task_id).await {
+                assert!(
+                    !matches!(task.state, TaskState::NeedsAttention | TaskState::Uncertain),
+                    "{:?}: {:?}",
+                    task.state,
+                    task.last_error
+                );
+                if let Some(step) = task.steps.last()
+                    && step.kind == kind
+                {
+                    return step.clone();
+                }
+            }
+        }
+        panic!("the task never reached its {kind:?} stage");
+    }
+
+    /// Ends the task's `kind` agent stage with `message` as its final output.
+    async fn settle_stage(&self, task_id: &str, kind: TaskStepKind, message: &str) {
+        let step = self.stage(task_id, kind).await;
+        self.settle_turn(
+            step.chat_id.as_deref().unwrap(),
+            step.turn_id.as_deref().unwrap(),
+            message,
+        )
+        .await;
+    }
+
+    /// Ends the task's verification command successfully.
+    async fn pass_gate(&self, task_id: &str) {
+        let step = self.stage(task_id, TaskStepKind::Verify).await;
+        let project = self
+            .application
+            .tasks
+            .get(task_id)
+            .await
+            .unwrap()
+            .worktree_project_id;
+        let mut address = None;
+        for _ in 0..20 {
+            self.tick().await;
+            if let Ok(gate) = self
+                .application
+                .gates
+                .get(&project, step.gate_id.as_deref().unwrap())
+                .await
+                && let Ok(session) = self.service.status(&gate.session_id).await
+                && session.address.is_some()
+            {
+                address = session.address;
+                break;
+            }
+        }
+        self.exit_terminal(&address.expect("the gate never reached a fixture terminal"));
+    }
+
+    /// The owner starts the assigned CEO and its first turn completes.
+    async fn start_ceo(&self) {
+        self.ok(
+            "POST",
+            "/v2/portfolio/ceo/start",
+            json!({"project_id":"project","chat_id":"ceo"}),
+        )
+        .await;
+        self.settle_turn("ceo", "ceo-startup-v1", "Supervising.")
+            .await;
+        self.tick().await;
+    }
+
+    /// Every wake the CEO conversation holds, dispatched turns first.
+    async fn wakes(&self) -> Vec<String> {
+        let chat = self.application.chats.status("ceo").await.unwrap();
+        let turns = chat.turns.into_iter().map(|turn| (turn.id, turn.text));
+        let queued = chat.message_queue.into_iter().map(|m| (m.id, m.text));
+        turns
+            .chain(queued)
+            .filter(|(id, _)| id.starts_with(WAKE_ID_PREFIX))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    /// The CEO takes the wake that is queued or running and ends that turn.
+    async fn handle_wake(&self) {
+        let mut wake = None;
+        for _ in 0..20 {
+            self.tick().await;
+            let chat = self.application.chats.status("ceo").await.unwrap();
+            wake = chat
+                .turns
+                .into_iter()
+                .find(|turn| turn.id.starts_with(WAKE_ID_PREFIX) && !turn.state.is_terminal())
+                .map(|turn| turn.id);
+            if wake.is_some() {
+                break;
+            }
+        }
+        self.settle_turn("ceo", &wake.expect("no wake was dispatched"), "Noted.")
+            .await;
+        self.tick().await;
     }
 
     async fn send(
@@ -473,4 +675,85 @@ async fn approval_checks_task_templates_like_a_direct_submission() {
     assert_eq!(refused["error"], "project is not registered");
     assert_eq!(f.listed_state(proposal).await, "pending");
     assert!(f.plans().await.is_empty());
+}
+
+const APPROVED_REVIEW: &str =
+    r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
+
+#[tokio::test]
+async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_restarts() {
+    // Arrange: a started CEO whose proposal the owner approved, and the
+    // admitted task driven through its real stages by the controller tick.
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let proposal = f.propose("ceo-plan").await;
+    let approved = f
+        .ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    let task_id = approved["plan"]["runs"][0]["nodes"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ready = format!("Task {task_id} \"Build the fixture feature\" in project project is ready");
+    f.handle_wake().await;
+    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
+        .await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Changed the fixture file.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    // The review ends and the task is Ready, and the controller stops before
+    // the step of that pass that would have queued the wake.
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    f.tick_stopping_before_the_wake().await;
+    let state_before_restart = f.application.tasks.get(&task_id).await.unwrap().state;
+    let wakes_before_restart = f.wakes().await;
+
+    // Act: restart, let the wake be queued, and restart again around it.
+    let f = f.restart().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    let wakes_after_first_restart = f.wakes().await;
+    let owed = f.call("GET", "/v2/portfolio/ceo", None).await.1["wake"].clone();
+    let f = f.restart().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    f.handle_wake().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    // Assert
+    assert_eq!(state_before_restart, TaskState::Ready);
+    assert_eq!(wakes_before_restart.len(), 1);
+    assert!(
+        wakes_before_restart[0]
+            .contains("- The owner approved your proposal for plan ceo-plan \"Proposed work\".")
+    );
+    assert!(!wakes_before_restart[0].contains(&ready));
+    assert_eq!(wakes_after_first_restart.len(), 2);
+    assert!(
+        owed["pending_id"]
+            .as_str()
+            .unwrap()
+            .starts_with(WAKE_ID_PREFIX)
+    );
+    assert_eq!(owed["is_enqueued"], true);
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 2);
+    assert_eq!(wakes.iter().filter(|wake| wake.contains(&ready)).count(), 1);
+    assert!(wakes[1].contains(&ready));
+    let settled = f.call("GET", "/v2/portfolio/ceo", None).await.1["wake"].clone();
+    assert_eq!(settled["pending_id"], Value::Null);
+    assert_eq!(settled["last_error"], Value::Null);
 }
