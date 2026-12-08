@@ -17,6 +17,15 @@ on:
       - 'Cargo.*'
       - '.github/workflows/release-validation.yml'
   workflow_dispatch:
+    inputs:
+      qualification:
+        description: Qualification to run
+        type: choice
+        default: release
+        options:
+          - release
+          - local-embeddings
+          - gate-receipts
 
 permissions:
   contents: read
@@ -29,6 +38,8 @@ jobs:
   linux-candidate:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      QUALIFICATION: ${{ inputs.qualification || 'release' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,7 +51,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Redis 8 binary HNSW and scope smoke
+      - name: Redis 8 HNSW, eviction and fallback qualification
+        if: env.QUALIFICATION != 'gate-receipts'
         shell: bash
         run: |
           set -euo pipefail
@@ -58,13 +70,40 @@ jobs:
           docker exec goblins-ci-redis redis-cli --raw COMMAND INFO FT.SEARCH | grep -qi 'ft.search'
           port="$(docker port goblins-ci-redis 6379/tcp)"
           [[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          printf 'Redis qualification source commit: %s\n' "$(git rev-parse HEAD)"
           GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
-            cargo test --locked -p goblins-core --lib live_ -- --nocapture
+            cargo test --locked -p goblins-core --lib live_ -- --nocapture --test-threads=1
+          if [[ "$QUALIFICATION" == local-embeddings ]]; then
+            provider="$(mktemp -d)"
+            curl --fail --silent --show-error --location --retry 2 --max-time 540 \
+              https://github.com/ollama/ollama/releases/download/v0.32.1/ollama-linux-amd64.tar.zst \
+              --output "$provider/ollama.tar.zst"
+            (cd "$provider" && printf '%s\n' '83b1f22841eb7f6c4900c6797f960ebaa09466874442ea5b8ae3da6980d3914c  ollama.tar.zst' | sha256sum --check)
+            tar --zstd -xf "$provider/ollama.tar.zst" -C "$provider"
+            export OLLAMA_HOST=127.0.0.1:48984 OLLAMA_MODELS="$provider/models" OLLAMA_NO_CLOUD=1
+            "$provider/bin/ollama" serve >"$provider/ollama.log" 2>&1 &
+            provider_pid=$!
+            trap 'kill "$provider_pid" 2>/dev/null || true; docker rm -f goblins-ci-redis >/dev/null 2>&1 || true' EXIT
+            for attempt in {1..30}; do
+              if curl --fail --silent --max-time 2 "http://$OLLAMA_HOST/api/version" >"$provider/version"; then break; fi
+              kill -0 "$provider_pid"
+              sleep 1
+            done
+            test -s "$provider/version"
+            cat "$provider/version"
+            export GOBLINS_EMBED_MODEL=all-minilm:22m GOBLINS_EMBED_PORT=48984
+            export GOBLINS_EMBED_DIGEST=1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef
+            "$provider/bin/ollama" pull "$GOBLINS_EMBED_MODEL"
+            GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_EMBEDDING=1 \
+              cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --nocapture
+          fi
       - name: Build exact-source development archive
+        if: env.QUALIFICATION == 'release'
         run: |
           mkdir -p "$RUNNER_TEMP/goblins-candidate"
           sh scripts/package-dev.sh "$RUNNER_TEMP/goblins-candidate"
       - name: Install verified candidate with disposable test key
+        if: env.QUALIFICATION == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -90,6 +129,7 @@ jobs:
           printf 'Source commit: %s\nPlatform: %s\nRedis 8 HNSW smoke and staged installed binary checks passed. CI-only test signature; no production signing or live-provider qualification.\n' "$commit" "$platform" > "$output/VALIDATION.txt"
           cat "$output/VALIDATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Real Herdr Core terminal and controller restart smoke
+        if: env.QUALIFICATION != 'local-embeddings'
         shell: bash
         run: |
           set -euo pipefail
@@ -102,6 +142,12 @@ jobs:
           tar -xzf "$runtime/herdr.tar.gz" -C "$runtime" herdr-core
           "$runtime/herdr-core" --version
           commit="$(git rev-parse HEAD)"
+          if [[ "$QUALIFICATION" == gate-receipts ]]; then
+            printf 'Live verification receipt source commit: %s\n' "$commit"
+            cargo build --locked -p goblinsd
+            python3 scripts/live-herdr-smoke.py --goblinsd "$GITHUB_WORKSPACE/target/debug/goblinsd" --herdr "$runtime/herdr-core"
+            exit 0
+          fi
           python3 scripts/live-herdr-smoke.py \
             --goblinsd "$RUNNER_TEMP/goblins-install/versions/$commit/bin/goblinsd" \
             --herdr "$runtime/herdr-core" \
@@ -112,8 +158,9 @@ jobs:
         # Same-repository PR candidates are downloadable for owner testing;
         # neither those archives nor main development archives are releases.
         if: >-
-          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          env.QUALIFICATION == 'release' &&
+          ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
         uses: actions/upload-artifact@v4
         with:
           name: goblins-v2-linux-development-${{ github.sha }}

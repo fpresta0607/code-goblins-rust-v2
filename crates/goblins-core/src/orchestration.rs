@@ -411,7 +411,7 @@ mod tests {
     /// Optional integration test against the same isolated Redis 8 instance as
     /// vector qualification. Bad cache contents must never become current state.
     #[tokio::test]
-    async fn live_redis_cache_rejects_poison_and_stale_values_and_recovers_from_failure() {
+    async fn live_redis_cache_falls_back_after_expiration_eviction_and_unavailability() {
         if std::env::var("GOBLINS_TEST_REDIS8").as_deref() != Ok("1") {
             return;
         }
@@ -446,6 +446,16 @@ mod tests {
         assert_eq!(first.source, "sqlite");
         assert_eq!(warm.source, "redis");
         assert_eq!(first.snapshot, warm.snapshot);
+
+        let peer = Orchestration::open(store.clone()).await.unwrap();
+        let (primary, secondary) = tokio::join!(
+            observations.current(&projects, Some("alpha")),
+            peer.current(&projects, Some("alpha")),
+        );
+        for current in [primary.unwrap(), secondary.unwrap()] {
+            assert_eq!(current.source, "redis");
+            assert_eq!(current.snapshot, first.snapshot);
+        }
 
         redis
             .request::<()>(
@@ -518,10 +528,48 @@ mod tests {
         assert_eq!(expired.source, "sqlite");
         assert_eq!(expired.snapshot, new.snapshot);
 
+        // Release validation gives this test a disposable Redis instance and runs
+        // live checks serially because eviction and pause affect the entire server.
+        let admin = Redis::configured().unwrap();
+        let before: redis::InfoDict = admin
+            .request(redis::cmd("INFO").arg("stats"))
+            .await
+            .unwrap();
+        let mut eviction = redis::cmd("CONFIG");
+        eviction.arg(("SET", "maxmemory-policy", "volatile-ttl", "maxmemory", "1"));
+        admin.request::<()>(&eviction).await.unwrap();
+        let still_cached = admin.request::<bool>(redis::cmd("EXISTS").arg(&key)).await;
+        admin
+            .request::<()>(redis::cmd("CONFIG").arg((
+                "SET",
+                "maxmemory",
+                "0",
+                "maxmemory-policy",
+                "noeviction",
+            )))
+            .await
+            .unwrap();
+        let after: redis::InfoDict = admin
+            .request(redis::cmd("INFO").arg("stats"))
+            .await
+            .unwrap();
+        assert!(
+            !still_cached.unwrap(),
+            "Redis should evict the expiring snapshot"
+        );
+        assert!(
+            after.get::<u64>("evicted_keys").unwrap() > before.get::<u64>("evicted_keys").unwrap()
+        );
+        let evicted = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
+        assert_eq!(evicted.source, "sqlite");
+        assert_eq!(evicted.snapshot, new.snapshot);
+
         // The harness operates an isolated instance. Drop only the specific
         // cache socket opened by this test, from a separate admin connection.
         let client_id: i64 = redis.request(redis::cmd("CLIENT").arg("ID")).await.unwrap();
-        let admin = Redis::configured().unwrap();
         let disconnected: i64 = admin
             .request(redis::cmd("CLIENT").arg("KILL").arg("ID").arg(client_id))
             .await
@@ -545,6 +593,44 @@ mod tests {
         assert_eq!(recovered.snapshot, new.snapshot);
         let active_client_id: i64 = redis.request(redis::cmd("CLIENT").arg("ID")).await.unwrap();
         assert_ne!(client_id, active_client_id);
+
+        let errors_before = observations.diagnostics().redis_errors;
+        admin
+            .request::<()>(redis::cmd("CLIENT").arg(("PAUSE", "3000", "ALL")))
+            .await
+            .unwrap();
+        let during_outage = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
+        assert_eq!(during_outage.source, "sqlite");
+        assert_eq!(during_outage.snapshot, new.snapshot);
+        assert!(observations.diagnostics().redis_errors > errors_before);
+
+        task(&store, "a", "alpha", "reviewing").await;
+        let updated = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap();
+        assert_eq!(updated.source, "sqlite");
+        assert!(updated.snapshot.revision > new.snapshot.revision);
+        assert_eq!(updated.snapshot.observations[0].state, "reviewing");
+        tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            loop {
+                let current = observations
+                    .current(&projects, Some("alpha"))
+                    .await
+                    .unwrap();
+                assert_eq!(current.snapshot, updated.snapshot);
+                if current.source == "redis" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("Redis should serve the updated snapshot after the pause");
+
         redis
             .request::<()>(redis::cmd("DEL").arg(&key))
             .await

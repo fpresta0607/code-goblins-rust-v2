@@ -114,6 +114,67 @@ def smoke(binary, herdr, root, install_root=None):
         assert (project / "launches").read_text().splitlines() == ["started"], "terminal was launched again"
         assert "herdr-finished" in json.dumps(cli("session", "read", "live-terminal"))
         print("Verified one launch, stable Herdr terminal identity, restart recovery, and retained output.")
+
+        source = project / "source.txt"
+        source.write_text("verified fixture\n", encoding="utf-8")
+        git = ["git", "-C", project, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+               "-c", "user.name=Goblins qualification", "-c", "user.email=qualification@example.invalid"]
+        subprocess.run([*git, "init", "--quiet"], check=True, timeout=10)
+        subprocess.run([*git, "add", "--", "source.txt"], check=True, timeout=10)
+        subprocess.run([*git, "commit", "--quiet", "-m", "add qualification input"], check=True, timeout=10)
+        head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True, timeout=10).strip()
+        cli("project", "add", "--id", "gate-smoke", "--name", "Gate smoke", "--cwd", project)
+
+        gate_file = root / "gate.json"
+        environment = "herdr-sha256:" + hashlib.sha256(herdr.read_bytes()).hexdigest()
+        gate = {"environment_digest": environment, "resources": json.loads(resources.read_text()),
+                "id": "fresh-check", "argv": ["/usr/bin/test", "-s", "source.txt"]}
+        gate_file.write_text(json.dumps(gate), encoding="utf-8")
+        cli("gate", "run", "gate-smoke", "--file", gate_file)
+        wait_for("a fresh gate receipt", lambda: cli("gate", "status", "gate-smoke", "fresh-check")["gate"]["status"] == "passed")
+        receipt = cli("gate", "status", "gate-smoke", "fresh-check")["gate"]
+        assert receipt["head"] == head and receipt["verified_fingerprint"] == receipt["input"]["digest"]
+        assert receipt["environment_digest"] == environment and receipt["command"] == gate["argv"]
+
+        started, finish = root / "gate-started", root / "gate-finish"
+        gate.update(id="stale-check", argv=["/bin/sh", "-c",
+                    'touch "$1"; while [ ! -f "$2" ]; do sleep 0.1; done; test -s source.txt',
+                    "gate-smoke", str(started), str(finish)])
+        gate_file.write_text(json.dumps(gate), encoding="utf-8")
+        cli("gate", "run", "gate-smoke", "--file", gate_file)
+        wait_for("the verification command to start", started.exists)
+
+        other_project = root / "other-project"
+        subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", project, other_project], check=True, timeout=10)
+        cli("project", "add", "--id", "queued-gate-smoke", "--name", "Queued gate smoke", "--cwd", other_project)
+        ran = root / "queued-gate-ran"
+        queued_gate = {**gate, "id": "queued-check", "argv": ["/usr/bin/touch", str(ran)]}
+        gate_file.write_text(json.dumps(queued_gate), encoding="utf-8")
+        queued_session = cli("gate", "run", "queued-gate-smoke", "--file", gate_file)["gate"]["session_id"]
+
+        def blocked_by_capacity():
+            record = cli("session", "status", queued_session)["session"]
+            return record["launch_state"] == "queued" and any(
+                reason["code"] == "concurrency" and reason["available"] == 0
+                for reason in record["queue_reasons"]
+            )
+
+        wait_for("the second gate to wait for capacity",
+                 blocked_by_capacity)
+        assert not ran.exists(), "the second gate ran before the first released capacity"
+
+        source.write_text("changed during verification\n", encoding="utf-8")
+        finish.touch()
+        wait_for("a changed verification input to be rejected",
+                 lambda: cli("gate", "status", "gate-smoke", "stale-check")["gate"]["status"] == "stale")
+        stale = cli("gate", "status", "gate-smoke", "stale-check")["gate"]
+        assert stale["verified_fingerprint"] is None
+        print("Verified live gate receipts bind the command, environment and Git HEAD, and reject changed content.")
+        wait_for("the queued gate to pass after capacity was released",
+                 lambda: cli("gate", "status", "queued-gate-smoke", "queued-check")["gate"]["status"] == "passed")
+        assert ran.exists()
+        print("Verified two projects share one verification slot and the queued command starts after capacity is released.")
+
         stop_controller()
         os.chmod(root, 0o700)
         snapshot = root / "private-recovery-snapshot"
@@ -134,7 +195,8 @@ def smoke(binary, herdr, root, install_root=None):
         finally:
             if socket_path.is_socket():
                 env = dict(os.environ, HC_SOCKET=str(socket_path), XDG_STATE_HOME=str(state / "herdr"))
-                subprocess.run([herdr, "--session", session, "server", "stop"], env=env, timeout=15)
+                subprocess.run([herdr, "server", "stop"], env=env, check=True, timeout=15)
+                wait_for("isolated Herdr shutdown", lambda: not socket_path.is_socket(), timeout=15)
 
 
 if __name__ == "__main__":

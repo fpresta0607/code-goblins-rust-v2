@@ -252,6 +252,8 @@ const a2uiPreview = [
   { version: "v0.9.1", createSurface: { surfaceId: "fixture", catalogId: "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json" } },
   { version: "v0.9.1", updateComponents: { surfaceId: "fixture", components: [{ id: "root", component: "Text", text: { path: "/summary" } }] } },
   { version: "v0.9.1", updateDataModel: { surfaceId: "fixture", path: "/summary", value: "A2UI verification details" } },
+  { version: "v0.9.1", createSurface: { surfaceId: "quest-fixture", catalogId: "https://codegoblins.local/a2ui/quest/v0_9_1" } },
+  { version: "v0.9.1", updateComponents: { surfaceId: "quest-fixture", components: [{id:"root",component:"QuestPanel",title:"Workshop quest",child:"body"},{id:"body",component:"Text",text:"Review the reported test evidence."}] } },
 ].map(value => JSON.stringify(value)).join("\n");
 const question = { id: "release-order", project_id: "atlas", prompt: "Which task should run first?\n\n```goblin-ui\n"+JSON.stringify({version:1,kind:"bar",title:"Decision evidence",unit:"minutes",items:[{label:"Checks",value:2},{label:"Review",value:5}]})+"\n```", choices: ["Run checks", "Review changes"], recommended: 0, answer: null };
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
@@ -1014,6 +1016,17 @@ try {
   );
   await page.getByText("A2UI verification details", { exact: true }).waitFor();
   await page.locator(".goblin-a2ui").getByText("Agent artifact",{exact:true}).first().waitFor();
+  const quest = page.getByRole("region",{name:"Workshop quest",exact:true});
+  const questTitle = quest.getByRole("heading", { name: "Workshop quest", exact: true });
+  await questTitle.waitFor();
+  await quest.getByText("Review the reported test evidence.",{exact:true}).waitFor();
+  assert.equal(await quest.getByRole("button").count(),0);
+  await expect(questTitle).toHaveCSS("font-family", /Pixelify Sans/);
+  await expect(questTitle).toHaveCSS("color", "rgb(24, 33, 40)");
+  await expect(quest.locator(".goblin-quest-plaque")).toHaveCSS("clip-path", /^polygon/);
+  await quest.scrollIntoViewIfNeeded();
+  await expect(quest).toBeInViewport({ ratio: 0.95 });
+  await shot("goblins-home-a2ui-quest.png");
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();
@@ -1236,6 +1249,36 @@ try {
   await newChat
     .getByLabel("Message", { exact: true })
     .fill("A separate conversation draft");
+  const chatTabs = page.getByRole("tab", { name: "Chat", exact: true });
+  const splitChatId = await chatTabs.last().getAttribute("id");
+  assert.ok(splitChatId);
+  const splitChatTab = page.locator(`[id="${splitChatId}"]`);
+  const splitTabset = page.locator(".flexlayout__tabset").filter({ has: splitChatTab });
+  const boardTab = page.getByRole("tab", { name: "Board", exact: true });
+  await expect(boardTab).toBeVisible();
+  await splitTabset.getByRole("button", { name: "Maximize tabset", exact: true }).click();
+  await expect(boardTab).toBeHidden();
+  await expect(newChat.getByLabel("Message", { exact: true })).toHaveValue("A separate conversation draft");
+  await splitTabset.getByRole("button", { name: "Restore tabset", exact: true }).click();
+  await expect(boardTab).toBeVisible();
+
+  const originalTabset = page.locator(".flexlayout__tabset").filter({ has: boardTab });
+  await expect(originalTabset.locator(splitChatTab)).toHaveCount(0);
+  await boardTab.click();
+  const sourceBox = await splitChatTab.boundingBox();
+  const destinationBox = await board.boundingBox();
+  assert.ok(sourceBox && destinationBox);
+  const destinationX = destinationBox.x + destinationBox.width / 2;
+  const destinationY = destinationBox.y + destinationBox.height / 2;
+  await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(destinationX, destinationY, { steps: 16 });
+  await page.mouse.move(destinationX + 2, destinationY);
+  await page.mouse.up();
+  await expect(originalTabset.locator(splitChatTab)).toHaveCount(1);
+  await splitChatTab.click();
+  await expect(newChat.getByLabel("Message", { exact: true })).toHaveValue("A separate conversation draft");
+
   await page.locator(".sidebar-project-settings > summary").click();
   await page.getByRole("button", { name: "Studio", exact: true }).click();
   await page.getByRole("button", { name: "Atlas", exact: true }).click();
@@ -1607,7 +1650,7 @@ try {
   await page.getByRole("button", { name: "Close project form", exact: true }).click();
   assert.deepEqual(errors, []);
   console.log(
-    "Home browser check passed: native chat and explicit takeover, authenticated live PTY + credits, resize and independent layouts, bounded task resume, context, fresh verification/commit/ship/merge, durable MCP approval history, mobile focus, and view-close isolation.",
+    "Home browser check passed: native chat and explicit takeover, authenticated live PTY + credits, tile drag, resize and maximize/restore, independent layouts, bounded task resume, context, fresh verification/commit/ship/merge, durable MCP approval history, mobile focus, and view-close isolation.",
   );
 } catch (error) {
   await shot("goblins-home-failure.png");
