@@ -231,6 +231,11 @@ Test single-machine operation without Redis.
   The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
   A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in, and on Windows the launcher unlocks the Linux keyring with the owner's Windows sign-in so nothing is asked at each start.
   Where no keyring is available, keys are kept in an owner-only encrypted file.
+  Environment variables are edited in Settings for all projects or for one project, where a project's own value wins; a plain value is shown and editable, and a secret is shown only as a mask with the time it last changed.
+  A name that looks sensitive can only be saved as a secret, and no endpoint, log, chat or journal ever returns a secret value.
+  A variable reaches an agent only through the environment of its session when the session starts, limited to the agents the owner named for it, and never through a prompt or a file in the repository.
+  A project's local environment file is kept outside the repository and linked into each of its worktrees, so it is entered once and is never committed.
+  When a quest needs a variable that is missing, the CEO raises one step card and the owner types the value into a masked field the CEO cannot read.
   Sign-in state is checked, not declared: a login is shown as ready only after the engine has seen it work, and when a provider reports an expired or missing login the engine marks it not ready and raises a sign-in step card.
   Later launches reopen the durable assigned CEO without duplicating turns.
   Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
