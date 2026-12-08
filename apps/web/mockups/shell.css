@@ -389,6 +389,14 @@ kbd { display: inline-grid; place-items: center; min-width: var(--space-6); heig
 .face { position: relative; display: grid; place-items: center; width: 64px; height: 64px; border-radius: var(--radius-surface); background: color-mix(in srgb, var(--color-surface) 80%, transparent); }
 .face > :not(.goblin) { position: absolute; right: var(--space-1); bottom: var(--space-1); }
 
+/* Checking tiers: which checks run at each tier */
+.matrix { display: grid; grid-template-columns: minmax(0, 260px) repeat(4, 104px); align-items: center; gap: var(--space-2) var(--space-3); }
+.matrix-head { font-weight: 600; }
+.matrix-label { color: var(--color-muted); }
+.cell { width: var(--space-4); height: var(--space-4); background: var(--color-tint); }
+.cell.is-on { background: var(--color-action); }
+.matrix-count { font: 400 var(--text-lg)/1 var(--font-display); }
+
 /* Pieces */
 .pieces { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-8); padding: var(--space-6); background: var(--color-canvas); border: 1px solid var(--color-divider); border-radius: var(--radius-surface); }
 .piece { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }

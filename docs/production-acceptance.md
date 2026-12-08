@@ -62,6 +62,7 @@ No independent cloud spend, credentials or subscription entitlements are inferre
   The CEO picks a playbook that fits the request, fills it in and proposes it as one card; it writes a new graph only when no playbook fits.
   The owner can edit a proposed graph and save it as a playbook.
   Ship playbooks for design work, a bug fix, a new feature and a security review.
+  The design playbook runs research with references, a direction the owner approves as pictures, the build from tokens, a critique on a different model against DESIGN.md in both themes, and a browser test; it names its skills and connectors, and each optional connector has a free fallback.
 - [ ] A05 AFK toggle, authority boundaries and return reports.
 - [ ] A06 Scheduled asks, missed-run recovery and recurring work.
 - [ ] A07 Pause, resume, switch, steer and recover agents without losing work.
@@ -157,6 +158,8 @@ Test single-machine operation without Redis.
   First launch is led by the CEO in three cards: agents, projects, and who runs the CEO.
   Each supported agent is shown as found, signed in or not installed, and signing in or installing is one press that opens a step card.
   A new owner reaches a working CEO without opening a terminal or editing a file.
+  Accounts and provider keys are listed in Settings with their logos and what each is used for; a key is entered once, stored in the operating system's keychain, never shown again and never passed to an agent as text.
+  The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
   Sign-in state is checked, not declared: a login is shown as ready only after the engine has seen it work, and when a provider reports an expired or missing login the engine marks it not ready and raises a sign-in step card.
   Later launches reopen the durable assigned CEO without duplicating turns.
   Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
@@ -197,6 +200,21 @@ Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger r
 Prove a queued gate is progress, not a stalled task.
 Preserve independent test execution, environment digests, and evidence that checks apply to the delivered content.
 The reviewer runs on a different harness or model than the author, and the author never certifies its own work.
+Checking is sized to the change in four tiers, and the tier is chosen once, when the task is created, and frozen in its receipt.
+Risk paths (sign-in, payments, migrations, secrets, deletions, publication, production) are matched by path and size, never decided by the worker, and they override a lower class.
+The classifier, JEV or the built-in rules, can raise a tier and can never lower one; every override is recorded.
+
+| Tier | Trigger | Stages | Repairs | Owner |
+|---|---|---|---|---|
+| Mechanical | Docs, config or an exact transformation, 50 lines or fewer, no risk path | Project checks | 1 | Reads the recap |
+| Standard | An ordinary feature or fix, no risk path | Three to five acceptance checks written first, project checks, review on a different model | 2 | Reads the recap |
+| Deep | A large diff, a public interface, work across modules, or a user-facing flow | A full acceptance contract written first, review on a different model, a tester that uses the running product without reading the code and attaches pictures or terminal output, merge train | 3 | Reads the evidence if they wish |
+| Critical | Any risk path | Everything in Deep, plus a security review and an adversarial test on the strongest model | 3, then stop | Approves in the Command Center before merge |
+
+Reviewers and testers report and never repair; the author repairs inside the budget and a spent budget stops the task at the Command Center.
+A skipped or neutral check counts as not run, and every pass names the evidence it rests on.
+A playbook carries the graph, the roles, the skills, the connectors and the contract template for each tier; policy carries the tier rules, risk paths, size limits, repair budgets and the model for each role.
+Classification applies to every task a goblin runs, including helper goblins and repairs, not only to what the CEO dispatches.
 Two tasks ride one merge train, one is made to fail, the train splits, the passing task lands and the failing task returns to its worker.
 A high-risk task stops at the Command Center; an ordinary verified task lands without owner action and appears in the CEO's recap.
 Refuse destructive cleanup of unlanded work.

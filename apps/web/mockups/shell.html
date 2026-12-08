@@ -740,7 +740,10 @@ running 14 tests
               <div class="route-card">
                 <div class="graph">
                   <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">The CEO proposes Checkout redesign</span></div>
-                  <button type="button" class="pick" aria-label="Playbook" title="Playbook"><svg aria-hidden="true"><use href="#i-quests"/></svg>Design work<span class="pick-note">playbook</span></button>
+                  <div class="piece-row">
+                    <button type="button" class="pick" aria-label="Playbook" title="Playbook"><svg aria-hidden="true"><use href="#i-quests"/></svg>Design work<span class="pick-note">playbook</span></button>
+                    <button type="button" class="pick" aria-label="Checking tier" title="Checking"><svg aria-hidden="true"><use href="#i-shield"/></svg>Deep<span class="pick-note">checking</span></button>
+                  </div>
                   <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/researcher.png" alt=""><span class="crew-text"><span class="crew-name">Research</span><span class="crew-meta">Wren<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg>Gemini 3 Pro</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>2</span></button>
                   <button type="button" class="graph-stage is-open"><img class="goblin" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-text"><span class="crew-name">Design</span><span class="crew-meta">Iris<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5 high</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>2<svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
                   <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/builder.png" alt=""><span class="crew-text"><span class="crew-name">Build</span><span class="crew-meta">Pip<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>1</span></button>
@@ -1084,6 +1087,10 @@ test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
             <span class="plan-step is-now"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span>Run the full suite</span>
             <span class="plan-step">Hand the patch to Moss</span>
           </div>
+        </div>
+        <div class="piece is-wide">
+          <h3 class="piece-title">How much checking a change gets. The tier is set when the quest is created and can only go up</h3>
+          <div class="matrix" role="img" aria-label="Checks that run at each of the four tiers"><span></span><span class="matrix-head">Mechanical</span><span class="matrix-head">Standard</span><span class="matrix-head">Deep</span><span class="matrix-head">Critical</span><span class="matrix-label">Project checks</span><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Acceptance written first</span><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Review on a different model</span><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Tested in the running product</span><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Security review</span><i class="cell"></i><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><span class="matrix-label">Merge train</span><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">You approve</span><i class="cell"></i><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><span class="matrix-label">Repairs before it stops</span><span class="matrix-count">1</span><span class="matrix-count">2</span><span class="matrix-count">3</span><span class="matrix-count">3</span></div>
         </div>
         <div class="piece">
           <h3 class="piece-title">Playbooks: saved graphs the CEO picks from</h3>
