@@ -6,7 +6,7 @@
 //! process, so these cases can run beside the rest of the workspace suite.
 
 use goblins_core::{
-    gates::{GateService, MergeRequest, RunGate, ShipRequest},
+    gates::{CommitRequest, GateService, MergeRequest, RunGate, ShipRequest},
     projects::{ProjectService, RegisterProject},
     resources::{EnforcementMode, ResourcePolicy, ResourceRequest},
     session::SessionService,
@@ -631,6 +631,82 @@ async fn run_case(name: &str, root: PathBuf) {
             );
             assert_eq!(fixture.effects(), before);
         }
+        "remote_default_branch_is_refused_by_commit_and_ship" => {
+            git(&fixture.repo, &["branch", "--move", "trunk"]);
+            git(
+                &fixture.repo,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/trunk",
+                ],
+            );
+            let commit = fixture
+                .gates
+                .commit(
+                    "project",
+                    CommitRequest {
+                        operation_id: "commit".into(),
+                        branch: "trunk".into(),
+                        message: "Direct to default".into(),
+                        expected_fingerprint: "unused".into(),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(commit.to_string().contains("task branch"), "{commit:#}");
+            let ship = fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap_err();
+            assert!(ship.to_string().contains("default branch"), "{ship:#}");
+            let pushes = fixture
+                .calls("git")
+                .into_iter()
+                .filter(|call| call["argv"].as_array().unwrap().contains(&json!("push")))
+                .count();
+            assert_eq!(pushes, 0);
+        }
+        "rejected_push_is_a_definite_failure_naming_the_branch" => {
+            let other = fixture.root.join("other clone");
+            fs::create_dir(&other).unwrap();
+            git(&other, &["init", "--quiet", "--initial-branch", BRANCH]);
+            git(&other, &["config", "user.name", "Other"]);
+            git(&other, &["config", "user.email", "other@example.invalid"]);
+            git(&other, &["config", "commit.gpgsign", "false"]);
+            fs::write(other.join("other.md"), "different history\n").unwrap();
+            git(&other, &["add", "other.md"]);
+            git(&other, &["commit", "--quiet", "-m", "Different commit"]);
+            git(
+                &other,
+                &[
+                    "push",
+                    "--quiet",
+                    fixture.remote.to_str().unwrap(),
+                    &format!("HEAD:refs/heads/{BRANCH}"),
+                ],
+            );
+
+            let request = fixture.ship_request("ship");
+            let record = fixture
+                .gates
+                .ship("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(record.state, "failed", "{record:?}");
+            let message = record.error.as_deref().unwrap();
+            assert!(message.contains(BRANCH), "{message}");
+            assert!(
+                message.contains("already exists on the remote with different commits"),
+                "{message}"
+            );
+            assert_eq!(fixture.gh_count("create"), 0);
+            let before = fixture.effects();
+            let retry = fixture.gates.ship("project", request).await.unwrap();
+            assert_eq!(retry.state, "failed");
+            assert_eq!(fixture.effects(), before);
+        }
         _ => panic!("unknown isolated delivery case"),
     }
 }
@@ -663,4 +739,14 @@ fn queued_merge_head_change_is_observed_without_repeating_merge() {
 #[test]
 fn lost_merge_reply_does_not_repeat_ready_or_merge() {
     isolated_case("lost_merge_reply_does_not_repeat_ready_or_merge");
+}
+
+#[test]
+fn rejected_push_is_a_definite_failure_naming_the_branch() {
+    isolated_case("rejected_push_is_a_definite_failure_naming_the_branch");
+}
+
+#[test]
+fn remote_default_branch_is_refused_by_commit_and_ship() {
+    isolated_case("remote_default_branch_is_refused_by_commit_and_ship");
 }

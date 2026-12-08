@@ -8,8 +8,14 @@ pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
 #[error("delivery operation not found")]
 pub struct OperationNotFound;
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the remote rejected the push: branch `{0}` already exists on the remote with different commits; use a new branch name or reconcile it with the remote"
+)]
+struct PushRejected(String);
+
 use crate::{
-    projects::{ProjectService, bounded_text, git_read, run_read, validate_id},
+    projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
     state::{StateError, StateStore, now_ms},
@@ -420,7 +426,7 @@ impl GateService {
             .branch
             .context("create a named branch before shipping this detached worktree")?;
         ensure!(
-            !["main", "master"].contains(&branch.as_str()),
+            !is_default_branch(&project.cwd, &branch).await?,
             "shipping requires a task branch, not the default branch"
         );
         let clean = git_read(
@@ -483,6 +489,10 @@ impl GateService {
                 record.state = "created".into();
                 record.url = Some(url);
             }
+            Err(error) if error.is::<PushRejected>() => {
+                record.state = "failed".into();
+                record.error = Some(error.to_string());
+            }
             Err(_) => {
                 record.state = "uncertain".into();
                 record.error=Some("shipping stopped after durable intent; inspect the branch and pull request before taking another action".into());
@@ -502,7 +512,7 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let push = format!("{}:refs/heads/{branch}", record.head);
-        run_read(
+        let pushed = run_read(
             Command::new("git")
                 .arg("-C")
                 .arg(cwd)
@@ -511,8 +521,15 @@ impl GateService {
             128 * 1024,
             Duration::from_secs(120),
         )
-        .await?
-        .checked()?;
+        .await?;
+        if pushed.status == 1
+            && String::from_utf8_lossy(&pushed.stdout)
+                .lines()
+                .any(|line| line.starts_with('!') && line.contains("[rejected]"))
+        {
+            return Err(PushRejected(branch.into()).into());
+        }
+        pushed.checked()?;
         self.assert_ship_fence(record).await?;
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;

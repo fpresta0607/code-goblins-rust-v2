@@ -1541,3 +1541,126 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
         .await;
     assert_eq!(fixture.active().await.state, TaskState::Ready);
 }
+
+struct TrackedSource {
+    other: PathBuf,
+    remote: PathBuf,
+}
+
+fn git_text(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// The source tracks a local bare "origin"; a second clone moves the remote
+/// ahead of it. No network remote is ever contacted.
+fn track_origin(fixture: &Fixture) -> TrackedSource {
+    let remote = fixture.root.path().join("origin.git");
+    fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "--quiet", "--bare"]);
+    let branch = git_text(&fixture.source, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(
+        &remote,
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+    );
+    git(
+        &fixture.source,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(
+        &fixture.source,
+        &["push", "--quiet", "-u", "origin", "HEAD"],
+    );
+    let other = fixture.root.path().join("other");
+    git(
+        fixture.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    TrackedSource { other, remote }
+}
+
+fn advance_remote(tracked: &TrackedSource) {
+    git(
+        &tracked.other,
+        &[
+            "-c",
+            "user.name=Other",
+            "-c",
+            "user.email=other@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "remote work",
+        ],
+    );
+    git(&tracked.other, &["push", "--quiet", "origin", "HEAD"]);
+}
+
+#[tokio::test]
+async fn task_creation_refuses_a_default_base_that_is_behind_its_remote() {
+    let fixture = Fixture::new().await;
+    let tracked = track_origin(&fixture);
+    advance_remote(&tracked);
+
+    let error = fixture.tasks.create(fixture.request()).await.unwrap_err();
+
+    let message = error.to_string();
+    assert!(
+        message.contains("behind its remote by 1 commit"),
+        "{message}"
+    );
+    assert!(fixture.tasks.get("task").await.is_err());
+}
+
+#[tokio::test]
+async fn task_creation_accepts_an_explicit_base_even_when_behind_its_remote() {
+    let fixture = Fixture::new().await;
+    let tracked = track_origin(&fixture);
+    advance_remote(&tracked);
+    let mut request = fixture.request();
+    request.base = git_text(&fixture.source, &["rev-parse", "HEAD"]);
+
+    let task = fixture.tasks.create(request).await.unwrap();
+
+    assert!(task.last_error.is_none());
+}
+
+#[tokio::test]
+async fn task_creation_notes_an_unreachable_remote_and_proceeds() {
+    let fixture = Fixture::new().await;
+    let tracked = track_origin(&fixture);
+    fs::remove_dir_all(&tracked.remote).unwrap();
+
+    let task = fixture.tasks.create(fixture.request()).await.unwrap();
+
+    assert!(
+        task.last_error
+            .as_deref()
+            .is_some_and(|note| note.contains("could not be reached")),
+        "{:?}",
+        task.last_error
+    );
+}
+
+#[tokio::test]
+async fn task_creation_from_an_up_to_date_checkout_has_no_note() {
+    let fixture = Fixture::new().await;
+    track_origin(&fixture);
+
+    let task = fixture.tasks.create(fixture.request()).await.unwrap();
+
+    assert!(task.last_error.is_none());
+}

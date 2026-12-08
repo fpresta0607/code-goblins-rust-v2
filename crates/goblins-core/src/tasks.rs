@@ -80,6 +80,37 @@ fn default_base() -> String {
     "HEAD".into()
 }
 
+/// Refuses a checkout that is behind its upstream after a bounded fetch. An
+/// unreachable remote is returned as a note instead of blocking offline work.
+async fn check_against_remote(cwd: &Path) -> Result<Option<String>> {
+    if git_read(cwd, &["remote", "get-url", "origin"], 4096)
+        .await?
+        .status
+        != 0
+    {
+        return Ok(None);
+    }
+    if !git_read(cwd, &["fetch", "--quiet", "origin"], 64 * 1024)
+        .await
+        .is_ok_and(|fetch| fetch.status == 0)
+    {
+        return Ok(Some(
+            "origin could not be reached; the base was not compared with the remote".into(),
+        ));
+    }
+    let behind = git_read(cwd, &["rev-list", "--count", "HEAD..@{upstream}"], 4096).await?;
+    if behind.status != 0 {
+        return Ok(None);
+    }
+    let behind: u64 = String::from_utf8(behind.stdout)?.trim().parse()?;
+    ensure!(
+        behind == 0,
+        "the checkout is behind its remote by {behind} commit{}; update it or name an explicit base",
+        if behind == 1 { "" } else { "s" }
+    );
+    Ok(None)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeTask {
@@ -367,6 +398,11 @@ impl TaskService {
             (-1000..=1000).contains(&request.gate.priority),
             "gate priority is out of bounds"
         );
+        let remote_note = if request.base == default_base() {
+            check_against_remote(&project.cwd).await?
+        } else {
+            None
+        };
         let resolved = git_read(
             &project.cwd,
             &[
@@ -415,7 +451,7 @@ impl TaskService {
             plan: None,
             review: None,
             cleanup: CleanupState::Retained,
-            last_error: None,
+            last_error: remote_note,
             created_at_ms: now,
             updated_at_ms: now,
         };
