@@ -3,6 +3,63 @@ import type { IconName } from "../../Icon";
 export type HelpStartId = "quest" | "card" | "away" | "tile";
 export type HelpStart = { id: HelpStartId; icon: IconName; name: string; detail: string };
 export type HelpKey = { keys: readonly string[]; label: string };
+export type Idea = { id: string; icon: IconName; name: string; detail: string; text: string; press: string };
+
+export const IDEAS = [
+  {
+    id: "ceo",
+    icon: "crown",
+    name: "The CEO",
+    detail: "you talk to one CEO",
+    text: "You talk to one CEO. Say what you want, and it decides who does the work.",
+    press: "Open CEO",
+  },
+  {
+    id: "quest",
+    icon: "task",
+    name: "Quests",
+    detail: "work, checked before it lands",
+    text: "A quest is one piece of work, and it is checked before it lands.",
+    press: "New quest",
+  },
+  {
+    id: "goblin",
+    icon: "watch",
+    name: "Goblins",
+    detail: "one agent at work each",
+    text: "Each goblin is one agent at work. Open one to watch its session.",
+    press: "Find goblins",
+  },
+  {
+    id: "command-center",
+    icon: "inbox",
+    name: "Command Center",
+    detail: "what needs you, one card each",
+    text: "When something needs you, it waits in the Command Center as one card.",
+    press: "Open cards",
+  },
+  {
+    id: "away",
+    icon: "moon",
+    name: "Away",
+    detail: "the mode for when you step out",
+    text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.",
+    press: "Turn on",
+  },
+] as const satisfies readonly Idea[];
+
+export type IdeaId = (typeof IDEAS)[number]["id"];
+
+export const TOUR = {
+  title: "A short tour",
+  text: "The tour shows five ideas, one card each. Help can start it again at any time.",
+  start: "Start tour",
+  decline: "Not now",
+  leave: "End tour",
+  next: "Next",
+  done: "Done",
+  detail: "five cards from the CEO",
+} as const;
 
 /** The four ways to start. */
 export const HELP_STARTS: readonly HelpStart[] = [

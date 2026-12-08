@@ -3,9 +3,11 @@ import type { DraftStore } from "../chat-drafts";
 import type { OperationIntents } from "../operation-intents";
 import type { Theme } from "../theme";
 import type { ComposerMode } from "../ui/composer-mode";
+import type { IdeaId } from "../ui/help/help-content";
 import type { Decisions } from "../use-decisions";
 import type { Chat, Project, WorkspaceClient } from "../workspace-api";
 import type { CrewMember, CrewSources } from "./crew-model";
+import type { TourEvent, TourState } from "./tour-model";
 import type { FirstRun } from "./use-first-run";
 import type { TileArea } from "./use-tile-area";
 
@@ -29,6 +31,9 @@ export type Shell = {
   isPhone: boolean;
   tiles: TileArea;
   firstRun: FirstRun;
+  tour: TourState;
+  moveTour: (event: TourEvent) => void;
+  openIdea: (id: IdeaId) => void;
   openGoblin: (chatId: string) => void;
   openCommandCenter: () => void;
   openUsage: (chatId: string | null) => void;

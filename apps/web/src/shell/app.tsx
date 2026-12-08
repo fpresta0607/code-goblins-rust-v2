@@ -3,6 +3,7 @@ import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import { persistMode, readMode, type ComposerMode } from "../ui/composer-mode";
+import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
 import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
@@ -16,6 +17,7 @@ import { isCeoRunning } from "./first-run-cards";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
+import { nextTourState, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useFirstRun } from "./use-first-run";
 import { useTileArea } from "./use-tile-area";
@@ -47,6 +49,7 @@ export function ShellApp() {
   const tiles = useTileArea();
   const isPhone = usePhone();
   const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
+  const [tour, setTour] = useState<TourState>(() => readTour(localStorage));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
     applyTheme(stored, document.documentElement);
@@ -60,6 +63,7 @@ export function ShellApp() {
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
+  useEffect(() => persistTour(tour, localStorage), [tour]);
 
   const { openLauncher, focus } = tiles;
   useEffect(() => {
@@ -102,12 +106,33 @@ export function ShellApp() {
   );
   const crew = useMemo(() => buildCrew(crewSources), [crewSources]);
   const ceoChat = chats.find((chat) => chat.id === ceo?.chat_id);
-  const firstRun = useFirstRun({ token, api, ceo, projects, isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat), refresh: data.refresh });
+  const moveTour = (event: TourEvent) => setTour((current) => nextTourState(current, event));
+  const firstRun = useFirstRun({
+    token,
+    api,
+    ceo,
+    projects,
+    isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat),
+    refresh: data.refresh,
+    onFinish: () => moveTour("offer"),
+  });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
   const newQuest = () => {
     setView("home");
     setFocusRevision((revision) => revision + 1);
+  };
+  const setMode = (next: ComposerMode) => {
+    persistMode(next, localStorage);
+    setModeState(next);
+  };
+  const openCommandCenter = () => tiles.open({ kind: "command-center" });
+  const ideaOpeners: Readonly<Record<IdeaId, () => void>> = {
+    ceo: () => setView("ceo"),
+    quest: newQuest,
+    goblin: () => tiles.openLauncher(null),
+    "command-center": openCommandCenter,
+    away: () => setMode("away"),
   };
   const shell: Shell = {
     token,
@@ -123,10 +148,7 @@ export function ShellApp() {
     crewSources,
     decisions,
     mode,
-    setMode: (next) => {
-      persistMode(next, localStorage);
-      setModeState(next);
-    },
+    setMode,
     theme,
     setTheme: (next) => {
       applyTheme(next, document.documentElement);
@@ -136,8 +158,11 @@ export function ShellApp() {
     isPhone,
     tiles,
     firstRun,
+    tour,
+    moveTour,
+    openIdea: (id) => ideaOpeners[id](),
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
-    openCommandCenter: () => tiles.open({ kind: "command-center" }),
+    openCommandCenter,
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
     showCeo: () => setView("ceo"),
