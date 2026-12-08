@@ -142,5 +142,13 @@ class InstallerTests(unittest.TestCase):
             INSTALL.status(link)
 
 
+    def test_packaging_script_puts_only_accepted_files_at_the_archive_root(self):
+        script = Path(__file__).with_name("package-dev.sh").read_text(encoding="utf8")
+        accepted = {"README.md", "LICENSE"}
+
+        at_root = {name for line in script.splitlines() if line.startswith("cp ") and line.rstrip().endswith('"$TEMP/$NAME/"') for name in line.split()[1:-1]}
+
+        self.assertEqual(at_root - accepted, set())
+
 if __name__ == "__main__":
     unittest.main()
