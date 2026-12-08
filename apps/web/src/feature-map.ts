@@ -1,0 +1,153 @@
+import type { Decision } from "./decision-queue";
+import type { FirstRunStep } from "./shell/first-run-cards";
+import type { UNAVAILABLE_TOOLS } from "./shell/launcher-tile";
+import type { TileContent } from "./shell/tile-layout";
+import type { Theme } from "./theme";
+import type { LauncherToolId } from "./ui/launcher";
+
+export type Width = "desktop" | "phone";
+
+export type FixtureState =
+  | "first-run"
+  | "ready"
+  | "crew"
+  | "streaming"
+  | "waiting-question"
+  | "waiting-permission"
+  | "waiting-approval"
+  | "waiting-plan";
+
+type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
+
+export type FeatureId =
+  | "home"
+  | "composer"
+  | "away"
+  | "ceo"
+  | "slash-menu"
+  | "command-center-button"
+  | "alert"
+  | "crew-faces"
+  | "crew-sidebar"
+  | "crew-sidebar-collapsed"
+  | "sidebar-wordmark"
+  | "sidebar-new-quest"
+  | "sidebar-search"
+  | "sidebar-command-center"
+  | "sidebar-ceo"
+  | "sidebar-goblin"
+  | "sidebar-away"
+  | "sidebar-settings"
+  | TileContent["kind"]
+  | `launcher-${OfferedTool}`
+  | `${Decision["kind"]}-card`
+  | "first-run"
+  | `first-run-${FirstRunStep}`
+  | "gallery";
+
+type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
+
+export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string };
+
+export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
+
+export type Feature = {
+  name: string;
+  mark: FeatureId;
+  state: FixtureState;
+  reach: Reach;
+};
+
+export type Visit<Id extends string> = { id: Id; width: Width; theme: Theme };
+
+const press = (name: string, options: Omit<Press, "kind" | "role" | "name"> = {}): Press => ({ kind: "press", role: "button", name, ...options });
+const everywhere = (steps: readonly Step[]): Reach => ({ desktop: steps, phone: steps });
+const NEW_TILE = press("New tile");
+const CONTINUE = press("Continue");
+const searchFor = (text: string, result: Press): readonly Step[] => [NEW_TILE, { kind: "type", field: "Search", text }, result];
+const ON_HOME = everywhere([]);
+const ON_DESKTOP: Reach = { desktop: [] };
+const WAITING_CARD: Reach = { desktop: [press("Command Center, 1 waiting", { within: "crew-sidebar" })], phone: [press("Command Center, 1 waiting")] };
+
+export const FEATURES = {
+  home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
+  composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
+  away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
+  ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
+  "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
+  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },
+  alert: { name: "Alert", mark: "alert", state: "waiting-question", reach: ON_DESKTOP },
+  "crew-faces": { name: "Crew faces", mark: "crew-faces", state: "crew", reach: { phone: [] } },
+  "crew-sidebar": { name: "Crew sidebar", mark: "crew-sidebar", state: "crew", reach: ON_DESKTOP },
+  "crew-sidebar-collapsed": { name: "Collapsed sidebar", mark: "crew-sidebar", state: "crew", reach: { desktop: [press("Collapse sidebar")] } },
+  "sidebar-wordmark": { name: "Wordmark", mark: "sidebar-wordmark", state: "ready", reach: ON_DESKTOP },
+  "sidebar-new-quest": { name: "New quest", mark: "sidebar-new-quest", state: "ready", reach: ON_DESKTOP },
+  "sidebar-search": { name: "Search", mark: "sidebar-search", state: "ready", reach: ON_DESKTOP },
+  "sidebar-command-center": { name: "Command Center entry", mark: "sidebar-command-center", state: "ready", reach: ON_DESKTOP },
+  "sidebar-ceo": { name: "CEO row", mark: "sidebar-ceo", state: "ready", reach: ON_DESKTOP },
+  "sidebar-goblin": { name: "Goblin row", mark: "sidebar-goblin", state: "crew", reach: ON_DESKTOP },
+  "sidebar-away": { name: "Away row", mark: "sidebar-away", state: "ready", reach: ON_DESKTOP },
+  "sidebar-settings": { name: "Settings row", mark: "sidebar-settings", state: "ready", reach: ON_DESKTOP },
+  goblin: {
+    name: "Goblin tile",
+    mark: "goblin",
+    state: "crew",
+    reach: { desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" })] },
+  },
+  "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
+  settings: {
+    name: "Settings",
+    mark: "settings",
+    state: "ready",
+    reach: { desktop: [press("Settings", { within: "crew-sidebar" })], phone: searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })) },
+  },
+  help: { name: "Help", mark: "help", state: "ready", reach: everywhere(searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }))) },
+  usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
+  launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
+  "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
+  "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
+  "launcher-usage": { name: "Usage tool", mark: "usage", state: "ready", reach: everywhere([NEW_TILE, press("Usage", { within: "launcher" })]) },
+  "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
+  "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
+  "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
+  "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
+  "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
+  "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
+  "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },
+  "first-run-ceo": {
+    name: "Who runs your CEO",
+    mark: "first-run-ceo",
+    state: "first-run",
+    reach: everywhere([CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE]),
+  },
+  gallery: { name: "Gallery", mark: "gallery", state: "ready", reach: everywhere([{ kind: "open", address: "#gallery" }]) },
+} as const satisfies Readonly<Record<FeatureId, Feature>>;
+
+export type FeatureMark = (typeof FEATURES)[FeatureId]["mark"];
+
+declare module "react" {
+  interface HTMLAttributes<T> {
+    "data-feature"?: FeatureMark;
+  }
+}
+
+const WIDTHS: readonly Width[] = ["desktop", "phone"];
+const THEMES: readonly Theme[] = ["night", "light"];
+
+export function isFeatureId(value: string): value is FeatureId {
+  return Object.hasOwn(FEATURES, value);
+}
+
+export function featureIds(): FeatureId[] {
+  return Object.keys(FEATURES).filter(isFeatureId);
+}
+
+export function featureVisits<Id extends string>(features: Readonly<Record<Id, { reach: Reach }>>): Visit<Id>[] {
+  const visits: Visit<Id>[] = [];
+  for (const id in features) {
+    for (const width of WIDTHS.filter((candidate) => features[id].reach[candidate] !== undefined)) {
+      visits.push(...THEMES.map((theme) => ({ id, width, theme })));
+    }
+  }
+  return visits;
+}

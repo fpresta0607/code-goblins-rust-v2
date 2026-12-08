@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { DialogueFrame } from "../dialogue-frame";
 import { IconButton } from "../icon-button";
 import { Keycap } from "../keycap";
@@ -11,7 +11,7 @@ import { RadioOption } from "./radio-option";
 export type QuestionOption = { id: string; label: string; isRecommended?: boolean };
 export type QuestionNote = { text: string; isStrong?: boolean };
 
-type QuestionCardProps = {
+type QuestionCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   persona: string;
   asker: string;
   age: string;
@@ -49,9 +49,10 @@ export function QuestionCard({
   onPositionChange,
   onDismiss,
   onSend,
+  "data-feature": feature,
 }: QuestionCardProps) {
   return (
-    <DialogueFrame>
+    <DialogueFrame data-feature={feature}>
       <CardHeader persona={persona} state="waiting" title={asker} meta={age} />
       <p className="text-md">{question}</p>
       {notes.length > 0 && (

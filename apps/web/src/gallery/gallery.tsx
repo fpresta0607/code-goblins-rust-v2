@@ -39,7 +39,7 @@ export function Gallery() {
   };
 
   return (
-    <div className="ui grid min-h-screen grid-cols-1 content-start gap-8 bg-canvas p-8 font-body text-sm text-text">
+    <div data-feature="gallery" className="ui grid min-h-screen grid-cols-1 content-start gap-8 bg-canvas p-8 font-body text-sm text-text">
       <header className="flex items-center justify-between gap-6">
         <h1 className="font-display text-xl">Gallery</h1>
         <div className="flex gap-2" role="group" aria-label="Theme">

@@ -1,3 +1,4 @@
+import type { HTMLAttributes } from "react";
 import { DialogueFrame } from "../dialogue-frame";
 import { HarnessMark } from "../harness-mark";
 import { Keycap } from "../keycap";
@@ -11,7 +12,7 @@ import { RadioOption } from "./radio-option";
 
 export type CeoChoice = { id: string; name: string; harness: string; isRecommended?: boolean };
 
-type SetupCeoCardProps = {
+type SetupCeoCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   choices: Loadable<readonly CeoChoice[]>;
   selectedId: string | null;
   isSetUp?: boolean;
@@ -23,9 +24,9 @@ type SetupCeoCardProps = {
   onStart: () => void;
 };
 
-export function SetupCeoCard({ choices, selectedId, isSetUp = false, canStart, failure, onSelect, onRetry, onBack, onStart }: SetupCeoCardProps) {
+export function SetupCeoCard({ choices, selectedId, isSetUp = false, canStart, failure, onSelect, onRetry, onBack, onStart, "data-feature": feature }: SetupCeoCardProps) {
   return (
-    <DialogueFrame className="w-setup max-w-full">
+    <DialogueFrame data-feature={feature} className="w-setup max-w-full">
       <CardHeader persona="ceo" title="Last, who runs your CEO" meta="3 of 3" />
       {isSetUp ? (
         <StateLine kind="note" text="Set up, not started" />

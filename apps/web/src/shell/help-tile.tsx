@@ -31,7 +31,7 @@ export function HelpTile({ tileId }: { tileId: string }) {
   };
 
   return (
-    <TileFrame tileId={tileId} lead={<Icon name="spark" />} name="Help">
+    <TileFrame tileId={tileId} data-feature="help" lead={<Icon name="spark" />} name="Help">
       {failure && <StatusLine tone="danger" text={failure} className="px-4 pt-2" />}
       <HelpPanel onAsk={ceoChat && isFresh ? ask(ceoChat.id) : undefined} onStart={start} />
     </TileFrame>

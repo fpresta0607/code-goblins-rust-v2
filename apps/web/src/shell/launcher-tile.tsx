@@ -13,7 +13,7 @@ import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 // Tools that still live in the classic workspace.
-const UNAVAILABLE_TOOLS: readonly LauncherToolId[] = ["terminal", "browser", "files", "git", "quests", "connections"];
+export const UNAVAILABLE_TOOLS = ["terminal", "browser", "files", "git", "quests", "connections"] as const satisfies readonly LauncherToolId[];
 
 const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
   settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
@@ -57,6 +57,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
   return (
     <TileFrame
       tileId={tile.id}
+      data-feature="launcher"
       lead={<Icon name="plus" />}
       name="New tile"
       hasNewTile={false}

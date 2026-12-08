@@ -1,7 +1,7 @@
 import type { HTMLAttributes, ReactNode } from "react";
 import { joinClasses } from "./join-classes";
 
-type DialogueFrameProps = Pick<HTMLAttributes<HTMLDivElement>, "role" | "aria-label"> & {
+type DialogueFrameProps = Pick<HTMLAttributes<HTMLDivElement>, "role" | "aria-label" | "data-feature"> & {
   children: ReactNode;
   className?: string;
   bodyClassName?: string;

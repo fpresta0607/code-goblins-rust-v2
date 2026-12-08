@@ -19,6 +19,7 @@ export function ApprovalDecisionCard({ decision, pager }: ApprovalDecisionCardPr
   const summary = summarizeDecision(decision, crewSources);
   return (
     <RunCard
+      data-feature="approval-card"
       persona={summary.persona}
       asker={summary.title}
       command={command}

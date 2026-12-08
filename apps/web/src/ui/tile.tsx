@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { IconButton } from "./icon-button";
 
-type TileProps = {
+type TileProps = Pick<HTMLAttributes<HTMLElement>, "data-feature"> & {
   lead: ReactNode;
   name: string;
   detail?: ReactNode;
@@ -12,9 +12,9 @@ type TileProps = {
   onClose: () => void;
 };
 
-export function Tile({ lead, name, detail, action, children, footer, onNewTile, onClose }: TileProps) {
+export function Tile({ lead, name, detail, action, children, footer, onNewTile, onClose, "data-feature": feature }: TileProps) {
   return (
-    <section aria-label={name} className="wall-tile grid grid-tile min-h-0 min-w-tile">
+    <section aria-label={name} data-feature={feature} className="wall-tile grid grid-tile min-h-0 min-w-tile">
       <header className="flex items-center gap-2 pr-2 pl-3">
         <span className="grid flex-none place-items-center text-muted">{lead}</span>
         <h2 className="font-semibold">{name}</h2>
