@@ -1,0 +1,412 @@
+/** The data contract for Settings, the Usage tile and Help.
+ *
+ * Each schema below is one piece of data, and each client function names the
+ * method and path that serves it. "Exists" means the engine serves it today.
+ * "Proposed" means the screen is built against it and the engine does not
+ * serve it yet: the request fails with 404 and the screen shows its one-line
+ * empty state, never an invented figure.
+ *
+ * A field is optional only where a provider or host may not report it.
+ * Every response is checked against its schema, and unknown fields are
+ * dropped, so nothing outside this contract reaches the screens.
+ * No response in this file may ever contain a secret value: a key or a secret
+ * variable travels only in the body of the request that sets it. */
+import { z } from "zod";
+import { createRequester } from "./client.ts";
+
+const id = z.string().min(1);
+const timestamp = z.number().int().nonnegative();
+const currency = z.string().length(3);
+
+/* Updates. Proposed. One checker watches the app, each agent, each connector,
+   the terminal service and the browser. */
+
+export const pendingUpdateSchema = z.object({
+  kind: z.enum(["app", "agent", "connector", "terminal_service", "browser"]),
+  /** The part's own identifier. An update is addressed by kind and id. */
+  id,
+  name: z.string().min(1),
+  /** A same-origin address of the part's icon. Optional: not every part has one. */
+  icon_url: z.string().min(1).optional(),
+  installed_version: z.string().min(1),
+  available_version: z.string().min(1),
+  /** One line on what changed. Empty when the publisher gave none. */
+  summary: z.string(),
+  /** ready: can be applied. applying: installing beside the current version.
+      waiting: installed and checked, switching at the next quiet moment.
+      failed: rolled back to the installed version. */
+  state: z.enum(["ready", "applying", "waiting", "failed"]),
+  /** Why it rolled back. Present when state is failed. */
+  reason: z.string().min(1).optional(),
+  is_restart_required: z.boolean(),
+});
+export type PendingUpdate = z.infer<typeof pendingUpdateSchema>;
+
+export const updatesReportSchema = z.object({
+  app_version: z.string().min(1),
+  /** When the checker last finished. Null before its first run. */
+  checked_at_ms: timestamp.nullable(),
+  updates: z.array(pendingUpdateSchema),
+});
+export type UpdatesReport = z.infer<typeof updatesReportSchema>;
+
+export const updatePreferenceSchema = z.object({
+  /** Agent and connector updates apply by themselves when idle. An app update always asks. */
+  is_automatic: z.boolean(),
+});
+export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
+
+/* Agents. Proposed, except the registry listing. An agent is data: the screen
+   renders what the registry and the agent report and never branches on a name. */
+
+export const billingSchema = z.enum(["plan", "per_use"]);
+export type Billing = z.infer<typeof billingSchema>;
+
+export const installedAgentSchema = z.object({
+  id,
+  name: z.string().min(1),
+  version: z.string().min(1),
+  icon_url: z.string().min(1).optional(),
+  /** How the account routing would use is charged. Absent while no account is signed in. */
+  billing: billingSchema.optional(),
+  /** ready: passed its qualification run and has an account. signed_out: needs sign-in.
+      checking: the qualification run is in progress. failed: did not pass; see reason. */
+  state: z.enum(["ready", "signed_out", "checking", "failed"]),
+  reason: z.string().min(1).optional(),
+});
+export type InstalledAgent = z.infer<typeof installedAgentSchema>;
+
+export const registryAgentSchema = z.object({
+  id,
+  name: z.string().min(1),
+  version: z.string().min(1),
+  description: z.string(),
+  /** Proposed addition to the existing listing. */
+  icon_url: z.string().min(1).optional(),
+});
+export type RegistryAgent = z.infer<typeof registryAgentSchema>;
+
+/** The Command Center card that carries a sign-in step. */
+export const signInSchema = z.object({ card_id: id });
+export type SignIn = z.infer<typeof signInSchema>;
+
+/* Accounts. Proposed. More than one account of a provider can be signed in. */
+
+export const allowanceSchema = z.object({
+  kind: z.literal("allowance"),
+  /** The window the provider meters, in its own words: "week", "5 hours". */
+  window: z.string().min(1),
+  /** 0 to 1. At 1 the limit is reached. */
+  used_ratio: z.number().min(0),
+  resets_at_ms: timestamp.optional(),
+});
+export const spendSchema = z.object({
+  kind: z.literal("spend"),
+  currency,
+  /** In whole units of the currency, as the provider reports it. */
+  spent: z.number().min(0),
+  cap: z.number().positive().optional(),
+  resets_at_ms: timestamp.optional(),
+});
+export const accountSchema = z.object({
+  id,
+  agent_id: id,
+  /** The provider's key, which also names its logo. */
+  provider: id,
+  provider_name: z.string().min(1),
+  /** The email or key name the account reports. Optional: some report neither. */
+  identity: z.string().min(1).optional(),
+  billing: billingSchema,
+  plan_name: z.string().min(1).optional(),
+  state: z.enum(["signed_in", "signed_out"]),
+  /** Use against the limit. Absent where the provider documents no way to read it. */
+  usage: z.discriminatedUnion("kind", [allowanceSchema, spendSchema]).optional(),
+});
+export type Account = z.infer<typeof accountSchema>;
+export type AccountUsage = NonNullable<Account["usage"]>;
+
+/* Models an agent reported for one account. Proposed. Price and context size
+   come from the cached public catalog, with its date. */
+
+const choiceSchema = z.object({ id, name: z.string().min(1) });
+export const agentModelsSchema = z.object({
+  models: z.array(
+    z.object({
+      id,
+      name: z.string().min(1),
+      context_tokens: z.number().int().positive().optional(),
+      /** Per million tokens, in the price list's currency. */
+      input_price: z.number().min(0).optional(),
+      output_price: z.number().min(0).optional(),
+    }),
+  ),
+  modes: z.array(choiceSchema),
+  efforts: z.array(choiceSchema),
+  /** Absent when no model has a known price. */
+  price_list: z.object({ source: z.string().min(1), dated_ms: timestamp, currency }).optional(),
+});
+export type AgentModels = z.infer<typeof agentModelsSchema>;
+
+/* Provider keys. Proposed. The key itself is never returned. */
+
+export const providerKeySchema = z.object({
+  provider: id,
+  provider_name: z.string().min(1),
+  is_set: z.boolean(),
+  /** The name the provider reports for the key. Optional: not every provider names keys. */
+  name: z.string().min(1).optional(),
+  /** At most the last four characters. */
+  suffix: z.string().max(4).optional(),
+  used_for: z.array(z.string().min(1)),
+  updated_at_ms: timestamp.optional(),
+});
+export type ProviderKey = z.infer<typeof providerKeySchema>;
+
+/* The CEO's agent and model. Reading exists; choices and changing are proposed. */
+
+export type CeoRunner = { chat_id: string; harness: string; model: string | null };
+
+export const ceoChoiceSchema = z.object({
+  id,
+  name: z.string().min(1),
+  /** Names the mark to draw. */
+  harness: id,
+  is_recommended: z.boolean(),
+  is_current: z.boolean(),
+});
+export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
+
+/* Usage this month. Proposed. A figure is absent where no documented
+   interface reports it, and the tile then says so. */
+
+export const usageReportSchema = z.object({
+  /** The calendar month, as YYYY-MM. */
+  month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/),
+  plans: z.array(
+    z.object({
+      account_id: id,
+      provider: id,
+      identity: z.string().min(1).optional(),
+      window: z.string().min(1).optional(),
+      used_ratio: z.number().min(0).optional(),
+      resets_at_ms: timestamp.optional(),
+    }),
+  ),
+  keys: z.array(
+    z.object({
+      provider: id,
+      name: z.string().min(1).optional(),
+      currency: currency.optional(),
+      spent: z.number().min(0).optional(),
+      cap: z.number().positive().optional(),
+    }),
+  ),
+  /** Absent when the host reports no usage. */
+  actions: z
+    .object({
+      currency: currency.optional(),
+      /** Minutes the host's plan includes this month. */
+      included_minutes: z.number().positive().optional(),
+      repositories: z.array(z.object({ repository: z.string().min(1), minutes: z.number().min(0), cost: z.number().min(0).optional() })),
+    })
+    .optional(),
+});
+export type UsageReport = z.infer<typeof usageReportSchema>;
+
+/* How full each goblin's context is. Proposed. */
+
+export const goblinContextSchema = z.object({
+  chat_id: id,
+  quest: z.string().min(1),
+  goblin_name: z.string().min(1),
+  persona: z.string().min(1),
+  window_tokens: z.number().int().positive(),
+  used_tokens: z.number().int().min(0),
+  /** The share at which the agent compacts. Optional: not every agent reports it. */
+  compacts_at_ratio: z.number().min(0).max(1).optional(),
+  parts: z.array(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) })),
+});
+export type GoblinContext = z.infer<typeof goblinContextSchema>;
+
+/* What Goblins holds on disk. Proposed. Work that has not landed is never regenerable. */
+
+export const storageReportSchema = z.object({
+  kinds: z.array(
+    z.object({
+      kind: z.enum(["worktrees", "build_caches", "package_stores", "agents", "logs", "history"]),
+      bytes: z.number().int().min(0),
+      is_regenerable: z.boolean(),
+    }),
+  ),
+  regenerable_limit_bytes: z.number().int().positive(),
+  measured_at_ms: timestamp,
+});
+export type StorageReport = z.infer<typeof storageReportSchema>;
+
+/* Environment variables. Proposed. A scope returns only its own variables;
+   the screen lays a project's over the ones for all projects.
+   No response may ever contain a secret value: a secret has no value field,
+   and one sent by mistake is dropped here. */
+
+const variableFields = {
+  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+  updated_at_ms: timestamp,
+  /** The agents it is limited to. Empty: every agent working in the scope. */
+  agent_ids: z.array(id),
+};
+export const environmentVariableSchema = z.discriminatedUnion("is_secret", [
+  z.object({ ...variableFields, is_secret: z.literal(true) }),
+  z.object({ ...variableFields, is_secret: z.literal(false), value: z.string() }),
+]);
+export type EnvironmentVariable = z.infer<typeof environmentVariableSchema>;
+
+/** A variable as a scope shows it: null when the scope sets it itself. */
+export type ScopedVariable = EnvironmentVariable & { inherited_from: "all_projects" | null };
+
+export const environmentSchema = z.object({
+  variables: z.array(environmentVariableSchema),
+  /** Variables a running quest is waiting for, asked through a step card. */
+  requests: z.array(z.object({ name: variableFields.name, quest: z.string().min(1), card_id: id })),
+});
+export type Environment = z.infer<typeof environmentSchema>;
+export type EnvironmentRequest = Environment["requests"][number];
+
+export type EnvironmentScope = { kind: "all_projects" } | { kind: "project"; project_id: string };
+
+/** Omit value to keep the stored one. The engine refuses a plain value under a sensitive name. */
+export type VariableWrite = { is_secret: boolean; value?: string; agent_ids: readonly string[] };
+
+/* Served today. */
+
+export const playbookSchema = z.object({
+  id,
+  title: z.string().min(1),
+  when_to_use: z.string(),
+  default_tier: z.enum(["mechanical", "standard", "deep", "critical"]),
+  rules: z.array(z.string()),
+  stages: z.array(
+    z.object({
+      id,
+      title: z.string().min(1),
+      role: z.enum(["plan", "implement", "verify", "repair", "review"]),
+      connectors: z.array(z.object({ id, is_optional: z.boolean(), fallback: z.string() })),
+    }),
+  ),
+});
+export type Playbook = z.infer<typeof playbookSchema>;
+
+export const connectorSchema = z.object({
+  id,
+  label: z.string().min(1),
+  enabled: z.boolean().default(false),
+  allowed_tools: z.array(z.string()).default([]),
+});
+export type Connector = z.infer<typeof connectorSchema>;
+
+export const projectSchema = z.object({ id, name: z.string().min(1) });
+export type ProjectRef = z.infer<typeof projectSchema>;
+
+function parse<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
+  const result = schema.safeParse(value);
+  // The payload is left out of the message: it is not known to be free of secrets.
+  if (!result.success) throw new Error("The controller returned a response this screen does not understand.");
+  return result.data;
+}
+
+const segment = encodeURIComponent;
+
+function environmentPath(scope: EnvironmentScope): string {
+  return scope.kind === "project" ? `/projects/${segment(scope.project_id)}/environment` : "/environment";
+}
+
+export function createSettingsClient(token: string) {
+  const request = createRequester(token);
+  const read = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, signal?: AbortSignal) =>
+    parse(schema, await request(path, undefined, signal));
+  const write = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, body: unknown) => parse(schema, await request(path, body));
+
+  return {
+    /** Proposed. GET /v2/updates */
+    updates: (signal?: AbortSignal) => read(updatesReportSchema, "/updates", signal),
+    /** Proposed. POST /v2/updates/{kind}/{id}/apply {operation_id} */
+    applyUpdate: async (update: Pick<PendingUpdate, "kind" | "id">, operation_id: string) =>
+      (await write(z.object({ update: pendingUpdateSchema }), `/updates/${segment(update.kind)}/${segment(update.id)}/apply`, { operation_id })).update,
+    /** Proposed. POST /v2/updates/apply {operation_id} */
+    applyAllUpdates: (operation_id: string) => write(updatesReportSchema, "/updates/apply", { operation_id }),
+    /** Proposed. GET /v2/updates/preference */
+    updatePreference: (signal?: AbortSignal) => read(updatePreferenceSchema, "/updates/preference", signal),
+    /** Proposed. POST /v2/updates/preference {is_automatic} */
+    setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
+
+    /** Proposed. GET /v2/agents */
+    agents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(installedAgentSchema) }), "/agents", signal)).agents,
+    /** Exists. GET /v2/acp/registry */
+    registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
+    /** Proposed. POST /v2/agents/{id}/install {operation_id}. The agent is probed before its first quest. */
+    installAgent: async (agentId: string, operation_id: string) =>
+      (await write(z.object({ agent: installedAgentSchema }), `/agents/${segment(agentId)}/install`, { operation_id })).agent,
+    /** Proposed. POST /v2/agents/{id}/sign-in {operation_id, account_id?}. Without account_id it adds an account. */
+    signInAgent: (agentId: string, operation_id: string, account_id?: string) =>
+      write(signInSchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(account_id ? { account_id } : {}) }),
+
+    /** Proposed. GET /v2/accounts */
+    accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,
+    /** Proposed. GET /v2/agents/{agent}/accounts/{account}/models */
+    agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
+      read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
+
+    /** Proposed. GET /v2/keys */
+    keys: async (signal?: AbortSignal) => (await read(z.object({ keys: z.array(providerKeySchema) }), "/keys", signal)).keys,
+    /** Proposed. POST /v2/keys/{provider} {secret}. The secret travels only in this body. */
+    saveKey: async (provider: string, secret: string) => (await write(z.object({ key: providerKeySchema }), `/keys/${segment(provider)}`, { secret })).key,
+    /** Proposed. POST /v2/keys/{provider}/remove {} */
+    removeKey: async (provider: string) => (await write(z.object({ key: providerKeySchema }), `/keys/${segment(provider)}/remove`, {})).key,
+
+    /** Exists. GET /v2/portfolio/ceo, then GET /v2/chats/{id}. Null before setup. */
+    ceoRunner: async (signal?: AbortSignal): Promise<CeoRunner | null> => {
+      const binding = (await read(z.object({ ceo: z.object({ chat_id: id }).nullable() }), "/portfolio/ceo", signal)).ceo;
+      if (!binding) return null;
+      const chat = (await read(z.object({ chat: z.object({ kind: id, model: z.string().nullish() }) }), `/chats/${segment(binding.chat_id)}`, signal)).chat;
+      return { chat_id: binding.chat_id, harness: chat.kind, model: chat.model ?? null };
+    },
+    /** Proposed. GET /v2/portfolio/ceo/choices */
+    ceoChoices: async (signal?: AbortSignal) => (await read(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/choices", signal)).choices,
+    /** Proposed. POST /v2/portfolio/ceo/runner {choice_id, operation_id} */
+    setCeoRunner: async (choice_id: string, operation_id: string) =>
+      (await write(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/runner", { choice_id, operation_id })).choices,
+
+    /** Proposed. GET /v2/usage?month=YYYY-MM */
+    usage: (month: string, signal?: AbortSignal) => read(usageReportSchema, `/usage?month=${segment(month)}`, signal),
+    /** Proposed. GET /v2/usage/contexts */
+    goblinContexts: async (signal?: AbortSignal) => (await read(z.object({ contexts: z.array(goblinContextSchema) }), "/usage/contexts", signal)).contexts,
+    /** Proposed. POST /v2/chats/{id}/compact {operation_id} */
+    compactContext: async (chatId: string, operation_id: string) =>
+      (await write(z.object({ context: goblinContextSchema }), `/chats/${segment(chatId)}/compact`, { operation_id })).context,
+
+    /** Proposed. GET /v2/storage */
+    storage: (signal?: AbortSignal) => read(storageReportSchema, "/storage", signal),
+    /** Proposed. POST /v2/storage/limit {regenerable_limit_bytes} */
+    setStorageLimit: (regenerable_limit_bytes: number) => write(storageReportSchema, "/storage/limit", { regenerable_limit_bytes }),
+    /** Proposed. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
+    clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
+
+    /** Proposed. GET /v2/environment, or GET /v2/projects/{id}/environment */
+    environment: (scope: EnvironmentScope, signal?: AbortSignal) => read(environmentSchema, environmentPath(scope), signal),
+    /** Proposed. POST {scope path}/{name} {is_secret, value?, agent_ids}. A secret value travels only in this body. */
+    setVariable: async (scope: EnvironmentScope, name: string, variable: VariableWrite) =>
+      (await write(z.object({ variable: environmentVariableSchema }), `${environmentPath(scope)}/${segment(name)}`, variable)).variable,
+    /** Proposed. POST {scope path}/{name}/remove {} */
+    removeVariable: async (scope: EnvironmentScope, name: string) => {
+      await request(`${environmentPath(scope)}/${segment(name)}/remove`, {});
+    },
+
+    /** Exists. GET /v2/playbooks */
+    playbooks: async (signal?: AbortSignal) => (await read(z.object({ playbooks: z.array(playbookSchema) }), "/playbooks", signal)).playbooks,
+    /** Exists. GET /v2/catalog, the mcp_servers of its document. */
+    connectors: async (signal?: AbortSignal) =>
+      (await read(z.object({ document: z.object({ mcp_servers: z.array(connectorSchema) }) }), "/catalog", signal)).document.mcp_servers,
+    /** Exists. GET /v2/projects */
+    projects: async (signal?: AbortSignal) => (await read(z.object({ projects: z.array(projectSchema) }), "/projects", signal)).projects,
+  };
+}
+export type SettingsClient = ReturnType<typeof createSettingsClient>;
