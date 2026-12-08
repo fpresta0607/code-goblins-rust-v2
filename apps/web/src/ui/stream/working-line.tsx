@@ -10,11 +10,18 @@ const WORD_CLASSES = {
 
 export function WorkingLine({ phase }: { phase: WorkingPhase }) {
   const { word, note } = workingLineText(phase);
+  // The goblin is named for what the turn is doing, so the words beside it are not read a second time.
   return (
     <div role="status" className="flex min-h-control-md items-center gap-3">
-      <WorkingGoblin />
-      <span className={`text-sm ${WORD_CLASSES[phase.kind]}`}>{word}</span>
-      {note && <span className="text-xs text-muted">{note}</span>}
+      <WorkingGoblin label={note ? `${word}, ${note}` : word} />
+      <span aria-hidden="true" className={`text-sm ${WORD_CLASSES[phase.kind]}`}>
+        {word}
+      </span>
+      {note && (
+        <span aria-hidden="true" className="text-xs text-muted">
+          {note}
+        </span>
+      )}
     </div>
   );
 }

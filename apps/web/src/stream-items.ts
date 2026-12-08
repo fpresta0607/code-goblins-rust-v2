@@ -217,7 +217,7 @@ function planSteps(data: Record<string, unknown>): PlanStep[] {
   for (const entry of recordItems(data.entries)) {
     const { content, status, priority } = entry;
     if (typeof content !== "string") continue;
-    const urgency = priority === "high" || priority === "medium" || priority === "low" ? { priority } : {};
+    const urgency: Pick<PlanStep, "priority"> = priority === "high" || priority === "medium" || priority === "low" ? { priority } : {};
     if (status === "completed") steps.push({ label: content, status: "done", ...urgency });
     else if (status === "in_progress") steps.push({ label: content, status: "current", ...urgency });
     else if (status === "pending") steps.push({ label: content, status: "pending", ...urgency });
