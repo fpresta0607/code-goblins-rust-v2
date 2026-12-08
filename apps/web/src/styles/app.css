@@ -78,6 +78,7 @@
   --radius-control: var(--radius-control);
   --radius-surface: var(--radius-surface);
 
+  /* Zero is not a step of the scale. It lets min-w-0, min-h-0 and px-0 exist, which nothing generated before. */
   --spacing-0: 0px;
   --spacing-1: var(--space-1);
   --spacing-2: var(--space-2);
@@ -425,5 +426,11 @@
     background: none;
     font: inherit;
     color: inherit;
+  }
+
+  /* A typed secret is never shown, not even by the browser's own reveal control. */
+  .ui input[type="password"]::-ms-reveal,
+  .ui input[type="password"]::-ms-clear {
+    display: none;
   }
 }
