@@ -88,7 +88,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Help's older line "Go away: the CEO decides and reports back" makes that claim already and is true only once Away mode merges.
   Whether the tour was offered is kept in local storage as `goblins-tour`, the way the mode and theme are kept.
 - At 15:15 the owner interrupted the session, which stopped the keys, CEO, release and feature map workers; he then said to continue, and each was resumed from its transcript with its uncommitted edits intact.
-- The agent install fix round merged locally as `5b7b3d8` (tip `4789af5`).
+- The agent install fix round is on the integration branch as the one commit `e99b70c`, taken from the branch tip `4789af5` as a tree.
   The worker reports every finding listed above fixed with a test except one, and the merged result passes the checks in the Linux clone with 544 tests.
   Two reviews of the round then found more, and a third round on the same branch is fixing them; they block a release, not a push.
   Life cycle, each traced: a failure journaled but not applied before a stop is never applied (`agents/observe.rs`); a login's `sign_in` marker is never cleared when the probe changes nothing else, which refuses every later sign-in (`agents/sign_in.rs`, `agents/mod.rs`); a second update before the first has worked replaces the proven fallback with an unproven version (`agents/life.rs`); a waiting candidate is switched on a probe from before a restart; and a probe or first turn that times out or gives no answer leaves the agent failed with nothing returning.
@@ -105,7 +105,10 @@ A worker listed as running belongs to that session; if the session has ended, re
   The Windows first launch that prepares WSL, Ubuntu and missing packages itself, as one explicit state machine behind ports (gate H06); it touches only the desktop crate and builds on Windows with `CARGO_TARGET_DIR` set to `C:\dev\.goblins-desktop-target`.
   Corrections to the lines of `docs/portfolio-and-mobile.md`, `docs/harness-protocols.md` and `docs/production-publisher.md` listed in this section as wrong.
   The terminal and connections tiles for the shell.
-  The Quests tile rework merged locally as `175a82e` after the owner asked for a roadmap and for the goblin styling to be fixed.
+  Composer parity for gates C06 and C09: drafts that survive a reload, Up and Down history recall, Escape to stop, the interrupt key and `@` file mentions.
+  A stable generated name for every goblin, assigned by the engine at session creation from a data file and shown in the crew row, the tile title and the Quests tile; on December 8 the owner looked at the sidebar, which shows the stage's role where the name belongs, and asked whether each goblin still has its own name with its task under the CEO.
+  The website page's downloads and truth pass, in the website repository's worktree, with nothing pushed or deployed.
+  The Quests tile rework merged as `ceab6a7` after the owner asked for a roadmap and for the goblin styling to be fixed.
   The stage map is a line that branches and joins, laid out by `apps/web/src/ui/stage-graph-layout.ts`, left to right when its own width fits the stages and top to bottom otherwise; quests are grouped under their project; and every portrait sits in one round frame, placed by per-portrait ear line and head center in `apps/web/src/ui/goblin-art.ts`.
   Its pictures are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
   The tour's review fixes merged as `4e90970`: its quest card now opens the Quests tile, and `apps/web/src/shell/preferences.ts` keeps the tour and tile area working when storage refuses.
@@ -183,7 +186,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Accepted and unchanged: Tauri 2.13.0's installer template looks up the install folder under the current user's registry while the installer runs elevated, so a process running as that user can point an upgrade at a folder it can write to.
   Removing that takes a newer Tauri that drops the lookup for per-machine installs, or our own copy of the template kept in step on every Tauri upgrade.
   Unproven until a credentialed pre-release run: Azure signing, the signed installer's stream check, Apple signing and notarisation, minisign with the update key, and the update path.
-  The sixth round (`a2be27b`, `f19ff1a`) fixed both and merged as `b2b2acf`; run `48178333893` passed the Windows content check on it.
+  The sixth round (`a2be27b`, `f19ff1a`) fixed both and merged as `0fcc288`; run `48178333893` passed the Windows content check on it.
   The website links a download as `releases/latest/download/<asset name>`, as V1's page does, which needs asset names that do not change between versions.
   The draft job uploads `Code-Goblins_<version>_x64.msi`, `Code-Goblins_<version>_aarch64.dmg` and `Code-Goblins_<version>_amd64.deb` with their signatures, the macOS update bundle, `latest.json` or `preview.json`, and `SHA256SUMS`.
   A seventh round adds byte-for-byte copies as `Code-Goblins_x64.msi`, `Code-Goblins_aarch64.dmg` and `Code-Goblins_amd64.deb`, listed in `SHA256SUMS`, so the website's links never change.
@@ -377,6 +380,9 @@ The real V1 briefs and all ruling text stay out of the V2 repository.
   He cannot approve his own pull requests, so agents need their own GitHub identity before that ruleset is turned on.
   V1 signs through Azure Trusted Signing with OIDC in an environment named `release`: secrets `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, and variables `SIGNING_ACCOUNT`, `SIGNING_ENDPOINT`, `SIGNING_PROFILE` and `SIGNING_PUBLISHER`.
   Apple needs a Developer ID certificate and a notarisation credential, and he generates the update signing key himself so that only its public half is shared.
+- The secret scanner's check on pull request 43 stays red until he marks GitGuardian incident `42894230` as a test value in his dashboard.
+  It is one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`; the scanner counts every commit whose diff shows that line, six on `7b6342f`, and nothing pushed since adds another finding.
+- Whether his Mac has Apple silicon: the release builds macOS for Apple silicon only, and an Intel Mac needs a universal build, which the release worker has described and not made.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
