@@ -155,6 +155,16 @@ impl Fixture {
         Self { root, app }
     }
 
+    /// One press of Install: the request the owner's button sends.
+    async fn install(&self, id: &str, operation: &str) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/v2/agents/{id}/install"),
+            Some(json!({"operation_id": operation})),
+        )
+        .await
+    }
+
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(method)
@@ -188,9 +198,7 @@ fn fixture_agent(mode: &str) -> Value {
 async fn one_request_installs_an_agent_from_the_registry_and_reports_it() {
     let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
 
-    let (status, installed) = f
-        .call("POST", "/v2/agents/fixture-agent/install", None)
-        .await;
+    let (status, installed) = f.install("fixture-agent", "press-1").await;
 
     assert_eq!(status, StatusCode::OK, "{installed}");
     assert_eq!(installed["agent"]["id"], "fixture-agent");
@@ -220,14 +228,20 @@ async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     }]))
     .await;
 
-    let (missing, _) = f.call("POST", "/v2/agents/nobody/install", None).await;
-    let (unsupported, body) = f
-        .call("POST", "/v2/agents/python-agent/install", None)
+    let (missing, _) = f.install("nobody", "press-1").await;
+    let (unsupported, body) = f.install("python-agent", "press-2").await;
+    let (replayed, again) = f.install("python-agent", "press-2").await;
+    let (reused, _) = f.install("python-agent", "press-1").await;
+    let (unkeyed, _) = f
+        .call("POST", "/v2/agents/python-agent/install", Some(json!({})))
         .await;
     let (unknown, _) = f.call("GET", "/v2/agents/nobody", None).await;
 
     assert_eq!(missing, StatusCode::NOT_FOUND);
     assert_eq!(unsupported, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body["error"].as_str().unwrap().contains("uvx"));
+    assert_eq!((replayed, &again), (unsupported, &body));
+    assert_eq!(reused, StatusCode::CONFLICT);
+    assert!(unkeyed.is_client_error());
     assert_eq!(unknown, StatusCode::NOT_FOUND);
 }

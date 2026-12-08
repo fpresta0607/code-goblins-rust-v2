@@ -55,6 +55,9 @@ pub enum AgentError {
     Unsupported(String),
     #[error("agent install failed: {0}")]
     Install(String),
+    /// The recorded failure of an earlier operation, in its own words.
+    #[error("{0}")]
+    Failed(String),
     #[error("unsupported agent schema {0}")]
     UnsupportedSchema(i64),
     #[error(transparent)]
@@ -67,6 +70,32 @@ pub enum AgentError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+impl AgentError {
+    /// How an operation's failure is kept, so a repeat of the same operation
+    /// ID is answered with the same error and nothing is done twice.
+    fn recorded(&self) -> (&'static str, String) {
+        match self {
+            Self::Invalid(message) => ("invalid", message.clone()),
+            Self::NotFound(message) => ("not_found", message.clone()),
+            Self::Conflict(message) => ("conflict", message.clone()),
+            Self::Unsupported(message) => ("unsupported", message.clone()),
+            Self::Install(message) => ("install", message.clone()),
+            other => ("failed", failure::plain(&other.to_string())),
+        }
+    }
+
+    fn replay(kind: &str, message: String) -> Self {
+        match kind {
+            "invalid" => Self::Invalid(message),
+            "not_found" => Self::NotFound(message),
+            "conflict" => Self::Conflict(message),
+            "unsupported" => Self::Unsupported(message),
+            "install" => Self::Install(message),
+            _ => Self::Failed(message),
+        }
+    }
 }
 
 /// Where the engine gets agents from, and how long it lets a step run.
@@ -216,9 +245,14 @@ impl AgentService {
                         row.get(0)
                     })?;
                 if version == MODULE_VERSION {
+                    // One controller owns a state directory, so an operation
+                    // still marked running here belongs to a process that is
+                    // gone. What it did is not known, and it is not resumed.
                     tx.execute_batch(
                         "CREATE TABLE IF NOT EXISTS agent_installs(agent_id TEXT NOT NULL,version TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,version));
                          CREATE TABLE IF NOT EXISTS agent_status(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));
+                         CREATE TABLE IF NOT EXISTS agent_operations(operation_id TEXT PRIMARY KEY NOT NULL,agent_id TEXT NOT NULL,kind TEXT NOT NULL,request TEXT NOT NULL CHECK(json_valid(request)),state TEXT NOT NULL CHECK(state IN ('running','succeeded','failed','uncertain')),outcome TEXT NOT NULL CHECK(json_valid(outcome)),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
+                         UPDATE agent_operations SET state='uncertain' WHERE state='running';
                          CREATE TABLE IF NOT EXISTS agent_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,version TEXT,kind TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
@@ -322,9 +356,123 @@ impl AgentService {
     /// Install the version the registry offers into its own folder and put the
     /// agent in the catalog. Asking again for a version that is already
     /// installed fetches nothing.
-    pub async fn install(&self, agent_id: &str) -> Result<AgentStatus> {
+    ///
+    /// The operation ID is the owner's one request. Repeating it returns what
+    /// that request did and never installs a second time.
+    pub async fn install(&self, agent_id: &str, operation_id: &str) -> Result<AgentStatus> {
         safe_id(agent_id)?;
         let _guard = self.mutations.lock().await;
+        if let Some(recorded) = self
+            .begin(operation_id, agent_id, "install", json!({}))
+            .await?
+        {
+            recorded?;
+            return self.status(agent_id).await;
+        }
+        let result = self.install_locked(agent_id).await;
+        self.finish(operation_id, result.as_ref().map(|_| Value::Null))
+            .await?;
+        result
+    }
+
+    /// Record an owner operation before it has any effect. A known ID returns
+    /// the outcome recorded for it: its value, its error, or a refusal when a
+    /// restart cut it off and what it did is not known.
+    async fn begin(
+        &self,
+        operation_id: &str,
+        agent_id: &str,
+        kind: &'static str,
+        request: Value,
+    ) -> Result<Option<Result<Value>>> {
+        if operation_id.is_empty()
+            || operation_id.len() > 96
+            || !operation_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        {
+            return Err(AgentError::Invalid(
+                "operation IDs are 1-96 letters, digits, hyphens, underscores or dots".into(),
+            ));
+        }
+        let operation_id = operation_id.to_owned();
+        let asked = (agent_id.to_owned(), kind.to_owned(), request.to_string());
+        // Whether the stored request is this one, its state and its outcome.
+        let known: Option<(bool, String, String)> = self
+            .store
+            .call(move |connection, clock| {
+                let tx = connection.transaction()?;
+                let known: Option<((String, String, String), String, String)> = tx
+                    .query_row(
+                        "SELECT agent_id,kind,request,state,outcome FROM agent_operations WHERE operation_id=?1",
+                        [&operation_id],
+                        |row| {
+                            Ok((
+                                (row.get(0)?, row.get(1)?, row.get(2)?),
+                                row.get(3)?,
+                                row.get(4)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                if known.is_none() {
+                    tx.execute(
+                        "INSERT INTO agent_operations(operation_id,agent_id,kind,request,state,outcome,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,'running','null',?5,?5)",
+                        params![operation_id, asked.0, asked.1, asked.2, clock.now_ms()],
+                    )?;
+                    tx.commit()?;
+                }
+                Ok(known.map(|(recorded, state, outcome)| (recorded == asked, state, outcome)))
+            })
+            .await?;
+        let Some((same, state, outcome)) = known else {
+            return Ok(None);
+        };
+        if !same {
+            return Err(AgentError::Conflict(
+                "this operation ID already describes a different request".into(),
+            ));
+        }
+        let outcome: Value = serde_json::from_str(&outcome)?;
+        Ok(Some(match state.as_str() {
+            "succeeded" => Ok(outcome),
+            "failed" => Err(AgentError::replay(
+                outcome["kind"].as_str().unwrap_or_default(),
+                outcome["message"].as_str().unwrap_or_default().to_owned(),
+            )),
+            _ => Err(AgentError::Conflict(
+                "this operation was cut off and its outcome is uncertain; check the agent, then ask again with a new operation ID".into(),
+            )),
+        }))
+    }
+
+    async fn finish(
+        &self,
+        operation_id: &str,
+        result: std::result::Result<Value, &AgentError>,
+    ) -> Result<()> {
+        let operation_id = operation_id.to_owned();
+        let (state, outcome) = match result {
+            Ok(value) => ("succeeded", value),
+            Err(error) => {
+                let (kind, message) = error.recorded();
+                ("failed", json!({"kind": kind, "message": message}))
+            }
+        };
+        let outcome = outcome.to_string();
+        Ok(self
+            .store
+            .call(move |connection, clock| {
+                connection.execute(
+                    "UPDATE agent_operations SET state=?2,outcome=?3,updated_at_ms=?4 WHERE operation_id=?1",
+                    params![operation_id, state, outcome, clock.now_ms()],
+                )?;
+                Ok(())
+            })
+            .await?)
+    }
+
+    async fn install_locked(&self, agent_id: &str) -> Result<AgentStatus> {
         let registry = self.registry().await?;
         let agent = registry
             .agents

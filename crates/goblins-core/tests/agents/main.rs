@@ -1,0 +1,213 @@
+//! Registry agents from install to update. The package fetch, the archive
+//! download and the registry are local fixtures, and the agent is the shared
+//! fake ACP agent: no test here reaches npm, the registry, a real adapter or
+//! an account.
+#![cfg(unix)]
+
+mod install;
+
+use goblins_core::{
+    agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
+    integrations::{HarnessProfile, IntegrationService, host_platform},
+    state::StateStore,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tempfile::TempDir;
+
+const FAKE_NPM: &str = include_str!("../fixtures/fake_npm.py");
+const FAKE_AGENT: &str = include_str!("../fixtures/acp_agent.py");
+const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
+const ARCHIVE_URL: &str = "https://downloads.fixture.invalid/agent.tar.gz";
+
+/// A checkout may hold the fixtures with CRLF line endings, which an
+/// interpreter line cannot carry.
+fn script(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+/// A fresh owner request: each press of a button carries its own ID.
+fn operation() -> String {
+    format!("op-{}", uuid::Uuid::new_v4())
+}
+
+/// Serves named local files in place of the network, and remembers what was asked.
+#[derive(Default)]
+struct LocalFetch {
+    documents: Mutex<BTreeMap<String, PathBuf>>,
+    requests: Mutex<Vec<String>>,
+}
+
+impl Fetch for LocalFetch {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push(url.to_owned());
+            let source = self.documents.lock().unwrap().get(url).cloned();
+            let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
+            anyhow::ensure!(
+                fs::metadata(&source)?.len() <= limit,
+                "fixture is too large"
+            );
+            fs::copy(source, destination)?;
+            Ok(())
+        })
+    }
+}
+
+struct Fixture {
+    root: TempDir,
+    fetch: Arc<LocalFetch>,
+    store: StateStore,
+    catalog: Arc<IntegrationService>,
+    service: Arc<AgentService>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(configure: impl FnOnce(&mut AgentConfig)) -> Self {
+        let root = TempDir::new().unwrap();
+        let tools = root.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        fs::write(tools.join("npm"), script(FAKE_NPM)).unwrap();
+        fs::set_permissions(tools.join("npm"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(tools.join("agent.py"), script(FAKE_AGENT)).unwrap();
+        let state = root.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let store = StateStore::open(state.join("state.sqlite3")).unwrap();
+        let catalog = IntegrationService::open(store.clone()).await.unwrap();
+        let fetch = Arc::new(LocalFetch::default());
+        let mut config = AgentConfig {
+            npm: tools.join("npm"),
+            registry_url: REGISTRY_URL.into(),
+            fetch: fetch.clone(),
+            ..AgentConfig::default()
+        };
+        configure(&mut config);
+        let service = AgentService::open(store.clone(), catalog.clone(), &state, config)
+            .await
+            .unwrap();
+        Self {
+            root,
+            fetch,
+            store,
+            catalog,
+            service,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn serve(&self, url: &str, file: PathBuf) {
+        self.fetch
+            .documents
+            .lock()
+            .unwrap()
+            .insert(url.to_owned(), file);
+    }
+
+    /// Publishes these entries as the live registry.
+    fn registry(&self, agents: Value) {
+        let file = self.path("registry.json");
+        fs::write(
+            &file,
+            json!({"version": "1.0.0", "agents": agents}).to_string(),
+        )
+        .unwrap();
+        self.serve(REGISTRY_URL, file);
+    }
+
+    /// A registry entry for the fake agent as an npm package, started in `mode`.
+    fn agent(&self, id: &str, version: &str, mode: &str) -> Value {
+        json!({
+            "id": id, "name": "Fixture Agent", "version": version, "description": "A fixture agent",
+            "distribution": {"npx": {
+                "package": format!("@fixture/{id}@{version}"),
+                "args": [mode],
+                "env": {"FAKE_AGENT_STATE": self.path("agent-state")}
+            }}
+        })
+    }
+
+    fn npx_agent(&self, id: &str, version: &str) -> Value {
+        self.agent(id, version, "agent-ready")
+    }
+
+    /// One owner request to install, under its own operation ID.
+    async fn install(&self, id: &str) -> goblins_core::agents::Result<AgentStatus> {
+        self.service.install(id, &operation()).await
+    }
+
+    fn npm_calls(&self) -> Vec<Vec<String>> {
+        fs::read_to_string(self.path("tools/npm.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn folder(&self, id: &str, version: &str) -> PathBuf {
+        self.path("state")
+            .canonicalize()
+            .unwrap()
+            .join("agents")
+            .join(id)
+            .join(version)
+    }
+
+    async fn harness(&self, id: &str) -> Option<HarnessProfile> {
+        let catalog = self.catalog.catalog().await.unwrap();
+        catalog
+            .document
+            .harnesses
+            .into_iter()
+            .find(|profile| profile.id == id)
+    }
+
+    /// Packs one executable agent script as the platform's binary archive.
+    fn archive(&self) -> (PathBuf, String) {
+        let payload = self.path("payload");
+        fs::create_dir_all(payload.join("bin")).unwrap();
+        let program = payload.join("bin/fixture-agent");
+        fs::write(
+            &program,
+            format!("#!/usr/bin/python3\n{}", script(FAKE_AGENT)),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let archive = self.path("agent.tar.gz");
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&payload)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let digest = hex::encode(Sha256::digest(fs::read(&archive).unwrap()));
+        (archive, digest)
+    }
+
+    fn binary_agent(&self, sha256: Option<&str>) -> Value {
+        json!({
+            "id": "binary-agent", "name": "Binary Agent", "version": "3.1.0",
+            "distribution": {"binary": {host_platform(): {
+                "archive": ARCHIVE_URL, "cmd": "./bin/fixture-agent", "args": ["agent-ready"],
+                "sha256": sha256
+            }}}
+        })
+    }
+}

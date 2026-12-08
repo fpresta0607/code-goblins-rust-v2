@@ -94,6 +94,10 @@ A distribution variable whose name looks like a credential is refused, as it is 
 The install record is written before anything is fetched and says `installed` only when the files are in place, and the profile joins the catalog, new or existing, after that.
 An install that fails, runs past ten minutes or is cut off by a restart is recorded as failed with the reason and repeated only when the owner asks again.
 Asking again for an installed version fetches nothing.
+The request carries an `operation_id`, one per press of the owner's button.
+Repeating an operation ID returns what that request did, its error included, and does nothing a second time.
+An operation that a restart cut off is answered as uncertain, and a new operation ID is the owner's decision to try again.
+An operation ID that already describes another request is refused.
 A new catalog lists no ACP agent as runnable; the starter set is offered for install.
 An ACP program is never looked up on PATH: a profile without an absolute program is not eligible and says so.
 An agent whose program is missing is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.

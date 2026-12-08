@@ -169,7 +169,12 @@ pub enum CatalogCommand {
 #[derive(Subcommand)]
 pub enum AgentCommand {
     /// Install the version the ACP registry offers into its own folder.
-    Install { id: String },
+    /// Reuse operation-id after an uncertain response.
+    Install {
+        id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
     /// Show one agent's state and every version installed for it.
     Status { id: String },
 }
@@ -464,9 +469,10 @@ const AGENT_STEP: Duration = Duration::from_secs(15 * 60);
 
 pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
     let value = match command {
-        AgentCommand::Install { id } => {
+        AgentCommand::Install { id, operation_id } => {
             let path = format!("/v2/agents/{}/install", safe_id(&id)?);
-            call_within(state, "POST", &path, None, AGENT_STEP).await?
+            let body = json!({"operation_id": operation(operation_id)});
+            call_within(state, "POST", &path, Some(body), AGENT_STEP).await?
         }
         AgentCommand::Status { id } => {
             call(state, "GET", &format!("/v2/agents/{}", safe_id(&id)?), None).await?

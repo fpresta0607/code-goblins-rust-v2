@@ -304,11 +304,16 @@ async fn agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Js
     })))
 }
 
-async fn install_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn install_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
     let agents = c.app.agents.clone();
     // The install runs to its end even when the request is abandoned, so a
     // closed window cannot leave it half done.
-    let status = tokio::spawn(async move { agents.install(&id).await }).await??;
+    let status =
+        tokio::spawn(async move { agents.install(&id, &request.operation_id).await }).await??;
     Ok(Json(json!({"agent": status})))
 }
 
