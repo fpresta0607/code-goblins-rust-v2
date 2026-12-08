@@ -1,9 +1,7 @@
 import { useState } from "react";
-import { ListGroup } from "../list-group";
-import { Loaded } from "../loaded";
 import { StageMap } from "../stage-map";
 import { StateLine } from "../state-line";
-import { CheckRow } from "./check-row";
+import { CheckTimeline } from "./check-timeline";
 import type { QuestDetailView } from "./quest-types";
 
 type QuestDetailProps = {
@@ -31,19 +29,12 @@ export function QuestDetail({ quest, initialCheckId, onRetryChecks }: QuestDetai
               setOpenCheckId(null);
             }}
           />
-          <ListGroup label={`${stage.name} checks`}>
-            <Loaded state={stage.checks} unavailable="Checks are not reported yet" onRetry={onRetryChecks}>
-              {(checks) =>
-                checks.length === 0 ? (
-                  <StateLine kind="note" text="No checks" />
-                ) : (
-                  checks.map((check) => (
-                    <CheckRow key={check.id} check={check} isOpen={check.id === openCheckId} onToggle={() => setOpenCheckId(check.id === openCheckId ? null : check.id)} />
-                  ))
-                )
-              }
-            </Loaded>
-          </ListGroup>
+          <CheckTimeline
+            stage={stage}
+            openCheckId={openCheckId}
+            onToggleCheck={(id) => setOpenCheckId(id === openCheckId ? null : id)}
+            onRetry={onRetryChecks}
+          />
         </>
       ) : (
         <StateLine kind="note" text="No stages yet" />

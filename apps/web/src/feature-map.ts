@@ -44,6 +44,7 @@ export type FeatureId =
   | "quest-project"
   | "quest-stage-map"
   | "quest-stage"
+  | "quest-checks"
   | "quest-check-evidence"
   | "quest-rules"
   | `launcher-${OfferedTool}`
@@ -131,6 +132,7 @@ export const FEATURES = {
     state: "quests",
     reach: everywhere([...OPEN_QUEST, press("Build", { isNamePrefix: true, within: "quest-stage-map" })]),
   },
+  "quest-checks": { name: "Checks timeline", mark: "quest-checks", state: "quests", reach: everywhere(OPEN_QUEST) },
   "quest-check-evidence": {
     name: "Check evidence",
     mark: "quest-check-evidence",
