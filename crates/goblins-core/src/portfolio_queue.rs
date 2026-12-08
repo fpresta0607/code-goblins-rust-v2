@@ -67,7 +67,7 @@ pub enum Phase {
     Stopped,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeRecord {
     pub id: String,
     pub task_id: String,
@@ -82,7 +82,7 @@ pub struct NodeRecord {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct RunRecord {
     pub number: u32,
     pub due_at_ms: i64,
@@ -90,7 +90,7 @@ pub struct RunRecord {
     pub nodes: Vec<NodeRecord>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PlanRecord {
     pub id: String,
     pub title: String,
@@ -373,9 +373,42 @@ fn load(db: &Connection, id: &str) -> Result<Option<StoredPlan>> {
 }
 
 fn save(db: &Connection, plan: &StoredPlan) -> Result<()> {
-    db.execute("INSERT INTO portfolio_plans_v1(id,body) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE body<>excluded.body",
+    db.execute("INSERT INTO portfolio_plans_v1(id,body) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
         params![plan.spec.id, serde_json::to_string(plan)?])?;
     Ok(())
+}
+
+fn tracked_nodes(plans: &[StoredPlan]) -> Vec<Tracked> {
+    plans
+        .iter()
+        .flat_map(|plan| &plan.record.runs)
+        .flat_map(|run| &run.nodes)
+        .filter(|node| match node.phase {
+            Phase::Stopped => false,
+            Phase::Pending => node.follows.is_some(),
+            Phase::Dispatching | Phase::Linked | Phase::Uncertain => true,
+        })
+        .map(|node| Tracked {
+            task_id: node.task_id.clone(),
+            follows: node.follows.clone(),
+        })
+        .collect()
+}
+
+fn why_a_follow_up_cannot_run(held: Option<&TaskState>) -> Option<&'static str> {
+    match held {
+        None => Some("the task it follows up no longer exists; propose new work instead"),
+        Some(TaskState::Cancelled) => {
+            Some("the task it follows up was cancelled; propose new work instead")
+        }
+        Some(TaskState::NeedsAttention) => Some(
+            "the task it follows up needs attention; propose the follow-up again once it is ready",
+        ),
+        Some(TaskState::Uncertain) => {
+            Some("the task it follows up is uncertain; inspect it before proposing new work")
+        }
+        Some(_) => None,
+    }
 }
 
 fn record_stall(db: &Connection, now: i64, plan_id: &str, node: &NodeRecord) -> Result<()> {
@@ -678,27 +711,6 @@ impl PortfolioQueue {
             .await
     }
 
-    pub async fn tracked(&self) -> Result<Vec<Tracked>> {
-        self.0
-            .call(|db, _| {
-                Ok(open_plans(db)?
-                    .into_iter()
-                    .flat_map(|plan| plan.record.runs)
-                    .flat_map(|run| run.nodes)
-                    .filter(|node| match node.phase {
-                        Phase::Stopped => false,
-                        Phase::Pending => node.follows.is_some(),
-                        Phase::Dispatching | Phase::Linked | Phase::Uncertain => true,
-                    })
-                    .map(|node| Tracked {
-                        task_id: node.task_id,
-                        follows: node.follows,
-                    })
-                    .collect())
-            })
-            .await
-    }
-
     pub async fn waiting(&self) -> Result<Vec<WaitingNode>> {
         self.0
             .call(|db, _| {
@@ -727,7 +739,7 @@ impl PortfolioQueue {
     /// tasks are retained and must be cancelled through their own owner.
     pub async fn stop(&self, id: String) -> Result<PlanRecord> {
         self.0
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let mut plan = load(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
                 plan.record.stopped = true;
@@ -735,6 +747,7 @@ impl PortfolioQueue {
                     if node.phase == Phase::Pending {
                         node.phase = Phase::Stopped;
                         node.reason = Some("future dispatch stopped by owner".into());
+                        record_stall(&tx, clock.now_ms(), &id, node)?;
                     }
                 }
                 save(&tx, &plan)?;
@@ -748,17 +761,21 @@ impl PortfolioQueue {
     /// node across plans. Caller is the sole scheduler and must await dispatch
     /// before the next advance. The cap includes observed active manual tasks;
     /// direct manual admission and actual resource reservations remain separate.
-    pub async fn advance(&self, observed: Observed) -> Result<Option<Dispatch>> {
-        let Observed {
-            tasks,
-            follow_ups,
-            session_limit,
-        } = observed;
+    pub async fn advance<F>(&self, observe: F) -> Result<Option<Dispatch>>
+    where
+        F: FnOnce(&Connection, Vec<Tracked>) -> Result<Observed> + Send + 'static,
+    {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
                 let mut plans = open_plans(&tx)?;
+                let read: Vec<PlanRecord> = plans.iter().map(|plan| plan.record.clone()).collect();
+                let Observed {
+                    tasks,
+                    follow_ups,
+                    session_limit,
+                } = observe(&tx, tracked_nodes(&plans))?;
                 let active_count = tasks.values().filter(|state| active(**state)).count();
                 let mut candidates = Vec::new();
                 let mut stalls = Vec::new();
@@ -850,6 +867,15 @@ impl PortfolioQueue {
                         } else if record.stopped {
                             node.phase = Phase::Stopped;
                             node.reason = Some("plan stopped or deadline reached".into());
+                            stalls.push((record.id.clone(), node.clone()));
+                        } else if let Some(reason) = node
+                            .follows
+                            .as_ref()
+                            .and_then(|held| why_a_follow_up_cannot_run(tasks.get(held)))
+                        {
+                            node.phase = Phase::Stopped;
+                            node.reason = Some(reason.into());
+                            stalls.push((record.id.clone(), node.clone()));
                         } else if now < run.due_at_ms {
                             node.reason = Some("scheduled for later".into());
                         } else if !node.depends_on.iter().all(|id| ready.contains(id)) {
@@ -899,11 +925,13 @@ impl PortfolioQueue {
                         task,
                     }
                 });
-                for plan in &mut plans {
+                for (plan, read) in plans.iter_mut().zip(&read) {
                     if is_finished(&plan.record) {
                         plan.record.finished_at_ms = Some(now);
                     }
-                    save(&tx, plan)?;
+                    if plan.record != *read {
+                        save(&tx, plan)?;
+                    }
                 }
                 for (plan_id, node) in &stalls {
                     record_stall(&tx, now, plan_id, node)?;
@@ -938,8 +966,8 @@ impl PortfolioQueue {
                     node.phase = Phase::Uncertain;
                     node.reason = Some(error.chars().take(512).collect());
                     record_stall(&tx, clock.now_ms(), &plan_id, node)?;
+                    save(&tx, &plan)?;
                 }
-                save(&tx, &plan)?;
                 tx.commit()?;
                 Ok(())
             })

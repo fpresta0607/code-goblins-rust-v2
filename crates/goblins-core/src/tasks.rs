@@ -21,7 +21,7 @@ use crate::{
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -806,52 +806,53 @@ impl TaskService {
             .await?)
     }
 
-    pub async fn observe(&self, tracked: Vec<Tracked>) -> Result<Observed> {
+    pub fn observer(
+        &self,
+    ) -> Result<
+        impl FnOnce(&Connection, Vec<Tracked>) -> crate::state::Result<Observed> + Send + 'static,
+    > {
         let session_limit = self.sessions.session_limit();
-        let ids = serde_json::to_string(
-            &tracked
-                .iter()
-                .flat_map(|node| [Some(&node.task_id), node.follows.as_ref()])
-                .flatten()
-                .collect::<BTreeSet<_>>(),
-        )?;
-        let claims = serde_json::to_string(
-            &tracked
-                .iter()
-                .filter_map(|node| Some((&node.task_id, node.follows.as_ref()?)))
-                .collect::<Vec<_>>(),
-        )?;
         let active = sql_states(&TaskState::ACTIVE)?;
-        Ok(self
-            .store
-            .call(move |db, _| {
-                let mut tasks = BTreeMap::new();
-                let mut query = db.prepare(&format!(
-                    "SELECT id,json_extract(stored,'$.record.state') FROM autonomous_tasks_v1 WHERE id IN (SELECT value FROM json_each(?1))
-                     UNION
-                     SELECT id,json_extract(stored,'$.record.state') FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({active})"
-                ))?;
-                let mut rows = query.query([ids])?;
-                while let Some(row) = rows.next()? {
-                    let state = serde_json::from_value(serde_json::Value::String(row.get(1)?))?;
-                    tasks.insert(row.get(0)?, state);
-                }
-                let mut query = db.prepare(
-                    "SELECT json_extract(claim.value,'$[0]') FROM json_each(?1) claim
-                     JOIN autonomous_tasks_v1 t ON t.id=json_extract(claim.value,'$[1]')
-                     WHERE EXISTS(SELECT 1 FROM json_each(t.stored,'$.record.follow_ups') applied
-                                  WHERE applied.value=json_extract(claim.value,'$[0]'))",
-                )?;
-                let follow_ups = query
-                    .query_map([claims], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                Ok(Observed {
-                    tasks,
-                    follow_ups,
-                    session_limit,
-                })
+        Ok(move |db: &Connection, tracked: Vec<Tracked>| {
+            let ids = serde_json::to_string(
+                &tracked
+                    .iter()
+                    .flat_map(|node| [Some(&node.task_id), node.follows.as_ref()])
+                    .flatten()
+                    .collect::<BTreeSet<_>>(),
+            )?;
+            let claims = serde_json::to_string(
+                &tracked
+                    .iter()
+                    .filter_map(|node| Some((&node.task_id, node.follows.as_ref()?)))
+                    .collect::<Vec<_>>(),
+            )?;
+            let mut tasks = BTreeMap::new();
+            let mut query = db.prepare(&format!(
+                "SELECT id,json_extract(stored,'$.record.state') FROM autonomous_tasks_v1 WHERE id IN (SELECT value FROM json_each(?1))
+                 UNION
+                 SELECT id,json_extract(stored,'$.record.state') FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({active})"
+            ))?;
+            let mut rows = query.query([ids])?;
+            while let Some(row) = rows.next()? {
+                let state = serde_json::from_value(serde_json::Value::String(row.get(1)?))?;
+                tasks.insert(row.get(0)?, state);
+            }
+            let mut query = db.prepare(
+                "SELECT json_extract(claim.value,'$[0]') FROM json_each(?1) claim
+                 JOIN autonomous_tasks_v1 t ON t.id=json_extract(claim.value,'$[1]')
+                 WHERE EXISTS(SELECT 1 FROM json_each(t.stored,'$.record.follow_ups') applied
+                              WHERE applied.value=json_extract(claim.value,'$[0]'))",
+            )?;
+            let follow_ups = query
+                .query_map([claims], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Observed {
+                tasks,
+                follow_ups,
+                session_limit,
             })
-            .await?)
+        })
     }
 
     pub async fn follow_up_route(&self, id: &str, project_id: &str) -> Result<FollowUpRoute> {

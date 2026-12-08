@@ -434,9 +434,7 @@ impl Application {
         self.chats.tick().await?;
         self.gates.tick().await?;
         self.tasks.tick().await?;
-        let tracked = self.portfolio_queue.tracked().await?;
-        let observed = self.tasks.observe(tracked).await?;
-        if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
+        if let Some(dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
             let result = match dispatch.follows {
                 Some(held) => match (
                     dispatch.task["project_id"].as_str(),

@@ -784,9 +784,11 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
         f.proposals.submit(plan()).await.unwrap();
         let claim = f
             .proposals
-            .advance(Observed {
-                session_limit: 1,
-                ..Observed::default()
+            .advance(move |_, _| {
+                Ok(Observed {
+                    session_limit: 1,
+                    ..Observed::default()
+                })
             })
             .await
             .unwrap()
@@ -798,13 +800,19 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
                 .await
                 .unwrap();
         } else {
-            f.proposals.advance(Observed::default()).await.unwrap();
+            f.proposals
+                .advance(move |_, _| Ok(Observed::default()))
+                .await
+                .unwrap();
         }
         f.tick().await;
         let wake_turn = f.dispatch_wake().await;
         f.complete_turn(&wake_turn).await;
         for _ in 0..3 {
-            f.proposals.advance(Observed::default()).await.unwrap();
+            f.proposals
+                .advance(move |_, _| Ok(Observed::default()))
+                .await
+                .unwrap();
             f.tick().await;
         }
 
