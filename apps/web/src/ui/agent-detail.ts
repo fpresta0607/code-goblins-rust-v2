@@ -4,8 +4,8 @@ export type AgentAction = "sign-in" | "update";
 
 const STATE_WORDS: Readonly<Record<InstalledAgent["state"], string>> = {
   ready: "ready",
-  signed_out: "waiting",
-  checking: "checking",
+  needs_sign_in: "waiting",
+  installed: "installed",
   failed: "failed",
 };
 
@@ -19,8 +19,8 @@ export function agentStateWord(state: InstalledAgent["state"]): string {
 
 /** The one action an installed agent offers. Sign-in comes first: without it the agent takes no work. */
 export function agentAction(agent: InstalledAgent, hasUpdate: boolean): AgentAction | null {
-  if (agent.state === "signed_out") return "sign-in";
-  if (agent.state === "checking") return null;
+  if (agent.state === "needs_sign_in") return "sign-in";
+  if (agent.state === "installed") return null;
   return hasUpdate ? "update" : null;
 }
 
@@ -29,7 +29,8 @@ export function agentDetail(agent: InstalledAgent): string {
   const parts = [agent.version];
   if (agent.billing) parts.push(BILLING_WORDS[agent.billing]);
   parts.push(agentStateWord(agent.state));
-  if (agent.state === "failed" && agent.reason) parts.push(agent.reason);
+  const reason = agent.reason?.message.trim();
+  if (agent.state === "failed" && reason) parts.push(reason);
   return parts.join(", ");
 }
 

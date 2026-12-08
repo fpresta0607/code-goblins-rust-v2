@@ -22,6 +22,11 @@ function isSameContent(a: TileContent, b: TileContent): boolean {
   return a.kind === b.kind;
 }
 
+/** Whether the one tile of its kind already shows exactly this. The Usage tile can be asked to open on another goblin. */
+function showsSame(a: TileContent, b: TileContent): boolean {
+  return a.kind === "usage" && b.kind === "usage" ? a.chatId === b.chatId : true;
+}
+
 /** The tiles beside the CEO. The layout is a stored preference; closing a tile never stops a session. */
 export function useTileArea() {
   const [layout, setLayout] = useState(() => readTileLayout(localStorage.getItem(TILE_LAYOUT_STORAGE_KEY)));
@@ -39,7 +44,9 @@ export function useTileArea() {
     const existing = findTile(layout, (tile) => isSameContent(tile.content, content));
     if (existing) {
       setFocusedId(existing.id);
-      if (layout.maximizedId !== null && layout.maximizedId !== existing.id) setLayout({ ...layout, maximizedId: null });
+      const shown = showsSame(existing.content, content) ? layout : replaceTileContent(layout, existing.id, content);
+      const isBehindAnother = shown.maximizedId !== null && shown.maximizedId !== existing.id;
+      if (shown !== layout || isBehindAnother) setLayout(isBehindAnother ? { ...shown, maximizedId: null } : shown);
       return;
     }
     const tile: Tile = { id: createId(), content };

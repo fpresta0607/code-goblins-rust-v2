@@ -5,12 +5,14 @@ import { IconButton } from "../ui/icon-button";
 import { joinClasses } from "../ui/join-classes";
 import { Keycap } from "../ui/keycap";
 import { PixelHeading } from "../ui/pixel-heading";
+import type { ComposerSlash } from "../ui/composer";
 import type { ChatSession } from "../use-chat-session";
 import { HomeComposer, type HomeBlocker } from "./home-composer";
 import { useShell } from "./shell-context";
 
 type HomeStageProps = {
   session: ChatSession;
+  slash: ComposerSlash & { error: string };
   ceoState: GoblinState;
   blocker: HomeBlocker | null;
   connectionError: string;
@@ -19,7 +21,7 @@ type HomeStageProps = {
 };
 
 /** Home: the CEO's greeting and one composer over the workshop, and the Command Center button only while a card waits. */
-export function HomeStage({ session, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
+export function HomeStage({ session, slash, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
   const { mode, decisions, openCommandCenter, tiles } = useShell();
   const waitingCount = decisions.queue.length;
   return (
@@ -31,10 +33,10 @@ export function HomeStage({ session, ceoState, blocker, connectionError, focusRe
       <div className="grid grid-cols-1 justify-items-center gap-2">
         <Goblin persona="ceo" state={ceoState} size="hero" isLive />
         <PixelHeading as="h1" size="hero" className="text-center">
-          What are we building?
+          {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
         </PixelHeading>
       </div>
-      <HomeComposer session={session} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
+      <HomeComposer session={session} slash={slash} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
       {waitingCount > 0 && (
         <Keycap isLarge icon="inbox" count={waitingCount} aria-label={`Command Center, ${waitingCount} waiting`} onClick={openCommandCenter}>
           Command Center

@@ -102,6 +102,7 @@
   --spacing-tile: var(--tile-min-width);
   --spacing-composer: var(--composer-width);
   --spacing-composer-input: var(--composer-input-height);
+  --spacing-slash-menu: var(--slash-menu-height);
   --spacing-notes: var(--notes-width);
   --spacing-route: var(--route-width);
   --spacing-setup: var(--setup-width);

@@ -63,19 +63,34 @@ export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
 
 const billingSchema = z.enum(["plan", "per_use"]);
 
+const agentFailureSchema = z.object({ message: z.string() });
+
 export const installedAgentSchema = z.object({
   id,
   name: z.string().min(1),
   version: z.string().min(1),
-  icon_url: iconUrl.optional(),
-  /** How the account routing would use is charged. Absent while no account is signed in. */
+  /** How the account routing would use is charged. Proposed: the overview does not report it yet. */
   billing: billingSchema.optional(),
-  /** ready: passed its qualification run and has an account. signed_out: needs sign-in.
-      checking: the qualification run is in progress. failed: did not pass; see reason. */
-  state: z.enum(["ready", "signed_out", "checking", "failed"]),
-  reason: z.string().min(1).optional(),
+  /** ready: passed its probe and is signed in. needs_sign_in: passed and needs a sign-in.
+      installed: on disk, its probe has not passed yet. failed: did not pass; see reason. */
+  state: z.enum(["installed", "needs_sign_in", "ready", "failed"]),
+  reason: agentFailureSchema.nullable(),
 });
 export type InstalledAgent = z.infer<typeof installedAgentSchema>;
+
+export const availableAgentSchema = z.object({
+  id,
+  name: z.string().min(1),
+  version: z.string().min(1),
+  state: z.enum(["not_installed", "failed"]),
+  installable: z.boolean(),
+  unavailable_reason: z.string().min(1).nullable(),
+  reason: agentFailureSchema.nullable(),
+});
+export type AvailableAgent = z.infer<typeof availableAgentSchema>;
+
+export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
+export type AgentOverview = z.infer<typeof agentOverviewSchema>;
 
 export const registryAgentSchema = z.object({
   id,
@@ -175,6 +190,15 @@ export const ceoChoiceSchema = z.object({
 });
 export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 
+export const ceoProfileSchema = z.object({
+  id,
+  label: z.string().min(1),
+  vendor: id,
+  enabled: z.boolean().default(false),
+  capabilities: z.array(z.string()).default([]),
+});
+export type CeoProfile = z.infer<typeof ceoProfileSchema>;
+
 /* Usage this month. Proposed. A figure is absent where no documented
    interface reports it, and the tile then says so. */
 
@@ -212,7 +236,8 @@ export const usageReportSchema = z.object({
 });
 export type UsageReport = z.infer<typeof usageReportSchema>;
 
-/* How full each goblin's context is. Proposed. */
+/* How full each goblin's context is. Proposed as a route. The window, the use and the cost
+   exist today on each chat record's usage, which the shell reads where this route is not served. */
 
 export const goblinContextSchema = z.object({
   chat_id: id,
@@ -221,6 +246,8 @@ export const goblinContextSchema = z.object({
   persona: z.string().min(1),
   window_tokens: z.number().int().positive(),
   used_tokens: z.number().int().min(0),
+  /** What the agent says the session has cost. Optional: not every agent reports it. */
+  cost: z.object({ amount: z.number().min(0), currency }).optional(),
   /** The share at which the agent compacts. Optional: not every agent reports it. */
   compacts_at_ratio: z.number().min(0).max(1).optional(),
   parts: z.array(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) })),
@@ -338,12 +365,13 @@ export function createSettingsClient(token: string) {
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
     /** Proposed. GET /v2/agents */
-    agents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(installedAgentSchema) }), "/agents", signal)).agents,
+    agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
     /** Exists. GET /v2/acp/registry */
     registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
-    /** Proposed. POST /v2/agents/{id}/install {operation_id}. The agent is probed before its first quest. */
-    installAgent: async (agentId: string, operation_id: string) =>
-      (await write(z.object({ agent: installedAgentSchema }), `/agents/${segment(agentId)}/install`, { operation_id })).agent,
+    /** Proposed. POST /v2/agents/{id}/install {operation_id}. The agent is probed before its first quest; read the overview again for its state. */
+    installAgent: async (agentId: string, operation_id: string) => {
+      await request(`/agents/${segment(agentId)}/install`, { operation_id });
+    },
     /** Proposed. POST /v2/agents/{id}/sign-in {operation_id, account_id?}. Without account_id it adds an account. */
     signInAgent: (agentId: string, operation_id: string, account_id?: string) =>
       write(signInSchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(account_id ? { account_id } : {}) }),
@@ -368,6 +396,10 @@ export function createSettingsClient(token: string) {
       const chat = (await read(z.object({ chat: z.object({ kind: id, model: z.string().nullish() }) }), `/chats/${segment(binding.chat_id)}`, signal)).chat;
       return { chat_id: binding.chat_id, harness: chat.kind, model: chat.model ?? null };
     },
+    ceoProfiles: async (signal?: AbortSignal) =>
+      (await read(z.object({ document: z.object({ harnesses: z.array(ceoProfileSchema) }) }), "/catalog", signal)).document.harnesses.filter(
+        (profile) => profile.enabled && profile.capabilities.includes("structured_chat"),
+      ),
     /** Proposed. GET /v2/portfolio/ceo/choices */
     ceoChoices: async (signal?: AbortSignal) => (await read(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/choices", signal)).choices,
     /** Proposed. POST /v2/portfolio/ceo/runner {choice_id, operation_id} */

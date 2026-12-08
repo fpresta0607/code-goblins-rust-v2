@@ -1,19 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Icon } from "../Icon";
+import { Icon, type IconName } from "../Icon";
 import { CrewRow } from "../ui/crew-row";
 import { IconButton } from "../ui/icon-button";
 import { Launcher, type LauncherToolId } from "../ui/launcher";
 import { ResultRow } from "../ui/result-row";
 import { CrewDetail } from "./crew-detail";
 import { memberForChat, type CrewMember } from "./crew-model";
-import { launcherResults } from "./launcher-search";
+import { launcherResults, type LauncherTool } from "./launcher-search";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 // Tools that still live in the classic workspace.
-const UNAVAILABLE_TOOLS: readonly LauncherToolId[] = ["terminal", "browser", "files", "git", "quests", "connections", "usage"];
+const UNAVAILABLE_TOOLS: readonly LauncherToolId[] = ["terminal", "browser", "files", "git", "quests", "connections"];
+
+const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
+  settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
+  usage: { icon: "gauge", title: "Usage", detail: "This month, context", content: { kind: "usage", chatId: null } },
+  help: { icon: "spark", title: "Help", detail: "Ways to start, keys", content: { kind: "help" } },
+};
 
 type LauncherTileProps = {
   tile: Tile;
@@ -44,6 +50,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
   const openTool = (toolId: LauncherToolId) => {
     if (toolId === "goblin") setIsListingAll(true);
     if (toolId === "command-center") tiles.choose(tile.id, { kind: "command-center" });
+    if (toolId === "usage") tiles.choose(tile.id, TOOL_RESULTS.usage.content);
   };
   const isBelow = content.placement === "down";
 
@@ -70,10 +77,12 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
           recents={
             <>
               {results.length === 0 && <StatusLine text={query.trim() ? "Nothing matches" : "No goblins at work"} className="px-2" />}
-              {results.map((result) =>
-                result.kind === "settings" ? (
-                  <ResultRow key="settings" icon="settings" title="Settings" detail="Theme, classic workspace" onClick={() => tiles.choose(tile.id, { kind: "settings" })} />
-                ) : (
+              {results.map((result) => {
+                if (result.kind !== "goblin") {
+                  const tool = TOOL_RESULTS[result.kind];
+                  return <ResultRow key={result.kind} icon={tool.icon} title={tool.title} detail={tool.detail} onClick={() => tiles.choose(tile.id, tool.content)} />;
+                }
+                return (
                   <CrewRow
                     key={result.member.id}
                     persona={result.member.persona}
@@ -82,8 +91,8 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                     detail={<CrewDetail member={result.member} />}
                     onSelect={() => tiles.choose(tile.id, { kind: "goblin", chatId: result.member.chatId })}
                   />
-                ),
-              )}
+                );
+              })}
             </>
           }
         />
