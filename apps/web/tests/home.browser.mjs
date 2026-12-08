@@ -567,7 +567,7 @@ await page.route(`${origin}/**`, async (route) => {
           seq: 3,
           turn_id: parts[5],
           kind: "message",
-          text: "I checked the project.\n\nThe controller and web workspace are connected.\n\n### Next steps\n\n- Review the pending changes.\n- Run the project's verification command.\n- Create a draft pull request when you're ready.\n\nThe active terminal is available in its own tile.\n\n```goblin-ui\n{\"version\":1,\"kind\":\"metrics\",\"title\":\"Verification summary\",\"items\":[{\"label\":\"Fixture tests\",\"value\":\"203\",\"note\":\"Sample data\"}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"choice\",\"title\":\"Choose next step\",\"options\":[\"Inspect the diff\",\"Run checks\"]}\n```" + "\n\n```a2ui\n" + a2uiPreview + "\n```",
+          text: "I checked the project.\n\nThe controller and web workspace are connected.\n\n### Next steps\n\n- Review the pending changes.\n- Run the project's verification command.\n- Create a draft pull request when you're ready.\n\nThe active terminal is available in its own tile.\n\n```goblin-ui\n{\"version\":1,\"kind\":\"metrics\",\"title\":\"Verification summary\",\"items\":[{\"label\":\"Fixture tests\",\"value\":\"203\",\"note\":\"Sample data\"}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"choice\",\"title\":\"Choose next step\",\"options\":[\"Inspect the diff\",\"Run checks\"]}\n```" + "\n\n```a2ui\n" + a2uiPreview + "\n```" + "\n\n" + "```goblin-ui\n{\"version\":1,\"kind\":\"bar\",\"title\":\"Verification timings\",\"unit\":\"seconds\",\"items\":[{\"label\":\"Build\",\"value\":8},{\"label\":\"Review\",\"value\":12}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"diagram\",\"title\":\"Execution map\",\"nodes\":[{\"id\":\"controller\",\"label\":\"Controller\",\"x\":5,\"y\":40},{\"id\":\"worker\",\"label\":\"Worker\",\"x\":85,\"y\":40}],\"edges\":[{\"from\":\"controller\",\"to\":\"worker\"}]}\n```\n\n```goblin-ui\n{\"version\":1,\"kind\":\"drawing\",\"title\":\"Workflow sketch\",\"strokes\":[{\"tone\":\"accent\",\"points\":[{\"x\":10,\"y\":10},{\"x\":90,\"y\":90}]}]}\n```",
           data: {},
           created_at_ms: 0,
         },
@@ -1027,6 +1027,23 @@ try {
   await quest.scrollIntoViewIfNeeded();
   await expect(quest).toBeInViewport({ ratio: 0.95 });
   await shot("goblins-home-a2ui-quest.png");
+  const beforeVisualInspection=requests.length;
+  const timings=page.getByRole("region",{name:"Verification timings",exact:true});
+  const reviewPoint=timings.getByRole("button",{name:"Review: 12 seconds",exact:true});
+  await reviewPoint.focus();
+  await page.keyboard.press("Enter");
+  await expect(reviewPoint).toHaveAttribute("aria-pressed","true");
+  await expect(timings.getByRole("status")).toHaveText("Review: 12 seconds");
+  const executionMap=page.getByRole("region",{name:"Execution map",exact:true});
+  await executionMap.getByRole("button",{name:"Worker",exact:true}).click();
+  await expect(executionMap.getByRole("status")).toHaveText("Worker · 1 incoming · 0 outgoing");
+  const sketch=page.getByRole("region",{name:"Workflow sketch",exact:true});
+  await sketch.getByRole("button",{name:"Zoom drawing",exact:true}).click();
+  await expect(sketch.getByRole("region",{name:"Drawing viewport"})).toHaveClass(/is-zoomed/);
+  await sketch.getByRole("button",{name:"Reset drawing zoom",exact:true}).click();
+  assert.equal(requests.length,beforeVisualInspection,"artifact inspection must not mutate controller state");
+  await timings.scrollIntoViewIfNeeded();
+  await shot("goblins-home-artifact-inspection.png");
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();
