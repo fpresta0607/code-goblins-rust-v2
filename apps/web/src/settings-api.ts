@@ -18,7 +18,7 @@ const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
 const currency = z.string().length(3);
 /** An icon the engine serves itself: a path on this origin, never another site. */
-const iconUrl = z.string().regex(/^\/(?!\/)/);
+const sameOriginIconOrNone = z.string().regex(/^\/(?!\/)/).optional().catch(undefined);
 
 /* Updates. Proposed. One checker watches the app, each agent, each connector,
    the terminal service and the browser. */
@@ -29,7 +29,7 @@ const pendingUpdateSchema = z.object({
   id,
   name: z.string().min(1),
   /** Optional: not every part has an icon. */
-  icon_url: iconUrl.optional(),
+  icon_url: sameOriginIconOrNone,
   installed_version: z.string().min(1),
   available_version: z.string().min(1),
   /** One line on what changed. Empty when the publisher gave none. */
@@ -95,7 +95,7 @@ export const registryAgentSchema = z.object({
   version: z.string().min(1),
   description: z.string(),
   /** Proposed addition to the existing listing. */
-  icon_url: iconUrl.optional(),
+  icon_url: sameOriginIconOrNone,
 });
 export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 

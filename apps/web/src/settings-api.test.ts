@@ -143,6 +143,27 @@ test("the agent overview reads the engine's shape and keeps only what the screen
   });
 });
 
+const ICON_CASES = [
+  { name: "an update", path: "/v2/updates", read: (client: ReturnType<typeof createSettingsClient>) => client.updates().then((report) => report.updates), body: (icons: readonly string[]) => ({ ...fixtures.UPDATES_NONE, updates: icons.map((icon_url, index) => ({ ...fixtures.AGENT_UPDATE, id: `agent-${index}`, icon_url })) }) },
+  { name: "a registry agent", path: "/v2/acp/registry", read: (client: ReturnType<typeof createSettingsClient>) => client.registryAgents(), body: (icons: readonly string[]) => ({ agents: icons.map((icon_url, index) => ({ ...fixtures.REGISTRY[0], id: `agent-${index}`, icon_url })) }) },
+];
+
+for (const { name, path, read, body } of ICON_CASES) {
+  test(`${name} with an icon on another site keeps its row and loses only that icon`, async () => {
+    await withResponses([{ body: body(["https://cdn.example/lantern.svg", "/v2/icons/quill.svg"]) }], async (calls) => {
+      const rows = await read(createSettingsClient("token"));
+      assert.equal(calls[0].path, path);
+      assert.deepEqual(
+        rows.map((row) => [row.id, row.icon_url]),
+        [
+          ["agent-0", undefined],
+          ["agent-1", "/v2/icons/quill.svg"],
+        ],
+      );
+    });
+  });
+}
+
 test("installing an agent sends its operation once and reads nothing back", async () => {
   await withResponses([{ body: { agent: { id: "opencode", state: "installed" } } }], async (calls) => {
     assert.equal(await createSettingsClient("token").installAgent("opencode", "operation-1"), undefined);
