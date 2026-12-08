@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 46 of them are required for v2.0 and 33 are deferred until after the release.
+The December 6 list had 79 gates; 49 of them are required for v2.0 and 30 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -58,6 +58,10 @@ No independent cloud spend, credentials or subscription entitlements are inferre
 - [ ] A02 Automatic backlog supervision and idle-capacity dispatch.
 - [ ] A03 Parent-child agent delegation with resource limits.
 - [ ] A04 Task dependency graphs with actual code integration between stages.
+  A playbook is a saved graph for one kind of work: its stages, the role of each, and the skills, connectors and routing lane each stage carries.
+  The CEO picks a playbook that fits the request, fills it in and proposes it as one card; it writes a new graph only when no playbook fits.
+  The owner can edit a proposed graph and save it as a playbook.
+  Ship playbooks for design work, a bug fix, a new feature and a security review.
 - [ ] A05 AFK toggle, authority boundaries and return reports.
 - [ ] A06 Scheduled asks, missed-run recovery and recurring work.
 - [ ] A07 Pause, resume, switch, steer and recover agents without losing work.
@@ -76,6 +80,8 @@ Each goblin gets a stable generated name, shown with its quest, its repository a
 - [ ] B01 Production ACP driver using the official Rust SDK.
 - [ ] B02 Claude Code, Codex, Gemini CLI, and OpenCode or Pi.
 - [ ] B03 Native fallback for existing provider sessions.
+- [ ] B06 Complete V1 smart-routing classifications.
+- [ ] B07 JEV classification, triage, evaluation and bounded spending.
 - [ ] B08 Model and reasoning-effort selection.
 - [ ] B09 Persistent permission requests, approval and cancellation.
 - [ ] B10 Plan, standard and explicitly authorized full-access modes.
@@ -87,11 +93,16 @@ Do not silently fall back after dispatch.
 Show that a task stalled on one harness resumes on another in the same worktree.
 No undocumented provider quota scraping or token copying.
 Harness, model and reasoning effort are chosen from the composer, before and during a conversation, and the permission mode can be stepped from the keyboard.
+Routing is on after the V1 import without hand-editing a file: every task is classed, and its card shows the lane, the model, the effort, the fallback and the reason.
+The V1 importer carries the JEV decide block; JEV stays optional, is bounded by a daily call cap, and a task routes by the built-in rules when JEV is off or over its cap.
+A stage's card shows what the stage needs against the model it was routed to.
 
 ### C. Chat and generative UI
 
 - [ ] C01 AG-UI streaming protocol and durable event reconciliation.
 - [x] C02 A2UI component catalog using Goblins styling.
+- [ ] C03 Interactive charts, architecture diagrams and drawings.
+  Charts, graphs of stages, architecture diagrams and drawings render in the stream and in Command Center cards, follow the theme, and take notes on any part.
 - [ ] C04 Tool-call lines, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
 - [ ] C06 File mentions, slash commands and skill commands.
@@ -213,11 +224,8 @@ Each one moves into the list above only by an owner scope change.
 Harness and routing:
 - B04 Isolated subscription accounts and guided login.
 - B05 Real quota monitoring and account allowance floors.
-- B06 Complete V1 smart-routing classifications.
-- B07 JEV classification, triage, evaluation and bounded spending.
 
 Generative UI:
-- C03 Interactive charts, architecture diagrams and drawings.
 - C10 Local speech-to-text and speech history.
 
 Memory:

@@ -254,6 +254,31 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .note .pin { margin: var(--space-1) 0 0; }
 .note-target { display: block; font-size: var(--text-xs); color: var(--color-muted); }
 
+/* A proposed graph: stages on the left, the chosen stage's routing on the right */
+.route-card { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
+.graph { display: grid; align-content: start; justify-items: start; gap: var(--space-2); min-height: 0; overflow: auto; padding: var(--space-2) var(--space-6) var(--space-6); }
+.graph > .stage, .graph > .stage-pair, .graph > .dialogue-foot { width: 100%; }
+.stage { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-surface); background: color-mix(in srgb, var(--color-surface) 70%, transparent); text-align: left; transition: background-color var(--dur-fast); }
+.stage:hover, .stage.is-open { background: var(--color-tint); }
+.stage-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.stage-kit { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; font-size: var(--text-xs); color: var(--color-muted); }
+.stage-kit svg { width: var(--space-3); height: var(--space-3); }
+.stage-kit svg:not(:first-child) { margin-left: var(--space-2); }
+.route { display: grid; align-content: start; gap: var(--space-3); min-height: 0; overflow: auto; padding: var(--space-2) var(--space-3) var(--space-4); border-left: 1px solid var(--color-divider); }
+.route .tile-input { margin: 0; }
+.radar { width: 100%; height: auto; stroke: none; }
+.radar .ring { fill: none; stroke: var(--color-divider); stroke-width: 1; }
+.radar .need { fill: none; stroke: var(--color-waiting); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.radar .fit { fill: color-mix(in srgb, var(--color-working) 18%, transparent); stroke: var(--color-working); stroke-width: 2; }
+.radar .dot { fill: var(--color-working); }
+.radar text { fill: var(--color-muted); font: 400 var(--text-xs) var(--font-mono); text-anchor: middle; }
+.legend { display: grid; gap: var(--space-1); font-size: var(--text-xs); color: var(--color-muted); }
+.legend span { display: flex; align-items: center; gap: var(--space-2); }
+.swatch { width: var(--space-4); border-top: 2px solid var(--color-working); }
+.swatch.is-need { border-top: 2px dashed var(--color-waiting); }
+.chain { display: flex; margin-left: auto; }
+.chain .goblin + .goblin { margin-left: calc(-1 * var(--space-1)); }
+
 /* Tiles */
 .tiles { display: grid; gap: 1px; min-width: 0; min-height: 0; background: var(--color-divider); border-left: 1px solid var(--color-divider); }
 .tiles.is-three { grid-template: "a b" minmax(0, 3fr) "c c" minmax(0, 2fr) / minmax(0, 1fr) minmax(0, 1fr); }

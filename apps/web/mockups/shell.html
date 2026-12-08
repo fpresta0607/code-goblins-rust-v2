@@ -583,6 +583,91 @@ running 14 tests
     </section>
 
     <section class="scene">
+      <h2 class="scene-title">The CEO proposes a graph from a playbook. Each stage has its goblin, model, skills and connectors, and the radar shows why that model was routed</h2>
+      <div class="app is-collapsed">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/ceo/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work is-tiled">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Redesign the checkout page.</p>
+              <p>This is design work, so I picked the Design work playbook: five stages, with Iris on the design itself.</p>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center<span class="keycap-count">1</span></button>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Model" title="Model"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-inbox"/></svg>
+                <span class="tile-name">Command Center</span>
+                <span class="tile-meta">plan</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="route-card">
+                <div class="graph">
+                  <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">The CEO proposes Checkout redesign</span></div>
+                  <button type="button" class="pick" aria-label="Playbook" title="Playbook"><svg aria-hidden="true"><use href="#i-quests"/></svg>Design work<span class="pick-note">playbook</span></button>
+                  <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/researcher.png" alt=""><span class="crew-text"><span class="crew-name">Research</span><span class="crew-meta">Wren<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg>Gemini 3 Pro</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>2</span></button>
+                  <button type="button" class="stage is-open"><img class="goblin" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-text"><span class="crew-name">Design</span><span class="crew-meta">Iris<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5 high</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>2<svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
+                  <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/builder.png" alt=""><span class="crew-text"><span class="crew-name">Build</span><span class="crew-meta">Pip<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>1</span></button>
+                  <div class="stage-pair">
+                    <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/reviewer.png" alt=""><span class="crew-text"><span class="crew-name">Review</span><span class="crew-meta">Moss<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Sonnet 5.5</span></span><span class="stage-kit"></span></button>
+                    <button type="button" class="stage"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="crew-text"><span class="crew-name">Test</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
+                  </div>
+                  <div class="dialogue-foot">
+                    <button type="button" class="text-btn">Edit</button>
+                    <button type="button" class="text-btn">Save playbook</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-check"/></svg>Approve</button>
+                  </div>
+                </div>
+                <div class="route">
+                  <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-name">Design</span><span class="tile-meta">Iris</span></div>
+                  <svg class="radar" viewBox="0 0 320 256" role="img" aria-label="What the Design stage needs against Opus 5.5 high"><polygon class="ring" points="160.0,100.7 183.7,114.3 183.7,141.7 160.0,155.3 136.3,141.7 136.3,114.3"/><polygon class="ring" points="160.0,73.3 207.3,100.7 207.3,155.3 160.0,182.7 112.7,155.3 112.7,100.7"/><polygon class="ring" points="160.0,46.0 231.0,87.0 231.0,169.0 160.0,210.0 89.0,169.0 89.0,87.0"/><line class="ring" x1="160" y1="128" x2="160.0" y2="46.0"/><line class="ring" x1="160" y1="128" x2="231.0" y2="87.0"/><line class="ring" x1="160" y1="128" x2="231.0" y2="169.0"/><line class="ring" x1="160" y1="128" x2="160.0" y2="210.0"/><line class="ring" x1="160" y1="128" x2="89.0" y2="169.0"/><line class="ring" x1="160" y1="128" x2="89.0" y2="87.0"/><polygon class="need" points="160.0,82.9 220.4,93.2 184.9,142.3 160.0,160.8 110.3,156.7 96.1,91.1"/><polygon class="fit" points="160.0,54.2 227.5,89.1 195.5,148.5 160.0,156.7 103.2,160.8 96.1,91.1"/><rect class="dot" x="157.0" y="51.2" width="6" height="6"/><rect class="dot" x="224.5" y="86.1" width="6" height="6"/><rect class="dot" x="192.5" y="145.5" width="6" height="6"/><rect class="dot" x="157.0" y="153.7" width="6" height="6"/><rect class="dot" x="100.2" y="157.8" width="6" height="6"/><rect class="dot" x="93.1" y="88.1" width="6" height="6"/><text x="160.0" y="27.9">coding</text><text x="250.2" y="79.9">reasoning</text><text x="250.2" y="184.1">speed</text><text x="160.0" y="236.1">cost</text><text x="69.8" y="184.1">context</text><text x="69.8" y="79.9">tools</text></svg>
+                  <div class="legend">
+                    <span><i class="swatch is-need"></i>what this stage needs</span>
+                    <span><i class="swatch"></i>Opus 5.5 high</span>
+                  </div>
+                  <div class="facts">
+                    <span class="fact"><svg aria-hidden="true"><use href="#i-gauge"/></svg>Deep lane, classed by JEV</span>
+                    <span class="fact"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>Falls back to Codex</span>
+                    <span class="fact"><svg aria-hidden="true"><use href="#i-spark"/></svg>frontend-design, shadcn</span>
+                    <span class="fact"><svg aria-hidden="true"><use href="#i-plug"/></svg>Mobbin</span>
+                  </div>
+                  <div class="tile-input"><span class="spacer">Add a note</span><button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
       <h2 class="scene-title">New tile: plus opens a tile, and the empty tile is the launcher and the search</h2>
       <div class="app">
         <aside class="crew">
@@ -816,6 +901,15 @@ test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
             <span class="plan-step is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Fix the stale test</span>
             <span class="plan-step is-now"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span>Run the full suite</span>
             <span class="plan-step">Hand the patch to Moss</span>
+          </div>
+        </div>
+        <div class="piece">
+          <h3 class="piece-title">Playbooks: saved graphs the CEO picks from</h3>
+          <div class="menu">
+            <button type="button" class="row is-open"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Design work</span><span class="crew-meta">Mobbin, shadcn, frontend-design</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/researcher.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/designer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/builder.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/tester.png" alt=""></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Bug fix</span><span class="crew-meta">failing test first</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/debugger.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/builder.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/tester.png" alt=""></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">New feature</span><span class="crew-meta">plan, then build</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/planner.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/builder.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/tester.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/finisher.png" alt=""></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Security review</span><span class="crew-meta">read only</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/security.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""></span></button>
           </div>
         </div>
         <div class="piece">
