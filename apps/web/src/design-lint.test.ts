@@ -54,5 +54,5 @@ test("lintSource reports the line of a violation", () => {
 
 test("the UI source tree passes every design rule", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  assert.deepEqual(lintDirectories(root, ["src/ui", "src/gallery"]), []);
+  assert.deepEqual(lintDirectories(root, ["src/ui", "src/gallery", "src/shell"]), []);
 });

@@ -1,0 +1,118 @@
+import { projectForChat, roleForChat, roleForStage, ROLE_LABEL, sessionActivity, type CrewRole } from "../session-identity.ts";
+import type { GoblinState } from "../ui/goblin-art.ts";
+import type { Chat, CeoBinding, Project, TaskRecord } from "../workspace-api";
+
+export type CrewMember = {
+  id: string;
+  chatId: string | null;
+  persona: string;
+  state: GoblinState;
+  title: string;
+  roleName: string;
+  repository: string | null;
+  harness: string | null;
+};
+
+export type CrewSources = {
+  chats: readonly Chat[];
+  tasks: readonly TaskRecord[];
+  projects: readonly Project[];
+  ceo: CeoBinding | null;
+  waitingChatIds: readonly string[];
+  isFresh: boolean;
+  nowMs: number;
+};
+
+// A finished goblin with no quest stays in the crew for a day; the launcher finds older ones.
+export const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const WORKING_TASK_STATES: readonly string[] = ["preparing", "planning", "implementing", "verifying", "repairing", "reviewing", "cancelling"];
+
+export function personaForRole(role: CrewRole): string {
+  return role === "neutral" ? "general" : role;
+}
+
+/** A goblin's state as the controller reports it. Stale data never looks busy. */
+export function chatState(chat: Chat, isFresh: boolean, isWaiting: boolean): GoblinState {
+  if (!isFresh) return "idle";
+  if (isWaiting) return "waiting";
+  switch (sessionActivity(chat, true)) {
+    case "Working":
+    case "Terminal active":
+    case "Stopping":
+      return "working";
+    case "Needs inspection":
+      return "waiting";
+    case "Failed":
+      return "failed";
+    case "Idle":
+      return chat.turns.at(-1)?.state === "completed" ? "done" : "idle";
+    default:
+      return "idle";
+  }
+}
+
+export function questState(task: Pick<TaskRecord, "state">, goblinState: GoblinState | null, isFresh: boolean): GoblinState {
+  if (!isFresh) return "idle";
+  if (goblinState === "waiting" || task.state === "uncertain") return "waiting";
+  if (task.state === "needs_attention") return "failed";
+  if (task.state === "ready") return "done";
+  if (WORKING_TASK_STATES.includes(task.state)) return "working";
+  return "idle";
+}
+
+function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
+  let step: TaskRecord["steps"][number] | undefined;
+  for (const candidate of task.steps) {
+    if (candidate.chat_id) step = candidate;
+  }
+  const chat = sources.chats.find((candidate) => candidate.id === step?.chat_id);
+  const role = step ? roleForStage(step.kind) : "neutral";
+  const goblinState = chat ? chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)) : null;
+  return {
+    id: `quest:${task.id}`,
+    chatId: chat?.id ?? null,
+    persona: personaForRole(role),
+    state: questState(task, goblinState, sources.isFresh),
+    title: task.title,
+    roleName: ROLE_LABEL[role],
+    repository: sources.projects.find((project) => project.id === task.project_id)?.name ?? null,
+    harness: chat?.kind ?? null,
+  };
+}
+
+function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
+  const role = roleForChat(chat.id, sources.ceo, sources.tasks);
+  return {
+    id: `goblin:${chat.id}`,
+    chatId: chat.id,
+    persona: personaForRole(role),
+    state: chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)),
+    title: chat.title || "Untitled",
+    roleName: ROLE_LABEL[role],
+    repository: projectForChat(chat, [...sources.projects])?.name ?? null,
+    harness: chat.kind,
+  };
+}
+
+/** One row per quest still in play, then one per goblin working outside a quest. Newest first. */
+export function buildCrew(sources: CrewSources): CrewMember[] {
+  const quests = sources.tasks.filter((task) => task.state !== "cancelled" && task.cleanup !== "removed");
+  const questChatIds = new Set(quests.flatMap((task) => task.steps.flatMap((step) => (step.chat_id ? [step.chat_id] : []))));
+  const goblins = sources.chats.filter((chat) => {
+    if (chat.id === sources.ceo?.chat_id || questChatIds.has(chat.id)) return false;
+    const activity = sessionActivity(chat, true);
+    const isLive = activity !== "Idle" && activity !== "Cancelled";
+    return isLive || sources.nowMs - chat.updated_at_ms < RECENT_WINDOW_MS;
+  });
+  const rows = [
+    ...quests.map((task) => ({ createdAtMs: task.created_at_ms, member: questMember(task, sources) })),
+    ...goblins.map((chat) => ({ createdAtMs: chat.created_at_ms, member: goblinMember(chat, sources) })),
+  ];
+  return rows.sort((a, b) => b.createdAtMs - a.createdAtMs || a.member.id.localeCompare(b.member.id)).map((row) => row.member);
+}
+
+export function ceoState(chat: Chat | undefined, isFresh: boolean, isWaiting: boolean): GoblinState {
+  if (!chat) return "idle";
+  const state = chatState(chat, isFresh, isWaiting);
+  return state === "done" ? "idle" : state;
+}
