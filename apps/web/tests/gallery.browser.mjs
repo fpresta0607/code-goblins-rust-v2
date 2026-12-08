@@ -314,7 +314,6 @@ async function assertSettingsBehavior(page, consoleLines) {
   await keys.getByRole("button", { name: "Remove OpenRouter key" }).filter({ hasText: "Remove" }).waitFor();
 }
 
-/** What the engine serves today. Every other path is one it does not have: 404 to a read, 405 to a write. */
 const SERVED_TODAY = {
   "/v2/playbooks": { playbooks: [{ id: "bug-fix", title: "Bug fix", when_to_use: "", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }] }] },
   "/v2/catalog": {
@@ -328,7 +327,6 @@ const SERVED_TODAY = {
   "/v2/acp/registry": { agents: [{ id: "lantern", name: "Lantern", version: "0.4.1", description: "", distributions: ["npx"] }] },
 };
 
-/** The live tiles against an engine that serves only what it serves today: no figure is invented for the rest. */
 async function assertLiveTiles(page) {
   const asked = [];
   await page.route("**/v2/**", async (route) => {

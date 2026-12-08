@@ -58,9 +58,6 @@ const updatePreferenceSchema = z.object({
 });
 export type UpdatePreference = z.infer<typeof updatePreferenceSchema>;
 
-/* Agents. Proposed, except the registry listing. An agent is data: the screen
-   renders what the registry and the agent report and never branches on a name. */
-
 const billingSchema = z.enum(["plan", "per_use"]);
 
 const agentFailureSchema = z.object({ message: z.string() });
@@ -349,14 +346,12 @@ export function createSettingsClient(token: string) {
     /** Proposed. POST /v2/updates/preference {is_automatic} */
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
-    /** Proposed. GET /v2/agents */
     agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
     /** Exists. GET /v2/acp/registry */
     registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },
-    /** Proposed. POST /v2/agents/{id}/sign-in {operation_id, account_id?}. Without account_id it adds an account. */
     signInAgent: (agentId: string, operation_id: string, account_id?: string) =>
       write(signInSchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(account_id ? { account_id } : {}) }),
 

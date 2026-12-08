@@ -28,7 +28,6 @@ function readInstanceToken(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')?.content ?? "";
 }
 
-/** Why the CEO cannot be talked to yet, as the one line Home shows. */
 function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | null {
   if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", isFirstRun: false } : { text: "Opening the workshop", tone: "muted", isFirstRun: false };
   if (data.ceo && !ceoChat) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
