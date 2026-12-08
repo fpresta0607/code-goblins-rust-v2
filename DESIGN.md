@@ -21,13 +21,14 @@ You open a goblin only when you want to see its work.
 ## The look
 
 The structure is a modern agent app, in the family of Claude and Cursor: quiet, typographic, with room to breathe.
-The character is retro arcade, and it is carried by exactly four elements.
-Everything else stays plain so those four stand out.
+The character is retro arcade, and it is carried by exactly five elements.
+Everything else stays plain so those five stand out.
 
 1. **Goblin portraits.** The 22 goblins of the V1 crew, each with its own eight-frame loops for what it is doing.
 2. **Pixel headings.** Pixelify Sans on the wordmark and large headings, with the brand gradient (mint, sky, lavender).
 3. **Keycap buttons.** A hard bottom edge on the primary action. One per view.
 4. **The dialogue frame.** Stepped corners on Command Center cards and on the alert that points to one, and nowhere else.
+5. **The working goblin.** A small pixel face whose cells light in dither order while a goblin works, and the terminal-style receipt a finished quest leaves in the chat.
 
 The default theme is night: deep indigo with mint and lavender light.
 A light theme ships with it through the same tokens.
@@ -39,7 +40,7 @@ A light theme ships with it through the same tokens.
 - **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
 - **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
 - **Tile chrome.** One thin title line: portrait or icon, name, a short detail such as the repository or the address, one action that belongs to the tile where it needs one, new tile, close. No tab strip, no second toolbar.
-- **Stream.** One renderer for the CEO and every goblin. Each action a goblin takes is one row: an icon, a verb and its target, with the result at the end. A row opens on click to show the command and its output, or the edit. A long run of actions folds to one line with a count, thinking folds to one line with its duration, and long output shows its first lines with one line that opens the rest. Numbers, charts, tables and pictures a goblin produces render in the stream at the point where it produced them. They are drawn from the theme's tokens and switch with the theme; only real pictures and live pages keep their own colors. A file a goblin produces opens in a tile, never in another window. The stream follows new output until you scroll up, and then offers one control to jump to the latest.
+- **Stream.** One renderer for the CEO and every goblin. Each action a goblin takes is one row: an icon, a verb and its target, with the result at the end. A row opens on click to show the command and its output, or the edit. A call to a connector wears that connector's logo and reads as its name and its tool in words. A helper a goblin starts is a row with its own face that opens the helper's session. A plan a goblin writes is a checklist with a block meter. A long run of finished actions folds to one line with a count, thinking folds to one line with its duration, and long output shows its first lines with one line that opens the rest. Numbers, charts, tables and pictures a goblin produces render in the stream at the point where it produced them. They are drawn from the theme's tokens and switch with the theme; only real pictures and live pages keep their own colors. A file a goblin produces opens in a tile, never in another window. While a turn runs, its last line is the working goblin beside the harness's own word for what it is doing, and it reads Compacting, Retrying with the attempt and reason, or Stopping when that is the truth. It is the stream's only animation, it shows no clock, and it moves by transform and opacity alone. The stream follows new output until you scroll up, and then offers one control to jump to the latest.
 - **Command Center.** A tile that holds everything waiting on you as a stack of cards, one at a time: a question, a command to run, a sign-in or credential step, a review of a finished quest. A question card shows who asks, the question, short notes, radio answers with the recommended one marked, a free answer, and Send decision. A run card shows the command, where it runs and what it changes, and runs it in a terminal tile on one click. A step card lists only the steps that need you, and a secret goes to the keychain without a goblin seeing it. A review card shows the checks, the size of the change and its evidence, with Merge and Send back; it opens here, not in a separate browser. A plan review fills the tile: the plan on the left and your notes on the right. You mark a phrase, a part of a diagram or a point on a picture, type or dictate a note, and send the notes back or approve. While a card is waiting, the Command Center entry in the sidebar is the green keycap with its count, and the chat points to the card with the same button; the chat never repeats the card.
 - **Alerts.** When a card arrives while you are elsewhere, the Command Center button turns green with its count and one alert in the dialogue frame names the goblin and opens the card. When the window is in the background, the same alert goes to the tab title and a desktop notification.
 - **Composer.** One field with icon controls: attach, project, harness and model with its effort, permissions, dictate, send. Nothing in it is a mystery chip; each control is an icon with a tooltip, plus a name where the value matters. Typing a slash lists the skills and commands the harness offers, and typing an at sign lists files and goblins. Connections live in their own tile, not in the composer.
@@ -90,6 +91,7 @@ Each conversation keeps one character across views and restarts.
 The role comes from the controller (CEO binding or task stage), never from the provider or a guess.
 An unknown role uses the neutral goblin.
 Provider and connector logos identify services and never stand in for a goblin.
+They are the repository's own marks in `apps/web/src/design-system/art/providers`, drawn in the text color so they hold in both themes.
 
 A goblin has eight states: idle, thinking, working, waiting, done, failed, away and demon time.
 A state changes only when the real runtime state changes.
