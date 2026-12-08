@@ -13,7 +13,11 @@ pub mod ssh;
 mod types;
 pub use types::*;
 mod validate;
-pub use validate::{safe_http_url, validate_catalog_document};
+pub use validate::{
+    environment_literal as plain_variable, loads_code as variable_loads_code,
+    looks_like_credential as value_looks_like_credential, safe_http_url,
+    secret_name as sensitive_variable_name, validate_catalog_document, variable as variable_name,
+};
 mod providers;
 pub use providers::{ExecutionProvider, HarnessProvider, LocalHerdrProvider};
 mod dispatch;

@@ -2,6 +2,7 @@ pub mod control;
 
 pub mod api;
 pub mod application;
+pub mod environment_api;
 
 pub mod acp_registry;
 pub mod setup;

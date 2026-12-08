@@ -246,6 +246,29 @@ impl ProjectService {
         Ok(project)
     }
 
+    pub async fn owner_of(&self, directory: &Path) -> Result<Option<String>> {
+        let directory = directory.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut worktrees = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                for data in worktrees.query_map([], |r| r.get::<_, String>(0))? {
+                    let worktree: ManagedWorktree = serde_json::from_str(&data?)?;
+                    if worktree.path == directory {
+                        return Ok(Some(worktree.project_id));
+                    }
+                }
+                Ok(db
+                    .query_row(
+                        "SELECT id FROM projects_v1 WHERE cwd=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
+                        [directory.to_string_lossy()],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?)
+    }
+
     /// A managed task worktree may use integrations authorized for its source
     /// project. Only a durable worktree record and matching Git common-dir can
     /// establish that lineage; a caller cannot supply an arbitrary parent.

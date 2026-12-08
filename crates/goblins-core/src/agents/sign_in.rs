@@ -8,10 +8,13 @@
 
 use super::{
     AgentError, AgentService, AgentState, AgentStatus, InstallRecord, Result, SignInKind,
-    SignInMethod, safe_id,
+    SignInMethod,
+    login::{LOGIN_COMMAND, LoginLaunch},
+    safe_id,
 };
 use crate::{
-    controller::executable_path,
+    controller::{private_dir, write_json},
+    environment::Delivery,
     resources::ResourceRequest,
     session::{SessionError, SessionStartRequest},
     state::now_ms,
@@ -58,16 +61,12 @@ pub struct SignIn {
     pub methods: Vec<SignInMethod>,
 }
 
-/// The command line of an agent's own login: its configured program and
-/// arguments, then the method's arguments, with the method's variables set
-/// over the distribution's. A Herdr session starts a command line, so the
-/// variables are set by `env` in front of the program.
-fn login_command(
+fn login_launch(
     record: &InstallRecord,
     program: &Path,
     method: &AuthMethodTerminal,
-    cwd: &Path,
-) -> Result<Vec<String>> {
+    delivered: Delivery,
+) -> Result<LoginLaunch> {
     let mut environment: BTreeMap<String, String> = record.environment.clone();
     environment.extend(method.env.iter().map(|(n, v)| (n.clone(), v.clone())));
     for (name, value) in &environment {
@@ -99,20 +98,17 @@ fn login_command(
             "the sign-in method's arguments exceed their bounds".into(),
         ));
     }
-    let mut command = Vec::new();
-    if !environment.is_empty() {
-        let env = executable_path(Path::new("env"), cwd)?;
-        command.push(env.to_string_lossy().into_owned());
-        command.extend(
-            environment
-                .iter()
-                .map(|(name, value)| format!("{name}={value}")),
-        );
-    }
-    command.push(program.to_string_lossy().into_owned());
-    command.extend(record.arguments.iter().cloned());
-    command.extend(method.args.iter().cloned());
-    Ok(command)
+    Ok(LoginLaunch {
+        program: program.to_owned(),
+        arguments: record
+            .arguments
+            .iter()
+            .chain(&method.args)
+            .cloned()
+            .collect(),
+        environment,
+        delivered,
+    })
 }
 
 impl AgentService {
@@ -233,10 +229,22 @@ impl AgentService {
         };
         let cwd = self.directory.join(&agent_id).join("probe");
         let session_id = format!("agent-sign-in-{}", Uuid::new_v4());
+        let delivered = self.environment.login_delivery(&agent_id).await?;
+        let logins = self.directory.join(&agent_id).join("logins");
+        private_dir(&logins)?;
+        let descriptor = logins.join(format!("{session_id}.json"));
+        write_json(
+            &descriptor,
+            &login_launch(&launch, &program, &method, delivered)?,
+        )?;
         self.sessions
             .start(SessionStartRequest {
                 id: session_id.clone(),
-                argv: login_command(&launch, &program, &method, &cwd)?,
+                argv: vec![
+                    self.chats.wrapper_program().to_string_lossy().into_owned(),
+                    LOGIN_COMMAND.into(),
+                    descriptor.to_string_lossy().into_owned(),
+                ],
                 cwd,
                 resources: ResourceRequest {
                     memory_bytes: 256 * 1024 * 1024,

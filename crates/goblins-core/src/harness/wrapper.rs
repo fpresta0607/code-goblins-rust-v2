@@ -1,5 +1,9 @@
 use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, types::*};
-use crate::{controller, state::now_ms};
+use crate::{
+    child_process, controller,
+    secrets::{HeldText, Scrubber, SecretValue},
+    state::now_ms,
+};
 use anyhow::Context;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -448,15 +452,15 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     args
 }
 
-fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<String>> {
+fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretValue>> {
     if plan.mode == EnvironmentMode::Allowlist {
-        let selected: BTreeMap<_, _> = plan
-            .inherit
-            .iter()
-            .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
-            .collect();
-        command.env_clear().envs(selected);
+        command.env_clear();
+        child_process::inherit(command.as_std_mut(), &plan.inherit);
     }
+    overlay(command, plan)
+}
+
+fn overlay(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretValue>> {
     for key in &plan.unset {
         command.env_remove(key);
     }
@@ -466,13 +470,9 @@ fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<Str
         let bytes = read_private_bytes(path, 32 * 1024)?;
         let value = String::from_utf8(bytes)
             .map_err(|_| HarnessError::Invalid("secret file must be UTF-8".into()))?;
-        let value = value.trim_end_matches(['\r', '\n']).to_owned();
-        if value.is_empty() || value.contains('\0') {
-            return Err(HarnessError::Invalid(
-                "secret file is empty or contains NUL".into(),
-            ));
-        }
-        command.env(key, &value);
+        let value = SecretValue::new(value.trim_end_matches(['\r', '\n']).to_owned())
+            .map_err(|_| HarnessError::Invalid("secret file is empty or contains NUL".into()))?;
+        value.set_in_environment(command.as_std_mut(), key);
         secrets.push(value);
     }
     for (key, source) in &plan.secret_environment {
@@ -481,12 +481,10 @@ fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<Str
                 "selected secret variable is unavailable in the execution environment".into(),
             )
         })?;
-        if value.is_empty() || value.len() > 32 * 1024 || value.contains('\0') {
-            return Err(HarnessError::Invalid(
-                "selected secret variable is empty or exceeds its bound".into(),
-            ));
-        }
-        command.env(key, &value);
+        let value = SecretValue::new(value).map_err(|_| {
+            HarnessError::Invalid("selected secret variable is empty or exceeds its bound".into())
+        })?;
+        value.set_in_environment(command.as_std_mut(), key);
         secrets.push(value);
     }
     // The provider is not the Herdr terminal. It must not act on the parent's
@@ -555,7 +553,7 @@ async fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    journal.secrets = environment(&mut command, &d.environment)?;
+    journal.scrubber = Scrubber::new(&environment(&mut command, &d.environment)?);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("provider stdin unavailable")?;
     let prompt = d.text.clone();
@@ -743,12 +741,19 @@ impl Parser {
     }
 }
 
+struct Stream {
+    kind: String,
+    data: Value,
+    held: HeldText,
+}
+
 struct Journal {
     file: File,
     turn_id: String,
     seq: u64,
     bytes: usize,
-    secrets: Vec<String>,
+    scrubber: Scrubber,
+    streams: BTreeMap<String, Stream>,
     session_id: Option<String>,
     last_message: Option<String>,
 }
@@ -759,7 +764,8 @@ impl Journal {
             turn_id: turn_id.into(),
             seq: 0,
             bytes: 0,
-            secrets: Vec::new(),
+            scrubber: Scrubber::default(),
+            streams: BTreeMap::new(),
             session_id: None,
             last_message: None,
         })
@@ -823,14 +829,36 @@ impl Journal {
         }
         Ok(())
     }
-    fn emit(&mut self, kind: &str, text: Option<String>, mut data: Value) -> Result<()> {
-        let text = text.map(|mut text| {
-            for secret in &self.secrets {
-                text = text.replace(secret, "[redacted]");
+    fn emit(&mut self, kind: &str, text: Option<String>, data: Value) -> Result<()> {
+        let text = text.map(|text| self.scrubber.scrub(&text));
+        self.record(kind, text, data)
+    }
+    fn emit_delta(&mut self, kind: &str, data: Value, text: &str) -> Result<()> {
+        let stream = self
+            .streams
+            .entry(format!("{kind}\u{0}{data}"))
+            .or_insert_with(|| Stream {
+                kind: kind.to_owned(),
+                data: data.clone(),
+                held: HeldText::default(),
+            });
+        let written = self.scrubber.push(&mut stream.held, text);
+        if written.is_empty() {
+            return Ok(());
+        }
+        self.record(kind, Some(written), data)
+    }
+    fn flush_streams(&mut self) -> Result<()> {
+        for (_, mut stream) in std::mem::take(&mut self.streams) {
+            let written = self.scrubber.flush(&mut stream.held);
+            if !written.is_empty() {
+                self.record(&stream.kind, Some(written), stream.data)?;
             }
-            text
-        });
-        redact_data(&mut data, &self.secrets);
+        }
+        Ok(())
+    }
+    fn record(&mut self, kind: &str, text: Option<String>, mut data: Value) -> Result<()> {
+        self.scrubber.scrub_json(&mut data);
         let event = ChatEvent {
             seq: self.seq + 1,
             turn_id: self.turn_id.clone(),
@@ -855,12 +883,16 @@ impl Journal {
         Ok(())
     }
     fn finish(&mut self, receipt: &TurnReceipt) -> Result<()> {
+        self.flush_streams()?;
+        let mut data =
+            json!({"state":receipt.state,"exit_code":receipt.exit_code,"error":receipt.error});
+        self.scrubber.scrub_json(&mut data);
         let event = ChatEvent {
             seq: self.seq + 1,
             turn_id: self.turn_id.clone(),
             kind: "completed".into(),
             text: None,
-            data: json!({"state":receipt.state,"exit_code":receipt.exit_code,"error":receipt.error}),
+            data,
             created_at_ms: now_ms(),
         };
         serde_json::to_writer(&mut self.file, &event)?;
@@ -870,31 +902,10 @@ impl Journal {
     }
 }
 
-fn redact_data(value: &mut Value, secrets: &[String]) {
-    match value {
-        Value::String(text) => {
-            for secret in secrets {
-                *text = text.replace(secret, "[redacted]");
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                redact_data(value, secrets);
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                redact_data(value, secrets);
-            }
-        }
-        _ => {}
-    }
-}
-
 pub(super) fn read_private<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
     Ok(serde_json::from_slice(&read_private_bytes(path, limit)?)?)
 }
-pub(super) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
