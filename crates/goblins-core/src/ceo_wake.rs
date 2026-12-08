@@ -138,30 +138,6 @@ impl CeoWake {
         Ok(Self(store))
     }
 
-    /// Record a question the assigned CEO asked, so the owner's answer wakes it.
-    /// The caller has verified that the asking chat is the assigned CEO.
-    pub(crate) async fn track_question(
-        &self,
-        project_id: &str,
-        question_id: &str,
-        request_id: &str,
-    ) -> StateResult<()> {
-        let row = (
-            project_id.to_owned(),
-            question_id.to_owned(),
-            request_id.to_owned(),
-        );
-        self.0
-            .call(move |db, _| {
-                db.execute(
-                    "INSERT OR IGNORE INTO ceo_wake_questions_v1(project_id,question_id,request_id) VALUES(?1,?2,?3)",
-                    params![row.0, row.1, row.2],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
     /// The CEO read this answer during a turn; a wake would only repeat it.
     pub(crate) async fn settle_question(
         &self,
@@ -198,28 +174,6 @@ impl CeoWake {
                     )
                     .optional()?;
                 Ok(tracked.unwrap_or(own_question_id))
-            })
-            .await
-    }
-
-    pub(crate) async fn track_worker_question(
-        &self,
-        task_id: &str,
-        project_id: &str,
-        question_id: &str,
-    ) -> StateResult<()> {
-        let row = (
-            task_id.to_owned(),
-            project_id.to_owned(),
-            question_id.to_owned(),
-        );
-        self.0
-            .call(move |db, _| {
-                db.execute(
-                    "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id) VALUES(?1,?2,?3)",
-                    params![row.0, row.1, row.2],
-                )?;
-                Ok(())
             })
             .await
     }
@@ -289,12 +243,13 @@ impl CeoWake {
                 })
                 .await?;
         }
-        let mut started_chat = None;
-        if let Some(ceo) = ceo
-            && !chats.status(&ceo.chat_id).await?.turns.is_empty()
-        {
-            started_chat = Some(ceo.chat_id.clone());
+        let Some(ceo) = ceo else {
+            return Ok(());
+        };
+        if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+            return Ok(());
         }
+        let started_chat = ceo.chat_id.clone();
         match self.0.call(move |db, _| prepare(db, started_chat)).await? {
             Some(wake) => self.deliver(chats, wake).await,
             None => Ok(()),
@@ -305,23 +260,26 @@ impl CeoWake {
     /// reply or a restart cannot add a second message. A refusal is recorded
     /// for the owner and tried again on the next tick.
     async fn deliver(&self, chats: &ChatService, wake: PendingWake) -> Result<()> {
-        let refusal = chats
-            .enqueue(
+        let (id, chat) = (wake.id.clone(), wake.chat_id.clone());
+        let Some(refusal) = chats
+            .enqueue_guarded(
                 &wake.chat_id,
                 TurnRequest {
                     id: wake.id.clone(),
                     text: wake.text,
                 },
+                move |db| mark_enqueued_while_bound(db, &chat, &id),
             )
             .await
             .err()
-            .map(|error| clip(&error.to_string(), MAX_ERROR_BYTES));
+            .map(|error| clip(&error.to_string(), MAX_ERROR_BYTES))
+        else {
+            return Ok(());
+        };
         self.0
             .call(move |db, _| {
                 db.execute(
-                    "UPDATE ceo_wake_v1 SET last_error=?2,
-                        pending=CASE WHEN ?2 IS NULL THEN json_set(pending,'$.is_enqueued',json('true')) ELSE pending END
-                     WHERE singleton=1 AND json_extract(pending,'$.id')=?1",
+                    "UPDATE ceo_wake_v1 SET last_error=?2 WHERE singleton=1 AND json_extract(pending,'$.id')=?1",
                     params![wake.id, refusal],
                 )?;
                 Ok(())
@@ -333,6 +291,53 @@ impl CeoWake {
 
 /// The first tick starts the cursor at the present, so an installation that
 /// already has history is told only about what happens from then on.
+pub(crate) fn track_question(
+    db: &Connection,
+    project_id: &str,
+    question_id: &str,
+    request_id: &str,
+) -> StateResult<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_questions_v1(project_id,question_id,request_id) VALUES(?1,?2,?3)",
+        params![project_id, question_id, request_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn track_worker_question(
+    db: &Connection,
+    task_id: &str,
+    project_id: &str,
+    question_id: &str,
+) -> StateResult<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id) VALUES(?1,?2,?3)",
+        params![task_id, project_id, question_id],
+    )?;
+    Ok(())
+}
+
+fn mark_enqueued_while_bound(db: &Connection, chat: &str, wake_id: &str) -> StateResult<()> {
+    let bound: Option<String> = db
+        .query_row(
+            "SELECT chat_id FROM portfolio_ceo_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if bound.as_deref() != Some(chat) {
+        return Err(StateError::InvalidInput(
+            "the conversation this wake was prepared for no longer holds the CEO role".into(),
+        ));
+    }
+    db.execute(
+        "UPDATE ceo_wake_v1 SET last_error=NULL,pending=json_set(pending,'$.is_enqueued',json('true'))
+         WHERE singleton=1 AND json_extract(pending,'$.id')=?1",
+        [wake_id],
+    )?;
+    Ok(())
+}
+
 fn start_cursor(db: &Connection) -> StateResult<()> {
     db.execute(
         "INSERT OR IGNORE INTO ceo_wake_v1(singleton,observation_seq,message_seq,resolution_seq) VALUES(1,
@@ -367,7 +372,7 @@ fn saved_wake(db: &Connection) -> StateResult<(Option<PendingWake>, Option<Strin
 
 /// One transaction moves the cursor to the present and saves the wake that
 /// covers the interval. Without a started CEO the interval is dropped.
-fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<PendingWake>> {
+fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWake>> {
     let tx = db.transaction()?;
     let (from, to) = tx.query_row(
         "SELECT observation_seq,message_seq,resolution_seq,
@@ -399,18 +404,17 @@ fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<
             ))
         },
     )?;
-    let mut wake = None;
-    if let Some(chat_id) = ceo_chat {
-        let changes = collect(&tx, &from, &to, &chat_id)?;
-        if !changes.is_empty() {
-            wake = Some(PendingWake {
-                id: format!("{WAKE_ID_PREFIX}{}", Uuid::new_v4().simple()),
-                chat_id,
-                text: compose(&changes, &from)?,
-                is_enqueued: false,
-            });
-        }
-    }
+    let changes = collect(&tx, &from, &to, &chat_id)?;
+    let wake = if changes.is_empty() {
+        None
+    } else {
+        Some(PendingWake {
+            id: format!("{WAKE_ID_PREFIX}{}", Uuid::new_v4().simple()),
+            chat_id,
+            text: compose(&changes, &from)?,
+            is_enqueued: false,
+        })
+    };
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![

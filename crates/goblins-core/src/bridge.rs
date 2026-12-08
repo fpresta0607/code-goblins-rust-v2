@@ -64,6 +64,12 @@ pub struct AgentToolCall {
     pub arguments: Map<String, Value>,
 }
 
+enum QuestionAsker {
+    Ceo,
+    TaskStage(String),
+    Other,
+}
+
 pub struct BridgeService {
     store: StateStore,
     projects: Arc<ProjectService>,
@@ -502,24 +508,43 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let id = scoped_question_id(&scope.chat_id, &a.id)?;
-                self.questions
-                    .ask(crate::questions::Question {
-                        id: id.clone(),
-                        project_id: scope.project_id.clone(),
-                        prompt: a.prompt,
-                        choices: a.choices,
-                        recommended: a.recommended,
-                    })
-                    .await?;
-                if self.is_assigned_ceo(scope).await? {
-                    self.ceo_wake
-                        .track_question(&scope.project_id, &id, &a.id)
-                        .await?;
+                let (project_id, question_id, request_id) =
+                    (scope.project_id.clone(), id.clone(), a.id.clone());
+                let asker = if self.is_assigned_ceo(scope).await? {
+                    QuestionAsker::Ceo
                 } else if let Some(owner) = self.stage_owner(scope).await? {
-                    self.ceo_wake
-                        .track_worker_question(&owner.task_id, &scope.project_id, &id)
-                        .await?;
-                }
+                    QuestionAsker::TaskStage(owner.task_id)
+                } else {
+                    QuestionAsker::Other
+                };
+                self.questions
+                    .ask_and(
+                        crate::questions::Question {
+                            id: id.clone(),
+                            project_id: scope.project_id.clone(),
+                            prompt: a.prompt,
+                            choices: a.choices,
+                            recommended: a.recommended,
+                        },
+                        move |db| match asker {
+                            QuestionAsker::Ceo => crate::ceo_wake::track_question(
+                                db,
+                                &project_id,
+                                &question_id,
+                                &request_id,
+                            ),
+                            QuestionAsker::TaskStage(task_id) => {
+                                crate::ceo_wake::track_worker_question(
+                                    db,
+                                    &task_id,
+                                    &project_id,
+                                    &question_id,
+                                )
+                            }
+                            QuestionAsker::Other => Ok(()),
+                        },
+                    )
+                    .await?;
                 let answer = self.owner_decision(scope, id).await?;
                 Ok(json!({"id":a.id, "answer":answer}))
             }

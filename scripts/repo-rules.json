@@ -201,7 +201,7 @@
     "crates/goblins-core/src/agents/update.rs": 28,
     "crates/goblins-core/src/bridge.rs": 13,
     "crates/goblins-core/src/ceo_playbook.rs": 8,
-    "crates/goblins-core/src/ceo_wake.rs": 33,
+    "crates/goblins-core/src/ceo_wake.rs": 31,
     "crates/goblins-core/src/checking.rs": 3,
     "crates/goblins-core/src/controller.rs": 5,
     "crates/goblins-core/src/decision_model.rs": 10,

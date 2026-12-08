@@ -1,6 +1,6 @@
 //! Owner questions are immutable once created. Answers do not grant tool permissions.
 use crate::state::{Result, StateError, StateStore};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,6 +75,13 @@ impl QuestionInbox {
     }
 
     pub async fn ask(&self, question: Question) -> Result<()> {
+        self.ask_and(question, |_| Ok(())).await
+    }
+
+    pub(crate) async fn ask_and<F>(&self, question: Question, also: F) -> Result<()>
+    where
+        F: FnOnce(&Connection) -> Result<()> + Send + 'static,
+    {
         if !valid_text(&question.id, 96)
             || !question
                 .id
@@ -100,6 +107,7 @@ impl QuestionInbox {
             let stored: String = tx.query_row("SELECT question FROM owner_questions WHERE project_id=?1 AND id=?2",
                 params![question.project_id, question.id], |r| r.get(0))?;
             if body != stored { return Err(invalid("question ID already identifies a different request")); }
+            also(&tx)?;
             tx.commit()?;
             Ok(())
         }).await

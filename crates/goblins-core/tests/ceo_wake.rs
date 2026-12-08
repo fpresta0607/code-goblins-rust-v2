@@ -536,7 +536,7 @@ async fn a_wake_reports_state_names_its_tools_and_claims_no_authority() {
 }
 
 #[tokio::test]
-async fn changes_before_a_ceo_is_assigned_and_started_are_never_reported() {
+async fn changes_before_a_ceo_is_assigned_and_started_reach_it_once_it_starts() {
     let f = Fixture::new().await;
     f.tick().await;
     f.task("unassigned", "ready");
@@ -549,15 +549,12 @@ async fn changes_before_a_ceo_is_assigned_and_started_are_never_reported() {
 
     f.tick().await;
     let after_start = f.wakes().await;
-    f.task("supervised", "ready");
-    f.tick().await;
 
     assert!(before_start.turns.is_empty() && before_start.message_queue.is_empty());
-    assert!(after_start.is_empty());
-    let wakes = f.wakes().await;
-    assert_eq!(wakes.len(), 1);
-    assert!(wakes[0].contains("Task supervised "));
-    assert!(!wakes[0].contains("unassigned") && !wakes[0].contains("unstarted"));
+    assert_eq!(after_start.len(), 1);
+    assert!(
+        after_start[0].contains("Task unassigned ") && after_start[0].contains("Task unstarted ")
+    );
 }
 
 #[tokio::test]
@@ -1120,4 +1117,162 @@ async fn a_refused_wake_is_visible_and_delivered_once_the_queue_accepts_it() {
     assert!(delivered.is_enqueued);
     assert_eq!(delivered.last_error, None);
     assert_eq!(f.wakes().await.len(), 1);
+}
+
+async fn succeed_with_unstarted(f: &Fixture, chat: &str) {
+    f.create_chat(chat).await;
+    f.portfolio
+        .succeed(f.portfolio.ceo().await.unwrap().unwrap(), chat.into())
+        .await
+        .unwrap();
+}
+
+async fn start(f: &Fixture, chat: &str) {
+    f.chats
+        .turn(
+            chat,
+            TurnRequest {
+                id: "start".into(),
+                text: "Begin supervising.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    f.complete_turn_in(chat, "start").await;
+}
+
+async fn wake_messages(f: &Fixture, chat: &str) -> Vec<String> {
+    f.chats
+        .status(chat)
+        .await
+        .unwrap()
+        .message_queue
+        .into_iter()
+        .filter(|message| message.id.starts_with(WAKE_ID_PREFIX))
+        .map(|message| message.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_outcome_while_a_successor_has_not_started_reaches_it_once_it_starts() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("finished-at-handover", "ready");
+    succeed_with_unstarted(&f, "ceo-2").await;
+
+    f.tick().await;
+    start(&f, "ceo-2").await;
+    f.tick().await;
+
+    let delivered = wake_messages(&f, "ceo-2").await;
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].contains("Task finished-at-handover "));
+    assert!(f.wakes().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_wake_is_queued_and_recorded_together_so_a_stop_between_them_leaves_no_copy() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("task-1", "ready");
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER stop_before_recording BEFORE UPDATE ON ceo_wake_v1
+             WHEN json_extract(NEW.pending,'$.is_enqueued')=1
+             BEGIN SELECT RAISE(ABORT,'the controller stopped'); END;",
+        )
+        .unwrap();
+
+    f.tick().await;
+    let after_the_stop = wake_messages(&f, CEO).await;
+    f.sql()
+        .execute_batch("DROP TRIGGER stop_before_recording")
+        .unwrap();
+    succeed_with_unstarted(&f, "ceo-2").await;
+    start(&f, "ceo-2").await;
+    f.tick().await;
+
+    assert!(after_the_stop.is_empty());
+    assert!(wake_messages(&f, CEO).await.is_empty() && f.wakes().await.is_empty());
+    let delivered = wake_messages(&f, "ceo-2").await;
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].contains("Task task-1 "));
+    assert!(f.wake.status().await.unwrap().is_enqueued);
+}
+
+#[tokio::test]
+async fn a_pass_that_read_the_ceo_before_a_handover_queues_nothing_to_the_replaced_conversation() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("task-1", "ready");
+    let read_before_the_handover = f.portfolio.ceo().await.unwrap();
+    succeed_with_unstarted(&f, "ceo-2").await;
+    start(&f, "ceo-2").await;
+
+    f.wake
+        .tick(&f.chats, read_before_the_handover.as_ref())
+        .await
+        .unwrap();
+    let queued_to_the_replaced = wake_messages(&f, CEO).await;
+    f.tick().await;
+
+    assert!(queued_to_the_replaced.is_empty());
+    assert!(f.wakes().await.is_empty());
+    let delivered = wake_messages(&f, "ceo-2").await;
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].contains("Task task-1 "));
+}
+
+#[tokio::test]
+async fn a_question_is_stored_and_tracked_together_so_a_stop_between_them_loses_nothing() {
+    for (is_ceo, tracked) in [
+        (false, "ceo_wake_worker_questions_v1"),
+        (true, "ceo_wake_questions_v1"),
+    ] {
+        let f = Fixture::started().await;
+        f.tick().await;
+        f.task("task-1", "implementing");
+        let asker = if is_ceo {
+            f.ceo_scope()
+        } else {
+            BridgeScope {
+                chat_id: "worker-task-1".into(),
+                project_id: "worktree-task-1".into(),
+                ..f.ceo_scope()
+            }
+        };
+        let ask = || AgentToolCall {
+            name: "goblins_ask_owner".into(),
+            arguments: json!({"id":"schema","prompt":"Which schema?","choices":["v1","v2"]})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        f.sql()
+            .execute_batch(&format!(
+                "CREATE TRIGGER stop_before_tracking BEFORE INSERT ON {tracked}
+                 BEGIN SELECT RAISE(ABORT,'the controller stopped'); END;"
+            ))
+            .unwrap();
+
+        let stopped = f.bridge.call(&asker, ask()).await;
+        let stored_after_the_stop: i64 = f
+            .sql()
+            .query_row("SELECT count(*) FROM owner_questions", [], |row| row.get(0))
+            .unwrap();
+        f.sql()
+            .execute_batch("DROP TRIGGER stop_before_tracking")
+            .unwrap();
+        f.bridge.call(&asker, ask()).await.unwrap();
+        let tracked_rows: i64 = f
+            .sql()
+            .query_row(&format!("SELECT count(*) FROM {tracked}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+
+        assert!(stopped.is_err());
+        assert_eq!(stored_after_the_stop, 0);
+        assert_eq!(tracked_rows, 1);
+    }
 }
