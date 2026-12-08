@@ -163,8 +163,17 @@ jobs:
                       var elements = new List<KeyValuePair<string, int>>();
                       var element = new System.Runtime.InteropServices.ComTypes.STATSTG[1];
                       uint fetched;
-                      while (enumerator.Next(1, element, out fetched) == 0 && fetched == 1)
+                      while (true)
                       {
+                          int result = enumerator.Next(1, element, out fetched);
+                          if (result == 1 && fetched == 0)
+                          {
+                              break;
+                          }
+                          if (result != 0 || fetched != 1)
+                          {
+                              throw new InvalidOperationException(string.Format("Listing the MSI's streams and storages stopped with result 0x{0:x8} after {1} elements.", result, elements.Count));
+                          }
                           elements.Add(new KeyValuePair<string, int>(element[0].pwcsName, element[0].type));
                       }
                       Marshal.ReleaseComObject(enumerator);
