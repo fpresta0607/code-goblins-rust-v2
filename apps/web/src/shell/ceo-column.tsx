@@ -10,6 +10,7 @@ import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
+import { Tour } from "./tour";
 
 type CeoColumnProps = {
   chat: Chat | undefined;
@@ -65,6 +66,7 @@ export function CeoColumn({ chat, session, slash, blocker, connectionError, focu
                 </Keycap>
               </div>
             )}
+            <Tour />
           </>
         }
       />
