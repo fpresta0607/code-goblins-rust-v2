@@ -22,14 +22,14 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 ## Work in flight when this was written
 
-Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged and unpushed.
+Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged, and backed up to GitHub under the `wip/` name shown.
 To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
 
-- `worktree-agent-aab51f2e4aa64f90d`: agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
-- `worktree-agent-a41ba0ecaed7733f0`: the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
-- `worktree-agent-a87cde3d4753edd84`: the working goblin redrawn as frame animation with a loop per activity.
-- `worktree-agent-adfe8aa662ce6be06`: shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
-- The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; it must not be pushed or deployed without the owner's go-ahead.
+- `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
+- `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
+- `worktree-agent-a87cde3d4753edd84` (`wip/goblin-animation`): the working goblin redrawn as frame animation with a loop per activity.
+- `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
+- The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
 
 ## Remaining work, in order
 
