@@ -288,7 +288,48 @@ Pure functions that get an exhaustive bounded test: `claims_overlap`, `classify_
 No new TLA+ model: admission runs in the scheduler's one transaction, and the once-only wake is the cursor protocol `CeoWake.tla` already models.
 Not established: whether real ACP adapters report a diff or a location for every write; whether goblins commit in their worktrees, on which the `commit` of a check depends; the engine has no feature map to read, so `features` in the rules file is a proposal; and the web app has no field for `assignment` yet.
 
+## Design for carrying V1 over
+
+Made on December 8 by a read-only study of the V1 archive and the V2 code, for gates D01, H09, B06 and B07; none of it is built.
+The study read structure and counts only, never the text of a ruling or a memory.
+
+What the V1 home holds, in WSL under `~/goblins-v1-archive`:
+
+- The owner's dated rulings, word for word, in `data/overlord.md`, with no tier markers, so every one counts as pinned.
+- 84 logged answers to goblins' questions in `state/rulings/ruling-*.json`.
+- 1,829 fact files in `data/memory/` with frontmatter, `MEMORY.md` with one pin, a memory archive, and 1,777 decided lessons in `state/lessons/decided/`.
+- The startup catalog `data/memory/startup.json`: version 1, 1,832 sources and 4,094 byte ranges, each with a SHA-256; its schema is in `build-clone/docs/contract/memory.md`.
+- `data/routing.json` with 10 lanes and no decide block, so the decision model was never turned on in this home.
+- V1's classifier is code and not data: 11 classes, each with risk and complexity, decided by ordered patterns over the ask; its only labelled cases are its own tests.
+
+What V2 lacks: project notes hold editable text for one project and overwrite on save, with no fleet scope, byte range, digest, authority, tier or expiry; there is no place for the answer log, the lessons or the catalog; there are 4 task classes with keywords in code; and `decision_model.rs` has one provider's address written into the engine.
+
+The design, in steps that each merge alone:
+
+1. Engine: `classification.rs` with `crates/goblins-core/policy/classification.json` holding V1's 11 classes, their risk, the ordered patterns and the escalation set, and a parity test against cases ported from V1's own tests.
+   It needs the `regex` crate and widens `TaskClass`, which changes checking tiers and playbook files, so it belongs with or after step 1 of the checks design.
+2. Engine: the decide block as data with a required base address and no provider named in engine code; an answer may raise a class or tier and never lower it; each call stores the tokens and cost the reply reported.
+3. Script only: `dispatch-policy.py` carries a V1 decide block across switched off and prints every V1 key it did not carry.
+4. Engine: `goblinsd v1-import --from <copy> [--dry-run] [--project <v1 name>=<v2 id|unmapped>]`.
+   It runs offline under the controller lock, reads only a copy, and refuses if a source file changed while it read.
+   Original bytes are kept once per file by digest, and a record is a byte range into them with its authority (ruling, fact, history, answer or lesson), scope, projects, tier, expiry and approval; text is never re-encoded.
+   Records cannot be updated or deleted, retirement is append-only, and only the owner retires a pinned record.
+   Every V1 project name must be mapped to a V2 project or marked unmapped, and unmapped records are visible to the owner only.
+   A second run over the same copy writes nothing; a changed copy makes a new import that supersedes the old one.
+   The dry run prints counts and refusals, never record text.
+5. Script only: `scripts/v1-rehearsal.py` for H09, which imports a read-only copy into a scratch state folder, rebuilds every source file from the stored ranges and compares digests, checks counts against its own, and checks that no project sees another's records.
+
+The owner must check himself: the project mapping (9 of the catalog's 22 project names match no folder under `~/code`), a few of his rulings as the import shows them, which V2 account each lane maps to, and whether to turn the decision model on.
+Not established: whether each catalog digest still matches its file, whether the Windows copy and the WSL archive are identical, and whether new tables require a higher `SCHEMA_VERSION`.
+The real V1 briefs and all ruling text stay out of the V2 repository.
+
 ## How to work here without losing time
+
+- On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
+  The integration history was rebuilt without that branch's commits, with the same final tree, and the agent install work is taken from that branch as a tree and committed as one commit, never merged.
+  Before any merge with `--no-ff`, run `git merge-base --is-ancestor 817adb6 <branch>`; a branch that holds it gets its own commits cherry-picked instead.
+  The old line is kept locally as `backup/integration-before-clean` and must never be pushed.
+  `scripts/test_repo_rules.py` now fails on a credential-shaped literal in any tracked file, and the scan before a push reads every commit in the range, not only the final difference.
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
