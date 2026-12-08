@@ -35,6 +35,7 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .goblin { display: block; flex: none; width: var(--portrait-md); height: var(--portrait-md); background-repeat: no-repeat; background-size: 100% 100%; }
 .goblin.sm { width: var(--portrait-sm); height: var(--portrait-sm); }
 .goblin.lg { width: var(--portrait-lg); height: var(--portrait-lg); }
+.goblin.hero { width: var(--portrait-hero); height: var(--portrait-hero); }
 .goblin.ceo { background-image: image-set(url("../src/assets/goblins/ceo-states-96.webp") 1x, url("../src/assets/goblins/ceo-states-192.webp") 2x); background-size: 300% 200%; }
 .goblin.ceo[data-state="idle"] { background-position: 0 0; }
 .goblin.ceo[data-state="thinking"] { background-position: 50% 0; }
@@ -49,8 +50,19 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .goblin.tester { background-image: image-set(url("../src/assets/goblins/tester-still-40.webp") 1x, url("../src/assets/goblins/tester-still-80.webp") 2x); }
 .goblin.tester[data-state="working"] { background-image: image-set(url("../src/assets/goblins/tester-working-40.webp") 1x, url("../src/assets/goblins/tester-working-80.webp") 2x); }
 .goblin[data-state="working"] { background-size: 800% 100%; animation: goblin-loop 1.6s steps(8) infinite; }
+.goblin.ceo.hero { background-image: url("../src/assets/goblins/ceo-states-192.webp"); }
 @keyframes goblin-loop { to { background-position: calc(100% * 8 / 7) 0; } }
-@media (prefers-reduced-motion: reduce) { .goblin[data-state="working"] { animation: none; } }
+
+/* Pixel crew option: one sheet, four across and two down */
+html[data-art="pixel"] { --portrait-md: 48px; --portrait-hero: 192px; }
+html[data-art="pixel"] .goblin[class] { background-image: url("./pixel-crew.webp"); background-size: 400% 200%; image-rendering: pixelated; animation: none; }
+html[data-art="pixel"] .goblin[data-state="working"] { animation: goblin-bob 0.8s steps(2) infinite; }
+html[data-art="pixel"] .goblin.ceo[class] { background-position: 33.333% 0; }
+html[data-art="pixel"] .goblin.builder[class] { background-position: 66.667% 0; }
+html[data-art="pixel"] .goblin.reviewer[class] { background-position: 100% 0; }
+html[data-art="pixel"] .goblin.tester[class] { background-position: 0 100%; }
+@keyframes goblin-bob { 50% { transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { .goblin[data-state="working"], html[data-art="pixel"] .goblin[data-state="working"] { animation: none; } }
 
 /* Crew sidebar */
 .crew { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3); background: var(--color-sunk); border-right: 1px solid var(--color-divider); }
@@ -76,10 +88,19 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 
 /* Home */
 .stage { display: grid; place-content: center; justify-items: center; gap: var(--space-6); min-width: 0; padding: var(--space-8); }
-.hello { display: grid; justify-items: center; gap: var(--space-3); }
+[data-theme="dark"] .stage { background: url("./night-scene.svg") center bottom / cover no-repeat, radial-gradient(55% 45% at 38% 50%, color-mix(in srgb, var(--jade-400) 16%, transparent), transparent 70%), radial-gradient(70% 60% at 62% 72%, color-mix(in srgb, var(--lavender-500) 34%, transparent), transparent 72%), linear-gradient(var(--color-sunk), var(--color-canvas)); }
+.hello { display: grid; justify-items: center; gap: var(--space-4); }
 .pixel-heading { font-size: var(--text-xl); line-height: 1.15; }
+.stage .pixel-heading { font-size: var(--text-hero); text-align: center; }
 .composer { display: grid; gap: var(--space-3); width: min(640px, 100%); padding: var(--space-3); background: var(--color-surface); border: 2px solid var(--color-edge); border-radius: var(--radius-surface); }
-.stage .composer { width: 640px; max-width: 100%; }
+.stage .composer { width: 720px; max-width: 100%; padding: var(--space-4); border-color: transparent; background: linear-gradient(var(--color-surface), var(--color-surface)) padding-box, var(--composer-hero-edge) border-box; box-shadow: var(--composer-hero-glow); }
+.stage .composer-input { font-size: var(--text-lg); }
+.counts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2) var(--space-8); }
+.count { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); color: var(--color-muted); }
+.count:hover { color: var(--color-text); }
+.count-number { font: 400 var(--text-lg)/1 var(--font-display); color: var(--color-text); }
+.count-number.is-waiting { color: var(--color-waiting); }
+.count-number.is-working { color: var(--color-working); }
 .composer-input { min-height: 56px; padding: var(--space-1); font-size: var(--text-md); color: var(--color-muted); }
 .composer.is-compact .composer-input { min-height: 24px; }
 .composer-foot { display: flex; align-items: center; gap: var(--space-2); }
@@ -102,7 +123,6 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .tool-line { display: flex; align-items: center; gap: var(--space-2); width: fit-content; padding: var(--space-1) var(--space-2) var(--space-1) 0; border-radius: var(--radius-control); font-size: var(--text-sm); color: var(--color-muted); }
 .tool-line:hover { color: var(--color-text); }
 .tool-mark { width: 8px; height: 8px; flex: none; background: var(--color-action); }
-.tool-rows, .term, .diff { font-variant-ligatures: none; }
 .tool-rows { display: grid; gap: var(--space-1); padding-left: var(--space-4); font: 400 var(--text-xs)/1.7 var(--font-mono); color: var(--color-muted); }
 .ok { color: var(--color-working); }
 .bad { color: var(--color-danger); }
@@ -159,3 +179,6 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .specimen-name { font-weight: 600; }
 .specimen-text { font-size: var(--text-md); line-height: 1.6; }
 .specimen-ui { font-size: var(--text-sm); color: var(--color-muted); }
+
+/* After the font shorthands above, which reset it */
+.tool-rows, .term, .diff { font-variant-ligatures: none; }

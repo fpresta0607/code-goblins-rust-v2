@@ -71,7 +71,7 @@ All values live in `apps/web/src/styles/tokens.css` and nowhere else.
 The file has three layers: primitive (raw palette and scales), semantic (canvas, surface, text, muted, divider, focus, action, success, warning, danger) and component.
 Light values sit on `:root` and dark values on `[data-theme=dark]`.
 
-- **Type.** Pixelify Sans for display, JetBrains Mono for code, and one body face chosen by the owner. Five sizes: 12, 14, 16, 20, 28.
+- **Type.** Pixelify Sans for display, JetBrains Mono for code, and one body face chosen by the owner. Five sizes: 12, 14, 16, 20, 28, plus one hero size (40) used once, on Home.
 - **Space.** 4, 8, 12, 16, 24, 32. Section, block and inline gaps are named tokens.
 - **Shape.** Two radii, one for controls and one for surfaces. Stepped corners belong to the dialogue frame.
 - **Brand gradient.** Mint to sky to lavender at 105 degrees, used on pixel headings only. Dark uses V1's stops; light uses deeper stops of the same hues so the heading keeps its contrast.

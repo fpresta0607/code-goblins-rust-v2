@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light" data-font="plex">
+<html lang="en" data-theme="light" data-font="plex" data-art="3d">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -25,6 +25,10 @@
     <span class="review-group">Theme
       <button type="button" data-set="theme:light" aria-pressed="true">Light</button>
       <button type="button" data-set="theme:dark" aria-pressed="false">Dark</button>
+    </span>
+    <span class="review-group">Goblins
+      <button type="button" data-set="art:3d" aria-pressed="true">3D</button>
+      <button type="button" data-set="art:pixel" aria-pressed="false">Pixel</button>
     </span>
     <span class="review-group">Body font
       <button type="button" data-set="font:plex" aria-pressed="true">IBM Plex Sans</button>
@@ -52,7 +56,7 @@
         </aside>
         <div class="stage">
           <div class="hello">
-            <span class="goblin ceo lg" data-state="idle"></span>
+            <span class="goblin ceo hero" data-state="idle"></span>
             <h1 class="pixel-heading">What are we building?</h1>
           </div>
           <div class="composer">
@@ -62,6 +66,11 @@
               <span class="chip">Auto</span>
               <button type="button" class="keycap">Send</button>
             </div>
+          </div>
+          <div class="counts">
+            <button type="button" class="count"><span class="count-number is-waiting">1</span>needs you</button>
+            <button type="button" class="count"><span class="count-number is-working">2</span>working</button>
+            <button type="button" class="count"><span class="count-number">0</span>queued</button>
           </div>
         </div>
       </div>
@@ -289,7 +298,7 @@ running 14 tests
       button.addEventListener("click", () => apply(...button.dataset.set.split(":")));
     }
     const params = new URLSearchParams(location.search);
-    for (const key of ["theme", "font"]) {
+    for (const key of ["theme", "font", "art"]) {
       if (params.has(key)) apply(key, params.get(key));
     }
   </script>

@@ -8,11 +8,11 @@
   --white: #ffffff;
   --indigo-900: #1f1b3d;
   --indigo-500: #6b6787;
-  --navy-975: #070b17;
-  --navy-950: #0a0f1e;
-  --navy-800: #121b31;
-  --mist-50: #edf2f7;
-  --mist-400: #98a3ba;
+  --night-975: #0a0726;
+  --night-950: #100b36;
+  --night-800: #1b1454;
+  --lilac-50: #f3f1ff;
+  --lilac-400: #aaa3d8;
   --jade-300: #6ee7b7;
   --jade-400: #35c987;
   --jade-500: #0fa968;
@@ -35,6 +35,7 @@
   --text-md: 16px;
   --text-lg: 20px;
   --text-xl: 28px;
+  --text-hero: 40px;
 
   /* Primitive: space, shape, time */
   --space-1: 4px;
@@ -82,28 +83,33 @@
   --portrait-sm: 24px;
   --portrait-md: 40px;
   --portrait-lg: 96px;
+  --portrait-hero: 144px;
+  --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
+  --composer-hero-glow: none;
   --keycap-edge: 4px;
   --frame-step: 4px;
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --color-canvas: var(--navy-950);
-  --color-sunk: var(--navy-975);
-  --color-surface: var(--navy-800);
-  --color-text: var(--mist-50);
-  --color-muted: var(--mist-400);
-  --color-edge: var(--mist-400);
-  --color-divider: color-mix(in srgb, var(--mist-50) 14%, transparent);
-  --color-tint: color-mix(in srgb, var(--lavender-300) 16%, transparent);
+  --color-canvas: var(--night-950);
+  --color-sunk: var(--night-975);
+  --color-surface: var(--night-800);
+  --color-text: var(--lilac-50);
+  --color-muted: var(--lilac-400);
+  --color-edge: var(--lilac-400);
+  --color-divider: color-mix(in srgb, var(--lilac-50) 14%, transparent);
+  --color-tint: color-mix(in srgb, var(--lavender-300) 18%, transparent);
   --color-focus: var(--sky-300);
   --color-action: var(--jade-400);
   --color-action-edge: var(--jade-700);
-  --color-on-action: var(--navy-950);
+  --color-on-action: var(--night-975);
   --color-working: var(--jade-300);
   --color-waiting: var(--gold-400);
   --color-danger: var(--coral-400);
   --color-added: color-mix(in srgb, var(--jade-300) 16%, transparent);
   --color-removed: color-mix(in srgb, var(--coral-400) 18%, transparent);
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
+  --composer-hero-edge: var(--gradient-brand);
+  --composer-hero-glow: 0 0 40px color-mix(in srgb, var(--jade-300) 18%, transparent), 0 0 96px color-mix(in srgb, var(--lavender-500) 30%, transparent);
 }
