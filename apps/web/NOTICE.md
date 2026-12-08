@@ -24,9 +24,21 @@ The approval dates and original production history above are recorded in the don
 
 Exact versions and registry integrity hashes are recorded in `package-lock.json`. Dependency packages include their upstream license notices. Home uses the standalone Rust `/v2` API and has no runtime import from another checkout.
 
-## Original 2D art motion
+## Goblin state pictures and frame strips
 
-CSS transform and pixel effects animate the existing original 2D portraits in response to reported task states. The source artwork is unchanged. No Blender-generated motion sheets or additional art downloads are used; reduced-motion preferences show the static portraits. The animations do not certify a task result or substitute for explicit status labels.
+The files in `src/assets/goblins` are copied unmodified from `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`, directory `frontend/public/assets`, under its MIT license (`LICENSE.code-goblins`).
+That project rendered them from its own 3D goblin model with `frontend/art/goblin-3d/render_states.py` and `render_loops.py`.
+The owner chose this art for V2 on December 8, 2026.
+
+- `ceo-states-96.webp` (288x192) and `ceo-states-192.webp` (576x384): six CEO state pictures, three across and two down, in the order idle, thinking, working, waiting, done, failed.
+- `ceo-working-96.webp` (768x96) and `ceo-working-192.webp` (1536x192): the CEO's eight-frame working loop.
+- `builder-`, `reviewer-` and `tester-still-40.webp` (40x40) and `-still-80.webp` (80x80): one still picture per role.
+- `builder-`, `reviewer-` and `tester-working-40.webp` (320x40) and `-working-80.webp` (640x80): an eight-frame working loop per role.
+- `specialists.webp` and `specialists-2.webp` (864x576 each, 288 px cells, three across and two down): twelve further role portraits, generated for Code Goblins and approved on September 22, 2026.
+
+A loop plays its eight frames with CSS `steps()` only while the controller reports that goblin as working.
+Reduced-motion preferences show a still picture.
+The pictures do not certify a task result or substitute for the status word beside them.
 
 ## Workshop V1 typography restoration
 

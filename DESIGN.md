@@ -74,7 +74,8 @@ Light values sit on `:root` and dark values on `[data-theme=dark]`.
 - **Type.** Pixelify Sans for display, JetBrains Mono for code, and one body face chosen by the owner. Five sizes: 12, 14, 16, 20, 28.
 - **Space.** 4, 8, 12, 16, 24, 32. Section, block and inline gaps are named tokens.
 - **Shape.** Two radii, one for controls and one for surfaces. Stepped corners belong to the dialogue frame.
-- **Brand gradient.** `linear-gradient(105deg, #6ee7b7 0%, #72beff 52%, #c59aff 100%)`, used on pixel headings only.
+- **Brand gradient.** Mint to sky to lavender at 105 degrees, used on pixel headings only. Dark uses V1's stops; light uses deeper stops of the same hues so the heading keeps its contrast.
+- **Edges.** The composer, the dialogue frame and the keycap carry the only strong outlines. Everything else separates with space or a divider.
 
 ## Goblins
 
