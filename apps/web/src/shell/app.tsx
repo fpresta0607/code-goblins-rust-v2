@@ -17,7 +17,8 @@ import { isCeoRunning } from "./first-run-cards";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
-import { IDEA_TARGETS, nextTourState, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
+import { PREFERENCES } from "./preferences";
+import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useFirstRun } from "./use-first-run";
 import { useTileArea } from "./use-tile-area";
@@ -49,7 +50,7 @@ export function ShellApp() {
   const tiles = useTileArea();
   const isPhone = usePhone();
   const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
-  const [tour, setTour] = useState<TourState>(() => readTour(localStorage));
+  const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
     applyTheme(stored, document.documentElement);
@@ -63,7 +64,7 @@ export function ShellApp() {
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
-  useEffect(() => persistTour(tour, localStorage), [tour]);
+  useEffect(() => persistTour(tour, PREFERENCES), [tour]);
 
   const { openLauncher, focus } = tiles;
   useEffect(() => {
@@ -114,7 +115,7 @@ export function ShellApp() {
     projects,
     isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat),
     refresh: data.refresh,
-    onFinish: () => moveTour("offer"),
+    onFinish: () => setTour((current) => offerTour(current, PREFERENCES)),
   });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 

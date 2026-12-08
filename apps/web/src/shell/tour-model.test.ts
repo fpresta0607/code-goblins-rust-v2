@@ -3,14 +3,16 @@ import assert from "node:assert/strict";
 import { persistMode, readMode } from "../ui/composer-mode.ts";
 import { IDEAS } from "../ui/help/help-content.ts";
 import { listTiles, readTileLayout, serializeTileLayout } from "./tile-layout.ts";
-import { IDEA_TARGETS, nextTourState, persistTour, readTour, TOUR_STORAGE_KEY, type IdeaTarget, type TourEvent, type TourState } from "./tour-model.ts";
+import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, TOUR_STORAGE_KEY, type IdeaTarget, type TourEvent, type TourState } from "./tour-model.ts";
 
-type Step = TourEvent | "reload";
+type Event = TourEvent | "reload";
+type Step = { tab: number; event: Event };
+type Tab = { state: TourState; isClosedSinceStart: boolean };
 type Walked = { paths: number; cardsShown: number; finished: number };
 
-const STEPS: readonly Step[] = ["offer", "start", "next", "leave", "reload"];
-const BOUND = 8;
+const EVENTS: readonly Event[] = ["offer", "start", "next", "leave", "reload"];
 const UNOFFERED: TourState = { kind: "unoffered" };
+const MAX_PRESS_WORDS = 2;
 
 function storageHolding(value: string | null) {
   const stored = new Map<string, string>(value === null ? [] : [[TOUR_STORAGE_KEY, value]]);
@@ -21,15 +23,11 @@ function storageHolding(value: string | null) {
   };
 }
 
-function take(state: TourState, stored: string | null, step: Step): { state: TourState; stored: string | null } {
+function take(state: TourState, stored: string | null, event: Event): { state: TourState; stored: string | null } {
   const storage = storageHolding(stored);
-  const next = step === "reload" ? readTour(storage) : nextTourState(state, step);
+  const next = event === "reload" ? readTour(storage) : event === "offer" ? offerTour(state, storage) : nextTourState(state, event);
   persistTour(next, storage);
   return { state: next, stored: storage.value() };
-}
-
-function check(isKept: boolean, promise: string, path: readonly Step[]): void {
-  if (!isKept) assert.fail(`${promise} after: ${path.join(" ")}`);
 }
 
 function targetExists(target: IdeaTarget): boolean {
@@ -43,35 +41,73 @@ function targetExists(target: IdeaTarget): boolean {
   return JSON.stringify(listTiles(layout).map((tile) => tile.content)) === JSON.stringify([target.content]);
 }
 
-const isClosed = (state: TourState) => state.kind === "left" || state.kind === "finished";
-
-function walk(state: TourState, stored: string | null, offers: number, isClosedSinceStart: boolean, path: readonly Step[], walked: Walked): void {
-  walked.paths += 1;
-  if (path.length === BOUND) return;
-  for (const step of STEPS) {
-    const taken = [...path, step];
-    const next = take(state, stored, step);
-    const offersNow = offers + (next.state.kind === "offered" && state.kind !== "offered" ? 1 : 0);
-    check(offersNow <= 1, "the tour was offered twice", taken);
-    if (state.kind === "card" && step === "leave") check(next.state.kind === "left", "leaving a card did not end the tour", taken);
-    if (isClosedSinceStart && step !== "start") check(isClosed(next.state), "the tour came back by itself", taken);
-    if (next.state.kind === "card") {
-      const shown = next.state.idea;
-      const idea = IDEAS.find((candidate) => candidate.id === shown);
-      check(idea !== undefined && idea.press.trim().length > 0, "a card's press opens nothing Help lists", taken);
-      check(targetExists(IDEA_TARGETS[shown]), "a card's press opens something the shell cannot show", taken);
-      walked.cardsShown += 1;
-    }
-    if (next.state.kind === "finished") walked.finished += 1;
-    walk(next.state, next.stored, offersNow, step !== "start" && (isClosedSinceStart || isClosed(next.state)), taken, walked);
-  }
+function check(isKept: boolean, promise: string, path: readonly Step[]): void {
+  if (!isKept) assert.fail(`${promise} after: ${path.map((step) => `${step.event}@${step.tab}`).join(" ")}`);
 }
 
-test(`every sequence of up to ${BOUND} events keeps the tour's promises`, () => {
-  const walked: Walked = { paths: 0, cardsShown: 0, finished: 0 };
-  walk(UNOFFERED, null, 0, false, [], walked);
-  assert.equal(walked.paths, (STEPS.length ** (BOUND + 1) - 1) / (STEPS.length - 1));
-  assert.ok(walked.cardsShown > 0 && walked.finished > 0, "the walk reaches the cards and the end");
+const isClosed = (state: TourState) => state.kind === "left" || state.kind === "finished";
+
+function walk(tabs: readonly Tab[], stored: string | null, offers: number, bound: number, path: readonly Step[], walked: Walked): void {
+  walked.paths += 1;
+  if (path.length === bound) return;
+  tabs.forEach((tab, index) => {
+    for (const event of EVENTS) {
+      const taken = [...path, { tab: index, event }];
+      const next = take(tab.state, stored, event);
+      const offersNow = offers + (next.state.kind === "offered" && tab.state.kind !== "offered" ? 1 : 0);
+      check(offersNow <= 1, "the tour was offered twice", taken);
+      if (tab.state.kind === "card" && event === "leave") check(next.state.kind === "left", "leaving a card did not end the tour", taken);
+      if (tab.isClosedSinceStart && event !== "start") check(isClosed(next.state), "the tour came back by itself", taken);
+      if (next.state.kind === "card") {
+        const shown = next.state.idea;
+        check(IDEAS.some((idea) => idea.id === shown), "a card shows an idea Help does not list", taken);
+        check(targetExists(IDEA_TARGETS[shown]), "a card's press opens something the shell cannot show", taken);
+        walked.cardsShown += 1;
+      }
+      if (next.state.kind === "finished") walked.finished += 1;
+      const moved: Tab = { state: next.state, isClosedSinceStart: event !== "start" && (tab.isClosedSinceStart || isClosed(next.state)) };
+      walk(
+        tabs.map((other, otherIndex) => (otherIndex === index ? moved : other)),
+        next.stored,
+        offersNow,
+        bound,
+        taken,
+        walked,
+      );
+    }
+  });
+}
+
+const WALKS = [
+  { tabs: 1, bound: 8 },
+  { tabs: 2, bound: 6 },
+] as const;
+
+for (const { tabs, bound } of WALKS) {
+  test(`every sequence of up to ${bound} events across ${tabs} tab${tabs === 1 ? "" : "s"} sharing storage keeps the tour's promises`, () => {
+    const walked: Walked = { paths: 0, cardsShown: 0, finished: 0 };
+    const branches = tabs * EVENTS.length;
+    walk(Array.from({ length: tabs }, () => ({ state: UNOFFERED, isClosedSinceStart: false })), null, 0, bound, [], walked);
+    assert.equal(walked.paths, (branches ** (bound + 1) - 1) / (branches - 1));
+    assert.ok(walked.cardsShown > 0 && walked.finished > 0, "the walk reaches the cards and the end");
+  });
+}
+
+test("a second tab that was open before the first offered the tour does not offer it again", () => {
+  const storage = storageHolding(null);
+  const first = offerTour(readTour(storage), storage);
+  const second = readTour(storage);
+  persistTour(first, storage);
+  assert.equal(first.kind, "offered");
+  assert.equal(offerTour(second, storage).kind, "left");
+});
+
+test("every card's press is labelled in two words or fewer and opens what Help's entry for that idea opens", () => {
+  for (const idea of IDEAS) {
+    const words = idea.press.trim().split(/\s+/);
+    assert.ok(words[0] !== "" && words.length <= MAX_PRESS_WORDS, idea.id);
+    assert.ok(targetExists(IDEA_TARGETS[idea.id]), idea.id);
+  }
 });
 
 test("the tour shows the five ideas in order, one card each, then finishes", () => {
@@ -90,7 +126,7 @@ test("the quest card's press opens the Quests tile on its list", () => {
 });
 
 test("the end of the first run offers the tour", () => {
-  assert.deepEqual(nextTourState(UNOFFERED, "offer"), { kind: "offered" });
+  assert.deepEqual(offerTour(UNOFFERED, storageHolding(null)), { kind: "offered" });
 });
 
 const ANY_STATE: readonly TourState[] = [UNOFFERED, { kind: "offered" }, { kind: "card", idea: "goblin" }, { kind: "left" }, { kind: "finished" }];

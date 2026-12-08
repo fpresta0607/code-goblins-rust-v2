@@ -33,6 +33,10 @@ export function nextTourState(state: TourState, event: TourEvent): TourState {
   }
 }
 
+export function offerTour(state: TourState, storage: Pick<Storage, "getItem">): TourState {
+  return nextTourState(state.kind === "unoffered" ? readTour(storage) : state, "offer");
+}
+
 export function readTour(storage: Pick<Storage, "getItem">): TourState {
   return storage.getItem(TOUR_STORAGE_KEY) === OFFERED ? { kind: "left" } : { kind: "unoffered" };
 }
