@@ -68,7 +68,7 @@ A follow-up is refused, and nothing is stored or changed, when the task belongs 
 The reply is `not_routed` with the reason and what to do instead, so the CEO starts a new session knowingly by proposing a new task.
 An agent that reports no context figures is treated as having room.
 For a task that is still running, the CEO sends the instruction with `goblins_task_message_send`; the worker reads it in its current implementing or repairing stage.
-A claimed follow-up that the task did not record is marked uncertain and is never claimed again.
+A claimed follow-up that the task did not record is dispatched again under its own follow-up id, because applying a follow-up is repeatable by that id.
 
 With `portfolio=true`, `goblins_orchestration_current` also returns `work`: every live task and the sixteen most recently finished ones, each with its project, title, state, branch, last activity time and the conversation a follow-up would continue, with the context figures its agent last reported.
 The branch is empty while the worktree is detached, which it is until the owner commits to a task branch.
