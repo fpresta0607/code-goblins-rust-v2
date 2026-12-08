@@ -9,12 +9,16 @@ import type { CrewMember, CrewSources } from "./crew-model";
 import type { TileArea } from "./use-tile-area";
 
 export type Shell = {
+  /** The token this page was served with. Every controller client is made from it. */
+  token: string;
   api: WorkspaceClient;
   drafts: DraftStore;
   intents: OperationIntents;
   isFresh: boolean;
   refresh: () => void;
   chats: readonly Chat[];
+  /** The CEO's one conversation, once a CEO is assigned. */
+  ceoChat: Chat | undefined;
   crew: readonly CrewMember[];
   crewSources: CrewSources;
   decisions: Decisions;
@@ -26,7 +30,13 @@ export type Shell = {
   tiles: TileArea;
   openGoblin: (chatId: string) => void;
   openCommandCenter: () => void;
+  /** Opens the Usage tile, on one goblin's context when a chat is given. */
+  openUsage: (chatId: string | null) => void;
   showHome: () => void;
+  /** Shows the CEO's conversation. */
+  showCeo: () => void;
+  /** Goes to the CEO's composer, ready for a new quest. */
+  newQuest: () => void;
 };
 
 export const ShellContext = createContext<Shell | null>(null);

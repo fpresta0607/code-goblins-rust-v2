@@ -1,8 +1,10 @@
 import { CommandCenterTile } from "./command-center-tile";
 import { GoblinTile } from "./goblin-tile";
+import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
 import { SettingsTile } from "./settings-tile";
 import type { Tile } from "./tile-layout";
+import { UsageTile } from "./usage-tile";
 
 /** One tile, whatever it shows. */
 export function TileView({ tile }: { tile: Tile }) {
@@ -14,6 +16,10 @@ export function TileView({ tile }: { tile: Tile }) {
       return <CommandCenterTile tileId={tile.id} />;
     case "settings":
       return <SettingsTile tileId={tile.id} />;
+    case "help":
+      return <HelpTile tileId={tile.id} />;
+    case "usage":
+      return <UsageTile tileId={tile.id} chatId={content.chatId} />;
     case "launcher":
       return <LauncherTile tile={tile} content={content} />;
   }

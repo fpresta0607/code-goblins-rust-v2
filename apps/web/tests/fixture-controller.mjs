@@ -23,6 +23,13 @@ const UNSERVED_ROUTES = [
   /^\/v2\/chats\/[^/]+\/compact$/,
 ];
 
+/** Whether an address is one of those routes, so a test can tell an expected 404 from a real failure. */
+export function isUnservedRoute(address) {
+  if (!URL.canParse(address)) return false;
+  const { pathname } = new URL(address);
+  return UNSERVED_ROUTES.some((pattern) => pattern.test(pathname));
+}
+
 export function createFixtureController() {
   const requests = [],
     frames = [];
@@ -531,6 +538,11 @@ export function createFixtureController() {
           value = catalog;
         } else if (url.pathname === "/v2/chats" && method === "GET")
           value = { chats };
+        else if (parts[2] === "chats" && parts.length === 4 && method === "GET") {
+          const chat = chats.find((c) => c.id === parts[3]);
+          assert.ok(chat, "only a listed chat can be read");
+          value = { chat };
+        }
         else if (url.pathname === "/v2/chats" && method === "POST") {
           const chat = {
             id: body.id,
@@ -936,7 +948,7 @@ export function createFixtureController() {
               created_at_ms: Date.now(),
             });
           value = result;
-        } else if (UNSERVED_ROUTES.some((pattern) => pattern.test(url.pathname))) {
+        } else if (isUnservedRoute(url.href)) {
           // Routes the typed contract proposes and the engine does not serve: it answers 404 with no body.
           await route.fulfill({ status: 404, body: "" });
           return;

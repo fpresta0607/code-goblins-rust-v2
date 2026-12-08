@@ -4,6 +4,7 @@ import { createOperationIntents } from "../operation-intents";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import { persistMode, readMode, type ComposerMode } from "../ui/composer-mode";
 import { joinClasses } from "../ui/join-classes";
+import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient } from "../workspace-api";
@@ -16,6 +17,7 @@ import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useTileArea } from "./use-tile-area";
+import { useUpdateNotice } from "./use-update-notice";
 
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
@@ -34,11 +36,13 @@ function homeBlocker(data: ShellData, hasConversation: boolean): HomeBlocker | n
 
 /** The application shell: the crew, the CEO, and the tiles opened beside it. */
 export function ShellApp() {
-  const [api] = useState(() => createWorkspaceClient(readInstanceToken()));
+  const [token] = useState(readInstanceToken);
+  const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(createDraftStore);
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const data = useShellData(api);
   const decisions = useDecisions(api, intents);
+  const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const isPhone = usePhone();
   const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
@@ -99,13 +103,19 @@ export function ShellApp() {
   const ceoChat = chats.find((chat) => chat.id === ceo?.chat_id);
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
+  const newQuest = () => {
+    setView("home");
+    setFocusRevision((revision) => revision + 1);
+  };
   const shell: Shell = {
+    token,
     api,
     drafts,
     intents,
     isFresh,
     refresh: data.refresh,
     chats,
+    ceoChat,
     crew,
     crewSources,
     decisions,
@@ -124,14 +134,22 @@ export function ShellApp() {
     tiles,
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
     openCommandCenter: () => tiles.open({ kind: "command-center" }),
+    openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
+    showCeo: () => setView("ceo"),
+    newQuest,
   };
 
   const blocker = homeBlocker(data, ceoChat !== undefined);
   // What stands between the owner and the CEO: a lost connection first, then a wake the controller could not deliver.
-  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "");
+  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
-  const alert = unseen && <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />;
+  // One alert at a time: a card that waits on the owner comes before an update.
+  const alert = unseen ? (
+    <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
+  ) : (
+    <UpdateNotice updates={updateNotice.updates} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
+  );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const ceoArea = (ceoView: "home" | "chat") => (
     <CeoArea
@@ -167,10 +185,7 @@ export function ShellApp() {
           isCeoOpen
           crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
           onToggleCollapsed={toggleSidebar}
-          onNewQuest={() => {
-            setView("home");
-            setFocusRevision((revision) => revision + 1);
-          }}
+          onNewQuest={newQuest}
           onOpenCeo={() => setView("ceo")}
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>

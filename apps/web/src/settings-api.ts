@@ -212,7 +212,8 @@ export const usageReportSchema = z.object({
 });
 export type UsageReport = z.infer<typeof usageReportSchema>;
 
-/* How full each goblin's context is. Proposed. */
+/* How full each goblin's context is. Proposed as a route. The window, the use and the cost
+   exist today on each chat record's usage, which the shell reads where this route is not served. */
 
 export const goblinContextSchema = z.object({
   chat_id: id,
@@ -221,6 +222,8 @@ export const goblinContextSchema = z.object({
   persona: z.string().min(1),
   window_tokens: z.number().int().positive(),
   used_tokens: z.number().int().min(0),
+  /** What the agent says the session has cost. Optional: not every agent reports it. */
+  cost: z.object({ amount: z.number().min(0), currency }).optional(),
   /** The share at which the agent compacts. Optional: not every agent reports it. */
   compacts_at_ratio: z.number().min(0).max(1).optional(),
   parts: z.array(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) })),

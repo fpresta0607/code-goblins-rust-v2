@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
-import { createFixtureController, origin } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -30,7 +30,10 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 const page = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
 page.on("pageerror", (error) => errors.push(error.message));
 page.on("console", (message) => {
-  if (message.type() === "error") errors.push(message.text());
+  if (message.type() !== "error") return;
+  // The browser logs every 404. A route the contract proposes and the engine does not serve answers 404 by design; any other error counts.
+  if (isUnservedRoute(message.location().url)) return;
+  errors.push(message.text());
 });
 await fixture.install(page);
 
@@ -140,6 +143,24 @@ try {
   await awayRow.click();
   await expect(composer).toHaveAttribute("data-mode", "ask");
   assert.equal(requests.length, 0, "the mode is a local preference: no controller call exists for it");
+
+  // When the update checker reports one ready update, Home shows one notice that applies it. The engine does not serve the report yet: the fixture does here.
+  await expect(page.getByRole("status").filter({ hasText: "Lantern" })).toHaveCount(0);
+  fixture.updates = {
+    app_version: "2.0.0",
+    checked_at_ms: Date.now(),
+    updates: [{ kind: "agent", id: "lantern", name: "Lantern", installed_version: "0.4.1", available_version: "0.5.0", summary: "Faster startup", state: "ready", is_restart_required: false }],
+  };
+  await page.reload();
+  const updateNotice = page.getByRole("status").filter({ hasText: "Lantern 0.5.0" });
+  await updateNotice.waitFor();
+  await expect(updateNotice).toContainText("Faster startup");
+  await page.mouse.move(0, 0);
+  await review("update-notice");
+  await updateNotice.getByRole("button", { name: "Update", exact: true }).click();
+  await expect(updateNotice).toHaveCount(0);
+  assert.equal(posts("/updates/agent/lantern/apply").length, 1, "the notice applies the one update it names, once");
+  fixture.updates = null;
 
   // A streaming CEO turn that finishes.
   await heroField.fill("Fix the failing login tests on atlas.");
@@ -403,6 +424,61 @@ try {
   await page.keyboard.press("Escape");
   await pipTile.getByText("Stopped", { exact: true }).waitFor();
   assert.equal(posts("/chats/pip-chat/turns/pip-turn/cancel").length, 1);
+
+  // A goblin's tile shows its context gauge once its chat record reports usage. The gauge opens the Usage tile on that goblin.
+  await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(pipTile.getByRole("button", { name: /^Context/ })).toHaveCount(0);
+  pipChat.usage = { turn_id: pipTurn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
+  const gauge = pipTile.getByRole("button", { name: "Context 42% full", exact: true });
+  await gauge.waitFor();
+  await gauge.click();
+  const usage = page.getByRole("region", { name: "Usage", exact: true });
+  await usage.getByText("Usage is not reported yet", { exact: true }).waitFor();
+  const contextRow = usage.getByRole("button", { name: /^Login tests/ });
+  await expect(contextRow).toHaveAttribute("aria-expanded", "true");
+  await expect(contextRow).toContainText("Builder, 84K of 200K, $0.42");
+  await usage.getByText("42%", { exact: true }).first().waitFor();
+  await expect(usage.getByRole("button", { name: /^Goblin CEO/ })).toHaveCount(0);
+  await expect(usage.getByRole("button", { name: "Compact now", exact: true })).toHaveCount(0);
+  assert.equal(posts("/compact").length, 0);
+  await pipTile.getByRole("button", { name: "Close tile", exact: true }).click();
+
+  // Help opens from the launcher's search. Its field sends the question to the CEO, and a way to start does what it names.
+  await usage.getByRole("button", { name: "New tile", exact: true }).click();
+  await expect(launcher.getByRole("button", { name: "Usage", exact: true })).toBeEnabled();
+  await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("help");
+  await launcher.getByRole("button", { name: /^Help/ }).click();
+  const help = page.getByRole("region", { name: "Help", exact: true });
+  await help.getByRole("textbox", { name: "Ask the CEO", exact: true }).fill("How do I stop a goblin?");
+  await page.keyboard.press("Enter");
+  await ceo.getByText("How do I stop a goblin?").waitFor();
+  assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "How do I stop a goblin?");
+  const helpTurn = ceoChat.turns.at(-1);
+  fixture.turnEvents.set(helpTurn.id, [row(helpTurn, 1, "message", "Press Esc in its field.")]);
+  helpTurn.state = "completed";
+  await ceo.getByText("Press Esc in its field.", { exact: true }).waitFor();
+  await help.getByRole("button", { name: /^Go away/ }).click();
+  await expect(awayRow).toHaveAttribute("aria-pressed", "true");
+  await awayRow.click();
+  await expect(awayRow).toHaveAttribute("aria-pressed", "false");
+  await help.getByRole("button", { name: "Close tile", exact: true }).click();
+
+  // Settings is the engine's own list: what it serves is shown, and what it does not serve yet says so in one line.
+  fixture.playbooks = [
+    { id: "bug-fix", title: "Bug fix", when_to_use: "A defect with a failing test", default_tier: "standard", rules: ["Write the failing test first"], stages: [{ id: "fix", title: "Fix", role: "implement", connectors: [] }] },
+  ];
+  await crew.getByRole("button", { name: "Settings", exact: true }).click();
+  const settingsList = page.getByRole("region", { name: "Settings", exact: true });
+  for (const line of ["Updates are not reported yet", "Accounts are not reported yet", "Agents are not reported yet", "Keys are not reported yet", "Storage is not reported yet"]) {
+    await settingsList.getByText(line, { exact: true }).waitFor();
+  }
+  await settingsList.getByRole("group", { name: "CEO", exact: true }).getByText("claude code", { exact: true }).waitFor();
+  await settingsList.getByRole("group", { name: "Playbooks", exact: true }).getByText("Bug fix", { exact: true }).waitFor();
+  await settingsList.getByRole("group", { name: "Connectors", exact: true }).getByText("Browser tools", { exact: true }).waitFor();
+  assert.equal(await settingsList.getByText(/[$%]|\d GB/).count(), 0, "Settings shows no figure the engine did not report");
+  await expect(settingsList.getByRole("button", { name: /^Help/ })).toBeVisible();
+  await page.mouse.move(0, 0);
+  await review("settings-usage");
 
   // Both themes: Settings switches the theme and it holds across a reload.
   await crew.getByRole("button", { name: "Settings", exact: true }).click();

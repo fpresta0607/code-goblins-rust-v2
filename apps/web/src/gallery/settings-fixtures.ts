@@ -253,6 +253,7 @@ export const CONTEXTS: readonly GoblinContext[] = [
     persona: "reviewer",
     window_tokens: 200_000,
     used_tokens: 61_000,
+    cost: { amount: 1.84, currency: "USD" },
     compacts_at_ratio: 0.9,
     parts: [
       { kind: "messages", tokens: 38_000 },

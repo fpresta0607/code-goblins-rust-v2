@@ -299,6 +299,8 @@ export interface Chat {
   kind: "claude_code" | "codex" | "pi" | "acp";
   cwd: string;
   model?: string | null;
+  /** The context window and cost the agent last reported. Read it through readChatUsage, which checks its shape. */
+  usage?: unknown;
   created_at_ms: number;
   updated_at_ms: number;
   turns: ChatTurn[];

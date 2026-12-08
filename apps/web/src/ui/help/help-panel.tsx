@@ -7,8 +7,8 @@ import { HELP_KEYS, HELP_STARTS, type HelpKey, type HelpStartId } from "./help-c
 import { KeyHint } from "./key-hint";
 
 type HelpPanelProps = {
-  /** Sends the question to the CEO. */
-  onAsk: (question: string) => void;
+  /** Sends the question to the CEO. Absent while there is no CEO to ask. */
+  onAsk?: (question: string) => void;
   onStart: (id: HelpStartId) => void;
   /** The shell's own shortcuts, where they differ from the defaults. */
   keys?: readonly HelpKey[];
@@ -23,19 +23,20 @@ export function HelpPanel({ onAsk, onStart, keys = HELP_KEYS }: HelpPanelProps) 
         onSubmit={(event) => {
           event.preventDefault();
           const asked = question.trim();
-          if (!asked) return;
+          if (!asked || !onAsk) return;
           onAsk(asked);
           setQuestion("");
         }}
-        className="mb-2 flex items-center gap-3 rounded-surface border-2 border-edge px-4 py-3 text-md text-muted"
+        className="mb-2 flex items-center gap-3 rounded-surface border-2 border-edge px-4 py-3 text-md text-muted has-disabled:opacity-50"
       >
         <Icon name="search" className="flex-none" />
         <input
           aria-label="Ask the CEO"
           placeholder="Ask how anything works"
           value={question}
+          disabled={!onAsk}
           onChange={(event) => setQuestion(event.target.value)}
-          className="min-w-0 flex-1 text-text placeholder:text-muted"
+          className="min-w-0 flex-1 text-text placeholder:text-muted disabled:cursor-not-allowed"
         />
       </form>
       <ListGroup label="Start here">
