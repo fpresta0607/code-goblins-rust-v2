@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 43 of them are required for v2.0 and 36 are deferred until after the release.
+The December 6 list had 79 gates; 44 of them are required for v2.0 and 35 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -42,7 +42,9 @@ Windows runs the Linux build through WSL2.
 macOS is a supported platform; its sandbox policy is an open decision.
 Claude Code, Codex and Pi run through their native headless drivers.
 Other agents, including Gemini CLI and OpenCode, run through the official ACP v1 SDK as catalog profiles.
-The web UI renders every agent with one stream renderer fed by the turn observation journal.
+The web UI renders every agent with one stream renderer fed by AG-UI events, using the official AG-UI client and event types.
+Until the server emits tool, permission and sub-agent events over AG-UI, the turn observation journal feeds the same renderer through an adapter.
+A2UI describes the components the CEO generates, within an allowlisted Goblins catalog.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
@@ -84,9 +86,10 @@ Do not silently fall back after dispatch.
 Show that a task stalled on one harness resumes on another in the same worktree.
 No undocumented provider quota scraping or token copying.
 
-### C. Chat
+### C. Chat and generative UI
 
-- [ ] C01 Ordered streaming and durable event reconciliation.
+- [ ] C01 AG-UI streaming protocol and durable event reconciliation.
+- [x] C02 A2UI component catalog using Goblins styling.
 - [ ] C04 Tool-call lines, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
 - [ ] C06 File mentions, slash commands and skill commands.
@@ -105,6 +108,10 @@ Bind user choices to explicit drafts or exact permission decisions.
 Upload with project isolation, quotas, content identity, traversal and link protections, and supported harness-specific image transport.
 Preserve composer state on refresh and across two clients; conflicts must not lose text or auto-send.
 Execute shell only from explicit controls under scoped resources and permissions.
+AG-UI carries text, tool calls, sub-agent activity, state and permission interrupts with stable identities, and a reconnect replays nothing twice.
+Validate A2UI schemas and keep partial or invalid output inert.
+
+- Evidence C02 | PASS | bdf1b8c3241f675b979afd1bf664718dfa6eeb6f | Windows 11 x86_64 | Node 24.13.0, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build Home, render the basic and Goblins catalogs, verify the QuestPanel font and foreground and capture it in view, then reject untrusted operations and invalid stream frames | Scripted controller and provider messages, bounded catalog rendering | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/38>
 
 ### D. Memory and shared context
 
@@ -195,7 +202,6 @@ Harness and routing:
 - B07 JEV classification, triage, evaluation and bounded spending.
 
 Generative UI:
-- C02 A2UI component catalog using Goblins styling.
 - C03 Interactive charts, architecture diagrams and drawings.
 - C10 Local speech-to-text and speech history.
 
@@ -242,7 +248,6 @@ Mobile and updates:
 
 These results are on commits in the release line and are kept for when the items are taken up.
 
-- Evidence C02 | PASS | bdf1b8c3241f675b979afd1bf664718dfa6eeb6f | Windows 11 x86_64 | Node 24.13.0, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build Home, render the basic and Goblins catalogs, verify the QuestPanel font and foreground and capture it in view, then reject untrusted operations and invalid stream frames | Scripted controller and provider messages, bounded catalog rendering | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/38>
 - Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 - Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 
