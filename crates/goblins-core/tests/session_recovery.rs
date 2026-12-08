@@ -261,6 +261,45 @@ async fn durable_launch_survives_controller_restart_without_another_terminal() {
 }
 
 #[tokio::test]
+async fn a_launch_cut_off_by_a_stop_is_uncertain_after_restart_and_never_run_again() {
+    let fixture = Fixture::new(json!({}));
+    let service = fixture.service().await;
+    service.start(fixture.request("one")).await.unwrap();
+    service.tick().await.unwrap();
+    drop(service);
+    let database = rusqlite::Connection::open(fixture.state_dir.join("state.sqlite3")).unwrap();
+    database
+        .execute(
+            "UPDATE sessions SET data=json_set(data,'$.record.launch_state','launching','$.record.address',NULL,'$.record.terminal',NULL) WHERE id='one'",
+            [],
+        )
+        .unwrap();
+    let mut runtime = fixture.runtime();
+    runtime["terminals"] = json!([]);
+    fs::write(
+        fixture.root.path().join("runtime.json"),
+        serde_json::to_vec(&runtime).unwrap(),
+    )
+    .unwrap();
+
+    let reopened = fixture.service().await;
+    reopened.tick().await.unwrap();
+    reopened.tick().await.unwrap();
+
+    let recovered = reopened.status("one").await.unwrap();
+    assert_eq!(recovered.launch_state, "uncertain");
+    assert!(recovered.reservation_held);
+    assert!(
+        recovered
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("0 matching terminals")
+    );
+    assert_eq!(fixture.requests("terminal.run").len(), 1);
+}
+
+#[tokio::test]
 async fn lost_launch_reply_is_reconciled_by_labels_without_releasing_its_budget() {
     let fixture = Fixture::new(json!({"lose_reply":"terminal.run"}));
     let service = fixture.service().await;
@@ -1041,4 +1080,39 @@ async fn remote_and_local_writers_share_admission_through_recovery() {
     let second_lease = worker.reserve(second).await.unwrap();
     assert!(second_lease.fence > lease.fence);
     assert_eq!(fixture.requests("terminal.run").len(), 1);
+}
+
+const STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_TICK: u64 = 64;
+
+async fn steps_of_a_quiet_tick_with_queued_sessions(queued: usize) -> u64 {
+    let fixture = Fixture::new(json!({}));
+    let service = fixture.service().await;
+    service.start(fixture.request("running")).await.unwrap();
+    service.tick().await.unwrap();
+    for number in 0..queued {
+        service
+            .start(fixture.request(&format!("queued-{number}")))
+            .await
+            .unwrap();
+    }
+    service.tick().await.unwrap();
+    assert_eq!(
+        service.status("queued-0").await.unwrap().launch_state,
+        "queued"
+    );
+    let before = service.store.steps();
+    service.tick().await.unwrap();
+    service.store.steps() - before
+}
+
+#[tokio::test]
+async fn an_admission_pass_reads_the_queue_once_so_its_work_grows_linearly() {
+    let four = steps_of_a_quiet_tick_with_queued_sessions(4).await;
+    let eight = steps_of_a_quiet_tick_with_queued_sessions(8).await;
+    let sixteen = steps_of_a_quiet_tick_with_queued_sessions(16).await;
+
+    assert!(
+        sixteen - eight <= 2 * (eight - four) + STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_TICK,
+        "SQLite steps of a tick with 4, 8 and 16 queued sessions: {four}, {eight}, {sixteen}"
+    );
 }
