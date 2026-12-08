@@ -357,6 +357,8 @@ pub struct ChatUsage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub title: Option<String>,
     pub kind: HarnessKind,
     pub cwd: PathBuf,

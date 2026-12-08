@@ -11,6 +11,7 @@ import { isQuestInPlay, personaForRole, questMember, type CrewMember, type CrewS
 type Step = TaskRecord["steps"][number];
 type PlanNode = QuestPlan["runs"][number]["nodes"][number];
 type StageKinds = ReadonlyMap<string, string>;
+type StageGoblins = ReadonlyMap<string, string>;
 type Checks = Loadable<readonly QuestCheckView[]>;
 
 const COMMIT_LENGTH = 7;
@@ -39,10 +40,18 @@ function stageState(step: Step, sources: Pick<CrewSources, "isFresh" | "waitingC
   return STEP_STATES[step.state] ?? "idle";
 }
 
-function goblinName(kinds: StageKinds, stepId: string): string {
+function goblinName(kinds: StageKinds, goblins: StageGoblins, stepId: string): string {
+  const name = goblins.get(stepId);
+  if (name) return name;
   const kind = kinds.get(stepId);
   const role = kind ? roleForStage(kind) : "neutral";
   return role === "neutral" ? "a goblin" : `the ${ROLE_LABEL[role].toLowerCase()}`;
+}
+
+function goblinWithRole(name: string | undefined, kind: string): string | undefined {
+  const role = roleForStage(kind);
+  if (!name || role === "neutral") return name;
+  return `${name} the ${ROLE_LABEL[role].toLowerCase()}`;
 }
 
 function byline(ranBy: string, commit: string | null): string {
@@ -53,9 +62,9 @@ function runOrder(checks: readonly QuestCheck[]): QuestCheck[] {
   return [...checks.filter((check) => check.result !== "not_run"), ...checks.filter((check) => check.result === "not_run")];
 }
 
-function reportedCheck(check: QuestCheck, kinds: StageKinds): QuestCheckView {
+function reportedCheck(check: QuestCheck, kinds: StageKinds, goblins: StageGoblins): QuestCheckView {
   const shown = { id: check.id, name: check.name, resultText: check.summary ?? RESULT_WORDS[check.result] };
-  const ranBy = check.ran_by.kind === "engine" ? ENGINE : goblinName(kinds, check.ran_by.step_id);
+  const ranBy = check.ran_by.kind === "engine" ? ENGINE : goblinName(kinds, goblins, check.ran_by.step_id);
   if (check.result === "not_run") return { ...shown, result: check.result, byline: `To be run by ${ranBy}`, evidence: null };
   const { evidence } = check;
   return {
@@ -91,10 +100,10 @@ function gateCheck(receipt: GateReceipt): QuestCheckView {
   };
 }
 
-function stageChecks(step: Step, kinds: StageKinds, checks: Loadable<QuestChecks>, receipts: Loadable<readonly GateReceipt[]>): Checks {
+function stageChecks(step: Step, kinds: StageKinds, goblins: StageGoblins, checks: Loadable<QuestChecks>, receipts: Loadable<readonly GateReceipt[]>): Checks {
   if (checks.status === "ready") {
     const reported = checks.data.stages.find((stage) => stage.step_id === step.id);
-    return ready(reported ? runOrder(reported.checks).map((check) => reportedCheck(check, kinds)) : []);
+    return ready(reported ? runOrder(reported.checks).map((check) => reportedCheck(check, kinds, goblins)) : []);
   }
   if (checks.status !== "unavailable" || !step.gate_id) return checks;
   if (receipts.status !== "ready") return receipts;
@@ -106,10 +115,16 @@ export function questDetail(
   task: TaskRecord,
   checks: Loadable<QuestChecks>,
   receipts: Loadable<readonly GateReceipt[]>,
-  sources: Pick<CrewSources, "isFresh" | "waitingChatIds">,
+  sources: Pick<CrewSources, "isFresh" | "waitingChatIds" | "chats">,
 ): QuestDetailView {
   const report = checks.status === "ready" ? checks.data : null;
   const kinds: StageKinds = new Map([...(report?.stages ?? []).map((stage) => [stage.step_id, stage.kind] as const), ...task.steps.map((step) => [step.id, step.kind] as const)]);
+  const goblins: StageGoblins = new Map(
+    task.steps.flatMap((step) => {
+      const name = sources.chats.find((chat) => chat.id === step.chat_id)?.name;
+      return name ? [[step.id, name] as const] : [];
+    }),
+  );
   const started = task.steps.map((step, index) => {
     const previous = task.steps[index - 1];
     return {
@@ -117,9 +132,10 @@ export function questDetail(
       dependsOn: report?.stages.find((stage) => stage.step_id === step.id)?.depends_on ?? (previous ? [previous.id] : []),
       name: STAGE_NAMES[step.kind] ?? step.kind,
       persona: personaForRole(roleForStage(step.kind)),
+      goblin: goblinWithRole(goblins.get(step.id), step.kind),
       state: stageState(step, sources),
       isReached: REACHED_STATES.includes(step.state),
-      checks: stageChecks(step, kinds, checks, receipts),
+      checks: stageChecks(step, kinds, goblins, checks, receipts),
     };
   });
   const planned = (report?.stages ?? [])
@@ -131,7 +147,7 @@ export function questDetail(
       persona: personaForRole(roleForStage(stage.kind)),
       state: "idle" as const,
       isReached: false,
-      checks: ready(runOrder(stage.checks).map((check) => reportedCheck(check, kinds))),
+      checks: ready(runOrder(stage.checks).map((check) => reportedCheck(check, kinds, goblins))),
     }));
   return { title: task.title, tier: report ? `${TIER_NAMES[report.tier]} checking` : null, rows: stageLayers([...started, ...planned]) };
 }
@@ -146,6 +162,7 @@ function plannedMember(node: PlanNode, sources: CrewSources): CrewMember {
     persona: personaForRole("neutral"),
     state: "idle",
     title: node.title,
+    goblinName: null,
     roleName: ROLE_LABEL.neutral,
     repository: sources.projects.find((project) => project.id === node.project_id)?.name ?? null,
     harness: null,

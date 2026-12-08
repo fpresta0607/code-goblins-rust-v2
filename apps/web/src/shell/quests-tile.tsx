@@ -7,6 +7,7 @@ import { QuestsPanel } from "../ui/quests/quests-panel";
 import { WaitingReason } from "../ui/quests/waiting-reason";
 import { useLoadable } from "../ui/use-loadable";
 import { CrewDetail } from "./crew-detail";
+import { crewLabel } from "./crew-model";
 import { questDetail, questGroups, questList } from "./quest-model";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
@@ -34,6 +35,7 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
       persona: member.persona,
       state: member.state,
       title: member.title,
+      label: waitingReason ? undefined : crewLabel({ ...member, repository: null }),
       detail: waitingReason ? <WaitingReason reason={waitingReason} /> : <CrewDetail member={{ ...member, repository: null }} />,
     })),
     rules: group.projectId === null ? null : mapLoadable(data.rules, (projects) => projects.find((project) => project.projectId === group.projectId)?.rules ?? []),

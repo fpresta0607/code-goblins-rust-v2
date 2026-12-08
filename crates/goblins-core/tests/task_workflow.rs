@@ -4,7 +4,9 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     controller::write_json,
     gates::{GateService, RunGate},
-    harness::{ChatCreateRequest, ChatService, HarnessKind, run_wrapper},
+    harness::{
+        ChatCreateRequest, ChatService, HarnessKind, choose_goblin_name, goblin_names, run_wrapper,
+    },
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
     orchestration::Orchestration,
@@ -21,7 +23,7 @@ use goblins_core::{
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -230,6 +232,22 @@ impl Fixture {
     }
     async fn start(&self) -> TaskRecord {
         self.tasks.create(self.request()).await.unwrap()
+    }
+    fn conversation(&self, id: &str) -> ChatCreateRequest {
+        let mut request = self.request().worker;
+        request.id = id.into();
+        request
+    }
+    async fn names(&self) -> BTreeMap<String, Option<String>> {
+        ChatService::open(self.sessions.clone(), "/bin/true".into())
+            .await
+            .unwrap()
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|chat| (chat.id, chat.name))
+            .collect()
     }
     async fn tick(&self) {
         self.sessions.tick().await.unwrap();
@@ -2114,6 +2132,188 @@ async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
         .unwrap();
     assert_eq!(proposals.len(), 1);
     assert_eq!(fixture.active().await.steps.len(), task.steps.len());
+    let goblin = fixture
+        .chats
+        .status(implementing_chat)
+        .await
+        .unwrap()
+        .name
+        .unwrap();
+    assert_eq!(work["session"]["name"], goblin.as_str());
+    assert_eq!(routed["routes"][0]["goblin_name"], goblin.as_str());
+    let turns: Vec<&Value> = current["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|seen| seen["kind"] == "turn" && seen["parent_id"] == implementing_chat)
+        .collect();
+    assert!(!turns.is_empty());
+    for turn in turns {
+        assert_eq!(turn["goblin_name"], goblin.as_str());
+    }
+}
+
+fn first_name(id: &str) -> &'static str {
+    choose_goblin_name(goblin_names(), id, &BTreeSet::new())
+}
+
+fn ids_first_named(name: &str, prefix: &str) -> [String; 2] {
+    let found: Vec<String> = (0..)
+        .map(|number| format!("{prefix}-{number}"))
+        .filter(|id| first_name(id) == name)
+        .take(2)
+        .collect();
+    found.try_into().unwrap()
+}
+
+#[tokio::test]
+async fn goblins_from_before_names_are_named_in_order_by_the_same_rule_and_ceos_are_not() {
+    let fixture = Fixture::new().await;
+    let portfolio = Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+    let ceo = fixture
+        .chats
+        .create_ceo(fixture.conversation("ceo"), "source".into())
+        .await
+        .unwrap();
+    let successor = fixture
+        .chats
+        .create_ceo_successor(fixture.conversation("ceo-2"))
+        .await
+        .unwrap();
+    portfolio
+        .succeed(portfolio.ceo().await.unwrap().unwrap(), "ceo-2".into())
+        .await
+        .unwrap();
+    let shared = first_name("retired");
+    let [first, second] = ids_first_named(shared, "goblin");
+    for id in [second.as_str(), "retired", first.as_str()] {
+        fixture
+            .chats
+            .create(fixture.conversation(id))
+            .await
+            .unwrap();
+    }
+    let database = Connection::open(&fixture.database).unwrap();
+    for (id, created_at_ms) in [("retired", 1), (first.as_str(), 2), (second.as_str(), 3)] {
+        database
+            .execute(
+                "UPDATE harness_chats SET stored=json_set(stored,'$.created_at_ms',?2) WHERE id=?1",
+                params![id, created_at_ms],
+            )
+            .unwrap();
+    }
+    database
+        .execute_batch(
+            "UPDATE harness_chats SET stored=json_remove(stored,'$.name');
+             UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0) WHERE id='retired';
+             UPDATE harness_schema SET version=2;",
+        )
+        .unwrap();
+
+    let migrated = fixture.names().await;
+    let restarted = fixture.names().await;
+
+    assert_eq!(ceo.name, None);
+    assert_eq!(successor.name, None);
+    assert_eq!(migrated["ceo"], None);
+    assert_eq!(migrated["ceo-2"], None);
+    assert_eq!(migrated["retired"].as_deref(), Some(shared));
+    assert_eq!(migrated[&first].as_deref(), Some(shared));
+    let next = choose_goblin_name(goblin_names(), &second, &BTreeSet::from([shared.into()]));
+    assert_ne!(next, shared);
+    assert_eq!(migrated[&second].as_deref(), Some(next));
+    assert_eq!(restarted, migrated);
+}
+
+#[tokio::test]
+async fn a_goblin_named_on_a_state_without_ceo_tables_loses_its_name_when_bound_as_the_ceo() {
+    let fixture = Fixture::new().await;
+    let goblin = fixture
+        .chats
+        .create(fixture.conversation("first-ceo"))
+        .await
+        .unwrap();
+    fixture
+        .chats
+        .create(fixture.conversation("second-ceo"))
+        .await
+        .unwrap();
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute_batch(
+            "UPDATE harness_chats SET stored=json_remove(stored,'$.name');
+             UPDATE harness_schema SET version=2;",
+        )
+        .unwrap();
+    let migrated = fixture.names().await;
+    let portfolio = Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+
+    portfolio
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "first-ceo".into(),
+        })
+        .await
+        .unwrap();
+    let bound = fixture.chats.status("first-ceo").await.unwrap();
+    portfolio
+        .succeed(portfolio.ceo().await.unwrap().unwrap(), "second-ceo".into())
+        .await
+        .unwrap();
+    let succeeded = fixture.chats.status("second-ceo").await.unwrap();
+
+    assert!(goblin.name.is_some());
+    assert!(migrated["first-ceo"].is_some());
+    assert!(migrated["second-ceo"].is_some());
+    for ceo in [bound, succeeded] {
+        assert_eq!(ceo.name, None, "{}", ceo.id);
+        assert!(serde_json::to_value(&ceo).unwrap().get("name").is_none());
+    }
+    assert_eq!(fixture.names().await["first-ceo"], None);
+}
+
+#[tokio::test]
+async fn a_goblin_holds_its_name_while_its_quest_is_in_play_and_frees_it_after() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let planner = task.steps[0].chat_id.as_deref().unwrap();
+    let held = fixture.chats.status(planner).await.unwrap().name.unwrap();
+    let [while_in_play, after_cancel] = ids_first_named(&held, "stray");
+    let database = Connection::open(&fixture.database).unwrap();
+    database
+        .execute(
+            "UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0)",
+            [],
+        )
+        .unwrap();
+
+    let skipped = fixture
+        .chats
+        .create(fixture.conversation(&while_in_play))
+        .await
+        .unwrap();
+    database
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','cancelled') WHERE id='task'",
+            [],
+        )
+        .unwrap();
+    let reused = fixture
+        .chats
+        .create(fixture.conversation(&after_cancel))
+        .await
+        .unwrap();
+
+    assert_ne!(skipped.name.as_deref(), Some(held.as_str()));
+    assert_eq!(reused.name.as_deref(), Some(held.as_str()));
 }
 
 fn insert_tasks(fixture: &Fixture, state: &str, prefix: &str, count: usize) {

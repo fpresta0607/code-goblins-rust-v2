@@ -11,6 +11,14 @@ pub struct CeoBinding {
 
 pub struct Portfolio(StateStore);
 
+fn forget_goblin_name(db: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE harness_chats SET stored=json_remove(stored,'$.name') WHERE id=?1",
+        [chat_id],
+    )?;
+    Ok(())
+}
+
 impl Portfolio {
     pub async fn open(store: StateStore) -> Result<Self> {
         store
@@ -77,6 +85,7 @@ impl Portfolio {
                         "a different CEO conversation is already assigned".into(),
                     ));
                 }
+                forget_goblin_name(&tx, &existing.chat_id)?;
                 tx.commit()?;
                 Ok(existing)
             })
@@ -132,6 +141,7 @@ impl Portfolio {
                     "UPDATE portfolio_ceo_v1 SET chat_id=?1 WHERE singleton=1",
                     [&successor.chat_id],
                 )?;
+                forget_goblin_name(&tx, &successor.chat_id)?;
                 tx.execute(
                     "INSERT INTO portfolio_ceo_history_v1(project_id,chat_id,replaced_at_ms) VALUES(?1,?2,?3)",
                     params![current.project_id, current.chat_id, clock.now_ms()],

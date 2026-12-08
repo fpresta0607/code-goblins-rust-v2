@@ -6,6 +6,7 @@ import { joinClasses } from "../ui/join-classes";
 import { NavRow } from "../ui/nav-row";
 import { Wordmark } from "../ui/wordmark";
 import { CrewDetail } from "./crew-detail";
+import { crewLabel } from "./crew-model";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 
@@ -42,6 +43,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
               persona={member.persona}
               state={member.state}
               title={member.title}
+              label={crewLabel(member)}
               detail={<CrewDetail member={member} />}
               isOpen={chatId !== null && openChatIds.includes(chatId)}
               isCollapsed={isCollapsed}

@@ -1,4 +1,7 @@
-use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper};
+use super::{
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, goblin_names, types::*, validate_id,
+    wrapper,
+};
 use crate::{
     controller::{executable_path, private_dir, write_json},
     environment::{Delivery, EnvironmentService},
@@ -18,10 +21,19 @@ use uuid::Uuid;
 mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
+const NAMED_GOBLINS_SCHEMA: i64 = 3;
+
+enum ChatRole {
+    Goblin,
+    Ceo { project_to_bind: Option<String> },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredChat {
     request_digest: String,
     instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     spec: ChatCreateRequest,
     created_at_ms: i64,
     updated_at_ms: i64,
@@ -61,15 +73,21 @@ impl ChatService {
         let directory = sessions.state_dir.join("chats");
         private_dir(&directory)?;
         let store = sessions.store.clone();
-        store.call(|connection,_| {
+        store.call(|connection,clock| {
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
             let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
-            if ![1,2].contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
+            if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
-                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
-                UPDATE harness_schema SET version=2;")?;
+                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
+            connection.execute_batch(goblin_names::NAMING_INDEXES)?;
+            if version < NAMED_GOBLINS_SCHEMA {
+                let tx = connection.transaction()?;
+                goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
+                tx.execute("UPDATE harness_schema SET version=?1", [NAMED_GOBLINS_SCHEMA])?;
+                tx.commit()?;
+            }
             Ok(())
         }).await?;
         Ok(Arc::new(Self {
@@ -93,7 +111,7 @@ impl ChatService {
     }
 
     pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
-        self.create_inner(request, None).await
+        self.create_inner(request, ChatRole::Goblin).await
     }
 
     /// Atomically register a new chat and the singleton CEO binding. A failed
@@ -103,19 +121,35 @@ impl ChatService {
         request: ChatCreateRequest,
         project_id: String,
     ) -> Result<ChatRecord> {
-        self.create_inner(request, Some(project_id)).await
+        let role = ChatRole::Ceo {
+            project_to_bind: Some(project_id),
+        };
+        self.create_inner(request, role).await
+    }
+
+    pub async fn create_ceo_successor(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
+        let role = ChatRole::Ceo {
+            project_to_bind: None,
+        };
+        self.create_inner(request, role).await
     }
 
     async fn create_inner(
         &self,
         mut request: ChatCreateRequest,
-        ceo_project: Option<String>,
+        role: ChatRole,
     ) -> Result<ChatRecord> {
         validate_id(&request.id)?;
         let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
         if let Some(existing) = load_chat(&self.store, &request.id).await? {
-            if ceo_project.is_some() || existing.request_digest != request_digest {
+            let binds_a_ceo = matches!(
+                role,
+                ChatRole::Ceo {
+                    project_to_bind: Some(_)
+                }
+            );
+            if binds_a_ceo || existing.request_digest != request_digest {
                 return Err(HarnessError::Conflict(
                     "chat ID already describes a different launch profile".into(),
                 ));
@@ -182,30 +216,40 @@ impl ChatService {
             ));
         }
         let now = now_ms();
-        let value = StoredChat {
+        let mut value = StoredChat {
             request_digest,
             instance_id,
+            name: None,
             spec: request,
             created_at_ms: now,
             updated_at_ms: now,
         };
-        let id = value.spec.id.clone();
-        let encoded = serde_json::to_string(&value)?;
-        self.store
-            .call(move |connection, _| {
+        let value = self
+            .store
+            .call(move |connection, clock| {
                 let tx = connection.transaction()?;
+                if matches!(role, ChatRole::Goblin) {
+                    value.name = Some(goblin_names::name_for_new_goblin(
+                        &tx,
+                        &value.spec.id,
+                        clock.now_ms(),
+                    )?);
+                }
                 tx.execute(
                     "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
-                    params![id, encoded],
+                    params![value.spec.id, serde_json::to_string(&value)?],
                 )?;
-                if let Some(project_id) = ceo_project {
+                if let ChatRole::Ceo {
+                    project_to_bind: Some(project_id),
+                } = role
+                {
                     tx.execute(
                         "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,?1,?2)",
-                        params![project_id,id],
+                        params![project_id, value.spec.id],
                     )?;
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(value)
             })
             .await?;
         record(&self.store, value).await
@@ -1216,6 +1260,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         .collect();
     Ok(ChatRecord {
         id: chat.spec.id,
+        name: chat.name,
         title: chat.spec.title,
         kind: chat.spec.kind,
         cwd: chat.spec.cwd,

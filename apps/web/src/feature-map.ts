@@ -92,7 +92,7 @@ const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: 
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
-const TYPE_TO_BUILDER: Step = { kind: "type", field: "Message Builder", text: "Also cover the expired case" };
+const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cover the expired case" };
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
@@ -111,8 +111,8 @@ export const FEATURES = {
     mark: "send-now",
     state: "steering",
     reach: {
-      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), TYPE_TO_BUILDER],
-      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_BUILDER],
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), TYPE_TO_PIP],
+      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_PIP],
     },
   },
   "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },

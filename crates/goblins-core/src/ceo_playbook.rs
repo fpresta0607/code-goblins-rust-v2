@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-const REVISION: &str = "v2-ceo-playbook-3";
+const REVISION: &str = "v2-ceo-playbook-4";
 const SOURCE: &str =
     "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8";
 
@@ -42,7 +42,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-dispatch",
         source: "docs/contract/dispatch.md",
-        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Consolidate before you propose: read work in goblins_orchestration_current with portfolio=true. Put related requests for one project into one plan, as nodes with dependencies, not one plan per request. A follow-up to work a goblin already holds goes to that goblin: for a ready task use goblins_propose_follow_up or a node with follows, and for a running task send it with goblins_task_message_send. Start a new session only for a new piece of work, another project, or a not_routed reply such as a nearly full context. Read your project's notes with goblins_context_list, and end each task instruction with what the goblin must save for the next session with goblins_context_write. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency. After you propose, end your turn: a wake reports the owner's answer. The controller admits an approved plan, so do not submit or launch it yourself. A declined proposal is closed and may carry the owner's note; propose a revised plan under a new request ID.",
+        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Consolidate before you propose: read work in goblins_orchestration_current with portfolio=true. Put related requests for one project into one plan, as nodes with dependencies, not one plan per request. A follow-up to work a goblin already holds goes to that goblin: for a ready task use goblins_propose_follow_up or a node with follows, and for a running task send it with goblins_task_message_send. Start a new session only for a new piece of work, another project, or a not_routed reply such as a nearly full context. Each goblin has a name, given as name on a session in work and as goblin_name on a route or an observation; call a goblin by that name when you tell the owner about it, because the owner sees the same name. Read your project's notes with goblins_context_list, and end each task instruction with what the goblin must save for the next session with goblins_context_write. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency. After you propose, end your turn: a wake reports the owner's answer. The controller admits an approved plan, so do not submit or launch it yourself. A declined proposal is closed and may carry the owner's note; propose a revised plan under a new request ID.",
     },
     Procedure {
         name: "ceo-home",
@@ -166,6 +166,7 @@ mod tests {
             "Start a new session only for a new piece of work, another project, or a not_routed reply",
             "goblins_context_list",
             "goblins_context_write",
+            "call a goblin by that name when you tell the owner about it",
         ] {
             assert!(dispatch.contains(expected), "missing: {expected}");
         }
