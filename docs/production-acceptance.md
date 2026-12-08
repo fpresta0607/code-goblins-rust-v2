@@ -75,7 +75,7 @@ Acceptance: negotiate capabilities for each pinned adapter, account and version.
 ## C. Chat and generative UI
 
 - [ ] C01 AG-UI streaming protocol and durable event reconciliation.
-- [ ] C02 A2UI component catalog using Goblins styling.
+- [x] C02 A2UI component catalog using Goblins styling.
 - [ ] C03 Interactive charts, architecture diagrams and drawings.
 - [ ] C04 Tool-call cards, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
@@ -86,6 +86,8 @@ Acceptance: negotiate capabilities for each pinned adapter, account and version.
 - [ ] C10 Local speech-to-text and speech history.
 
 Acceptance: run real native and ACP turns, verify ordered events with stable identities and reconnect deduplication, validate A2UI schemas and inert partial/invalid output; verify native annotation targets, atomically recorded decisions and delivery to the originating scoped agent; bind user choices to explicit drafts or exact permission decisions. Upload with project isolation, quotas, content identity, traversal/link protections and supported harness-specific image transport. Preserve composer state on refresh, mode switching and two clients; conflicts must not lose text or auto-send. Dictation is local by default, cancel and clear cannot restore late words, phone tap and desktop push-to-talk work. Execute shell only from explicit controls under scoped resources and permissions.
+
+- Evidence C02 | PASS | bdf1b8c3241f675b979afd1bf664718dfa6eeb6f | Windows 11 x86_64 | Node 24.13.0, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build Home, render the basic and Goblins catalogs, verify the QuestPanel font and foreground and capture it in view, then reject untrusted operations and invalid stream frames | Scripted controller and provider messages, bounded catalog rendering | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/38>
 
 ## D. Memory and shared context
 
