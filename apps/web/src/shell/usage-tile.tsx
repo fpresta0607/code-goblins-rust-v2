@@ -7,8 +7,6 @@ import { memberForChat } from "./crew-model";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
-/** What has been used this month, then how full each conversation's context is.
- * The engine reports each context on its chat record, so those are read from there. */
 export function UsageTile({ tileId, chatId }: { tileId: string; chatId: string | null }) {
   const { token, chats, crewSources } = useShell();
   const contexts = useMemo(

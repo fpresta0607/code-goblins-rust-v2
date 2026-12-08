@@ -4,10 +4,8 @@ import { DiffBlock } from "../ui/stream/diff-block";
 import { ShellBlock } from "../ui/stream/shell-block";
 import { StreamNote } from "./stream-note";
 
-// Lines of output shown before the one line that opens the rest.
 const OUTPUT_PREVIEW_LINES = 12;
 
-/** What a tool row opens to: the command and its output, the edit as a diff, then whatever else the call reported. */
 export function ToolDetailView({ detail }: { detail: ToolDetail }) {
   const [isAllShown, setIsAllShown] = useState(false);
   const output = detail.content.flatMap((item) => (item.kind === "text" ? item.text.replace(/\n$/, "").split("\n") : []));
@@ -19,7 +17,6 @@ export function ToolDetailView({ detail }: { detail: ToolDetail }) {
       )}
       {detail.content.map((item, index) => {
         if (item.kind === "diff") return <DiffBlock key={index} path={item.path} rows={item.rows} />;
-        // The journal names a terminal and holds none of what it printed.
         if (item.kind === "terminal") return <StreamNote key={index} icon="terminal" text="Terminal output not recorded" />;
         if (item.kind === "attachment") return <StreamNote key={index} icon={item.attachment.icon} text={item.attachment.label} detail={item.attachment.detail || undefined} />;
         return null;

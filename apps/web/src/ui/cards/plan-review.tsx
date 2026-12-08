@@ -9,14 +9,12 @@ import { Pin } from "./pin";
 
 export type PlanNote = { target: string; text: string };
 
-/** Declining a plan. The note is null until the owner asks to decline, then it is what they have typed. */
 export type PlanDecline = {
   note: string | null;
   onNoteChange: (note: string | null) => void;
   onConfirm: () => void;
 };
 
-/** The answer already recorded for a plan. */
 export type PlanAnswer = { state: "approved" | "declined"; note?: string };
 
 type PlanReviewProps = {
@@ -27,9 +25,7 @@ type PlanReviewProps = {
   notes: readonly PlanNote[];
   draft: string;
   isBusy?: boolean;
-  /** Offers Decline, with a short note. */
   decline?: PlanDecline;
-  /** Shows the recorded answer in place of the actions. */
   answer?: PlanAnswer;
   onDraftChange: (draft: string) => void;
   onAddNote: () => void;
@@ -38,7 +34,6 @@ type PlanReviewProps = {
   onSendNotes: () => void;
 };
 
-/** A plan with the owner's notes beside it. In a narrow tile the notes sit under the plan. */
 export function PlanReview({
   persona,
   asker,

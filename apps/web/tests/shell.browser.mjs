@@ -32,7 +32,6 @@ const openPage = async (controller) => {
   opened.on("pageerror", (error) => errors.push(error.message));
   opened.on("console", (message) => {
     if (message.type() !== "error") return;
-    // The browser logs every 404. A route the contract proposes and the engine does not serve answers 404 by design; any other error counts.
     if (isUnservedRoute(message.location().url)) return;
     errors.push(message.text());
   });
@@ -222,7 +221,6 @@ try {
   await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
   await heroField.fill("");
 
-  // When the update checker reports one ready update, Home shows one notice that applies it. The engine does not serve the report yet: the fixture does here.
   await expect(page.getByRole("status").filter({ hasText: "Lantern" })).toHaveCount(0);
   fixture.updates = {
     app_version: "2.0.0",
@@ -460,7 +458,6 @@ try {
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
   await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
 
-  // A plan the CEO proposes is a card that fills the tile. Approve and Decline record the owner's answer through the proposal routes.
   const propose = (id, title, createdAtMs) => {
     const task = (project_id, taskTitle, instruction) => ({ project_id, title: taskTitle, instruction, base: "HEAD", worker: { selection: { mode: "auto" } }, reviewer: { selection: { mode: "auto" } }, gate: { argv: ["cargo", "test"] }, repair_budget: { total: 3, per_signature: 3 } });
     fixture.proposalSpecs.set(id, {
@@ -488,7 +485,6 @@ try {
   await page.mouse.move(0, 0);
   await review("plan-card");
   await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
-  // The card stays where the owner answered it and shows the recorded answer; it no longer waits.
   await commandCenter.getByRole("status").filter({ hasText: "Approved" }).waitFor();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
@@ -500,7 +496,6 @@ try {
   await page.mouse.move(0, 0);
   await review("plan-approved");
 
-  // Decline asks for a short note first. Back leaves the plan waiting; Decline sends the note with the answer.
   await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
   await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
@@ -528,7 +523,6 @@ try {
   await pipTile.getByText("Stopped", { exact: true }).waitFor();
   assert.equal(posts("/chats/pip-chat/turns/pip-turn/cancel").length, 1);
 
-  // A goblin's tile shows its context gauge once its chat record reports usage. The gauge opens the Usage tile on that goblin.
   await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
   await expect(pipTile.getByRole("button", { name: /^Context/ })).toHaveCount(0);
   pipChat.usage = { turn_id: pipTurn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
@@ -546,7 +540,6 @@ try {
   assert.equal(posts("/compact").length, 0);
   await pipTile.getByRole("button", { name: "Close tile", exact: true }).click();
 
-  // Help opens from the launcher's search. Its field sends the question to the CEO, and a way to start does what it names.
   await usage.getByRole("button", { name: "New tile", exact: true }).click();
   await expect(launcher.getByRole("button", { name: "Usage", exact: true })).toBeEnabled();
   await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("help");
@@ -566,7 +559,6 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "false");
   await help.getByRole("button", { name: "Close tile", exact: true }).click();
 
-  // Settings is the engine's own list: what it serves is shown, and what it does not serve yet says so in one line.
   fixture.playbooks = [
     { id: "bug-fix", title: "Bug fix", when_to_use: "A defect with a failing test", default_tier: "standard", rules: ["Write the failing test first"], stages: [{ id: "fix", title: "Fix", role: "implement", connectors: [] }] },
   ];

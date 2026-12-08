@@ -5,7 +5,6 @@ import { useSettings } from "./use-settings";
 
 type SettingsLiveProps = {
   token: string;
-  /** Groups the application adds under the engine's own, such as the theme. */
   children?: ReactNode;
 };
 

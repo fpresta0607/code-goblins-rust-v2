@@ -8,7 +8,6 @@ import { visualParts, type Widget } from "./visual-schema.ts";
 import type { ChatEvent, ChatTurn } from "./workspace-api";
 
 export type ToolStatus = "running" | "done" | "failed";
-/** A block the journal describes without its bytes: a picture, a sound, a linked or embedded file. */
 export type Attachment = { icon: IconName; label: string; detail: string };
 export type ToolContent =
   | { kind: "text"; text: string }
@@ -16,7 +15,6 @@ export type ToolContent =
   | { kind: "terminal"; terminalId: string }
   | { kind: "attachment"; attachment: Attachment };
 export type ToolLocation = { path: string; line?: number };
-/** What a tool row opens to. The command is set for a row that ran one. */
 export type ToolDetail = { command?: string; content: readonly ToolContent[]; locations: readonly ToolLocation[]; isTruncated: boolean };
 export type ActionItem = { kind: "action"; id: string; icon: IconName; verb: string; target: string; status: ToolStatus; durationMs?: number; detail?: ToolDetail };
 export type ConnectorItem = { kind: "connector"; id: string; server: string; tool: string; status: ToolStatus; durationMs?: number; detail?: ToolDetail };
@@ -49,7 +47,6 @@ export type StreamBlock = Exclude<StreamItem, ToolItem> | { kind: "tools"; id: s
 export const FOLD_MIN_TOOLS = 3;
 const MAX_UNKNOWN_TEXT = 2000;
 const ACTIVE_TURN_STATES: readonly string[] = ["queued", "running", "cancelling"];
-// Journal kinds that describe the session, repeat what the owner typed, or feed another part of the shell.
 const SILENT_KINDS: readonly string[] = [
   "session",
   "session_info",
@@ -91,7 +88,6 @@ const TOOL_ROWS: Readonly<Record<string, { icon: IconName; verb: string }>> = {
   todowrite: { icon: "task", verb: "Plan" },
 };
 
-// What an agent says a tool call does, when its title does not start with a verb the shell knows.
 const KIND_ROWS: Readonly<Record<string, { icon: IconName; verb: string }>> = {
   read: { icon: "file", verb: "Read" },
   edit: { icon: "edit", verb: "Edit" },
@@ -187,14 +183,12 @@ function connectorCall(name: string | undefined): ToolDescription | null {
   return connector ? { kind: "connector", server: connector[1], tool: toWords(connector[2]) } : null;
 }
 
-/** How a tool call reads as a row: from its title first, then from what the agent says the call does and touches. */
 export function describeTool(name: string | undefined, text: string | undefined, hints: ToolHints = {}): ToolDescription {
   const detail = text ?? hints.path ?? "";
   const connector = connectorCall(hints.tool) ?? connectorCall(name);
   if (connector) return connector;
   const kindRow = hints.kind ? KIND_ROWS[hints.kind] : undefined;
   if (!name) return { kind: "action", ...(kindRow ?? { icon: "wrench", verb: "Tool" }), target: detail };
-  // An agent may title a command with the command itself, in backticks.
   const title = name.replace(/^`(.*)`$/, "$1");
   const exact = TOOL_ROWS[title.toLowerCase()];
   if (exact) return { kind: "action", ...exact, target: detail };
@@ -205,7 +199,6 @@ export function describeTool(name: string | undefined, text: string | undefined,
   return { kind: "action", icon: "wrench", verb: title, target: detail };
 }
 
-/** A helper's state as its goblin shows it. A state the shell does not know never looks busy. */
 export function helperState(state: string | undefined, isActive: boolean): GoblinState {
   if (state === undefined) return "idle";
   if (HELPER_FAILED_STATES.includes(state)) return "failed";
@@ -260,13 +253,11 @@ function toolContent(items: readonly Record<string, unknown>[]): ToolContent[] {
     } else if (item.type === "diff") {
       const path = stringField(item, "path") ?? "";
       const rows = diffRows(typeof item.old_text === "string" ? item.old_text : null, typeof item.new_text === "string" ? item.new_text : "");
-      // A diff the engine had no room left to journal arrives with no path and no text.
       if (path || rows.length > 0) content.push({ kind: "diff", path, rows, ...diffCounts(rows) });
     } else if (item.type === "terminal") {
       content.push({ kind: "terminal", terminalId: stringField(item, "terminal_id") ?? "" });
     } else {
       content.push({ kind: "attachment", attachment: describeBlock(item) });
-      // An embedded text file is listed, then shown.
       if (item.type === "resource" && text) content.push({ kind: "text", text });
     }
   }
@@ -299,7 +290,6 @@ function noticeSeverity(value: unknown): NoticeSeverity {
 
 function collectDrafts(events: readonly ChatEvent[]): Draft[] {
   const drafts: Draft[] = [];
-  /** Ends the prose still arriving: an open message stops taking deltas, and an open thought gets its end time. */
   const closeProse = (atMs: number) => {
     const last = drafts.at(-1);
     if (last?.kind === "text") last.isOpen = false;
@@ -404,7 +394,6 @@ function collectDrafts(events: readonly ChatEvent[]): Draft[] {
         tool.text = text ?? tool.text;
         tool.toolKind = stringField(event.data, "kind") ?? tool.toolKind;
         tool.tool = stringField(event.data, "tool") ?? tool.tool;
-        // An update that carries content or locations replaces what the call reported before.
         if (Array.isArray(event.data.content)) {
           tool.content = toolContent(recordItems(event.data.content));
           tool.isTruncated = event.data.truncated === true;
@@ -510,7 +499,6 @@ function collectDrafts(events: readonly ChatEvent[]): Draft[] {
         break;
       default: {
         if (SILENT_KINDS.includes(event.kind)) break;
-        // An update the engine could not project is named for the update, not for the engine's catch-all.
         const eventKind = event.kind === "unhandled_update" ? (stringField(event.data, "kind") ?? event.kind) : event.kind;
         const last = drafts.at(-1);
         if (last?.kind === "unknown" && last.eventKind === eventKind) {
@@ -530,7 +518,6 @@ function toolItem(id: string, draft: ToolDraft): ToolItem {
   const description = describeTool(draft.name, draft.text, { kind: draft.toolKind, tool: draft.tool, path: draft.locations.at(0)?.path });
   const timing = draft.durationMs === undefined ? {} : { durationMs: draft.durationMs };
   const isCommand = description.kind === "action" && description.icon === "terminal" && description.target !== "";
-  // One location is already the row's target; several are listed when the row opens.
   const hasDetail = draft.content.length > 0 || draft.locations.length > 1;
   const detail: { detail?: ToolDetail } = hasDetail
     ? { detail: { ...(isCommand ? { command: description.target } : {}), content: draft.content, locations: draft.locations, isTruncated: draft.isTruncated } }
@@ -596,7 +583,6 @@ export function turnWorkingPhase(turnState: string): WorkingPhase | null {
   return null;
 }
 
-/** What a running turn is doing right now, as far as its journal says: compacting, thinking, or working. */
 function activityPhase(turnState: string, drafts: readonly Draft[]): WorkingPhase | null {
   const phase = turnWorkingPhase(turnState);
   if (turnState !== "running") return phase;
@@ -668,7 +654,6 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[]):
   return items;
 }
 
-/** The newest list of commands an agent reported in a journal, as its slash menu shows them. */
 export type AgentCommand = { name: string; description: string; inputHint: string };
 
 export function reportedCommands(events: readonly ChatEvent[]): AgentCommand[] | null {

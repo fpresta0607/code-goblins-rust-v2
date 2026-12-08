@@ -16,9 +16,6 @@ type PlanDecisionCardProps = {
   failure: string;
 };
 
-/** A plan the CEO proposes: its quests on the left, the owner's notes on the right.
- * Approve and Decline record the owner's answer with the engine, which tells the CEO.
- * Send notes messages them to the conversation that proposed it and leaves the plan open. */
 export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardProps) {
   const { api, decisions, crewSources } = useShell();
   const { proposal: summaryRow } = decision;

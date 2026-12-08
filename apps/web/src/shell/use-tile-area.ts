@@ -22,7 +22,6 @@ function isSameContent(a: TileContent, b: TileContent): boolean {
   return a.kind === b.kind;
 }
 
-/** Whether the one tile of its kind already shows exactly this. The Usage tile can be asked to open on another goblin. */
 function showsSame(a: TileContent, b: TileContent): boolean {
   return a.kind === "usage" && b.kind === "usage" ? a.chatId === b.chatId : true;
 }

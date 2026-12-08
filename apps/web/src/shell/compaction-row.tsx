@@ -3,7 +3,6 @@ import type { StreamItem } from "../stream-items";
 import { ActionRow } from "../ui/stream/action-row";
 import { StreamNote } from "./stream-note";
 
-/** The one row for a compaction. It opens to the summary the agent kept, when it reported one. */
 export function CompactionRow({ compaction }: { compaction: Extract<StreamItem, { kind: "compaction" }> }) {
   const [isOpen, setIsOpen] = useState(false);
   if (compaction.status === "failed") {

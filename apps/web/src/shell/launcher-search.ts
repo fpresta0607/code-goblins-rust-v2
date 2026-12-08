@@ -1,6 +1,5 @@
 import type { CrewMember } from "./crew-model.ts";
 
-/** A tile the search finds by what it holds: Settings, Usage or Help. */
 export type LauncherTool = "settings" | "usage" | "help";
 export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: LauncherTool };
 
@@ -19,8 +18,6 @@ function matches(member: CrewMember, query: string): boolean {
   return [member.title, member.roleName, member.repository ?? "", member.harness ?? ""].some((field) => field.toLowerCase().includes(query));
 }
 
-/** What the launcher lists under its tools: a few goblins from active work,
- * every goblin on request, or whatever the search finds among goblins and the tiles named above. */
 export function launcherResults(query: string, crew: readonly CrewMember[], everyone: readonly CrewMember[], isListingAll: boolean): LauncherResult[] {
   const search = query.trim().toLowerCase();
   const goblin = (member: CrewMember & { chatId: string }): LauncherResult => ({ kind: "goblin", member });

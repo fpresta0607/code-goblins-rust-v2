@@ -7,7 +7,6 @@ import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 
-/** Help: a question goes to the CEO as a message, and each way to start does what it says. */
 export function HelpTile({ tileId }: { tileId: string }) {
   const { api, intents, ceoChat, isFresh, refresh, showCeo, newQuest, openCommandCenter, setMode, tiles } = useShell();
   const [failure, setFailure] = useState("");

@@ -18,7 +18,6 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
   useEffect(() => {
     if (currentId) pinCard(currentId);
   }, [currentId, pinCard]);
-  // An answered plan is kept only while its card is on screen.
   useEffect(() => () => pinCard(null), [pinCard]);
   const pager: DecisionPager = { position: decisions.position, total: cards.length, onPositionChange: decisions.showCard };
   const failure = current && decisions.failure?.id === current.id ? decisions.failure.message : "";

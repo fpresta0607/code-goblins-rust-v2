@@ -22,7 +22,6 @@ type SettingsPanelProps = {
   actions: SettingsActions;
   /** The time the figures are read at. */
   now: number;
-  /** Groups the application adds under the engine's own. They are shown in every state: they do not wait for the engine. */
   children?: ReactNode;
 };
 

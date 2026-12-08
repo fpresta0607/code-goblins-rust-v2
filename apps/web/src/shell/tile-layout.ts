@@ -5,7 +5,6 @@ export type TileContent =
   | { kind: "command-center" }
   | { kind: "settings" }
   | { kind: "help" }
-  // The goblin whose context the Usage tile opens on, when it was asked for from that goblin's gauge.
   | { kind: "usage"; chatId: string | null }
   | { kind: "launcher"; anchorId: string | null; placement: SplitDirection };
 

@@ -9,7 +9,6 @@ import { StateGrid } from "./state-grid";
 import { StateTile } from "./state-tile";
 import { StorageFixture } from "./storage-fixture";
 
-/** A group the application adds under the engine's own. It is there before the engine has answered. */
 function AppGroup() {
   const [theme, setTheme] = useState("Night");
   return (

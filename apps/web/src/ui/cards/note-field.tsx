@@ -2,7 +2,6 @@ import { IconButton } from "../icon-button";
 
 type NoteFieldProps = {
   draft: string;
-  /** What the field is for. Defaults to adding a note. */
   label?: string;
   onDraftChange: (draft: string) => void;
   onSubmit: () => void;

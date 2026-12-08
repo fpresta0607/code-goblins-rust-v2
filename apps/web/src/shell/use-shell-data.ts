@@ -26,7 +26,6 @@ export function useShellData(api: WorkspaceClient) {
     projects: snapshot.value?.projects ?? NO_PROJECTS,
     chats: snapshot.value?.chats ?? NO_CHATS,
     ceo: snapshot.value?.ceo ?? null,
-    /** Why the controller could not hand the CEO its pending wake. It retries by itself. */
     wakeError: snapshot.value?.wakeError ?? null,
     tasks: snapshot.value?.tasks ?? NO_TASKS,
     isLoaded: snapshot.value !== null,

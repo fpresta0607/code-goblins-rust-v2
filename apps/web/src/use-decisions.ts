@@ -57,9 +57,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents) {
   };
 
   return {
-    /** Everything still waiting on the owner. */
     queue,
-    /** The cards the Command Center pages through: the queue, and the plan on screen after its answer. */
     cards,
     position,
     current,
@@ -72,9 +70,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents) {
     answerQuestion: (id: string, question: OwnerQuestion, decision: OwnerDecision) => answer(id, () => api.answerQuestion(question, decision)),
     decidePermission: (id: string, permission: AcpPermission, optionIndex: number | null) => answer(id, () => api.decideAcpPermission(permission, optionIndex)),
     decideApproval: (id: string, approval: Approval, isApproved: boolean) => answer(id, () => api.decideApproval(approval, isApproved)),
-    /** The engine records the approval, admits the stored plan and tells the CEO. */
     approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),
-    /** The engine records the decline with its note and tells the CEO. Nothing is admitted. */
     declinePlan: (id: string, proposal: PortfolioProposalSummary, note: string) => answer(id, () => api.declineProposal(proposal.id, note.trim() || null)),
     sendPlanNotes: (id: string, proposal: PortfolioProposalSummary, text: string) =>
       answer(id, async () => {

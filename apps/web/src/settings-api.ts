@@ -69,10 +69,7 @@ export const installedAgentSchema = z.object({
   id,
   name: z.string().min(1),
   version: z.string().min(1),
-  /** How the account routing would use is charged. Proposed: the overview does not report it yet. */
   billing: billingSchema.optional(),
-  /** ready: passed its probe and is signed in. needs_sign_in: passed and needs a sign-in.
-      installed: on disk, its probe has not passed yet. failed: did not pass; see reason. */
   state: z.enum(["installed", "needs_sign_in", "ready", "failed"]),
   reason: agentFailureSchema.nullable(),
 });
@@ -236,8 +233,6 @@ export const usageReportSchema = z.object({
 });
 export type UsageReport = z.infer<typeof usageReportSchema>;
 
-/* How full each goblin's context is. Proposed as a route. The window, the use and the cost
-   exist today on each chat record's usage, which the shell reads where this route is not served. */
 
 export const goblinContextSchema = z.object({
   chat_id: id,
@@ -246,7 +241,6 @@ export const goblinContextSchema = z.object({
   persona: z.string().min(1),
   window_tokens: z.number().int().positive(),
   used_tokens: z.number().int().min(0),
-  /** What the agent says the session has cost. Optional: not every agent reports it. */
   cost: z.object({ amount: z.number().min(0), currency }).optional(),
   /** The share at which the agent compacts. Optional: not every agent reports it. */
   compacts_at_ratio: z.number().min(0).max(1).optional(),
@@ -368,7 +362,6 @@ export function createSettingsClient(token: string) {
     agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
     /** Exists. GET /v2/acp/registry */
     registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
-    /** Proposed. POST /v2/agents/{id}/install {operation_id}. The agent is probed before its first quest; read the overview again for its state. */
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },

@@ -4,9 +4,7 @@ import { joinClasses } from "../ui/join-classes";
 type StreamNoteProps = {
   icon: IconName;
   text: string;
-  /** A second line in the goblin's own words. */
   note?: string;
-  /** A second line of raw text, such as an address or what an unknown event carried. */
   detail?: string;
   tone?: "muted" | "danger";
 };

@@ -23,7 +23,6 @@ const EDIT_ROWS: readonly DiffRow[] = [
 
 const LONG_ROWS: readonly DiffRow[] = Array.from({ length: DIFF_PREVIEW_ROWS + 18 }, (_, index) => ({ tone: "add", text: `const CASE_${index + 1}: u32 = ${index + 1};` }));
 
-/** What stream rows open to, and the states they take when a goblin reports less. */
 export function StreamDetailSection() {
   const [isEditOpen, setIsEditOpen] = useState(true);
   const [isCallOpen, setIsCallOpen] = useState(true);
