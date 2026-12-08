@@ -65,13 +65,18 @@
   --color-on-action: var(--night-975);
   --color-working: var(--jade-300);
   --color-waiting: var(--gold-400);
+  --color-stop: var(--gold-400);
+  --color-stop-edge: var(--gold-700);
+  --color-key-shine: color-mix(in srgb, var(--lilac-50) 45%, transparent);
+  --color-send-glow: color-mix(in srgb, var(--jade-400) 55%, transparent);
   --color-danger: var(--coral-400);
   --color-added: color-mix(in srgb, var(--jade-300) 16%, transparent);
   --color-removed: color-mix(in srgb, var(--coral-400) 18%, transparent);
   --color-compacting: var(--lavender-300);
   --color-sprite-skin: var(--jade-400);
-  --color-sprite-visor: var(--night-975);
-  --color-sprite-eye: var(--jade-300);
+  --color-sprite-shade: var(--jade-700);
+  --color-sprite-ink: var(--color-sunk);
+  --color-sprite-glow: var(--color-text);
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
   --composer-hero-edge: var(--gradient-brand);
   --wall-tile: linear-gradient(165deg, var(--night-800), color-mix(in srgb, var(--night-800) 80%, var(--lavender-500)));
@@ -95,7 +100,8 @@
   --touch-target: 44px;
   --icon-md: 16px;
   --icon-lg: 20px;
-  --sprite-cell: 3px;
+  --sprite-cell: 2px;
+  --sprite-grid: 16;
   --portrait-sm: 24px;
   --portrait-md: 48px;
   --portrait-lg: 96px;
@@ -140,6 +146,7 @@
   --color-added: color-mix(in srgb, var(--jade-400) 18%, transparent);
   --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
   --color-compacting: var(--lavender-500);
+  --color-sprite-skin: var(--jade-500);
   --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;

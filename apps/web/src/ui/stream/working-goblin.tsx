@@ -1,84 +1,73 @@
-import { useEffect, useRef } from "react";
-import { DITHER_STEP_MS, spriteCells, type SpriteCell } from "../sprite-layout";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { GOBLIN_LOOPS, SPRITE_SIZE, SPRITE_TICK_MS, SPRITE_TONES, frameStarts, loopTicks, stripPaths, type GoblinActivity, type SpriteLoop, type SpriteTone } from "../sprite-layout";
 
-const CELLS = spriteCells();
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
-const DITHER_KEYFRAMES: Keyframe[] = [
-  { opacity: 1, offset: 0 },
-  { opacity: 1, offset: 0.49 },
-  { opacity: 0.5, offset: 0.5 },
-  { opacity: 0.5, offset: 1 },
-];
+const TONE_CLASSES: Record<SpriteTone, string> = {
+  skin: "fill-sprite-skin",
+  shade: "fill-sprite-shade",
+  ink: "fill-sprite-ink",
+  glow: "fill-sprite-glow",
+};
 
-const EYE_KEYFRAMES: Keyframe[] = [
-  { transform: "none", opacity: 1, offset: 0, easing: "steps(1)" },
-  { transform: "translateX(calc(-1 * var(--px)))", opacity: 1, offset: 0.3, easing: "steps(1)" },
-  { transform: "none", opacity: 1, offset: 0.44, easing: "steps(1)" },
-  { transform: "translateX(var(--px))", opacity: 1, offset: 0.6, easing: "steps(1)" },
-  { transform: "none", opacity: 1, offset: 0.74, easing: "steps(1)" },
-  { transform: "none", opacity: 0, offset: 0.9, easing: "steps(1)" },
-  { transform: "none", opacity: 1, offset: 0.94, easing: "steps(1)" },
-  { transform: "none", opacity: 1, offset: 1 },
-];
+function subscribeToMotion(onChange: () => void) {
+  const query = window.matchMedia(REDUCED_MOTION);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
 
-function cellClass(cell: SpriteCell): string {
-  if (cell.kind === "skin") return "bg-sprite-skin";
-  return cell.kind === "visor" ? "bg-sprite-visor" : "";
+function prefersReducedMotion() {
+  return window.matchMedia(REDUCED_MOTION).matches;
+}
+
+/** The strip jumps a whole frame to the left at each frame's start and holds there until the next. */
+function stripKeyframes(loop: SpriteLoop): Keyframe[] {
+  const frameAt = (index: number) => `translateX(calc(${-index} * var(--sprite-frame)))`;
+  const keyframes = frameStarts(loop).map((offset, index): Keyframe => ({ transform: frameAt(index), offset, easing: "step-end" }));
+  return [...keyframes, { transform: frameAt(loop.steps.length - 1), offset: 1 }];
 }
 
 type WorkingGoblinProps = {
+  /** What the goblin acts out. Use goblinActivity to derive it from what the runtime reports. */
+  activity?: GoblinActivity;
   isLarge?: boolean;
   isStill?: boolean;
   label?: string;
 };
 
-export function WorkingGoblin({ isLarge = false, isStill = false, label }: WorkingGoblinProps) {
-  const faceRef = useRef<HTMLSpanElement>(null);
+export function WorkingGoblin({ activity = "thinking", isLarge = false, isStill = false, label }: WorkingGoblinProps) {
+  const stripRef = useRef<SVGSVGElement>(null);
+  const isReduced = useSyncExternalStore(subscribeToMotion, prefersReducedMotion);
+  const loop = GOBLIN_LOOPS[activity];
+  const isPlaying = !isStill && !isReduced;
+  // Standing still needs one frame only, so nothing is left to move.
+  const frames = useMemo(() => (isPlaying ? loop.steps.map((step) => step.frame) : [loop.steps[loop.still].frame]), [loop, isPlaying]);
+  const paths = useMemo(() => stripPaths(frames), [frames]);
 
   useEffect(() => {
-    const face = faceRef.current;
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (!face || isStill) return;
-    let animations: Animation[] = [];
-    const stop = () => {
-      for (const animation of animations) animation.cancel();
-      animations = [];
-    };
-    const start = () => {
-      stop();
-      if (motion.matches) return;
-      for (const skin of face.querySelectorAll<HTMLElement>("[data-delay]")) {
-        const delay = Number(skin.dataset.delay) * DITHER_STEP_MS;
-        animations.push(skin.animate(DITHER_KEYFRAMES, { duration: 1100, iterations: Infinity, delay: -delay, easing: "linear" }));
-      }
-      const eyes = face.querySelector<HTMLElement>("[data-eyes]");
-      if (eyes) animations.push(eyes.animate(EYE_KEYFRAMES, { duration: 4400, iterations: Infinity }));
-    };
-    start();
-    motion.addEventListener("change", start);
-    return () => {
-      motion.removeEventListener("change", start);
-      stop();
-    };
-  }, [isStill]);
+    if (!isPlaying) return;
+    const animation = stripRef.current?.animate(stripKeyframes(loop), {
+      duration: loopTicks(loop) * SPRITE_TICK_MS,
+      iterations: loop.isOnce ? 1 : Infinity,
+      fill: "forwards",
+    });
+    return () => animation?.cancel();
+  }, [loop, isPlaying]);
 
   return (
     <span
-      ref={faceRef}
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
+      data-activity={activity}
       data-large={isLarge ? "" : undefined}
       className="sprite"
     >
-      {CELLS.map((cell, index) => (
-        <i key={index} data-delay={cell.kind === "skin" ? cell.delay : undefined} className={cellClass(cell)} />
-      ))}
-      <span data-eyes="" className="sprite-eyes">
-        <i className="bg-sprite-eye" />
-        <i />
-        <i className="bg-sprite-eye" />
-      </span>
+      <svg ref={stripRef} viewBox={`0 0 ${frames.length * SPRITE_SIZE} ${SPRITE_SIZE}`} width={frames.length * SPRITE_SIZE} height={SPRITE_SIZE} className="sprite-strip">
+        {SPRITE_TONES.map((tone) => (
+          <path key={tone} d={paths[tone]} className={TONE_CLASSES[tone]} />
+        ))}
+      </svg>
     </span>
   );
 }

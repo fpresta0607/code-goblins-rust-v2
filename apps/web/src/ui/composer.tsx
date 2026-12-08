@@ -4,6 +4,8 @@ import { IconButton } from "./icon-button";
 import { joinClasses } from "./join-classes";
 import { Keycap } from "./keycap";
 import { ModeButton } from "./mode-button";
+import { GlyphKey } from "./glyph-key";
+import { sendKeyKind } from "./send-key-kind";
 
 type ComposerProps = {
   variant: "hero" | "dock";
@@ -21,6 +23,7 @@ type ComposerProps = {
 
 export function Composer({ variant, mode, draft, placeholder, canSend = true, onDraftChange, onModeChange, onAttach, onDictate, onSend, onStop }: ComposerProps) {
   const isHero = variant === "hero";
+  const keyKind = sendKeyKind(draft, onStop !== undefined);
   const switchMode = () => onModeChange(nextMode(mode));
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isModeShortcut(event)) {
@@ -58,7 +61,7 @@ export function Composer({ variant, mode, draft, placeholder, canSend = true, on
         <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
         {field}
         <IconButton isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
-        <IconButton isSend icon="send" label="Send" disabled={!canSend} onClick={onSend} />
+        <GlyphKey glyph={keyKind} label={keyKind === "stop" ? "Stop" : "Send"} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
       </div>
     );
   }

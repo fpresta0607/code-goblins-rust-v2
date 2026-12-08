@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Icon } from "../Icon";
+import { GlyphKey } from "./glyph-key";
 import { IconButton } from "./icon-button";
 
 type SecretFieldProps = {
@@ -44,7 +45,7 @@ export function SecretField({ label, shouldFocus, isBusy = false, onSubmit, onCa
         className="min-w-0 flex-1 text-text placeholder:text-muted"
       />
       <IconButton icon="close" label="Cancel" onClick={onCancel} />
-      <IconButton isSend icon="check" label="Save" disabled={!hasValue || isBusy} onClick={submit} />
+      <GlyphKey glyph="confirm" label="Save" disabled={!hasValue || isBusy} onClick={submit} />
     </form>
   );
 }
