@@ -14,6 +14,7 @@ use axum::{
 use goblins_core::{
     ceo_wake::WAKE_ID_PREFIX,
     controller::write_json,
+    portfolio_queue::Phase,
     resources::ResourcePolicy,
     session::SessionService,
     tasks::{TaskState, TaskStepKind, TaskStepState},
@@ -32,7 +33,6 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, atomic::AtomicBool},
-    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -54,6 +54,7 @@ struct Launch {
     /// The directory of the conversation the turn belongs to.
     conversation: PathBuf,
     turn_id: String,
+    text: String,
     /// The provider session the controller asked the agent to resume.
     resumed: Option<String>,
     /// The provider session the turn ran in.
@@ -140,8 +141,6 @@ with db:
 print(db.execute("SELECT (SELECT count(*) FROM autonomous_tasks_v1),(SELECT count(*) FROM portfolio_proposals_v1),(SELECT count(*) FROM harness_turns WHERE id LIKE 'ceo-wake-%')").fetchone())
 "#;
 
-/// Tests in this file measure time or drive many sessions, so they run one
-/// at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fixture_file(name: &str, content: &str) -> PathBuf {
@@ -288,23 +287,10 @@ impl Fixture {
         self.application.tick().await.unwrap();
     }
 
-    /// How long a pass of the serving loop takes without the chat service's
-    /// step, in the controller's own order. Nothing is in motion while a
-    /// pass is measured, so leaving that step out changes nothing the other
-    /// steps see.
-    async fn timed_pass_without_chats(&self) -> Duration {
-        let app = &self.application;
-        let started = Instant::now();
-        self.service.tick().await.unwrap();
-        app.gates.tick().await.unwrap();
-        app.tasks.tick().await.unwrap();
-        let tracked = app.portfolio_queue.tracked().await.unwrap();
-        let observed = app.tasks.observe(tracked).await.unwrap();
-        let dispatch = app.portfolio_queue.advance(observed).await.unwrap();
-        assert!(dispatch.is_none(), "a measured pass dispatched work");
-        let ceo = app.portfolio.ceo().await.unwrap();
-        app.ceo_wake.tick(&app.chats, ceo.as_ref()).await.unwrap();
-        started.elapsed()
+    async fn sqlite_steps_of_one_pass(&self) -> u64 {
+        let before = self.service.store.steps();
+        self.tick().await;
+        self.service.store.steps() - before
     }
 
     fn terminals(&self) -> Vec<Value> {
@@ -315,10 +301,15 @@ impl Fixture {
     }
 
     fn live_terminals(&self) -> usize {
+        self.live_addresses().len()
+    }
+
+    fn live_addresses(&self) -> BTreeSet<String> {
         self.terminals()
             .iter()
             .filter(|terminal| terminal["state"] == "live")
-            .count()
+            .map(|terminal| terminal["address"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     /// The stand-in for every agent and verification command. Each live
@@ -326,7 +317,7 @@ impl Fixture {
     /// writes its receipt and final message, and a verification command exits
     /// zero. A step `finishes` rejects stays live. Returns how many terminals
     /// ended.
-    fn agents_act(&self, finishes: impl Fn(Step) -> bool) -> usize {
+    fn agents_act(&self, finishes: impl Fn(&str, Step) -> bool) -> usize {
         let path = self.root.path().join("runtime.json");
         let mut runtime: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let mut ended = 0;
@@ -334,12 +325,13 @@ impl Fixture {
             if terminal["state"] != "live" {
                 continue;
             }
+            let address = terminal["address"].as_str().unwrap().to_owned();
             if terminal["argv"][1] == "internal-harness-run" {
                 let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
                 let launch: Value =
                     serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
                 let prompt = launch["text"].as_str().unwrap();
-                if !finishes(Step::Turn(prompt)) {
+                if !finishes(&address, Step::Turn(prompt)) {
                     continue;
                 }
                 self.launches.borrow_mut().push(answer_turn(
@@ -347,7 +339,7 @@ impl Fixture {
                     &launch,
                     prompt,
                 ));
-            } else if !finishes(Step::Command) {
+            } else if !finishes(&address, Step::Command) {
                 continue;
             }
             terminal["state"] = json!("finished");
@@ -365,7 +357,7 @@ impl Fixture {
     async fn settle(&self, finishes: impl Fn(Step) -> bool) {
         for _ in 0..200 {
             self.tick().await;
-            if self.agents_act(&finishes) == 0 && self.is_settled().await {
+            if self.agents_act(|_, step| finishes(step)) == 0 && self.is_settled().await {
                 return;
             }
         }
@@ -543,18 +535,21 @@ fn answer_turn(directory: &Path, launch: &Value, prompt: &str) -> Launch {
     Launch {
         conversation,
         turn_id: turn_id.to_owned(),
+        text: prompt.to_owned(),
         resumed,
         session,
     }
 }
 
-const MEASURED_PASSES: usize = 9;
+fn reported_changes(wake: &str) -> usize {
+    wake.lines()
+        .skip_while(|line| !line.starts_with("What changed"))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .count()
+}
 
-/// The cost of a pass, without the chat service's step, while work is live
-/// and `history` finished tasks, proposals, plans and wakes lie behind it,
-/// as the fastest of several passes. The live work is one task waiting on
-/// its agent's turn and one waiting on its verification command.
-async fn pass_cost(history: usize) -> Duration {
+async fn sqlite_steps_of_a_pass_behind_history(history: usize) -> u64 {
     // Arrange: one task run to ready with everything it leaves behind, two
     // tasks held in flight, and then the history copied from the finished one.
     let f = Fixture::new(4).await;
@@ -587,33 +582,77 @@ async fn pass_cost(history: usize) -> Duration {
     f.seed_history(history);
 
     // Act
-    let mut fastest = Duration::MAX;
-    for _ in 0..MEASURED_PASSES {
-        fastest = fastest.min(f.timed_pass_without_chats().await);
-    }
+    let steps = f.sqlite_steps_of_one_pass().await;
 
     assert_eq!(f.live_terminals(), 2);
-    fastest
+    steps
 }
 
-/// The chat service's step is left out: it belongs to another slice and
-/// still reads every conversation on each pass.
 #[tokio::test]
-async fn a_pass_without_the_chat_step_costs_about_the_same_behind_ten_or_five_thousand_finished_items()
- {
+async fn a_pass_does_the_same_work_behind_ten_or_five_thousand_finished_items() {
     let _serial = SERIAL.lock().await;
 
-    let short_history = pass_cost(10).await;
-    let long_history = pass_cost(5_000).await;
+    let short_history = sqlite_steps_of_a_pass_behind_history(10).await;
+    let long_history = sqlite_steps_of_a_pass_behind_history(5_000).await;
 
     println!(
-        "one pass with live work: {short_history:?} behind 10 finished items, {long_history:?} behind 5000"
+        "one pass with live work: {short_history} SQLite steps behind 10 finished items, {long_history} behind 5000"
     );
-    assert!(
-        long_history <= short_history * 2,
-        "behind 5000 finished items a pass took {long_history:?}, against {short_history:?} behind 10"
-    );
+    assert_eq!(long_history, short_history);
 }
+
+const MACHINE_FULL: &str =
+    "waiting for a running task to finish: this machine runs 2 sessions at once";
+
+async fn sqlite_steps_of_a_pass_with_tasks_waiting(waiting: usize) -> u64 {
+    let f = Fixture::new(2).await;
+    let mut nodes = vec![
+        json!({"id":"held-beta","priority":100,"task":task("beta", HELD_OPEN, HELD_OPEN)}),
+        json!({"id":"held-gamma","priority":100,"task":task("gamma", HELD_OPEN, HELD_OPEN)}),
+    ];
+    nodes.extend((0..waiting).map(|number| {
+        json!({"id":format!("waiting-{number}"),
+            "task":task("alpha", &format!("Waiting work {number}"), "Change the fixture.")})
+    }));
+    f.approved_plan("live", nodes.len(), json!(nodes)).await;
+    f.settle(|step| match step {
+        Step::Turn(prompt) => !prompt.contains(HELD_OPEN),
+        Step::Command => true,
+    })
+    .await;
+
+    let steps = f.sqlite_steps_of_one_pass().await;
+
+    assert_eq!(f.application.tasks.list().await.unwrap().len(), 2);
+    let reasons: Vec<Option<String>> = f
+        .application
+        .portfolio_queue
+        .waiting()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|node| node.reason)
+        .collect();
+    assert_eq!(reasons, vec![Some(MACHINE_FULL.to_owned()); waiting]);
+    steps
+}
+
+#[tokio::test]
+async fn a_pass_does_the_same_work_with_two_or_twenty_four_tasks_waiting() {
+    let _serial = SERIAL.lock().await;
+
+    let few = sqlite_steps_of_a_pass_with_tasks_waiting(2).await;
+    let many = sqlite_steps_of_a_pass_with_tasks_waiting(24).await;
+
+    println!(
+        "one pass with two tasks running: {few} SQLite steps with 2 tasks waiting, {many} with 24"
+    );
+    assert_eq!(many, few);
+}
+
+const MACHINE_SESSIONS: usize = 2;
+const PLAN_MAX_ACTIVE_ABOVE_THE_MACHINE: usize = 3;
+const PASSES_BEFORE_WORK_COUNTS_AS_STALLED: usize = 300;
 
 /// What must hold after every pass of the serving loop under load, and what
 /// was seen along the way.
@@ -621,6 +660,7 @@ async fn a_pass_without_the_chat_step_costs_about_the_same_behind_ten_or_five_th
 struct Watch {
     passes: usize,
     peak_running: usize,
+    live_after_the_previous_pass: BTreeSet<String>,
     /// Sessions that were still queued after an admission pass looked at them.
     queued_before: BTreeSet<String>,
     /// How many passes in a row each task's current stage has been queued.
@@ -628,30 +668,33 @@ struct Watch {
     session_waits: usize,
     task_waits: usize,
     node_waits: usize,
-    wakes: BTreeSet<String>,
 }
 
 impl Watch {
     /// One pass of the serving loop, the checks that must hold after it, and
-    /// then the stand-in. Returns how many terminals the stand-in ended.
-    async fn pass(&mut self, f: &Fixture, limit: usize) -> usize {
+    /// then the stand-in.
+    async fn pass(&mut self, f: &Fixture) {
         self.passes += 1;
-        assert!(self.passes < 400, "the controller made no progress");
+        assert!(
+            self.passes <= PASSES_BEFORE_WORK_COUNTS_AS_STALLED,
+            "the controller made no progress"
+        );
         f.tick().await;
 
         // Never more sessions running than admission allows, by the peer's
         // count of live terminals and by the controller's own reservations.
-        let running = f.live_terminals();
+        let live = f.live_addresses();
         let sessions = f.service.list().await.unwrap();
         let reserved = sessions
             .iter()
             .filter(|session| session.reservation_held)
             .count();
         assert!(
-            running <= limit && reserved <= limit,
-            "{running} live, {reserved} reserved"
+            live.len() <= MACHINE_SESSIONS && reserved <= MACHINE_SESSIONS,
+            "{} live, {reserved} reserved",
+            live.len()
         );
-        self.peak_running = self.peak_running.max(running);
+        self.peak_running = self.peak_running.max(live.len());
 
         // A session that waited through an admission pass says why.
         let mut queued = BTreeSet::new();
@@ -669,7 +712,10 @@ impl Watch {
 
         // No task stops without a decision, and one whose stage stays queued
         // says why.
-        for task in f.application.tasks.list().await.unwrap() {
+        let tasks = f.application.tasks.list().await.unwrap();
+        let driven = tasks.iter().filter(|task| is_driven(task.state)).count();
+        assert!(driven <= MACHINE_SESSIONS, "{driven} tasks are driven");
+        for task in &tasks {
             assert!(
                 task.state == TaskState::Ready || is_driven(task.state),
                 "{}: {:?}",
@@ -712,14 +758,14 @@ impl Watch {
             .filter(|id| id.starts_with(WAKE_ID_PREFIX))
             .count();
         assert!(outstanding <= 1, "{outstanding} wakes are outstanding");
-        self.wakes.extend(
-            ceo.turns
-                .iter()
-                .map(|turn| turn.id.clone())
-                .filter(|id| id.starts_with(WAKE_ID_PREFIX)),
-        );
 
-        f.agents_act(|_| true)
+        let running_for_two_passes: BTreeSet<String> = live
+            .intersection(&self.live_after_the_previous_pass)
+            .cloned()
+            .collect();
+        f.agents_act(|address, _| running_for_two_passes.contains(address));
+        self.live_after_the_previous_pass =
+            live.difference(&running_for_two_passes).cloned().collect();
     }
 }
 
@@ -728,13 +774,11 @@ impl Watch {
 /// have landed; the rest of the requested work is then finished, running or
 /// waiting, and what waits says why.
 #[tokio::test]
-async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispatched_once() {
+async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_in_place() {
     let _serial = SERIAL.lock().await;
-    const SESSIONS: usize = 2;
-    const DRIVEN: usize = 3;
 
     // Arrange
-    let f = Fixture::new(SESSIONS as u32).await;
+    let f = Fixture::new(MACHINE_SESSIONS as u32).await;
     let mut watch = Watch::default();
     let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -755,7 +799,11 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
             })
             .collect();
         let plan = f
-            .approved_plan(&format!("{project}-first"), DRIVEN, json!(nodes))
+            .approved_plan(
+                &format!("{project}-first"),
+                PLAN_MAX_ACTIVE_ABOVE_THE_MACHINE,
+                json!(nodes),
+            )
             .await;
         first.insert(
             project,
@@ -765,8 +813,8 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
                 .to_owned(),
         );
     }
-    while f.application.tasks.list().await.unwrap().len() < DRIVEN {
-        watch.pass(&f, SESSIONS).await;
+    while f.application.tasks.list().await.unwrap().len() < MACHINE_SESSIONS {
+        watch.pass(&f).await;
     }
 
     // Requests 25 to 38: fourteen requests about work that is still running.
@@ -798,14 +846,13 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
         && is_ready(&first["beta"]).await
         && is_ready(&first["gamma"]).await)
     {
-        watch.pass(&f, SESSIONS).await;
+        watch.pass(&f).await;
     }
 
     // Requests 39 to 50: twelve requests about the three finished tasks,
     // grouped into one plan for each project. Two go to the goblin that holds
     // the work. Two name work whose session is nearly full and eight name
     // another project's work; the CEO is told and asks for new work instead.
-    // These plans let the two follow-ups run beside the three driven tasks.
     for (index, project) in PROJECTS.into_iter().enumerate() {
         let elsewhere = &first[PROJECTS[(index + 1) % PROJECTS.len()]];
         let targets: [&String; 4] = match project {
@@ -824,7 +871,7 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
             let reply = f
                 .ceo_tool(
                     "goblins_propose_graph",
-                    json!({"id":format!("{project}-more-request"),"plan":{"id":format!("{project}-more"),"title":"More requested work","max_active":DRIVEN + 2,"nodes":nodes}}),
+                    json!({"id":format!("{project}-more-request"),"plan":{"id":format!("{project}-more"),"title":"More requested work","max_active":PLAN_MAX_ACTIVE_ABOVE_THE_MACHINE,"nodes":nodes}}),
                 )
                 .await;
             if reply["status"] == "owner_review_required" {
@@ -853,7 +900,7 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
         task.state == TaskState::Ready && task.follow_ups.len() == 1
     };
     while !(has_landed(&first["alpha"]).await && has_landed(&first["beta"]).await) {
-        watch.pass(&f, SESSIONS).await;
+        watch.pass(&f).await;
     }
 
     // Assert: the CEO was told where each request about held work could go.
@@ -865,14 +912,17 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
             ("other_project".to_owned(), 8),
         ])
     );
-    let messages = f.ceo_tool("goblins_task_messages", json!({})).await;
-    assert_eq!(messages["messages"].as_array().unwrap().len(), 14);
+    let messages = f.ceo_tool("goblins_task_messages", json!({})).await["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(messages, 14);
 
     // A follow-up lands in the session that holds the work: the same
     // conversation, resuming the provider session of its first turn, and the
     // only conversation it adds is the next independent review.
     let tasks = f.application.tasks.list().await.unwrap();
-    let launches = f.launches.borrow();
+    let launches = f.launches.take();
     let continued: Vec<&Launch> = launches
         .iter()
         .filter(|launch| launch.turn_id.starts_with("follow-up-"))
@@ -906,10 +956,14 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
         );
     }
     assert_eq!(
-        tasks.iter().map(|task| task.follow_ups.len()).sum::<usize>(),
+        tasks
+            .iter()
+            .map(|task| task.follow_ups.len())
+            .sum::<usize>(),
         2
     );
-    assert_eq!(f.application.tasks.get(&first["gamma"]).await.unwrap().follow_ups.len(), 0);
+    let gamma = f.application.tasks.get(&first["gamma"]).await.unwrap();
+    assert!(gamma.follow_ups.is_empty());
 
     // Nothing was dispatched twice: one terminal for each launched session,
     // and each plan node is one task, one applied follow-up, or still
@@ -934,52 +988,68 @@ async fn fifty_requests_across_three_projects_are_consolidated_bounded_and_dispa
         .flat_map(|plan| &plan.runs)
         .flat_map(|run| &run.nodes)
         .collect();
-    assert_eq!(nodes.len(), 36);
+    assert_eq!(messages + nodes.len(), 50);
     assert_eq!(
-        nodes.iter().map(|node| &node.task_id).collect::<BTreeSet<_>>().len(),
-        36
+        nodes
+            .iter()
+            .map(|node| &node.task_id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        nodes.len()
     );
     let created: BTreeSet<&String> = tasks.iter().map(|task| &task.id).collect();
     let applied: BTreeSet<&String> = tasks.iter().flat_map(|task| &task.follow_ups).collect();
-    let mut claimed = 0;
     let mut waiting = 0;
     for node in &nodes {
-        let phase = serde_json::to_value(node.phase).unwrap();
-        match phase.as_str().unwrap() {
-            "pending" => {
+        match node.phase {
+            Phase::Pending => {
                 assert!(node.reason.is_some(), "{} waits silently", node.id);
                 waiting += 1;
             }
-            "linked" | "dispatching" => {
-                let known = match &node.follows {
+            Phase::Dispatching | Phase::Linked => {
+                let work = match &node.follows {
                     Some(_) => &applied,
                     None => &created,
                 };
                 assert!(
-                    phase == "dispatching" || known.contains(&node.task_id),
+                    work.contains(&node.task_id),
                     "{} is claimed without its work",
                     node.id
                 );
-                claimed += usize::from(node.follows.is_none());
             }
-            other => panic!("node {} is {other}: {:?}", node.id, node.reason),
+            phase => panic!("node {} is {phase:?}: {:?}", node.id, node.reason),
         }
     }
-    assert!(tasks.len() <= claimed && claimed <= tasks.len() + 1);
-    assert!(waiting > 0, "the requested work never exceeded what could run");
+    assert_eq!(nodes.len() - waiting, tasks.len() + applied.len());
+
+    let wakes: Vec<&str> = launches
+        .iter()
+        .filter(|launch| launch.turn_id.starts_with(WAKE_ID_PREFIX))
+        .map(|launch| launch.text.as_str())
+        .collect();
+    let approvals = wakes[0]
+        .lines()
+        .filter(|line| line.starts_with("- The owner approved your proposal"))
+        .count();
+    assert_eq!(approvals, 3, "{}", wakes[0]);
+    let reported: usize = wakes.iter().map(|wake| reported_changes(wake)).sum();
 
     // The limits were reached, and everything that waited said why.
     println!(
-        "{} passes, {} tasks, {} sessions, {} wakes, {waiting} nodes still waiting, waits seen: {} session, {} task, {} node",
+        "{} passes, {} tasks, {} sessions, {} wakes reporting {reported} changes, {waiting} nodes still waiting, waits seen: {} session, {} task, {} node",
         watch.passes,
         tasks.len(),
         sessions.len(),
-        watch.wakes.len(),
+        wakes.len(),
         watch.session_waits,
         watch.task_waits,
         watch.node_waits
     );
-    assert_eq!(watch.peak_running, SESSIONS);
+    assert!(reported > wakes.len());
+    assert_eq!(watch.peak_running, MACHINE_SESSIONS);
+    assert!(
+        waiting > 0,
+        "the requested work never exceeded what could run"
+    );
     assert!(watch.session_waits > 0 && watch.task_waits > 0 && watch.node_waits > 0);
-    assert!(!watch.wakes.is_empty());
 }
