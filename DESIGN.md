@@ -13,7 +13,7 @@ The CEO dispatches goblins, and each goblin is one agent session.
 You open a goblin only when you want to see its work.
 
 - **CEO**: one durable conversation. It is Home.
-- **Goblin**: an agent session with a character, a name and a live stream.
+- **Goblin**: an agent session with a character, a short name and a live stream. It is identified by its quest first, then its name, its repository and its harness mark.
 - **Quest**: the UI word for a task.
 - **Project**: where a quest is dispatched (repository, worktree, permissions). It is a chip on the composer, not a place to navigate to.
 - **Tile**: a view of one goblin, terminal, diff or file. Closing a tile never stops a session.
@@ -34,13 +34,15 @@ A light theme ships with it through the same tokens.
 
 ## Layout
 
-- **Crew sidebar.** Wordmark, New quest, the CEO pinned on top, then one plain row per goblin: portrait, name, one status word. Settings sit at the bottom. It collapses to a 56px column of faces.
-- **Home.** The CEO's greeting and one composer, centered, over a pixel night sky of moon, stars and cloud ridges. One line under the composer counts what needs you, what is working and what is queued. The sky appears on Home only, never behind a working tile.
+- **Crew sidebar.** The original app icon and wordmark, New quest, Search, the Command Center with its count, the CEO pinned on top, then one plain row per goblin: portrait, quest, then name, repository and harness mark, with a state mark at the end. Settings sit at the bottom. It collapses to a 56px column of faces.
+- **Home.** The CEO's greeting and one composer, centered, over a pixel night sky of moon, stars and cloud ridges. Under the composer, three icon buttons with counts open the Command Center, the working goblins and the queue. The sky appears on Home only, never behind a working tile.
 - **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
 - **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
 - **Tile chrome.** One thin title line: portrait, name, harness mark, new tile, close. No tab strip, no second toolbar.
 - **Stream.** One renderer for the CEO and every goblin. Tool activity folds to one line with a count and opens on click.
-- **Decisions.** One card docked above the composer, with numbered options, a recommended mark and keyboard hints.
+- **Command Center.** A tile that holds everything waiting on you as a stack of cards, one at a time: questions, reviews, run requests, credential and sign-in requests. A question card shows who asks, the question, short notes, radio answers with the recommended one marked, a free answer, and Send decision. A review opens as a card here, not in a separate browser. The chat points to it with one gold line; it never repeats the card.
+- **Composer.** One field with icon controls: attach, project, harness and model, permissions, dictate, send. Nothing in it is a mystery chip; each control is an icon with a tooltip, plus a name where the value matters.
+- **Walls.** The CEO chat sits over the workshop scene, faded so text stays on a quiet area. Tiles carry a soft gradient. No image sits behind code, a terminal or a diff.
 - **New tile.** A plus opens a new tile, and an empty tile is the launcher: one search field, a short grid of tools, and suggestions from your active work. Ctrl K opens the same launcher. It is the only menu of tools; there is no tab list and no separate palette.
 - **Phone.** One focused pane, a composer that respects the safe area, and 44px touch targets. No miniature desktop.
 
@@ -55,10 +57,11 @@ Each has an automated check, and a change that fails a check is not done.
 | Rule | Check |
 |---|---|
 | No disclosure carets or dropdown arrows. No `<details>`. A foldable row is clickable as a whole and shows its count | Source lint |
-| No pill shapes. State is one plain word or the goblin's animation. The composer may carry two chips at most | Source lint (`rounded-full` on portraits only) |
+| No pill shapes. State is a mark (moving pips, an alert, a check) or the goblin's movement, never a badge | Source lint (`rounded-full` on portraits and radios only) |
 | No dot or bullet separators between pieces of metadata. One secondary line per row | Source lint |
 | No truncated primary labels. Titles are written short and wrap to two lines. Tiles have a minimum width and reflow | Browser check for clipped text |
 | Border depth of one. Lists use spacing and dividers. Chat text sits on the canvas with no bubble | Browser check for nested visible borders |
+| Prefer an icon to a word wherever the icon is unambiguous: start, pause, delete, branch, repository, provider. Every icon button has an accessible name and a tooltip | Browser check for unnamed buttons |
 | Labels are two words or fewer. No helper text and no disclaimers. An empty state is one line | Copy budget in the gallery |
 | Spacing comes only from the scale: 4, 8, 12, 16, 24, 32 | Source lint for arbitrary values |
 | Colors come only from tokens | Source lint for hex colors outside the token file |
@@ -103,7 +106,7 @@ Motion never implies activity that the runtime has not reported.
 
 Use sentence case.
 The UI says CEO, goblin, crew and quest.
-A status is one word: working, waiting, done, failed, offline.
+A state is shown by its mark and named for assistive technology: working, waiting, done, failed, offline.
 Never show a state the controller has not reported, and never show a finished turn as a verified delivery.
 A control for something unavailable is absent or disabled.
 

@@ -70,6 +70,7 @@
   --color-removed: color-mix(in srgb, var(--coral-400) 18%, transparent);
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
   --composer-hero-edge: var(--gradient-brand);
+  --wall-tile: linear-gradient(165deg, var(--night-800), color-mix(in srgb, var(--night-800) 80%, var(--lavender-500)));
   --composer-hero-glow: 0 0 40px color-mix(in srgb, var(--jade-300) 18%, transparent), 0 0 96px color-mix(in srgb, var(--lavender-500) 30%, transparent);
 
   /* Semantic: gaps */
@@ -78,7 +79,7 @@
   --gap-section: var(--space-8);
 
   /* Component */
-  --sidebar-width: 232px;
+  --sidebar-width: 264px;
   --sidebar-collapsed: 56px;
   --tile-title-height: 40px;
   --tile-min-width: 280px;
@@ -112,4 +113,5 @@
   --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;
+  --wall-tile: var(--white);
 }
