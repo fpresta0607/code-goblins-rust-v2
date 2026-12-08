@@ -45,6 +45,7 @@ const ID_CASES: readonly (readonly [string, boolean])[] = [
   ["settings", true],
   ["question-card", true],
   ["launcher-usage", true],
+  ["launcher-quests", true],
   ["first-run-agents", true],
   ["tour-away", true],
   ["help-idea-command-center", true],

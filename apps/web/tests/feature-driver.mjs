@@ -72,6 +72,76 @@ function proposePlan(fixture, chatId) {
   fixture.proposals.push({ id: "retry", chat_id: chatId, created_at_ms: Date.now(), plan_id: "plan-retry", title: "Checkout retry", node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
 }
 
+function addQuest(fixture) {
+  const commit = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
+  const chat = (id, kind, state) => ({
+    id,
+    title: id,
+    kind,
+    cwd: "/projects/atlas",
+    model: null,
+    created_at_ms: 1,
+    updated_at_ms: Date.now(),
+    turns: [{ id: `${id}-turn`, session_id: `${id}-session`, state, text: "", created_at_ms: 1, updated_at_ms: 1 }],
+    takeovers: [],
+  });
+  fixture.chats.push(chat("planner-chat", "claude_code", "completed"), chat("pip-chat", "codex", "completed"), chat("moss-chat", "claude_code", "running"));
+  fixture.tasks.push({
+    id: "login-fix",
+    project_id: "atlas",
+    title: "Login timeout fix",
+    state: "reviewing",
+    worktree: null,
+    worktree_project_id: "task-login-fix",
+    steps: [
+      { id: "plan", kind: "plan", state: "completed", chat_id: "planner-chat" },
+      { id: "build", kind: "implement", state: "completed", chat_id: "pip-chat" },
+      { id: "review", kind: "review", state: "running", chat_id: "moss-chat" },
+      { id: "test", kind: "verify", state: "running", gate_id: "verify-login" },
+    ],
+    repairs_used: 0,
+    repairs_by_signature: {},
+    freshness_restarts: 0,
+    gate_id: null,
+    verified_fingerprint: null,
+    plan: null,
+    review: null,
+    cleanup: "retained",
+    last_error: null,
+    created_at_ms: 9,
+    updated_at_ms: 10,
+  });
+  const ran = (id, name, summary, evidence) => ({ id, name, result: "passed", summary, ran_by: { kind: "engine" }, commit, evidence: { receipt_id: `receipt-${id}`, findings: [], ...evidence } });
+  fixture.questChecks.set("login-fix", {
+    tier: "standard",
+    stages: [
+      { step_id: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
+      {
+        step_id: "build",
+        depends_on: ["plan"],
+        checks: [
+          ran("type-check", "Type check", undefined, { command: ["npx", "tsc", "--noEmit"] }),
+          ran("unit-tests", "Unit tests", "212 passed", { command: ["npm", "test"], output: "tests 212\npass 212\nfail 0" }),
+        ],
+      },
+      { step_id: "review", depends_on: ["build"], checks: [{ ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } }] },
+      {
+        step_id: "test",
+        depends_on: ["build"],
+        checks: [
+          { ...ran("acceptance-tests", "Acceptance tests", "1 of 4 failed", { command: ["npm", "run", "test:browser"], findings: ["The refresh timer starts after the token has expired"] }), result: "failed" },
+          { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "goblin", step_id: "test" } },
+        ],
+      },
+    ],
+  });
+  fixture.rules.set("atlas", [
+    { id: "timers", name: "Timers", count: 9, previous_count: 11 },
+    { id: "comments", name: "Comments", count: 1204, previous_count: 2160 },
+    { id: "engine-sleeps", name: "Engine sleeps", count: 12, previous_count: 11 },
+  ]);
+}
+
 const FIXTURE_STATES = {
   "first-run": (fixture) => {
     fixture.agents = {
@@ -128,6 +198,10 @@ const FIXTURE_STATES = {
   },
   "waiting-plan": (fixture) => {
     proposePlan(fixture, addCeo(fixture).id);
+  },
+  quests: (fixture) => {
+    addCeo(fixture);
+    addQuest(fixture);
   },
 };
 

@@ -16,7 +16,8 @@ export type FixtureState =
   | "waiting-question"
   | "waiting-permission"
   | "waiting-approval"
-  | "waiting-plan";
+  | "waiting-plan"
+  | "quests";
 
 type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
 
@@ -40,6 +41,9 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | TileContent["kind"]
+  | "quest-stage-map"
+  | "quest-check-evidence"
+  | "quest-rules"
   | `launcher-${OfferedTool}`
   | `${Decision["kind"]}-card`
   | "first-run"
@@ -77,6 +81,8 @@ const WAITING_CARD: Reach = { desktop: [press("Command Center, 1 waiting", { wit
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
+const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
+const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -114,10 +120,20 @@ export const FEATURES = {
   },
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
+  quests: { name: "Quests", mark: "quests", state: "quests", reach: everywhere(searchFor("quests", press("Quests Stages, checks, rules", { within: "launcher" }))) },
+  "quest-stage-map": { name: "Stage map", mark: "quest-stage-map", state: "quests", reach: everywhere(OPEN_QUEST) },
+  "quest-check-evidence": {
+    name: "Check evidence",
+    mark: "quest-check-evidence",
+    state: "quests",
+    reach: everywhere([...OPEN_QUEST, press("Build", { isNamePrefix: true, within: "quest-stage-map" }), press("Unit tests", { isNamePrefix: true, within: "quest-stage-map" })]),
+  },
+  "quest-rules": { name: "Rules", mark: "quest-rules", state: "quests", reach: everywhere(OPEN_QUESTS) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
   "launcher-usage": { name: "Usage tool", mark: "usage", state: "ready", reach: everywhere([NEW_TILE, press("Usage", { within: "launcher" })]) },
+  "launcher-quests": { name: "Quests tool", mark: "quests", state: "quests", reach: everywhere(OPEN_QUESTS) },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },

@@ -46,7 +46,7 @@ export function QuestsPanel({ quests, openQuestId, openQuest, rules, failure, in
         {failure && <StateLine kind="error" text={failure} />}
       </ListGroup>
       {quests.length > 0 && (
-        <ListGroup label="Rules">
+        <ListGroup label="Rules" data-feature="quest-rules">
           <Loaded state={rules} unavailable="Rules are not reported yet" onRetry={onRetryRules}>
             {(projects) => {
               const rows = projects.flatMap((project) => project.rules.map((rule) => ({ rule, projectName: project.projectName })));

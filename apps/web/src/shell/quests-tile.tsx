@@ -35,7 +35,7 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
   const detail: QuestDetailView | null = open && (open.task ? questDetail(open.task, data.checks, data.receipts, crewSources) : { title: open.member.title, tier: null, rows: [] });
 
   return (
-    <TileFrame tileId={tileId} lead={<Icon name="task" />} name="Quests">
+    <TileFrame tileId={tileId} data-feature="quests" lead={<Icon name="task" />} name="Quests">
       <QuestsPanel
         quests={rows}
         openQuestId={open?.id ?? null}
