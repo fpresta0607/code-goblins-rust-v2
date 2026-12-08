@@ -112,7 +112,7 @@ export function questDetail(
   return { title: task.title, tier: report ? `${TIER_NAMES[report.tier]} checking` : null, rows: stageLayers(stages) };
 }
 
-export type QuestRow = { id: string; task: TaskRecord | null; member: CrewMember; waitingReason: string | null };
+export type QuestRow = { id: string; projectId: string; task: TaskRecord | null; member: CrewMember; waitingReason: string | null };
 
 function plannedMember(node: PlanNode, sources: CrewSources): CrewMember {
   return {
@@ -132,15 +132,15 @@ export function questList(sources: CrewSources, plans: readonly QuestPlan[]): Qu
   const started = sources.tasks
     .filter(isQuestInPlay)
     .sort((a, b) => b.created_at_ms - a.created_at_ms || a.id.localeCompare(b.id))
-    .map((task) => ({ id: task.id, task, member: questMember(task, sources), waitingReason: task.waiting_reason ?? null }));
+    .map((task) => ({ id: task.id, projectId: task.project_id, task, member: questMember(task, sources), waitingReason: task.waiting_reason ?? null }));
   const taskIds = new Set(sources.tasks.map((task) => task.id));
   const planned = plans
     .flatMap((plan) => plan.runs.at(-1)?.nodes ?? [])
     .filter((node) => WAITING_PHASES.includes(node.phase) && !taskIds.has(node.task_id))
-    .map((node) => ({ id: node.task_id, task: null, member: plannedMember(node, sources), waitingReason: node.reason }));
+    .map((node) => ({ id: node.task_id, projectId: node.project_id, task: null, member: plannedMember(node, sources), waitingReason: node.reason }));
   return [...started, ...planned];
 }
 
-export function questProjects(tasks: readonly Pick<TaskRecord, "project_id">[], projects: readonly Project[]): { id: string; name: string }[] {
-  return [...new Set(tasks.map((task) => task.project_id))].map((id) => ({ id, name: projects.find((project) => project.id === id)?.name ?? id }));
+export function questProjects(projectIds: readonly string[], projects: readonly Project[]): { id: string; name: string }[] {
+  return [...new Set(projectIds)].map((id) => ({ id, name: projects.find((project) => project.id === id)?.name ?? id }));
 }

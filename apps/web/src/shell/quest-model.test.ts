@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GATE_FAILED, GATE_PASSED, GATE_RUNNING, QUEST_CHECKS, QUEST_PLAN } from "../gallery/quest-fixtures.ts";
-import type { GateReceipt, QuestChecks } from "../settings-api.ts";
+import type { GateReceipt, QuestChecks, QuestPlan } from "../settings-api.ts";
 import type { Loadable } from "../ui/loadable.ts";
 import type { QuestStageView } from "../ui/quests/quest-types.ts";
 import type { Project, TaskRecord } from "../workspace-api";
@@ -39,7 +39,7 @@ const ready = <Data>(data: Data): Loadable<Data> => ({ status: "ready", data });
 const UNAVAILABLE = { status: "unavailable" } as const;
 const LOADING = { status: "loading" } as const;
 const FAILED = { status: "error", message: "The controller did not answer" } as const;
-const LIVE = { isFresh: true, waitingChatIds: [] };
+const LIVE: Pick<CrewSources, "isFresh" | "waitingChatIds"> = { isFresh: true, waitingChatIds: [] };
 
 const detail = (checks: Loadable<QuestChecks>, receipts: Loadable<readonly GateReceipt[]> = LOADING, quest = LOGIN, sources = LIVE) => questDetail(quest, checks, receipts, sources);
 const ids = (rows: readonly (readonly QuestStageView[])[]) => rows.map((row) => row.map((stage) => stage.id));
@@ -85,19 +85,21 @@ test("a failed check shows its result, who ran it, its commit and the evidence t
   });
 });
 
-test("a check a goblin ran is named for that goblin's role, and a passed check reads as passed", () => {
-  const review = stageOf(detail(ready(QUEST_CHECKS)).rows, "review")?.checks;
-  assert.equal(review?.status, "ready");
-  if (review?.status !== "ready") return;
-  assert.deepEqual(
-    review.data.map(({ ranBy, resultText, result }) => [ranBy, resultText, result]),
-    [
-      ["Reviewer", "approved", "passed"],
-      ["Reviewer", "not run", "not_run"],
-    ],
-  );
-  const types = stageOf(detail(ready(QUEST_CHECKS)).rows, "build")?.checks;
-  assert.ok(types?.status === "ready" && types.data[0].resultText === "passed" && types.data[0].evidence?.output.length === 0);
+const shownChecks = (id: string) => {
+  const checks = stageOf(detail(ready(QUEST_CHECKS)).rows, id)?.checks;
+  return checks?.status === "ready" ? checks.data.map(({ name, ranBy, resultText, result }) => [name, ranBy, resultText, result]) : checks;
+};
+
+test("a check a goblin ran is named for that goblin's role, and a check with no summary reads as its result", () => {
+  assert.deepEqual(shownChecks("review"), [
+    ["Review", "Reviewer", "approved", "passed"],
+    ["Security review", "Reviewer", "not run", "not_run"],
+  ]);
+  assert.deepEqual(shownChecks("build"), [
+    ["Type check", "Engine", "passed", "passed"],
+    ["Unit tests", "Engine", "212 passed", "passed"],
+    ["Rules", "Engine", "6 hold", "passed"],
+  ]);
 });
 
 test("a stage the report gives no checks, or leaves out, has no checks", () => {
@@ -233,7 +235,7 @@ const ATLAS: Project = { id: "atlas", name: "Atlas", cwd: "/projects/atlas", cre
 const sources = (tasks: readonly TaskRecord[]): CrewSources => ({ chats: [], tasks, projects: [ATLAS], ceo: null, waitingChatIds: [], isFresh: true, nowMs: 0 });
 
 test("the quest list has one row per quest in play, newest first, then each planned quest still waiting to start", () => {
-  const earlierRun = { nodes: [{ id: "banner", task_id: "earlier-banner", project_id: "atlas", title: "Earlier banner", phase: "pending", reason: "scheduled for later" }] } as const;
+  const earlierRun: QuestPlan["runs"][number] = { nodes: [{ id: "banner", task_id: "earlier-banner", project_id: "atlas", title: "Earlier banner", phase: "pending", reason: "scheduled for later" }] };
   const quests = questList(
     sources([
       task("old", { created_at_ms: 1 }),
@@ -270,6 +272,7 @@ test("a planned quest has no goblin yet, so it shows the neutral goblin at rest"
     harness: null,
   });
   assert.equal(planned?.task, null);
+  assert.equal(planned?.projectId, "atlas");
 });
 
 test("a quest that waits says what the engine reports it waits for, and a quest the engine gives no reason says none", () => {
@@ -290,8 +293,7 @@ test("a quest that waits says what the engine reports it waits for, and a quest 
 });
 
 test("rules are read for each project a quest belongs to, once, by its name", () => {
-  const quests = [task("a"), task("b", { project_id: "studio" }), task("c")];
-  assert.deepEqual(questProjects(quests, [ATLAS]), [
+  assert.deepEqual(questProjects(["atlas", "studio", "atlas"], [ATLAS]), [
     { id: "atlas", name: "Atlas" },
     { id: "studio", name: "studio" },
   ]);

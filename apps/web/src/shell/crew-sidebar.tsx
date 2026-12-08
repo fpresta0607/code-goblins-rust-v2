@@ -33,7 +33,8 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
       <div className="mt-4 grid min-h-0 grid-cols-1 content-start gap-1 overflow-auto">
         <CrewRow persona="ceo" state={ceoState} title="CEO" detail={ceoDetail} isOpen={isCeoOpen} isCollapsed={isCollapsed} onSelect={onOpenCeo} />
         {crew.map((member) => {
-          const { chatId } = member;
+          const { chatId, questId } = member;
+          const open = chatId !== null ? () => openGoblin(chatId) : questId !== null ? () => tiles.open({ kind: "quests", questId }) : undefined;
           return (
             <CrewRow
               key={member.id}
@@ -43,7 +44,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
               detail={<CrewDetail member={member} />}
               isOpen={chatId !== null && openChatIds.includes(chatId)}
               isCollapsed={isCollapsed}
-              onSelect={chatId === null ? undefined : () => openGoblin(chatId)}
+              onSelect={open}
             />
           );
         })}
