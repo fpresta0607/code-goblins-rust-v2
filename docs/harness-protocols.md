@@ -113,6 +113,10 @@ An agent is `installed` until its first probe, then `ready`, `needs_sign_in` or 
 `needs_sign_in` means the agent refused the session with the protocol's authentication-required error, and the reason is the agent's own words.
 `failed` covers an agent that exited, did not answer in time, or returned another error.
 Routing gives work to an installed registry agent only while it is `ready`; any other state blocks the profile with the reason, even when a request names it.
+A ready installed agent is chosen automatically like any other profile, by rank and then by ID, and an owner lane can name it without having to approve it first.
+Its program is an absolute path, so a routing decision looks at one file and scans nothing.
+A hand-added ACP profile is still run only when a request names it or an owner lane approves it, and is not looked for otherwise.
+A conversation on an installed agent mounts that version's folder read-only into a contained turn, because the sandbox otherwise mounts a program as one file.
 A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
 The auth profile kinds and their declared readiness are unchanged for every other profile.
 

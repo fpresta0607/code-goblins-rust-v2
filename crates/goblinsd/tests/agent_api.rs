@@ -55,6 +55,7 @@ impl Fetch for LocalFetch {
 struct Fixture {
     root: TempDir,
     app: Router,
+    application: Arc<goblinsd::application::Application>,
 }
 
 impl Fixture {
@@ -110,7 +111,7 @@ impl Fixture {
         .await
         .unwrap();
         let app = router(Control {
-            app: application,
+            app: application.clone(),
             sessions: service,
             workflows,
             connection: ConnectionInfo {
@@ -122,7 +123,11 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
-        Self { root, app }
+        Self {
+            root,
+            app,
+            application,
+        }
     }
 
     /// One press of Install: the request the owner's button sends.
@@ -320,6 +325,66 @@ async fn an_agent_that_cannot_start_shows_why_in_its_state_and_its_journal() {
             .unwrap()
             .contains("its runtime is missing")
     );
+}
+
+#[tokio::test]
+async fn a_chat_that_names_no_agent_runs_on_the_ready_installed_one() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+    f.install("fixture-agent", "press-1").await;
+    let project = f.root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    f.call(
+        "POST",
+        "/v2/projects",
+        Some(json!({"id": "project", "name": "Project", "cwd": project})),
+    )
+    .await;
+
+    let request = serde_json::from_value(json!({"id": "chat-1", "project_id": "project"})).unwrap();
+    let resolved = f.application.resolve_chat(request).await.unwrap();
+
+    let folder = f
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/fixture-agent/1.0.0");
+    assert_eq!(resolved.kind, goblins_core::harness::HarnessKind::Acp);
+    assert!(resolved.executable.starts_with(&folder));
+    assert_eq!(resolved.options.acp_arguments, ["agent-ready"]);
+    // A contained turn has to see the whole installed version, not one file of it.
+    assert!(
+        resolved
+            .options
+            .sandbox
+            .runtime_readonly_paths
+            .contains(&folder)
+    );
+}
+
+#[tokio::test]
+async fn a_chat_that_names_no_agent_is_refused_while_none_is_ready() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+    let project = f.root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    f.call(
+        "POST",
+        "/v2/projects",
+        Some(json!({"id": "project", "name": "Project", "cwd": project})),
+    )
+    .await;
+
+    let (status, body) = f
+        .call(
+            "POST",
+            "/v2/chats",
+            Some(json!({"id": "chat-1", "project_id": "project"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
 #[tokio::test]

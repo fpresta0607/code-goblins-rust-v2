@@ -442,10 +442,16 @@ fn candidate(
         "The harness profile",
         &mut reasons,
     );
-    // An ACP adapter runs only when the request names it or an owner lane
-    // approves it. One this request cannot choose is not probed: a PATH miss
-    // scans every directory, and every decision would pay it for every agent.
+    // An agent installed from the registry is chosen like any other profile
+    // once a probe found it ready: its program is an absolute path, so
+    // looking at it scans nothing. A hand-added ACP adapter runs only when the
+    // request names it or an owner lane approves it, and one this request
+    // cannot choose is not looked for: a PATH miss scans every directory, and
+    // every decision would pay it for every adapter.
+    let installed_agent =
+        profile.protocol == HarnessProtocol::Acp && snapshot.agents.contains_key(&profile.id);
     let acp_unselected = profile.protocol == HarnessProtocol::Acp
+        && !installed_agent
         && match &request.selection {
             RouteSelection::Auto => !policy_profiles.contains(&profile.id),
             RouteSelection::Explicit { profile_id } => *profile_id != profile.id,

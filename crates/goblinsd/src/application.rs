@@ -406,6 +406,11 @@ impl Application {
         sandbox
             .runtime_readonly_paths
             .push(descriptor.parent().unwrap().to_owned());
+        // An installed agent is a folder of files, and a contained turn mounts
+        // programs one file at a time, so its version folder is mounted whole.
+        sandbox
+            .runtime_readonly_paths
+            .extend(self.agents.install_folder(&resolved.harness.executable));
         let options = HarnessOptions {
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {

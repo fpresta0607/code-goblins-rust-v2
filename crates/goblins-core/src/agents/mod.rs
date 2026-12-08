@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicI64},
     time::{Duration, Instant},
 };
@@ -837,6 +837,15 @@ impl AgentService {
         };
         self.save_status(&status).await?;
         Ok(status)
+    }
+
+    /// The version folder a program belongs to, when it is one this service
+    /// installed. A contained turn needs the whole folder, not one file of it.
+    pub fn install_folder(&self, program: &Path) -> Option<PathBuf> {
+        let mut inside = program.strip_prefix(&self.directory).ok()?.components();
+        let (agent, version) = (inside.next()?, inside.next()?);
+        inside.next()?;
+        Some(self.directory.join(agent).join(version))
     }
 
     pub async fn status(&self, agent_id: &str) -> Result<AgentStatus> {

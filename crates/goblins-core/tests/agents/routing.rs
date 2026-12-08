@@ -1,0 +1,148 @@
+//! Automatic routing to an installed agent that a probe found ready.
+
+use super::*;
+use goblins_core::{
+    agents::AgentState,
+    integrations::{RouteDecision, RouteReasonCode},
+};
+
+impl Fixture {
+    async fn automatic(&self) -> RouteDecision {
+        self.catalog
+            .route(&self.route(RouteSelection::Auto))
+            .await
+            .unwrap()
+    }
+}
+
+fn blocked_by(decision: &RouteDecision, id: &str, code: RouteReasonCode) -> bool {
+    decision.candidates.iter().any(|candidate| {
+        candidate.profile_id == id && candidate.reasons.iter().any(|reason| reason.code == code)
+    })
+}
+
+#[tokio::test]
+async fn a_ready_installed_agent_is_chosen_without_being_named() {
+    let (fixture, status) = Fixture::installed("agent-ready").await;
+
+    let decision = fixture.automatic().await;
+    let by_policy = fixture
+        .catalog
+        .route_for_policy(&fixture.route(RouteSelection::Auto), &BTreeSet::new())
+        .await
+        .unwrap();
+
+    assert_eq!(status.state, AgentState::Ready);
+    assert_eq!(
+        decision.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+    let chosen = decision
+        .candidates
+        .iter()
+        .find(|candidate| candidate.profile_id == "fixture-agent")
+        .unwrap();
+    assert!(chosen.eligible);
+    assert!(chosen.executable.as_ref().unwrap().is_absolute());
+    // An owner lane does not have to approve an agent that a probe found ready.
+    assert_eq!(
+        by_policy.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_is_not_ready_is_never_chosen_automatically() {
+    let (fixture, status) = Fixture::installed("agent-auth").await;
+
+    let decision = fixture.automatic().await;
+
+    assert_eq!(status.state, AgentState::NeedsSignIn);
+    assert_eq!(decision.selected_profile_id, None);
+    assert!(blocked_by(
+        &decision,
+        "fixture-agent",
+        RouteReasonCode::AgentNotReady
+    ));
+}
+
+#[tokio::test]
+async fn rank_orders_ready_agents_as_it_orders_any_other_profile() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([
+        fixture.agent("fixture-agent", "1.0.0", "agent-ready"),
+        fixture.agent("another-agent", "1.0.0", "agent-ready")
+    ]));
+    fixture.install("fixture-agent").await.unwrap();
+    fixture.install("another-agent").await.unwrap();
+    let by_name = fixture.automatic().await;
+
+    let mut catalog = fixture.catalog.catalog().await.unwrap();
+    for profile in &mut catalog.document.harnesses {
+        if profile.id == "fixture-agent" {
+            profile.rank = 10;
+        }
+    }
+    fixture
+        .catalog
+        .replace(catalog.revision, catalog.document)
+        .await
+        .unwrap();
+    let by_rank = fixture.automatic().await;
+
+    assert_eq!(
+        by_name.selected_profile_id.as_deref(),
+        Some("another-agent")
+    );
+    assert_eq!(
+        by_rank.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+}
+
+#[tokio::test]
+async fn a_hand_added_acp_profile_is_still_run_only_when_named_and_never_searched_for() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let mut catalog = fixture.catalog.catalog().await.unwrap();
+    let mut by_hand = fixture.harness("fixture-agent").await.unwrap();
+    by_hand.id = "by-hand".into();
+    by_hand.rank = 100;
+    // `sh` is on PATH, so a lookup would find it.
+    by_hand.executable = "sh".into();
+    catalog.document.harnesses.push(by_hand);
+    fixture
+        .catalog
+        .replace(catalog.revision, catalog.document)
+        .await
+        .unwrap();
+
+    let decision = fixture.automatic().await;
+
+    assert_eq!(
+        decision.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+    assert!(blocked_by(
+        &decision,
+        "by-hand",
+        RouteReasonCode::DriverUnavailable
+    ));
+    let unsearched = decision
+        .candidates
+        .iter()
+        .find(|candidate| candidate.profile_id == "by-hand")
+        .unwrap();
+    assert!(unsearched.executable.is_none());
+}
+
+#[tokio::test]
+async fn the_folder_a_contained_turn_must_see_is_the_agents_own_version_folder() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let program = fixture.harness("fixture-agent").await.unwrap().executable;
+
+    let folder = fixture.service.install_folder(&program);
+    let elsewhere = fixture.service.install_folder(Path::new("/usr/bin/env"));
+
+    assert_eq!(folder, Some(fixture.folder("fixture-agent", "1.0.0")));
+    assert_eq!(elsewhere, None);
+}

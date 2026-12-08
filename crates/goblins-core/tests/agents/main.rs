@@ -7,6 +7,7 @@
 mod failures;
 mod install;
 mod probe;
+mod routing;
 mod sign_in;
 
 use goblins_core::{
