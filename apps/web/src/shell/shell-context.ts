@@ -6,7 +6,7 @@ import type { ComposerMode } from "../ui/composer-mode";
 import type { Decisions } from "../use-decisions";
 import type { Chat, Project, WorkspaceClient } from "../workspace-api";
 import type { CrewMember, CrewSources } from "./crew-model";
-import type { FirstRunState } from "./first-run-cards";
+import type { FirstRun } from "./use-first-run";
 import type { TileArea } from "./use-tile-area";
 
 export type Shell = {
@@ -28,8 +28,7 @@ export type Shell = {
   setTheme: (theme: Theme) => void;
   isPhone: boolean;
   tiles: TileArea;
-  firstRun: FirstRunState;
-  setFirstRun: (state: FirstRunState) => void;
+  firstRun: FirstRun;
   openGoblin: (chatId: string) => void;
   openCommandCenter: () => void;
   openUsage: (chatId: string | null) => void;

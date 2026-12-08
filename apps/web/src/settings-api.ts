@@ -187,15 +187,6 @@ export const ceoChoiceSchema = z.object({
 });
 export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 
-export const ceoProfileSchema = z.object({
-  id,
-  label: z.string().min(1),
-  vendor: id,
-  enabled: z.boolean().default(false),
-  capabilities: z.array(z.string()).default([]),
-});
-export type CeoProfile = z.infer<typeof ceoProfileSchema>;
-
 /* Usage this month. Proposed. A figure is absent where no documented
    interface reports it, and the tile then says so. */
 
@@ -389,10 +380,6 @@ export function createSettingsClient(token: string) {
       const chat = (await read(z.object({ chat: z.object({ kind: id, model: z.string().nullish() }) }), `/chats/${segment(binding.chat_id)}`, signal)).chat;
       return { chat_id: binding.chat_id, harness: chat.kind, model: chat.model ?? null };
     },
-    ceoProfiles: async (signal?: AbortSignal) =>
-      (await read(z.object({ document: z.object({ harnesses: z.array(ceoProfileSchema) }) }), "/catalog", signal)).document.harnesses.filter(
-        (profile) => profile.enabled && profile.capabilities.includes("structured_chat"),
-      ),
     /** Proposed. GET /v2/portfolio/ceo/choices */
     ceoChoices: async (signal?: AbortSignal) => (await read(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/choices", signal)).choices,
     /** Proposed. POST /v2/portfolio/ceo/runner {choice_id, operation_id} */

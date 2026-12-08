@@ -152,7 +152,7 @@
     "apps/web/src/ui/settings/update-notice.tsx": 3,
     "apps/web/src/ui/settings/update-row.tsx": 1,
     "apps/web/src/ui/settings/updates-section.tsx": 2,
-    "apps/web/src/ui/settings/use-settings.ts": 3,
+    "apps/web/src/ui/settings/use-settings.ts": 2,
     "apps/web/src/ui/settings/variable-form.tsx": 6,
     "apps/web/src/ui/settings/variable-row.tsx": 3,
     "apps/web/src/ui/sprite-layout.test.ts": 1,

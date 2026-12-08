@@ -189,15 +189,6 @@ test("the CEO runner is null before setup and reads the bound chat after", async
   });
 });
 
-test("the CEO can be set up only on an enabled catalog profile that holds a structured chat", async () => {
-  const harness = (id: string, enabled: boolean, capabilities: string[]) => ({ id, label: id.toUpperCase(), vendor: "claude_code", enabled, executable: "claude", protocol: "json_lines", capabilities });
-  const harnesses = [harness("chat", true, ["coding", "structured_chat"]), harness("off", false, ["structured_chat"]), harness("terminal", true, ["coding"])];
-  await withResponses([{ body: { revision: 1, document: { harnesses, mcp_servers: [] } } }], async (calls) => {
-    assert.deepEqual(await createSettingsClient("token").ceoProfiles(), [{ id: "chat", label: "CHAT", vendor: "claude_code", enabled: true, capabilities: ["coding", "structured_chat"] }]);
-    assert.equal(calls[0].path, "/v2/catalog");
-  });
-});
-
 test("connectors come from the catalog with missing fields defaulted", async () => {
   await withResponses([{ body: { revision: 3, document: { mcp_servers: [{ id: "github", label: "GitHub", transport: { kind: "http", url: "https://mcp.example" } }] } } }], async () => {
     assert.deepEqual(await createSettingsClient("token").connectors(), [{ id: "github", label: "GitHub", enabled: false, allowed_tools: [] }]);

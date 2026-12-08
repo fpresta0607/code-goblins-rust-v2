@@ -32,7 +32,7 @@ const openPage = async (controller) => {
   opened.on("pageerror", (error) => errors.push(error.message));
   opened.on("console", (message) => {
     if (message.type() !== "error") return;
-    if (isUnservedRoute(message.location().url)) return;
+    if (isUnservedRoute(message.location().url) || controller.failedOnPurpose.has(message.location().url)) return;
     errors.push(message.text());
   });
   await controller.install(opened);
@@ -140,10 +140,26 @@ try {
   await setupPage.getByText("Type the folder's whole path", { exact: true }).waitFor();
   assert.equal(setupPosts("/projects").length, 0, "a folder that is not a whole path is not sent");
   await folderField.fill("/projects/atlas");
+  await setupPage.getByRole("button", { name: "New tile", exact: true }).click();
+  const setupCeo = setupPage.getByRole("region", { name: "CEO", exact: true });
+  await expect(setupCeo.getByRole("textbox", { name: "Folder path", exact: true })).toHaveValue("/projects/atlas");
+  setup.projectRegisterError = "the folder could not be read";
+  await setupCeo.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  await setupCeo.getByText("the folder could not be read", { exact: true }).waitFor();
+  await setupPage.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(folderField).toHaveValue("/projects/atlas");
+  await setupPage.getByText("the folder could not be read", { exact: true }).waitFor();
+  setup.projectRegisterError = null;
   await folderField.press("Enter");
   await setupPage.getByText("/projects/atlas", { exact: true }).waitFor();
-  const [registered] = setupPosts("/projects").map((request) => request.body);
+  const registrations = setupPosts("/projects").map((request) => request.body);
+  assert.equal(registrations.length, 2, "the folder is sent again only when the owner asks again");
+  assert.equal(registrations[1].id, registrations[0].id, "a retried folder names the same project");
+  const [registered] = registrations;
   assert.deepEqual({ name: registered.name, cwd: registered.cwd }, { name: "atlas", cwd: "/projects/atlas" });
+  await expect(setupPage.getByRole("radio", { name: /^atlas/ })).toHaveAttribute("aria-checked", "false");
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await setupPage.getByRole("radio", { name: /^atlas/ }).click();
   await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
   await setupPage.mouse.move(0, 0);
   await review("first-run-projects", setupPage);
@@ -151,7 +167,7 @@ try {
 
   await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
   const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
-  await expect(runners.getByRole("radio")).toHaveText(["Claude Code", "Codex"]);
+  await expect(runners.getByRole("radio")).toHaveText(["Claude Code"]);
   await expect(runners.getByRole("radio", { checked: true })).toHaveCount(0);
   const start = setupPage.getByRole("button", { name: "Start", exact: true });
   await expect(start).toBeDisabled();
@@ -159,11 +175,17 @@ try {
   await expect(start).toBeEnabled();
   await setupPage.mouse.move(0, 0);
   await review("first-run-ceo", setupPage);
+  setup.ceoStartError = "the CEO's agent did not answer";
   await start.click();
-  await setupPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
-  await setupPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  await setupPage.getByText("Set up, not started", { exact: true }).waitFor();
+  await setupPage.getByText("the CEO's agent did not answer", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("textbox", { name: /^Tell the CEO/ })).toHaveCount(0);
+  setup.ceoStartError = null;
+  await start.click();
+  await setupCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
+  await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toHaveCount(0);
   assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-code" }]);
-  assert.equal(setupPosts("/portfolio/ceo/start").length, 1, "the CEO is started once");
+  assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
   await setupPage.close();
 
   // First open with no CEO and no chat: an honest Home, nothing invented.
@@ -181,7 +203,9 @@ try {
   await review("first-open");
 
   // The controller reports a CEO: Home offers its one composer.
-  const ceoChat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [], takeovers: [] };
+  const startupTurn = { id: "ceo-startup-v1", session_id: "api-cleanup", state: "completed", text: "Start the workshop.", created_at_ms: 1, updated_at_ms: 1 };
+  const ceoChat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [startupTurn], takeovers: [] };
+  fixture.turnEvents.set(startupTurn.id, [{ seq: 1, turn_id: startupTurn.id, kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
   chats.push(ceoChat);
   fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
   const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
@@ -250,7 +274,7 @@ try {
   await page.keyboard.press("Enter");
   await ceo.getByText("Fix the failing login tests on atlas.").waitFor();
   assert.deepEqual(posts("/chats/ceo-chat/queue").map((request) => request.body.text), ["Fix the failing login tests on atlas."]);
-  const ceoTurn = ceoChat.turns[0];
+  const ceoTurn = ceoChat.turns.at(-1);
   assert.equal(ceoTurn.state, "running");
   const working = ceo.getByRole("status").filter({ hasText: "Working" });
   await working.waitFor();
