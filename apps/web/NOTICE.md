@@ -31,3 +31,7 @@ CSS transform and pixel effects animate the existing original 2D portraits in re
 ## Workshop V1 typography restoration
 
 Restored Nunito and JetBrains Mono Latin WOFF2 fonts, unmodified, with their respective original SIL OFL 1.1 license files. Donor: `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`. Copyright 2014 The Nunito Project Authors and Copyright 2020 The JetBrains Mono Project Authors. Keep the donor's MIT attribution.
+
+## Workshop pixel character pack
+
+`src/design-system/pixel-character.tsx` is original editable vector pixel artwork created for this V2 continuation. The owner-provided reference was used for art direction, not redistributed. No external image, third-party game artwork, model logo or font download is used by this pack. Existing V1 assets and notices remain intact; the classic portrait pack can be selected by a caller. Registry entries distribute the same source under the repository's license. New pack remains subject to visual review.

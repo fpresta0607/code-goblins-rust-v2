@@ -862,6 +862,10 @@ const addTile = async (name, placement = "New tab") => {
 try {
   await page.goto(origin);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
+  await page.locator(".chat-welcome .workshop-character").waitFor();
+  assert.equal(await page.locator(".flexlayout__tab_button").count(),1,"fresh workspace starts with only chat");
+  assert.equal(await page.getByRole("region",{name:"Board",exact:true}).count(),0);
+  assert.equal(await page.getByRole("region",{name:"Terminal",exact:true}).count(),0);
   await shot("goblins-home-start.png");
   // The V1-inspired candidate tour is a read-only, keyboard-operable dialog.
   const beforeTour = requests.filter(request => request.method === "POST").length;
@@ -966,6 +970,9 @@ try {
   await dockedReview.getByRole("img", { name: "diagram.png", exact: true }).waitFor();
   await expect(dockedReview.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
   assert.equal(requests.filter(r => r.path === "/v2/projects/atlas/context" && r.body?.title === "Visual review: diagram.png").length, 1);
+  // The workbench is built on demand, not a permanent startup dashboard.
+  await addTile("Board");
+  await addTile("Terminal","Split below");
   await page.locator(".flexlayout__tab_button").filter({ hasText: "Board" }).first().click();
   await page
     .getByLabel("Message", { exact: true })
@@ -1032,10 +1039,10 @@ try {
     const css = getComputedStyle(node);
     return {background:css.backgroundImage,shadow:css.boxShadow,border:css.borderTopLeftRadius};
   });
-  assert.ok(keyStyle.background.includes("linear-gradient"),"active dock uses a full raised surface");
-  assert.ok(!keyStyle.shadow.includes("0px 2px 0px rgb(120, 189, 146)"),"remove old top accent");
-  assert.equal(keyStyle.border,"7px");
-  await shot("goblins-home-arcade-keycaps.png");
+  assert.equal(keyStyle.background,"none","active dock uses quiet IDE chrome");
+  assert.equal(keyStyle.shadow,"none","no raised tab banner");
+  assert.equal(keyStyle.border,"5px");
+  await shot("goblins-home-quiet-dock.png");
   if (output) {
     const measurements = await page.evaluate(() => {
       const rect = (selector) => {
@@ -1486,7 +1493,8 @@ try {
   assert.ok(await rosterEntry.getAttribute("data-role"));
   assert.ok(await rosterEntry.getAttribute("data-activity"));
   assert.ok(await rosterEntry.locator(".crew-role-ribbon").innerText());
-  await rosterEntry.locator(".crew-portrait-frame").waitFor();
+  await rosterEntry.locator(".crew-portrait-frame .workshop-character").waitFor();
+  assert.equal(await rosterEntry.locator(".workshop-character").getAttribute("data-character"),await rosterEntry.getAttribute("data-role"));
   assert.ok(await rosterEntry.getAttribute("aria-describedby"));
   await page.emulateMedia({reducedMotion:"reduce"});
   await expect(rosterEntry).toHaveCSS("transition-duration","0s");

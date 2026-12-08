@@ -4,7 +4,7 @@ import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { useTurnObservation } from "../use-turn-observation";
 import { Icon } from "../Icon";
-import { QuestWelcome } from "../design-system/primitives";
+import { ActivityPips, QuestWelcome } from "../design-system/primitives";
 import { PixelGoblin } from "../ArcadeUI";
 import { SpeechControls } from "../SpeechControls";
 import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
@@ -105,12 +105,13 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         {text ? (
           <>
             <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
-            {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><span className="arcade-activity-pips" aria-hidden="true"><i /><i /><i /></span>Receiving response…</p>}
+            {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><ActivityPips live={true}>Receiving response…</ActivityPips></p>}
           </>
         ) : ["queued", "running"].includes(turn.state) ? (
           <p className="muted arcade-activity" data-live={fresh && turn.state === "running"} role="status">
-            <span className="arcade-activity-pips" aria-hidden="true"><i /><i /><i /></span>
-            {!fresh ? "Last reported activity; refresh to confirm." : turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+            <ActivityPips live={fresh && turn.state === "running"}>
+              {!fresh ? "Last reported activity; refresh to confirm." : turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+            </ActivityPips>
           </p>
         ) : (
           <p className="muted">No assistant message was recorded.</p>

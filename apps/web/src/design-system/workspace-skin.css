@@ -64,3 +64,18 @@
   :root[data-appearance] .brand strong, :root[data-appearance] .chat-welcome .workshop-gradient-heading {background:none;color:CanvasText;}
   :root[data-appearance] .flexlayout__tab_button--selected {border-color:Highlight!important;color:CanvasText!important;}
 }
+
+/* Retain the dock model and hit targets, remove the outer picture frame. */
+:root[data-appearance] .flexlayout__layout {border:0;border-radius:0;}
+:root[data-appearance] .flexlayout__tabset {box-shadow:none;}
+:root[data-appearance] .crew-heading > .workshop-character {width:38px;height:38px;}
+:root[data-appearance] .crew-heading h2 {margin:0;font:500 22px/1.2 var(--workshop-font-display);}
+:root[data-appearance="minimal"] .brand strong,
+:root[data-appearance="minimal"] .chat-welcome .workshop-gradient-heading {color:var(--workshop-jade);background:none;}
+@media (max-width:760px) {
+  :root[data-appearance] .workshop-welcome > .workshop-character {width:76px;}
+}
+@media (forced-colors:active) {
+  :root[data-appearance] .brand strong,
+  :root[data-appearance] .chat-welcome .workshop-gradient-heading {background:none;color:CanvasText;}
+}
