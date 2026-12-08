@@ -1,10 +1,13 @@
 //! Updating an installed agent without risking the version that works.
 //!
 //! The newer version is installed beside the running one and probed where it
-//! lies. Only a version whose probe passed takes over, and only at a moment
-//! when no turn of that agent is queued or running. A version that cannot be
-//! fetched or does not pass never takes over: the agent keeps running what it
-//! ran, and the update's record says why. Older versions stay on disk.
+//! lies. It takes over only when its probe passed, or when the one thing it
+//! refused was a session for want of sign-in: that is the account's to fix,
+//! not a fault of the version, so the agent then asks for a sign-in rather
+//! than reporting a failed update. It takes over only at a moment when no turn
+//! of that agent is queued or running. A version that cannot be fetched or
+//! fails its probe never takes over: the agent keeps running what it ran, and
+//! the update's record says why. Older versions stay on disk.
 
 use super::{
     AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory, Result,
@@ -17,10 +20,11 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateOutcome {
-    /// The newer version passed its probe and the catalog now runs it.
+    /// The catalog now runs the newer version. The agent's state says whether
+    /// it is ready or needs a sign-in.
     Switched,
-    /// The newer version passed its probe and takes over when no turn of the
-    /// agent is queued or running.
+    /// The newer version takes over when no turn of the agent is queued or
+    /// running.
     WaitingForTurn,
     /// The newer version did not take over. The agent runs what it ran before.
     RolledBack,
@@ -101,16 +105,8 @@ impl AgentService {
         let found = self.negotiate(&newer, None).await?;
         let (state, failure) = (found.state, found.failure.clone());
         self.keep_probe(newer, &found).await?;
-        let passed = state == AgentState::Ready
-            || (state == AgentState::NeedsSignIn && status.state != AgentState::Ready);
-        if !passed {
-            let reason = failure.unwrap_or_else(|| {
-                AgentFailure::new(
-                    FailureCategory::Other,
-                    "the newer version did not pass its probe",
-                )
-            });
-            status.update = Some(record(UpdateOutcome::RolledBack, Some(reason)));
+        if state == AgentState::Failed {
+            status.update = Some(record(UpdateOutcome::RolledBack, failure));
             status.updated_at_ms = now_ms();
             self.save_status(&status).await?;
             return Ok(status);

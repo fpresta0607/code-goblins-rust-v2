@@ -532,7 +532,8 @@ async fn an_update_switches_to_the_newer_version_or_keeps_the_old_one_and_says_w
     let newer = |mode: &str, version: &str| {
         let mut agent = fixture_agent(mode);
         agent["version"] = json!(version);
-        agent["distribution"]["npx"]["package"] = json!(format!("@fixture/fixture-agent@{version}"));
+        agent["distribution"]["npx"]["package"] =
+            json!(format!("@fixture/fixture-agent@{version}"));
         json!([agent])
     };
     let update = |operation: &'static str| {

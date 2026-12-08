@@ -31,8 +31,16 @@ impl Fixture {
 async fn a_newer_version_is_installed_beside_the_old_one_and_takes_over_once_its_probe_passes() {
     let fixture = Fixture::with_update("agent-ready").await;
 
-    let updated = fixture.service.update("fixture-agent", "press-1").await.unwrap();
-    let repeated = fixture.service.update("fixture-agent", "press-1").await.unwrap();
+    let updated = fixture
+        .service
+        .update("fixture-agent", "press-1")
+        .await
+        .unwrap();
+    let repeated = fixture
+        .service
+        .update("fixture-agent", "press-1")
+        .await
+        .unwrap();
     let overview = fixture.service.overview().await.unwrap();
 
     assert_eq!(updated.version.as_deref(), Some("1.1.0"));
@@ -82,19 +90,29 @@ async fn a_newer_version_whose_probe_fails_never_takes_over_and_the_reason_is_ke
 }
 
 #[tokio::test]
-async fn a_newer_version_that_would_lose_the_sign_in_does_not_take_over() {
+async fn a_newer_version_refused_for_want_of_sign_in_needs_sign_in_and_is_not_a_failed_update() {
     let fixture = Fixture::with_update("agent-auth").await;
 
     let status = fixture.update().await.unwrap();
+    let signed = fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("login"))
+        .await
+        .unwrap();
 
-    assert_eq!(status.version.as_deref(), Some("1.0.0"));
-    assert_eq!(status.state, AgentState::Ready);
-    let record = status.update.unwrap();
-    assert_eq!(record.outcome, UpdateOutcome::RolledBack);
+    assert_eq!(status.version.as_deref(), Some("1.1.0"));
+    assert_eq!(status.previous_version.as_deref(), Some("1.0.0"));
+    assert_eq!(status.state, AgentState::NeedsSignIn);
     assert_eq!(
-        record.reason.unwrap().category,
+        status.reason.unwrap().category,
         FailureCategory::NotSignedIn
     );
+    let record = status.update.unwrap();
+    assert_eq!(record.outcome, UpdateOutcome::Switched);
+    assert_eq!(record.reason, None);
+    assert_eq!(signed.agent.version.as_deref(), Some("1.1.0"));
+    assert_eq!(signed.agent.state, AgentState::Ready);
+    assert_eq!(fixture.running_version().await, "1.1.0");
 }
 
 #[tokio::test]
