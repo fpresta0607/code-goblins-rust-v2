@@ -25,6 +25,8 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged, and backed up to GitHub under the `wip/` name shown.
 To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
+The three workers below were stopped by the owner mid-run on December 8.
+The last commit on each branch holds the unfinished edits saved at that moment and may not compile or pass, so read it before building on it.
 
 - `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
