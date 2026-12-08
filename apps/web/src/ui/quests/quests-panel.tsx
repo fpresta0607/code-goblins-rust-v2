@@ -1,19 +1,16 @@
-import { Fragment } from "react";
 import { CrewRow } from "../crew-row";
 import { ListGroup } from "../list-group";
-import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { PanelBody } from "../panel-body";
 import { StateLine } from "../state-line";
 import { QuestDetail } from "./quest-detail";
-import type { ProjectRules, QuestDetailView, QuestRowView } from "./quest-types";
+import type { QuestDetailView, QuestGroupView } from "./quest-types";
 import { RuleRow } from "./rule-row";
 
 type QuestsPanelProps = {
-  quests: readonly QuestRowView[];
+  groups: readonly QuestGroupView[];
   openQuestId: string | null;
   openQuest: QuestDetailView | null;
-  rules: Loadable<readonly ProjectRules[]>;
   failure?: string;
   initialCheckId?: string;
   onToggleQuest: (id: string) => void;
@@ -21,44 +18,49 @@ type QuestsPanelProps = {
   onRetryRules: () => void;
 };
 
-export function QuestsPanel({ quests, openQuestId, openQuest, rules, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules }: QuestsPanelProps) {
+export function QuestsPanel({ groups, openQuestId, openQuest, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules }: QuestsPanelProps) {
+  const questRows = (group: QuestGroupView) =>
+    group.quests.flatMap((quest) => {
+      const isOpen = quest.id === openQuestId;
+      const row = (
+        <CrewRow
+          key={quest.id}
+          persona={quest.persona}
+          state={quest.state}
+          title={quest.title}
+          detail={quest.detail}
+          isOpen={isOpen}
+          isExpanded={isOpen}
+          onSelect={() => onToggleQuest(quest.id)}
+        />
+      );
+      return isOpen && openQuest ? [row, <QuestDetail key={`${quest.id}:detail`} quest={openQuest} initialCheckId={initialCheckId} onRetryChecks={onRetryChecks} />] : [row];
+    });
+
   return (
     <PanelBody>
-      <ListGroup label="Quests">
-        {quests.length === 0 && !failure && <StateLine kind="note" text="No quests yet" />}
-        {quests.map((quest) => {
-          const isOpen = quest.id === openQuestId;
-          return (
-            <Fragment key={quest.id}>
-              <CrewRow
-                persona={quest.persona}
-                state={quest.state}
-                title={quest.title}
-                detail={quest.detail}
-                isOpen={isOpen}
-                isExpanded={isOpen}
-                onSelect={() => onToggleQuest(quest.id)}
-              />
-              {isOpen && openQuest && <QuestDetail key={quest.id} quest={openQuest} initialCheckId={initialCheckId} onRetryChecks={onRetryChecks} />}
-            </Fragment>
-          );
-        })}
-        {failure && <StateLine kind="error" text={failure} />}
-      </ListGroup>
-      {quests.length > 0 && (
-        <ListGroup label="Rules" data-feature="quest-rules">
-          <Loaded state={rules} unavailable="Rules are not reported yet" onRetry={onRetryRules}>
-            {(projects) => {
-              const rows = projects.flatMap((project) => project.rules.map((rule) => ({ rule, projectName: project.projectName })));
-              return rows.length === 0 ? (
-                <StateLine kind="note" text="No rules yet" />
-              ) : (
-                rows.map(({ rule, projectName }) => <RuleRow key={`${projectName}:${rule.id}`} rule={rule} projectName={projectName} />)
-              );
-            }}
-          </Loaded>
-        </ListGroup>
+      {groups.length === 0 && !failure && <StateLine kind="note" text="No quests yet" />}
+      {groups.map((group) =>
+        group.name === null ? (
+          <div key={group.id} className="grid gap-1">
+            {questRows(group)}
+          </div>
+        ) : (
+          <ListGroup key={group.id} label={group.name} data-feature="quest-project">
+            {questRows(group)}
+            {group.rules && (
+              <div className="pt-2">
+                <ListGroup label="Rules" data-feature="quest-rules">
+                  <Loaded state={group.rules} unavailable="Rules are not reported yet" onRetry={onRetryRules}>
+                    {(rules) => (rules.length === 0 ? <StateLine kind="note" text="No rules yet" /> : rules.map((rule) => <RuleRow key={rule.id} rule={rule} />))}
+                  </Loaded>
+                </ListGroup>
+              </div>
+            )}
+          </ListGroup>
+        ),
       )}
+      {failure && <StateLine kind="error" text={failure} />}
     </PanelBody>
   );
 }

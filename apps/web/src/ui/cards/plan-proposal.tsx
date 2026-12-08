@@ -59,7 +59,11 @@ export function PlanProposal({
           <Pick lead={<Icon name="list" />} label="Playbook" value={playbook} note="playbook" onClick={onPickPlaybook} />
           <Pick lead={<Icon name="shield" />} label="Checking tier" value={checkingTier} note="checking" onClick={onPickCheckingTier} />
         </div>
-        <StageGraph rows={stageRows} renderStage={(stage) => <StageRow {...stage} isOpen={stage.id === selectedStageId} onSelect={() => onSelectStage(stage.id)} />} />
+        <StageGraph
+          rows={stageRows}
+          direction="down"
+          renderStage={(stage) => <StageRow {...stage} isOpen={stage.id === selectedStageId} onSelect={() => onSelectStage(stage.id)} />}
+        />
         <div className="w-full">
           <CardFoot>
             <TextButton onClick={onEdit}>Edit</TextButton>

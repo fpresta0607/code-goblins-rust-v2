@@ -26,6 +26,7 @@ export type QuestStageView = {
   name: string;
   persona: string;
   state: GoblinState;
+  isReached: boolean;
   checks: Loadable<readonly QuestCheckView[]>;
 };
 
@@ -44,6 +45,13 @@ export type QuestRowView = {
 };
 
 export type ProjectRules = {
-  projectName: string;
+  projectId: string;
   rules: readonly ProjectRule[];
+};
+
+export type QuestGroupView = {
+  id: string;
+  name: string | null;
+  quests: readonly QuestRowView[];
+  rules: Loadable<readonly ProjectRule[]> | null;
 };

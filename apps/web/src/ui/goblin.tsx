@@ -18,14 +18,17 @@ type GoblinProps = {
   state: GoblinState;
   size: GoblinSize;
   isLive?: boolean;
+  isChosen?: boolean;
   className?: string;
 };
 
-export function Goblin({ persona, state, size, isLive = false, className }: GoblinProps) {
+export function Goblin({ persona, state, size, isLive = false, isChosen = false, className }: GoblinProps) {
   const portrait = PORTRAITS[portraitKey(persona)];
   const shouldPlay = playsLoop(state, isLive);
   return (
-    <span className={joinClasses("relative block flex-none overflow-hidden rounded-full bg-tint", SIZE_CLASSES[size], className)}>
+    <span
+      className={joinClasses("relative block flex-none overflow-hidden rounded-full bg-tint", SIZE_CLASSES[size], isChosen && "outline-2 outline-offset-2 outline-focus", className)}
+    >
       <picture className="contents">
         {/* The picture has no box of its own, so its source must not become a flex or grid item beside the image. */}
         {shouldPlay && <source media="(prefers-reduced-motion: reduce)" srcSet={portrait} className="hidden" />}

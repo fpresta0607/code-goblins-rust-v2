@@ -307,7 +307,14 @@ export type QuestCheck = z.infer<typeof questCheckSchema>;
 export const questChecksSchema = z
   .object({
     tier: checkingTierSchema,
-    stages: z.array(z.object({ step_id: id, depends_on: z.array(id), checks: z.array(questCheckSchema) })),
+    stages: z.array(
+      z.object({
+        step_id: id,
+        kind: z.enum(["plan", "implement", "verify", "repair", "review"]),
+        depends_on: z.array(id),
+        checks: z.array(questCheckSchema),
+      }),
+    ),
   })
   .refine(({ stages }) =>
     stages.every(
