@@ -45,7 +45,28 @@ One protocol then carries everything the stream shows: message and thought chunk
 The MCP servers in the Goblins catalog are handed to each agent when its session is created, so a connector set up once works for every agent.
 A native headless driver is kept only as a fallback for an agent whose adapter fails qualification, and the owner is told when a fallback is in use.
 Nothing provider-specific is added to the engine where the protocol already has a field for it.
+An agent is data, never code: its registry manifest says how to get and start it, and what it reports when a session starts says what it can do.
+The engine reads each agent's models, modes, effort levels, slash commands, sign-in methods, and image and resume support from the protocol, keeps them per installed agent and account, and routes from that record.
+No engine code outside the native fallback branches on which agent is running, and a test fails the build when such a branch is added.
+An agent published after this release therefore works without an engine change.
+Every integration point is an open standard pinned to a version, and Goblins owns only what the standard leaves to the host.
+
+| Concern | Open standard | Goblins owns |
+|---|---|---|
+| Driving any coding agent | Agent Client Protocol, official Rust SDK | Sandbox, permission record, qualification run |
+| Finding, installing and updating agents | ACP agent registry manifest | Versioned install folder and rollback |
+| Agent sign-in | ACP authentication methods | Keychain storage and the terminal tile a login runs in |
+| Models, modes and effort | ACP session config options, with models.dev for price and context size | Routing among what the agent offers |
+| Connectors and tools | Model Context Protocol with the official Rust SDK, and the MCP registry's `server.json` format | Allowlist, OAuth callback and token storage |
+| Browser use | Playwright MCP by default, Chrome DevTools MCP as an option | Browser install, profile policy and the Browser tile |
+| Streaming to the UI | AG-UI events | The mapping from ACP updates to AG-UI events, and replay |
+| Generated UI | A2UI | The allowlisted Goblins catalog |
+| Turn records | OpenTelemetry generative AI names | The local turn record and stall detection |
+| Terminals and processes | Herdr Core | Nothing |
+
+A pinned version moves only together with a passing qualification run, so an upstream change cannot break a working install.
 The web UI renders every agent with one stream renderer fed by AG-UI events, using the official AG-UI client and event types.
+The engine emits those events itself, because AG-UI has no Rust server library, and one module holds the mapping from ACP session updates to AG-UI events.
 Until the server emits tool, permission and sub-agent events over AG-UI, the turn observation journal feeds the same renderer through an adapter.
 A2UI describes the components the CEO generates, within an allowlisted Goblins catalog.
 In 2.0 each machine runs its own controller with its own state.
@@ -54,9 +75,14 @@ Running a task on a paired worker, and keeping two controllers in step, are afte
 Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the installer prepares.
 Reviewers, and agents run through ACP, run inside a Bubblewrap file sandbox that is read-only or limited to the project.
-Browser control in 2.0 is Chrome driven over its own remote protocol through an MCP server and shown in the Browser tile; it needs no browser extension.
+Browser control in 2.0 is a connector like any other: Playwright MCP by default, headless with an isolated profile and shown in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
+Neither needs a browser extension, and neither is treated as a security boundary.
 Control of the owner's whole desktop is after 2.0.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
+A per-use key such as OpenRouter is used through an agent that accepts any provider, and is never forced into an agent that runs on a subscription.
+A stage that loops until its checks pass is run by the engine, never by the agent: a frozen goal and check commands, a fresh session for each pass, the engine runs the checks and decides when to stop, and every loop has a pass, token and time limit.
+Every turn leaves one record on the machine: agent, model, first and last event, tokens by kind, cost from a dated price list, tool calls and errors, why it stopped and what the checks said.
+A turn with no event past its limit is marked stalled, and nothing is exported from the machine unless the owner turns export on.
 The agent registry is the one list from which every agent is installed and updated, Claude Code and Codex included.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
@@ -89,6 +115,8 @@ Verify AFK cannot grant owner-only authority, and wake reports do not imply a us
 Preserve V1 directives, delivery posture and nondestructive cleanup.
 A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
 Each goblin gets a stable generated name, shown with its quest, its repository and its harness.
+A stage marked to loop repeats in a fresh session until the engine's own run of the checks passes, and stops at its pass, token or time limit, after three failed passes in a row, or on a pass that changed nothing; its card says "checks passed", never "verified".
+The CEO and the Usage tile read stalls, slow turns, tool error rates and cost from the turn record, never from the screen.
 
 ### B. Universal harness
 
@@ -113,6 +141,12 @@ Settings shows each agent's installed version, whether its work is charged to a 
 Installing or updating an agent from the registry is one press, and a newly installed agent is probed before its first quest.
 The CEO warns before a quest would spend per-use credit, and says so when a plan has hit its limit and when it resets.
 The ACP client handles every session update the pinned protocol version defines; none is dropped silently, and a kind the renderer cannot draw is shown as a plain line.
+Add an agent from the registry that is not in the starter set and give it a quest with no engine change.
+The qualification run is the same for every agent: start, a streamed reply, a tool call with a permission answered once, cancel, a second turn on a loaded session where the agent supports one, and a call to a Goblins connector.
+An agent's version is given work only after it passes, and an update that fails returns to the version that passed.
+Settings lists, per agent and account, the models, modes and effort levels the agent itself reported; routing never names a model the agent did not offer, and price and context size come from the cached public catalog with its date shown.
+Sign-in uses the methods the agent advertises: the engine calls the agent's own sign-in or opens its login command in a terminal tile, and an account is marked signed out when a session is refused for want of sign-in.
+A connector is added from the MCP registry format through an allowlist; a remote connector signs in on its own OAuth page, and its token is kept in the system keychain.
 More than one account of the same provider can be signed in on one machine, each with its own isolated sign-in, and routing moves to the next account when one reaches its limit.
 Settings groups accounts under their provider and shows for each the email or key name it reports, its plan or per-use billing, what it has used against its limit and when that resets.
 A Usage tile shows this month's spend and use in one place: each plan against its limit, each per-use key in money with its cap, and GitHub Actions minutes and cost by repository, as V1 did.
