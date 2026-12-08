@@ -57,6 +57,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}", get(agent))
         .route("/v2/agents/{id}/install", post(install_agent))
         .route("/v2/agents/{id}/probe", post(probe_agent))
+        .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
@@ -322,6 +323,46 @@ async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiRes
     let agents = c.app.agents.clone();
     let status = tokio::spawn(async move { agents.probe(&id).await }).await??;
     Ok(Json(json!({"agent": status})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInAgent {
+    operation_id: String,
+    #[serde(default)]
+    method_id: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+async fn sign_in_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<SignInAgent>,
+) -> ApiResult<Json<Value>> {
+    if request.account_id.is_some() {
+        return Err(goblins_core::agents::AgentError::Unsupported(
+            "an agent is signed in as one account in this build, so account_id is not accepted"
+                .into(),
+        )
+        .into());
+    }
+    let agents = c.app.agents.clone();
+    let signed = tokio::spawn(async move {
+        agents
+            .sign_in(&id, &request.operation_id, request.method_id.as_deref())
+            .await
+    })
+    .await??;
+    Ok(Json(json!({
+        "agent": signed.agent,
+        "sign_in": {
+            "outcome": signed.outcome,
+            "method_id": signed.method_id,
+            "session_id": signed.session_id
+        },
+        "methods": signed.methods
+    })))
 }
 
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {

@@ -235,18 +235,7 @@ async fn readiness_is_known_again_after_a_restart_without_another_probe() {
     let (fixture, _) = Fixture::installed("agent-ready").await;
     let probes = fixture.requests().len();
 
-    let catalog = IntegrationService::open(fixture.store.clone())
-        .await
-        .unwrap();
-    catalog.set_runtime_support(acp_support()).unwrap();
-    AgentService::open(
-        fixture.store.clone(),
-        catalog.clone(),
-        &fixture.path("state"),
-        AgentConfig::default(),
-    )
-    .await
-    .unwrap();
+    let (catalog, _service) = fixture.restart().await;
     let decision = catalog
         .route(&fixture.route_naming("fixture-agent"))
         .await

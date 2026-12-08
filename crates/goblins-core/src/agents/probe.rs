@@ -12,8 +12,8 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            AuthCapabilities, AuthMethod, AuthenticateRequest, ClientCapabilities,
-            InitializeRequest, InitializeResponse, NewSessionRequest,
+            AuthCapabilities, AuthMethod, AuthMethodTerminal, AuthenticateRequest,
+            ClientCapabilities, InitializeRequest, InitializeResponse, NewSessionRequest,
         },
     },
 };
@@ -113,6 +113,9 @@ pub(super) struct Negotiation {
     pub failure: Option<AgentFailure>,
     /// Present once the agent answered `initialize`.
     pub report: Option<AgentReport>,
+    /// The advertised terminal sign-in methods with the values they set.
+    /// They are used to start a login and are never stored.
+    pub terminal_methods: Vec<AuthMethodTerminal>,
 }
 
 impl Negotiation {
@@ -121,6 +124,7 @@ impl Negotiation {
             state: AgentState::Failed,
             failure: Some(AgentFailure::new(category, message)),
             report: None,
+            terminal_methods: Vec::new(),
         }
     }
 }
@@ -135,6 +139,7 @@ enum Stopped {
 #[derive(Default)]
 struct Exchange {
     report: Option<AgentReport>,
+    terminal_methods: Vec<AuthMethodTerminal>,
     stopped: Option<Stopped>,
     needs_sign_in: Option<Error>,
 }
@@ -281,6 +286,15 @@ async fn converse(
         return exchange;
     }
     exchange.report = Some(report(&init));
+    exchange.terminal_methods = init
+        .auth_methods
+        .into_iter()
+        .filter_map(|method| match method {
+            AuthMethod::Terminal(terminal) => Some(terminal),
+            _ => None,
+        })
+        .take(MAX_METHODS)
+        .collect();
     if let Some((method, limit)) = authenticate
         && let Err(stopped) = step(
             "authenticate",
@@ -464,5 +478,6 @@ pub(super) async fn negotiate(
         state,
         failure,
         report: exchange.report,
+        terminal_methods: exchange.terminal_methods,
     }
 }

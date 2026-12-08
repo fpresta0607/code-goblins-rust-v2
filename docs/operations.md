@@ -103,6 +103,8 @@ An agent published as an `npx` package needs npm on PATH to install; one publish
 `goblins agent status <id>` shows the agent's state and every version an install was started for.
 A newly installed agent is probed, and it gets work only while its last probe passed; its readiness is never declared by hand.
 `goblins agent probe <id>` asks the installed agent what it is again, without sending a prompt.
+`goblins agent sign-in <id> --method <method>` signs the agent in through a method it advertises.
+A terminal method opens the agent's own login as a session you attach to like any other, and the agent is probed again when that session ends.
 
 For example, save the following as `route.json`:
 

@@ -30,36 +30,7 @@ const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.
 const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
 const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
 
-// An isolated Herdr protocol peer. It records terminals without running them.
-const PEER: &str = r#"#!/usr/bin/python3
-import json, os, sys
-from pathlib import Path
-root=Path(os.environ['XDG_STATE_HOME']).parent.parent
-methods=['hello','server.status','terminal.run','terminal.get','terminal.list','terminal.read','terminal.send','terminal.keys','terminal.interrupt','terminal.kill','events.subscribe']
-for line in sys.stdin:
-    req=json.loads(line); p=req['params']; method=req['method']
-    state=json.loads((root/'runtime.json').read_text())
-    error=None
-    if method=='hello':
-        result={'generation':1,'version':'0.1.23','core':{'id':'agent-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
-    elif method=='terminal.run':
-        result={'address':'t'+str(len(state['terminals'])+1),'name':p['name'],'state':'live','argv':p['argv'],'cwd':p['cwd'],'labels':p['labels'],'pid':1000,'exit_code':None,'reason':None,'status':{'state':'idle'},'turn':0,'reported':True}
-        state['terminals'].append(result)
-    elif method=='terminal.list':
-        result={'terminals':[t for t in state['terminals'] if (p.get('all') or t['state']=='live') and all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
-    elif method in ['terminal.get','terminal.kill']:
-        result=next((t for t in state['terminals'] if t['address']==p['terminal']),None)
-        if result is None:
-            error={'code':-32000,'message':'no terminal','data':{'kind':'not_found'}}
-        elif method=='terminal.kill':
-            result.update(state='finished',pid=None,reason='killed',exit_code=None,status=None)
-    else:
-        result=None; error={'code':-32601,'message':'fixture method unavailable','data':{'kind':'not_found'}}
-    (root/'runtime.tmp').write_text(json.dumps(state)); os.replace(root/'runtime.tmp',root/'runtime.json')
-    response={'jsonrpc':'2.0','id':req['id']}
-    response['error' if error else 'result']=error or result
-    print(json.dumps(response),flush=True)
-"#;
+const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
 
 fn script(source: &str) -> String {
     source.replace("\r\n", "\n")
@@ -90,7 +61,6 @@ impl Fixture {
     async fn new(agents: Value) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
-        fs::write(path("runtime.json"), br#"{"terminals":[],"sends":[]}"#).unwrap();
         fs::create_dir(path("tools")).unwrap();
         for (name, source) in [("hc", PEER), ("npm", FAKE_NPM)] {
             fs::write(path("tools").join(name), script(source)).unwrap();
@@ -116,7 +86,7 @@ impl Fixture {
             ResourcePolicy {
                 host_memory_reserve_bytes: 0,
                 host_memory_reserve_percent: 0,
-                memory_budget_bytes: Some(64 * 1024 * 1024),
+                memory_budget_bytes: Some(1024 * 1024 * 1024),
                 cpu_slot_budget: Some(1),
                 max_concurrent_jobs: 1,
                 disk_floor_bytes: 0,
@@ -163,6 +133,12 @@ impl Fixture {
             Some(json!({"operation_id": operation})),
         )
         .await
+    }
+
+    /// One press of Sign in for the fixture agent.
+    async fn sign_in(&self, body: Value) -> (StatusCode, Value) {
+        self.call("POST", "/v2/agents/fixture-agent/sign-in", Some(body))
+            .await
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -252,6 +228,72 @@ async fn an_agent_that_was_never_installed_cannot_be_probed() {
     let (status, body) = f.call("POST", "/v2/agents/fixture-agent/probe", None).await;
 
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_is_signed_in_through_the_method_it_advertises() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    let (_, installed) = f.install("fixture-agent", "press-1").await;
+
+    let (_, asked) = f.sign_in(json!({"operation_id": "press-2"})).await;
+    let (status, signed) = f
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login"}))
+        .await;
+
+    assert_eq!(installed["agent"]["state"], "needs_sign_in");
+    assert_eq!(asked["sign_in"]["outcome"], "choose_method");
+    assert_eq!(asked["methods"].as_array().unwrap().len(), 2);
+    assert_eq!(asked["methods"][1]["kind"], "terminal");
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert_eq!(signed["sign_in"]["outcome"], "signed_in");
+    assert_eq!(signed["sign_in"]["session_id"], Value::Null);
+    assert_eq!(signed["agent"]["state"], "ready");
+}
+
+#[tokio::test]
+async fn a_terminal_sign_in_returns_the_session_a_tile_can_show() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (status, started) = f
+        .sign_in(json!({"operation_id": "press-2", "method_id": "terminal-login"}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(started["sign_in"]["outcome"], "terminal_started");
+    let session = started["sign_in"]["session_id"].as_str().unwrap();
+    assert_eq!(started["agent"]["sign_in"]["session_id"], session);
+    let (shown, record) = f
+        .call("GET", &format!("/v2/sessions/{session}"), None)
+        .await;
+    assert_eq!(shown, StatusCode::OK, "{record}");
+    assert!(!started.to_string().contains("private-hint-value"));
+}
+
+#[tokio::test]
+async fn a_sign_in_the_engine_cannot_perform_is_refused() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (unknown_method, _) = f
+        .sign_in(json!({"operation_id": "press-2", "method_id": "made-up"}))
+        .await;
+    let (account, body) = f
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .await;
+    let (unknown_agent, _) = f
+        .call(
+            "POST",
+            "/v2/agents/nobody/sign-in",
+            Some(json!({"operation_id": "press-4", "method_id": "login"})),
+        )
+        .await;
+
+    assert_eq!(unknown_method, StatusCode::BAD_REQUEST);
+    assert_eq!(account, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(unknown_agent, StatusCode::NOT_FOUND);
+    let (_, shown) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+    assert_eq!(shown["agent"]["state"], "needs_sign_in");
 }
 
 #[tokio::test]

@@ -175,6 +175,15 @@ pub enum AgentCommand {
         #[arg(long)]
         operation_id: Option<String>,
     },
+    /// Sign the agent in with a method it advertises. Without --method the
+    /// only one is used, or the choices are listed.
+    SignIn {
+        id: String,
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
     /// Ask the installed agent what it is: initialize and a session setup, no prompt.
     Probe { id: String },
     /// Show one agent's state and every version installed for it.
@@ -475,6 +484,15 @@ pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
             let path = format!("/v2/agents/{}/install", safe_id(&id)?);
             let body = json!({"operation_id": operation(operation_id)});
             call_within(state, "POST", &path, Some(body), AGENT_STEP).await?
+        }
+        AgentCommand::SignIn {
+            id,
+            method,
+            operation_id,
+        } => {
+            let path = format!("/v2/agents/{}/sign-in", safe_id(&id)?);
+            let body = json!({"operation_id": operation(operation_id), "method_id": method});
+            call(state, "POST", &path, Some(body)).await?
         }
         AgentCommand::Probe { id } => {
             let path = format!("/v2/agents/{}/probe", safe_id(&id)?);

@@ -330,14 +330,7 @@ async fn an_install_cut_off_by_a_restart_is_shown_as_failed_and_never_resumed() 
     running.abort();
     let _ = running.await;
 
-    let reopened = AgentService::open(
-        fixture.store.clone(),
-        fixture.catalog.clone(),
-        &fixture.path("state"),
-        AgentConfig::default(),
-    )
-    .await
-    .unwrap();
+    let (_catalog, reopened) = fixture.restart().await;
     let repeated = reopened
         .install("fixture-agent", "press-1")
         .await

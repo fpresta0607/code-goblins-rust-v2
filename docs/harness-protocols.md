@@ -116,6 +116,19 @@ Routing gives work to an installed registry agent only while it is `ready`; any 
 A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
 The auth profile kinds and their declared readiness are unchanged for every other profile.
 
+Sign-in uses the methods the agent advertises: `POST /v2/agents/{id}/sign-in` with an `operation_id` and a `method_id`, or `goblinsd agent sign-in <id> --method <method>`.
+Without a method the agent's only one is used; when it advertises several, the reply lists them and nothing is started.
+For a method of type `agent` the engine calls `authenticate`, waits up to 110 seconds, and then sets a session up, so the agent is `ready` only if that session was created.
+For a method of type `terminal` the engine queues the agent's own program as a Herdr terminal session, with the installed arguments followed by the method's, and returns the session ID for a terminal tile.
+The method's variables are set over the distribution's by `env` in front of the program, because a Herdr session starts a command line.
+They are therefore part of that session's stored command, while the agent's own records keep them by name only.
+The engine does not read, store or log what the owner types into that terminal.
+When the terminal ends, the controller probes the agent once and its state is whatever it then reports.
+The probe and the sign-in advertise `clientCapabilities.auth.terminal`, because the terminal method is implemented; a turn advertises nothing new.
+A sign-in is keyed by its operation ID like an install, and a repeat starts no second terminal.
+One login terminal per agent can be open at a time.
+An `account_id` is refused, because this build signs an agent in as one account.
+
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
 `loadSession`. Replayed history from loading does not become output of the new

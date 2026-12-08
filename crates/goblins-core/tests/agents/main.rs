@@ -6,6 +6,7 @@
 
 mod install;
 mod probe;
+mod sign_in;
 
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
@@ -13,7 +14,8 @@ use goblins_core::{
         Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
         IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
     },
-    state::StateStore,
+    resources::ResourcePolicy,
+    session::SessionService,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,6 +30,7 @@ use tempfile::TempDir;
 
 const FAKE_NPM: &str = include_str!("../fixtures/fake_npm.py");
 const FAKE_AGENT: &str = include_str!("../fixtures/acp_agent.py");
+const FAKE_HERDR: &str = include_str!("../fixtures/fake_herdr.py");
 const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
 const ARCHIVE_URL: &str = "https://downloads.fixture.invalid/agent.tar.gz";
 
@@ -87,7 +90,7 @@ impl Fetch for LocalFetch {
 struct Fixture {
     root: TempDir,
     fetch: Arc<LocalFetch>,
-    store: StateStore,
+    sessions: Arc<SessionService>,
     catalog: Arc<IntegrationService>,
     service: Arc<AgentService>,
 }
@@ -101,14 +104,30 @@ impl Fixture {
         let root = TempDir::new().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        fs::write(tools.join("npm"), script(FAKE_NPM)).unwrap();
-        fs::set_permissions(tools.join("npm"), fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, source) in [("npm", FAKE_NPM), ("hc", FAKE_HERDR)] {
+            fs::write(tools.join(name), script(source)).unwrap();
+            fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
         fs::write(tools.join("agent.py"), script(FAKE_AGENT)).unwrap();
-        let state = root.path().join("state");
-        fs::create_dir(&state).unwrap();
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        let store = StateStore::open(state.join("state.sqlite3")).unwrap();
-        let catalog = IntegrationService::open(store.clone()).await.unwrap();
+        let sessions = SessionService::open(
+            &root.path().join("state"),
+            &tools.join("hc"),
+            "goblins-agents-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(1024 * 1024 * 1024),
+                cpu_slot_budget: Some(2),
+                max_concurrent_jobs: 2,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 5_000,
+            },
+        )
+        .await
+        .unwrap();
+        let catalog = IntegrationService::open(sessions.store.clone())
+            .await
+            .unwrap();
         catalog.set_runtime_support(acp_support()).unwrap();
         let fetch = Arc::new(LocalFetch::default());
         let mut config = AgentConfig {
@@ -118,16 +137,33 @@ impl Fixture {
             ..AgentConfig::default()
         };
         configure(&mut config);
-        let service = AgentService::open(store.clone(), catalog.clone(), &state, config)
+        let service = AgentService::open(sessions.clone(), catalog.clone(), config)
             .await
             .unwrap();
         Self {
             root,
             fetch,
-            store,
+            sessions,
             catalog,
             service,
         }
+    }
+
+    /// What a controller restart does: a new catalog service and a new agent
+    /// service over the same state.
+    async fn restart(&self) -> (Arc<IntegrationService>, Arc<AgentService>) {
+        let catalog = IntegrationService::open(self.sessions.store.clone())
+            .await
+            .unwrap();
+        catalog.set_runtime_support(acp_support()).unwrap();
+        let service = AgentService::open(
+            self.sessions.clone(),
+            catalog.clone(),
+            AgentConfig::default(),
+        )
+        .await
+        .unwrap();
+        (catalog, service)
     }
 
     fn path(&self, name: &str) -> PathBuf {

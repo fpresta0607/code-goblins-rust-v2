@@ -487,6 +487,9 @@ pub async fn tick(control: &Control) {
     if let Err(error) = control.app.tick().await {
         eprintln!("application: {error:#}");
     }
+    if let Err(error) = control.app.agents.tick().await {
+        eprintln!("agents: {error:#}");
+    }
 }
 
 pub async fn serve(
@@ -653,6 +656,7 @@ impl IntoResponse for ApiError {
                 AgentError::Conflict(_) => StatusCode::CONFLICT,
                 AgentError::Unsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 AgentError::Install(_) => StatusCode::BAD_GATEWAY,
+                AgentError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {

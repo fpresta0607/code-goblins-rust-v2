@@ -14,11 +14,13 @@
 mod failure;
 mod install;
 mod probe;
+mod sign_in;
 pub use failure::{AgentFailure, FailureCategory};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
+pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
 
 use crate::{
     controller::private_dir,
@@ -26,6 +28,7 @@ use crate::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
         host_platform, parse_registry, seeded_agents,
     },
+    session::{SessionError, SessionService},
     state::{StateError, StateStore, now_ms},
 };
 use rusqlite::{OptionalExtension, params};
@@ -33,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -74,6 +77,8 @@ pub enum AgentError {
     State(#[from] StateError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Session(#[from] SessionError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -116,6 +121,8 @@ pub struct AgentConfig {
     pub install_timeout: Duration,
     /// How long an agent may take to answer one step of a probe.
     pub probe_timeout: Duration,
+    /// How long an agent's own sign-in may take before it is given up on.
+    pub sign_in_timeout: Duration,
 }
 
 impl Default for AgentConfig {
@@ -126,6 +133,7 @@ impl Default for AgentConfig {
             fetch: Arc::new(HttpsFetch),
             install_timeout: Duration::from_secs(600),
             probe_timeout: Duration::from_secs(15),
+            sign_in_timeout: Duration::from_secs(110),
         }
     }
 }
@@ -189,6 +197,9 @@ pub struct AgentStatus {
     pub version: Option<String>,
     /// Why the agent is failed or needs a sign-in.
     pub reason: Option<AgentFailure>,
+    /// The login terminal that is open for this agent, if one is.
+    #[serde(default)]
+    pub sign_in: Option<PendingSignIn>,
     pub updated_at_ms: i64,
 }
 
@@ -201,6 +212,7 @@ struct RegistryView {
 
 pub struct AgentService {
     store: StateStore,
+    sessions: Arc<SessionService>,
     catalog: Arc<IntegrationService>,
     directory: PathBuf,
     config: AgentConfig,
@@ -242,12 +254,12 @@ fn safe_version(value: &str) -> Result<()> {
 
 impl AgentService {
     pub async fn open(
-        store: StateStore,
+        sessions: Arc<SessionService>,
         catalog: Arc<IntegrationService>,
-        state_dir: &Path,
         config: AgentConfig,
     ) -> Result<Arc<Self>> {
-        let directory = state_dir.join("agents");
+        let store = sessions.store.clone();
+        let directory = sessions.state_dir.join("agents");
         private_dir(&directory)?;
         let directory = directory.canonicalize()?;
         let version = store
@@ -284,6 +296,7 @@ impl AgentService {
         }
         let service = Self {
             store,
+            sessions,
             catalog,
             directory,
             config,
@@ -295,13 +308,13 @@ impl AgentService {
         Ok(Arc::new(service))
     }
 
-    /// Tell routing what the probes found. An agent with a working version is
-    /// listed; it is ready only when its last probe passed.
-    async fn publish(&self) -> Result<()> {
-        let statuses: Vec<AgentStatus> = self
+    /// Every agent an install was ever started for, by ID.
+    async fn statuses(&self) -> Result<Vec<AgentStatus>> {
+        Ok(self
             .store
             .call(|connection, _| {
-                let mut statement = connection.prepare("SELECT record FROM agent_status")?;
+                let mut statement =
+                    connection.prepare("SELECT record FROM agent_status ORDER BY agent_id")?;
                 let rows = statement
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -309,8 +322,15 @@ impl AgentService {
                     .map(|row| Ok(serde_json::from_str(row)?))
                     .collect()
             })
-            .await?;
-        let readiness = statuses
+            .await?)
+    }
+
+    /// Tell routing what the probes found. An agent with a working version is
+    /// listed; it is ready only when its last probe passed.
+    async fn publish(&self) -> Result<()> {
+        let readiness = self
+            .statuses()
+            .await?
             .into_iter()
             .filter(|status| status.version.is_some())
             .map(|status| {
@@ -767,6 +787,7 @@ impl AgentService {
                 state: AgentState::Failed,
                 version: None,
                 reason: Some(AgentFailure::new(FailureCategory::InstallFailed, message)),
+                sign_in: None,
                 updated_at_ms: now_ms(),
             })
             .await?;
@@ -795,6 +816,7 @@ impl AgentService {
             state: AgentState::Installed,
             version: Some(record.version.clone()),
             reason: None,
+            sign_in: None,
             updated_at_ms: now_ms(),
         };
         self.save_status(&status).await?;

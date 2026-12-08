@@ -264,13 +264,7 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
-        let agents = AgentService::open(
-            sessions.store.clone(),
-            catalog.clone(),
-            &sessions.state_dir,
-            agent_config,
-        )
-        .await?;
+        let agents = AgentService::open(sessions.clone(), catalog.clone(), agent_config).await?;
         let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
         let gates = GateService::open(sessions.clone(), projects.clone()).await?;
         let mcp =
