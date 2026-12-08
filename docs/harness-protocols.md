@@ -121,6 +121,8 @@ An update the pinned SDK cannot parse, or one this client has no projection for,
 The SDK skips a tool content item or a config option it cannot parse before this client sees it.
 Raw authentication methods, `rawInput`, `rawOutput` and `_meta` are never copied, and known secret values are redacted from every string.
 The client advertises no plan, notice, compaction or subagent capability yet, so a conforming agent does not send those kinds.
+The latest `context_usage` figures of a conversation are also on its record as `usage`, with the turn that reported them and the time, so a context meter reads the conversation and not the journal.
+The controller refreshes that field each time it reconciles the running turn, and keeps the last reported figures after the turn ends.
 These are observations, not proof of completed work or remaining subscription allowance.
 
 The driver advertises no direct filesystem or terminal callbacks. Permission

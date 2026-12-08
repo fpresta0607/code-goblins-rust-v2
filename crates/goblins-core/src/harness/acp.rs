@@ -4,7 +4,7 @@ use super::{
     Journal, LaunchDescriptor, MAX_EVENT_LINE, MAX_JOURNAL, Result, TurnReceipt, TurnState,
 };
 use crate::harness::{
-    SandboxMode,
+    ChatUsage, SandboxMode, USAGE_FILE,
     permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
@@ -25,7 +25,7 @@ use agent_client_protocol::{
 use anyhow::Context;
 use serde_json::{Map, Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -47,6 +47,7 @@ const MAX_COMMANDS: usize = 512;
 struct AcpOutput {
     journal: Journal,
     final_text: Option<String>,
+    directory: PathBuf,
 }
 
 pub(super) async fn run(
@@ -74,6 +75,7 @@ pub(super) async fn run(
     let output = Arc::new(Mutex::new(AcpOutput {
         journal,
         final_text: Some(String::new()),
+        directory: directory.to_owned(),
     }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
     let result = match command.spawn() {
@@ -828,7 +830,16 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                 .into(),
         ),
         Some("usage_update") => match context_usage(update) {
-            Some(usage) => ("context_usage", usage),
+            Some(usage) => {
+                // The controller copies this small file into the chat record,
+                // so a context meter never needs a journal replay.
+                let mut report = usage.clone();
+                report["turn_id"] = journal.turn_id.clone().into();
+                report["reported_at_ms"] = crate::state::now_ms().into();
+                let report: ChatUsage = serde_json::from_value(report)?;
+                crate::controller::write_json(&output.directory.join(USAGE_FILE), &report)?;
+                ("context_usage", usage)
+            }
             None => return unhandled(journal, update, true),
         },
         Some("notice") => (
@@ -1162,6 +1173,7 @@ mod tests {
             Mutex::new(AcpOutput {
                 journal,
                 final_text: None,
+                directory: directory.to_owned(),
             }),
             request,
         )
@@ -1352,6 +1364,7 @@ mod tests {
         AcpOutput {
             journal,
             final_text: None,
+            directory: directory.to_owned(),
         }
     }
 

@@ -311,6 +311,27 @@ pub struct TurnRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UsageCost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// The latest context window and cost figures an agent reported, named like
+/// the `context_usage` journal event. They are the agent's own numbers, not a
+/// quota, an allowance or a bill.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatUsage {
+    pub turn_id: String,
+    pub used: u64,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<UsageCost>,
+    pub reported_at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRecord {
     pub id: String,
@@ -318,6 +339,8 @@ pub struct ChatRecord {
     pub kind: HarnessKind,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ChatUsage>,
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,

@@ -1030,6 +1030,21 @@ if mode == 'unsupported':
     assert sys.stdin.readline() == ''
     sys.exit(0)
 
+if mode == 'usage':
+    setup = json.loads(sys.stdin.readline())
+    assert setup['method'] in ('session/new', 'session/load'), setup
+    reply(setup, **({'sessionId': 'saved-acp'} if setup['method'] == 'session/new' else {}))
+    prompt = read('session/prompt')
+    turns = Path('usage-turns')
+    count = int(turns.read_text()) + 1 if turns.exists() else 1
+    turns.write_text(str(count))
+    for used in (count * 1000 - 1, count * 1000):
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
+            'sessionUpdate': 'usage_update', 'used': used, 'size': 200000,
+            'cost': {'amount': count / 4, 'currency': 'USD'}}})
+    reply(prompt, stopReason='end_turn')
+    sys.exit(0)
+
 if mode in ('resume', 'config-resume'):
     load = read('session/load')
     assert load['params']['sessionId'] == 'saved-acp'
@@ -1263,6 +1278,108 @@ async fn acp_journals_every_session_update_as_a_typed_event() {
     );
     assert_eq!(one("text_delta")["text"], "final answer");
     assert_eq!(one("message")["text"], "final answer");
+}
+
+async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    let script = root.join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root).await;
+    let profile = serde_json::from_value(json!({
+        "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
+        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    (sessions, chats)
+}
+
+async fn run_usage_turn(
+    root: &Path,
+    sessions: &SessionService,
+    chats: &ChatService,
+    turn: &str,
+    terminal: &str,
+) -> PathBuf {
+    let request = TurnRequest {
+        id: turn.into(),
+        text: "Work".into(),
+    };
+    chats.turn("acp-usage", request).await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let launch = PathBuf::from(terminals[terminal]["argv"][2].as_str().unwrap());
+    assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
+    launch
+}
+
+#[tokio::test]
+async fn acp_chat_reports_the_latest_usage_without_replaying_the_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    let usage = |chats: std::sync::Arc<ChatService>| async move {
+        let mut chat = serde_json::to_value(chats.status("acp-usage").await.unwrap()).unwrap();
+        // The report time is the wrapper's clock; only its presence is stable.
+        if let Some(reported) = chat["usage"].get_mut("reported_at_ms") {
+            assert!(reported.as_i64().unwrap() > 0);
+            *reported = Value::Null;
+        }
+        chat["usage"].take()
+    };
+    assert_eq!(usage(chats.clone()).await, Value::Null);
+
+    let mut previous = Value::Null;
+    for (index, (turn, used, amount)) in [("first", 1000, 0.25), ("second", 2000, 0.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let terminal = format!("t{}", index + 1);
+        let launch = run_usage_turn(root.path(), &sessions, &chats, turn, &terminal).await;
+        // Until the controller looks again the chat keeps its earlier figures.
+        assert_eq!(usage(chats.clone()).await, previous);
+        fs::remove_file(launch.parent().unwrap().join("events.jsonl")).unwrap();
+
+        let expected = json!({
+            "turn_id": turn, "used": used, "size": 200000,
+            "cost": {"amount": amount, "currency": "USD"}, "reported_at_ms": null
+        });
+        // Read while the session is still live, then again once it is durable.
+        chats.tick().await.unwrap();
+        let live = chats.status("acp-usage").await.unwrap();
+        assert_eq!(live.turns[index].state, TurnState::Running);
+        assert_eq!(usage(chats.clone()).await, expected);
+        finish(root.path());
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let done = chats.status("acp-usage").await.unwrap();
+        assert_eq!(done.turns[index].state, TurnState::Completed);
+        assert_eq!(usage(chats.clone()).await, expected);
+        previous = expected;
+    }
+}
+
+#[tokio::test]
+async fn a_usage_report_for_another_turn_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    let launch = run_usage_turn(root.path(), &sessions, &chats, "first", "t1").await;
+    write_json(
+        &launch.parent().unwrap().join("usage.json"),
+        &json!({"turn_id":"other","used":1,"size":2,"reported_at_ms":1}),
+    )
+    .unwrap();
+    chats.tick().await.unwrap();
+    let chat = chats.status("acp-usage").await.unwrap();
+    assert!(chat.usage.is_none());
+    assert_eq!(chat.turns[0].state, TurnState::Uncertain);
+    assert!(
+        chat.turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("usage report belongs to another turn")
+    );
 }
 
 #[tokio::test]
