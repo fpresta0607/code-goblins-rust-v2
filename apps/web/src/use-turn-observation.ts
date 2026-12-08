@@ -17,7 +17,8 @@ export function useTurnObservation(api: WorkspaceClient, chatId: string, turn: C
   const [observed,setObserved] = useState<{api:WorkspaceClient; key:string; snapshot:TurnSnapshot<ChatEvent>}>();
   useEffect(() => pool(api).subscribe(key,turn.id,stage.current,
     (after,signal) => api.turnEvents(chatId,turn.id,after,signal),
-    snapshot => setObserved({api,key,snapshot})),[api,chatId,key,turn.id]);
+    snapshot => setObserved({api,key,snapshot}),
+    (after,signal,publish) => api.observeTurn(chatId,turn.id,after,signal,publish)),[api,chatId,key,turn.id]);
   useEffect(() => { pool(api).update(key,stage.current); },[api,key,turn.state,turn.updated_at_ms]);
   return observed?.api === api && observed.key === key ? observed.snapshot : empty;
 }

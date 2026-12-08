@@ -28,6 +28,7 @@ use goblins_core::{
     mcp::McpCallRequest,
     projects::{RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
+    worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -67,6 +68,8 @@ pub fn routes() -> Router<Control> {
             get(portfolio_plans).post(submit_portfolio_plan),
         )
         .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
+        .route("/v2/workers/enrollments", post(issue_worker_enrollment))
+        .route("/v2/workers/{id}/revoke", post(revoke_worker))
         .route("/v2/mobile/devices", get(mobile_devices))
         .route("/v2/mobile/pairing", post(mobile_pairing))
         .route("/v2/mobile/pairing/ceo", post(mobile_ceo_pairing))
@@ -419,6 +422,23 @@ async fn stop_portfolio_plan(
 ) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plan": c.app.portfolio_queue.stop(id).await?})))
 }
+async fn issue_worker_enrollment(
+    State(control): State<Control>,
+    Json(request): Json<WorkerEnrollment>,
+) -> ApiResult<Json<EnrollmentTicket>> {
+    Ok(Json(
+        control.sessions.workers.issue_enrollment(request).await?,
+    ))
+}
+
+async fn revoke_worker(
+    State(control): State<Control>,
+    Path(worker): Path<String>,
+) -> ApiResult<Json<Value>> {
+    control.sessions.workers.revoke(worker.clone()).await?;
+    Ok(Json(json!({"revoked":worker})))
+}
+
 async fn mobile_devices(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"origin": c.app.mobile_origin.get(), "devices": c.app.mobile.list().await?}),

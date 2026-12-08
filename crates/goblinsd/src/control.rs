@@ -474,7 +474,17 @@ pub async fn serve(
     address: SocketAddr,
     ui_dist: Option<PathBuf>,
     mobile: Option<(SocketAddr, String)>,
+    worker_address: Option<SocketAddr>,
 ) -> Result<()> {
+    let worker_listener = if let Some(address) = worker_address {
+        ensure!(
+            address.ip().is_loopback() && address.port() != 0,
+            "worker gateway requires a fixed loopback port behind an HTTPS proxy"
+        );
+        Some(tokio::net::TcpListener::bind(address).await?)
+    } else {
+        None
+    };
     ensure!(
         address.ip().is_loopback(),
         "Goblins must bind to a loopback address"
@@ -521,6 +531,14 @@ pub async fn serve(
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
                 eprintln!("mobile gateway: {error}");
+            }
+        })
+    });
+    let worker_server = worker_listener.map(|listener| {
+        let router = crate::worker::router(sessions.workers.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router).await {
+                eprintln!("worker gateway: {error}");
             }
         })
     });
@@ -574,7 +592,7 @@ pub async fn serve(
         .await;
     scheduler.abort();
     let _ = scheduler.await;
-    if let Some(server) = mobile_server {
+    for server in [mobile_server, worker_server].into_iter().flatten() {
         server.abort();
         let _ = server.await;
     }

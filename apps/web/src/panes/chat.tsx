@@ -3,7 +3,11 @@ import { VisualMessage } from "./visual-message";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { useTurnObservation } from "../use-turn-observation";
+import { readProviderConfig } from "../provider-config";
 import { Icon } from "../Icon";
+import { ActivityPips, MetadataLine, QuietStatus, QuestWelcome } from "../design-system/primitives";
+import { ProviderIdentity, ProviderMark } from "../design-system/provider-mark";
+import { HomeCrewStrip } from "./home-crew";
 import { GoblinWelcome } from "../GoblinArt";
 import { PixelGoblin } from "../ArcadeUI";
 import { SpeechControls } from "../SpeechControls";
@@ -25,7 +29,7 @@ import {
   type PaneProps,
 } from "./shared";
 
-function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
+function Turn({ chatId, projectId, turn, agent, role, fresh, onChoice }: { chatId: string; projectId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
   const { api, open } = useWorkspace();
   const {events,error} = useTurnObservation(api,chatId,turn);
   const text = assistantText(events);
@@ -40,6 +44,11 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
   const plan = latest("agent_plan");
   const context = latest("context_usage");
   const capability = latest("acp_capabilities");
+  const reportedConfig = readProviderConfig(latest("acp_config_options"));
+  const reportedModel = reportedConfig.find(option=>option.category==="model");
+  const confirmedConfig = latest("configuration");
+  const confirmedModel = typeof confirmedConfig?.model === "string" ? confirmedConfig.model.slice(0,128) : undefined;
+  const confirmedEffort = typeof confirmedConfig?.effort === "string" ? confirmedConfig.effort.slice(0,128) : undefined;
   const entries = Array.isArray(plan?.entries) ? plan.entries.slice(0, 32).filter((entry): entry is { content: string; status: string } =>
     !!entry && typeof entry === "object" && typeof entry.content === "string" &&
     ["pending", "in_progress", "completed"].includes(entry.status)) : [];
@@ -61,8 +70,7 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
       <div className="assistant-message">
         <div className="message-author">
           <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
-          <strong>{ROLE_LABEL[role]}</strong><small className="muted agent-provider">{agent}</small>
-          <Status value={turn.state} />
+          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<ProviderIdentity name={agent} label={agent}/>,reportedModel?.selected_name,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
         </div>
         {entries.length > 0 && (
           <details className="tool-activity" open={turn.state === "running"}>
@@ -82,6 +90,13 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         {capability && (
           <details className="tool-activity">
             <summary>ACP connection · v1</summary>
+            {reportedConfig.length ? <div className="provider-config-summary">
+              {reportedConfig.map(option=><details key={option.category}>
+                <summary><MetadataLine items={[({model:"Model",mode:"Mode",thought_level:"Effort"})[option.category],option.selected_name]}/></summary>
+                <small className="muted">{option.truncated?"Partial provider-reported options":"Provider-reported options"} · read only</small>
+                <ul>{option.choices.map(choice=><li key={choice.value}>{choice.name}{choice.value===option.selected?" · Selected":""}</li>)}</ul>
+              </details>)}
+            </div> : (confirmedModel || confirmedEffort) && <p><MetadataLine items={["Confirmed at setup",confirmedModel,confirmedEffort]}/></p>}
             <p>Session loading: {capability.load_session === true ? "Advertised" : "Not advertised"}.</p>
             <p>Permission callbacks: {capability.permission_policy === "owner_once" ? "Single-use owner decision in Command Center" : "Cancelled"}. Direct filesystem and terminal callbacks: disabled.</p>
             {capability.permission_policy === "owner_once" && <button type="button" onClick={() => open("command-center")}>Open Command Center</button>}
@@ -104,13 +119,14 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         )}
         {text ? (
           <>
-            <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
-            {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><span className="arcade-activity-pips" aria-hidden="true"><i /><i /><i /></span>Receiving response…</p>}
+            <VisualMessage projectId={projectId} text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
+            {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><ActivityPips live={true}>Receiving response…</ActivityPips></p>}
           </>
         ) : ["queued", "running"].includes(turn.state) ? (
           <p className="muted arcade-activity" data-live={fresh && turn.state === "running"} role="status">
-            <span className="arcade-activity-pips" aria-hidden="true"><i /><i /><i /></span>
-            {!fresh ? "Last reported activity; refresh to confirm." : turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+            <ActivityPips live={fresh && turn.state === "running"}>
+              {!fresh ? "Last reported activity; refresh to confirm." : turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+            </ActivityPips>
           </p>
         ) : (
           <p className="muted">No assistant message was recorded.</p>
@@ -354,7 +370,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   };
   return (
     <section
-      className={`pane chat-pane ${isNew ? "is-new" : "has-conversation"}`}
+      className={`pane chat-pane ${isNew ? "is-new" : "has-conversation"}${role==="ceo"?" ceo-chat":""}`}
       aria-label={chat?.title ? `Chat: ${chat.title}` : "New chat"}
     >
       <Toolbar>
@@ -406,8 +422,17 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           onClick={() => setOptions((old) => !old)}
         />
       </Toolbar>
+      {role==="ceo" && chat && <HomeCrewStrip projectId={project.id}/>}
       {options && (
         <div className="routing-options">
+          {chat ? <>
+            <dl className="compact-definition">
+              <div><dt>Agent</dt><dd>{providerLabel(chat.kind)}</dd></div>
+              <div><dt>Recorded model</dt><dd>{chat.model || "Not reported"}</dd></div>
+              <div><dt>Session configuration</dt><dd>Controller-managed</dd></div>
+            </dl>
+            <p className="muted small">The saved session's full profile is not exposed here.</p>
+          </> : <>
           <label>
             Model
             <input
@@ -443,6 +468,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </dd>
             </div>
           </dl>
+          </>}
           <button onClick={() => open("connections")}>
             Manage connections
           </button>
@@ -453,15 +479,12 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           <>
             {chat.turns.length > historyWindow && <button className="history-earlier" onClick={() => setHistoryWindow(count => count + 30)}>Show earlier messages ({chat.turns.length - historyWindow})</button>}
             {chat.turns.slice(-historyWindow).map((turn) => (
-            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
+            <Turn key={turn.id} chatId={chat.id} projectId={project.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
           ))}
           </>
         ) : (
-          <div className="chat-welcome">
-            <GoblinWelcome />
-            <div className="welcome-project"><Icon name="folder" />{project.name}</div>
-            <h2>What are we building?</h2>
-          </div>
+          <QuestWelcome className="chat-welcome" character={role} portrait={<GoblinWelcome role={role}/>} title={role==="ceo"?"What should the Goblins work on today?":"What are we building?"}
+            context={role==="ceo"?undefined:<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
         )}
       </div>
       <div className="chat-compose">
@@ -552,8 +575,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </button>
             {toolsOpen && (
               <div className="composer-menu" role="menu" aria-label="Project tools">
-                <span>Open beside your conversation</span>
-                {(["files", "context", "terminal", "browser", "board", "verification"] as PaneKind[]).map((kind) => (
+                {(["files", "context", "terminal", "browser", "connections", "board", "verification"] as PaneKind[]).map((kind) => (
                   <button key={kind} role="menuitem" onClick={() => {
                     setToolsOpen(false);
                     open(kind);
@@ -565,16 +587,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </div>
             )}
           </div>
-          <select
+          {chat ? <ProviderIdentity name={chat.kind} label={agentLabel}/> : <><ProviderMark name={String(profile?.vendor || profile?.id || "")}/><select
             aria-label="Coding agent"
-            value={
-              chat
-                ? harnesses.find((item) => item.vendor === chat.kind)?.id ||
-                  harness
-                : harness
-            }
+            value={harness}
             onChange={(event) => patch({ harness: event.target.value })}
-            disabled={!!chat || busy}
+            disabled={busy}
           >
             {!harness && !!harnesses.length && <option value="">Select an agent</option>}
             {harnesses.length ? (
@@ -586,7 +603,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             ) : (
               <option value="">Configure an agent</option>
             )}
-          </select>
+          </select></>}
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
           <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={project.id} disabled={busy || !connected} input={messageInput}
@@ -633,15 +650,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </button>
         </div>
         </div>
-        {isNew ? (
-          <div className="chat-quick-actions">
-            <button onClick={() => open("files")}><Icon name="folder" />Browse files</button>
-            <button onClick={() => open("board")}><Icon name="task" />Plan a task</button>
-            <button onClick={() => open("terminal")}><Icon name="terminal" />Open terminal</button>
-          </div>
-        ) : (
-          <div className="composer-hint">Enter to send<span>Shift + Enter for a new line</span></div>
-        )}
+        {/* Contextual tools are available from the plus menu. Avoid duplicate controls. */}
       </div>
     </section>
   );

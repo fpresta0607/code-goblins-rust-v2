@@ -1970,3 +1970,143 @@ async fn acp_chat_requires_explicit_profile_and_freezes_its_adapter_command() {
     let chat = f.application.chats.create(resolved).await.unwrap();
     assert_eq!(chat.kind, goblins_core::harness::HarnessKind::Acp);
 }
+
+#[tokio::test]
+async fn worker_gateway_authenticates_pins_and_exposes_no_owner_routes() {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use goblins_core::{
+        state::now_ms,
+        worker_ledger::{HostSample, WorkerMessage, WorkerUpdate, enrollment_challenge},
+    };
+
+    let fixture = Fixture::new().await;
+    fixture.register().await;
+    let gateway = goblinsd::worker::router(fixture.service.workers.clone());
+    let clock = gateway
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/clock")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clock.status(), StatusCode::OK);
+    let clock: i64 =
+        serde_json::from_slice(&clock.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!((clock..=clock + 5000).contains(&now_ms()));
+    let key = Ed25519KeyPair::from_seed_unchecked(&[52; 32]).unwrap();
+    let invitation = json!({
+        "worker_id":"worker-a", "public_key":hex::encode(key.public_key().as_ref()),
+        "project_ids":["project"], "max_jobs":1,
+    });
+    let request = |path: &str, body: &Value| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Host", "127.0.0.1:32123")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let owner_path = "/v2/workers/enrollments";
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(request(owner_path, &invitation))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = gateway
+        .clone()
+        .oneshot(request(owner_path, &invitation))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (status, ticket) = fixture.call("POST", owner_path, Some(invitation)).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = ticket["enrollment_id"].as_str().unwrap();
+    let code = ticket["code"].as_str().unwrap();
+    let proof = json!({"enrollment_id":id,"code":code,"signature":hex::encode(key.sign(&enrollment_challenge(id, code)).as_ref())});
+    let mut browser = request("/v1/pair", &proof);
+    browser
+        .headers_mut()
+        .insert("Origin", "https://example.invalid".parse().unwrap());
+    assert_eq!(
+        gateway.clone().oneshot(browser).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut invalid = proof.clone();
+    invalid["signature"] = json!("ff".repeat(64));
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/pair", &invalid))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/pair", &proof))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/pair", &proof))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let mut message = WorkerMessage {
+        enrollment_id: id.into(),
+        sequence: 1,
+        update: WorkerUpdate::Heartbeat(HostSample {
+            observed_at_ms: now_ms(),
+            free_memory_mib: 2048,
+            free_disk_mib: 4096,
+            free_cpu_slots: 1,
+        }),
+    };
+    let signed = json!({"message":message,"signature":hex::encode(key.sign(&message.signing_bytes().unwrap()).as_ref())});
+    let response = gateway
+        .clone()
+        .oneshot(request("/v1/update", &signed))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/update", &signed))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (status, _) = fixture
+        .call("POST", "/v2/workers/worker-a/revoke", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    message.sequence = 2;
+    let signed = json!({"message":message,"signature":hex::encode(key.sign(&message.signing_bytes().unwrap()).as_ref())});
+    assert_eq!(
+        gateway
+            .oneshot(request("/v1/update", &signed))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}

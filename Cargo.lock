@@ -1011,6 +1011,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "aws-lc-rs",
  "cap-std",
  "hex",
  "libc",
@@ -1036,10 +1037,12 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "clap",
  "futures-util",
  "goblins-core",
+ "hex",
  "http-body-util",
  "reqwest 0.12.28",
  "reqwest 0.13.5",

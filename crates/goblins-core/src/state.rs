@@ -42,6 +42,8 @@ pub enum StateError {
     Closed,
     #[error("invalid state: {0}")]
     InvalidInput(String),
+    #[error("worker authentication denied")]
+    WorkerAuthentication,
     #[error("refusing an unrelated database")]
     ForeignDatabase,
     #[error("unsupported database schema {0}")]

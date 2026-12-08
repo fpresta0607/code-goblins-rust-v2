@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { GoblinRole } from "../GoblinArt";
+import { useArtPack, type GoblinRole } from "../GoblinArt";
 import { WorkshopBanner, WorkshopRoute } from "../WorkshopUI";
 import type { Appearance } from "../ArcadeUI";
 import type { IconName } from "../Icon";
@@ -24,6 +24,7 @@ export function SettingsPanel({ close, restoreCeo, onRestoreCeo, appearance, onA
   help: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const {pack,selectPack}=useArtPack();
   const { api, connected, catalog, projects, resources, refresh } = useWorkspace();
   const cache = useRemote("settings:cache:" + connected, signal => connected ? api.orchestrationDiagnostics(signal) : Promise.resolve(null), 5000);
   const ceo = useRemote("settings:ceo:" + connected, signal => connected ? api.ceo(signal) : Promise.resolve(null), 5000);
@@ -50,6 +51,7 @@ export function SettingsPanel({ close, restoreCeo, onRestoreCeo, appearance, onA
     <section className="control-panel-section">
       <h3>General & startup</h3>
       <label className="appearance-choice">Appearance<select aria-label="Appearance" value={appearance} onChange={event => onAppearance(event.target.value === "minimal" ? "minimal" : "arcade")}><option value="arcade">Arcade</option><option value="minimal">Minimal</option></select></label>
+      <label className="appearance-choice">Characters<select aria-label="Character pack" value={pack} onChange={event=>selectPack(event.target.value==="workshop"?"workshop":"classic")}><option value="classic">Original Goblins</option><option value="workshop">Pixel Workshop</option></select></label>
       <label className="settings-toggle"><input type="checkbox" checked={restoreCeo} onChange={e => onRestoreCeo(e.target.checked)} /><span><strong>Open CEO conversation on startup</strong><small>Restore the existing assigned conversation. Never starts another turn merely because Home opens.</small></span></label>
       <p className="muted small">{ceo.loading ? "Checking CEO assignment…" : ceo.error ? "CEO assignment unavailable." : ceo.value ? "CEO assigned: " + ceo.value.chat_id : "No CEO assigned. Create or assign one in CEO & portfolio."}</p>
     </section>

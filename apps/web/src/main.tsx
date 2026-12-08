@@ -1,6 +1,7 @@
 import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { Home } from "./home";
+import { ArtPackProvider } from "./GoblinArt";
 import "./styles/app.css";
 
 const Gallery = lazy(() => import("./gallery/gallery").then((module) => ({ default: module.Gallery })));
@@ -14,7 +15,9 @@ createRoot(root).render(
         <Gallery />
       </Suspense>
     ) : (
-      <Home />
+      <ArtPackProvider>
+        <Home />
+      </ArtPackProvider>
     )}
   </StrictMode>,
 );

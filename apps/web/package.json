@@ -7,8 +7,10 @@
     "dev": "vite --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "test": "node --experimental-strip-types --test src/*.test.ts",
-    "test:browser": "node tests/home.browser.mjs && node tests/offline.browser.mjs"
+    "test": "node scripts/build-registry.mjs --check && node --experimental-strip-types --test src/*.test.ts",
+    "test:browser": "node tests/home.browser.mjs && node tests/offline.browser.mjs",
+    "registry:build": "node scripts/build-registry.mjs",
+    "registry:check": "node scripts/build-registry.mjs --check"
   },
   "dependencies": {
     "@a2ui/react": "0.17.0",

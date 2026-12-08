@@ -12,6 +12,8 @@
 @import "flexlayout-react/style/alpha_dark.css" layer(legacy);
 @import "../styles.css" layer(legacy);
 @import "../arcade-keycaps.css" layer(legacy);
+@import "../design-system/workshop.css" layer(legacy);
+@import "../design-system/workspace-skin.css" layer(legacy);
 
 @source "../gallery";
 @source "../ui";
