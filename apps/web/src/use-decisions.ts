@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { buildDecisionQueue, type Decision } from "./decision-queue";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { buildDecisionQueue, cardPosition, type Decision } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
 import { errorMessage, usePolled } from "./use-polled";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
@@ -26,6 +26,15 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents) {
   const { value, refresh } = sources;
   const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue(value, Date.now()) : []), [value]);
 
+  // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const lastPosition = useRef(0);
+  const position = cardPosition(queue, pinnedId, lastPosition.current);
+  const current = queue.at(position);
+  useEffect(() => {
+    lastPosition.current = position;
+  }, [position]);
+
   /** Resolves to whether the controller accepted the answer. */
   const answer = async (id: string, send: () => Promise<unknown>): Promise<boolean> => {
     if (isInFlight.current) return false;
@@ -47,6 +56,10 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents) {
 
   return {
     queue,
+    position,
+    current,
+    pinCard: setPinnedId,
+    showCard: (next: number) => setPinnedId(queue.at(next)?.id ?? null),
     isLoading: sources.isLoading,
     error: sources.error,
     busyId,

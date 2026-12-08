@@ -113,6 +113,7 @@ try {
   await expect(page.getByRole("button", { name: "Attach", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await page.mouse.move(0, 0);
   await review("home-empty");
 
   // Shift Tab switches Ask first and Away. The composer's outline, the mode word and the sidebar row follow.
@@ -162,6 +163,7 @@ try {
   await ceo.getByText("0.8s", { exact: true }).waitFor();
   await ceo.getByText("Search issues", { exact: true }).waitFor();
   await expect(working).toBeVisible();
+  await page.mouse.move(0, 0);
   await review("ceo-streaming");
   ceoJournal.push(
     row(ceoTurn, 6, "tool_end", null, { id: "t2" }, 2400),
@@ -230,6 +232,7 @@ try {
   await pipRow.click();
   await expect(page.getByRole("region", { name: "Login tests", exact: true })).toHaveCount(1);
   assert.equal(requests.length, beforeTile, "opening a session is a view, not a request");
+  await page.mouse.move(0, 0);
   await review("tile-open");
 
   // A message to a busy goblin queues, and the queue stays visible in its stream.
@@ -279,26 +282,6 @@ try {
 
   // A card waits: the Command Center turns green with its count, the chat points to it, and an answer goes through the question API.
   question.answer = null;
-  const greenButton = crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true });
-  await greenButton.waitFor();
-  await expect(greenButton).toHaveAttribute("data-keycap", "");
-  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toBeVisible();
-  await greenButton.click();
-  await commandCenter.getByText("Which task should run first?", { exact: true }).waitFor();
-  await commandCenter.getByRole("img", { name: "Decision evidence, minutes" }).waitFor();
-  const recommended = commandCenter.getByRole("radio", { name: /^Run checks/ });
-  await expect(recommended).toHaveAttribute("aria-checked", "true");
-  await expect(recommended).toContainText("recommended");
-  await commandCenter.getByText("1 of 1", { exact: true }).waitFor();
-  await review("command-center");
-  await commandCenter.getByRole("radio", { name: "Review changes", exact: true }).click();
-  await commandCenter.getByRole("button", { name: "Send decision", exact: true }).click();
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
-  assert.deepEqual(question.answer, { kind: "choice", index: 1 });
-  await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
-  await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
-
-  // A goblin's permission request is a run card: Run allows it once, through the permission API.
   fixture.permissions = [
     {
       id: "22222222-2222-4222-8222-222222222222",
@@ -311,11 +294,42 @@ try {
       expires_at_ms: Date.now() + 300000,
     },
   ];
-  await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
+  const greenButton = crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true });
+  await greenButton.waitFor();
+  await expect(greenButton).toHaveAttribute("data-keycap", "");
+  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toBeVisible();
   await expect(pipRow.getByRole("img", { name: "waiting" })).toBeVisible();
+  await greenButton.click();
+
+  // A permission request expires, so it is the first card. It is a run card and it names the goblin that asks.
+  await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
+  await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
+  await expect(commandCenter.getByText("Login tests", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Previous card", exact: true })).toBeDisabled();
+  await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
+
+  // The question card: who it is for, the question, its evidence, radio answers with the recommended one marked.
+  await commandCenter.getByText("Which task should run first?", { exact: true }).waitFor();
+  await commandCenter.getByText("2 of 2", { exact: true }).waitFor();
+  await commandCenter.getByRole("img", { name: "Decision evidence, minutes" }).waitFor();
+  const recommended = commandCenter.getByRole("radio", { name: /^Run checks/ });
+  await expect(recommended).toHaveAttribute("aria-checked", "true");
+  await expect(recommended).toContainText("recommended");
+  await page.mouse.move(0, 0);
+  await review("command-center");
+  await commandCenter.getByRole("radio", { name: "Review changes", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Send decision", exact: true }).click();
+  await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
+  assert.deepEqual(question.answer, { kind: "choice", index: 1 });
+
+  // The last card needs no pager. Run allows the request once, through the permission API.
+  await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
   await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
   await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
+  await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
+  await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
 
   // Esc in a goblin's field stops its turn through the cancel API.
   await pipTile.getByRole("textbox", { name: "Message Builder", exact: true }).focus();
