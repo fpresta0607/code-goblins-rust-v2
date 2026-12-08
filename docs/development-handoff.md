@@ -30,7 +30,13 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 ## Work in flight
 
-Status as of December 8 at 15:00 Central, written by the session that resumed this work on another account.
+CI on the pushed tip `5e93c51` is red for two reasons, both from the keys work, and a third round on that branch is fixing them: the isolated keyring test fails on the runner at `crates/goblins-core/tests/secret_service.rs:114` because `secret-tool store` fails on its private bus, and GitHub's secret scanner reports a made-up JSON Web Token in a test in `integrations/validate.rs`.
+The scanner checks every commit of the pull request, so the made-up token stays flagged in history after the fix until the owner marks that incident as a test value in his GitGuardian dashboard.
+The rule that follows: no credential-shaped literal in the source; tests build such values at run time.
+The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
+On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
+
+Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
 The TLA+ models merged locally as `010b027` after that push and are not pushed yet.
 `feat/v2-integration` was pushed on December 8 with everything up to the repository rules merge and this section; pushes are batched because each one starts the long desktop builds.
