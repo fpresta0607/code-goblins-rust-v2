@@ -18,7 +18,7 @@ export function IconButton({ icon, mark, label, isSend = false, isStrong = false
       aria-label={label}
       title={label}
       className={joinClasses(
-        "grid flex-none place-items-center rounded-control disabled:cursor-not-allowed motion-reduce:transition-none",
+        "grid flex-none place-content-center place-items-center rounded-control disabled:cursor-not-allowed motion-reduce:transition-none",
         isLarge ? "size-control-lg" : "size-control-md",
         isSend
           ? "border-2 border-b-4 border-action-edge bg-action text-on-action transition-transform active:translate-y-press active:border-b-2 disabled:border-transparent disabled:bg-tint disabled:text-muted"
