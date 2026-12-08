@@ -1,0 +1,66 @@
+/* Chat-first IDE framing. Imported after legacy Arcade rules.
+ * Arcade personality lives in character/quest content, not permanent chrome.
+ */
+:root[data-appearance] {
+  --surface:var(--workshop-surface);
+  --line:var(--workshop-divider);
+  --muted:var(--workshop-muted);
+  --accent:var(--workshop-jade);
+  --flexlayout-color-background:var(--workshop-canvas);
+  --flexlayout-color-tabset-background:var(--workshop-canvas);
+  --flexlayout-color-tabset-background-selected:var(--workshop-canvas);
+  --flexlayout-color-tab-content:var(--workshop-canvas);
+  --flexlayout-color-splitter:var(--workshop-divider);
+  --flexlayout-color-tabset-divider-line:var(--workshop-divider);
+  --flexlayout-color-tab-selected-background:var(--workshop-hover);
+  --flexlayout-color-tab-selected:var(--workshop-text);
+}
+:root[data-appearance] .app-shell {background:var(--workshop-canvas);}
+:root[data-appearance] .home-main .dock-workspace {margin:0;border:0;border-radius:0;}
+:root[data-appearance] .workspace-header {background:var(--workshop-canvas);border-bottom:1px solid var(--workshop-divider);}
+:root[data-appearance] .flexlayout__tabset_tabbar_outer {padding:0 3px;background:var(--workshop-canvas);border-bottom:1px solid var(--workshop-divider);}
+:root[data-appearance] .flexlayout__tab_button {margin:0 1px;border:1px solid transparent!important;border-radius:5px!important;background:transparent!important;box-shadow:none!important;font-weight:500;}
+:root[data-appearance] .flexlayout__tab_button:hover {background:var(--workshop-hover)!important;}
+:root[data-appearance] .flexlayout__tab_button--selected {background:var(--workshop-hover)!important;border-color:transparent!important;box-shadow:none!important;color:var(--workshop-text)!important;}
+:root[data-appearance] .flexlayout__tab_button--selected .flexlayout__tab_button_content {font-weight:700;}
+:root[data-appearance] .flexlayout__tab_button--selected .pixel-goblin {box-shadow:none;background:transparent;}
+:root[data-appearance] .flexlayout__tab_button:focus-visible {outline:2px solid var(--workshop-focus);outline-offset:-2px;}
+:root[data-appearance] .pane {background-color:var(--workshop-canvas);}
+:root[data-appearance] .pane-toolbar {background:transparent;border-bottom:1px solid var(--workshop-divider);}
+:root[data-appearance] .chat-pane.is-new {background-image:none;}
+:root[data-appearance] .chat-pane.is-new .chat-compose {background:transparent;}
+:root[data-appearance] .chat-pane.is-new .composer-box, :root[data-appearance] .composer-box {background:var(--workshop-surface);border:1px solid var(--workshop-divider);box-shadow:none;border-radius:14px;}
+:root[data-appearance] .composer-box:focus-within {border-color:var(--workshop-sky);box-shadow:0 0 0 2px #87c9ff18;}
+:root[data-appearance] .brand strong, :root[data-appearance] .chat-welcome .workshop-gradient-heading {font-family:var(--workshop-font-display);background:var(--workshop-brand);background-clip:text;-webkit-background-clip:text;color:transparent;}
+:root[data-appearance] .pixel-goblin {background:transparent;border-radius:0;box-shadow:none;}
+:root[data-appearance] .arcade-launcher {background:var(--workshop-canvas);}
+:root[data-appearance] .arcade-launcher .tile-picker-content {width:min(100%,560px);padding:clamp(12px,3vw,24px);}
+:root[data-appearance] .arcade-launcher .tile-picker-heading {justify-content:center;gap:8px;margin-bottom:16px;}
+:root[data-appearance] .arcade-launcher .tile-picker-heading .workshop-character {width:36px;height:36px;}
+:root[data-appearance] .arcade-launcher .tile-picker-heading h2 {font:500 20px/1.2 var(--workshop-font-display);margin:0;}
+:root[data-appearance] .arcade-launcher .tile-picker-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));gap:4px;}
+:root[data-appearance] .arcade-launcher .tile-choice {display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:57px;padding:8px 4px;border:0;border-radius:8px;box-shadow:none;background:transparent;transform:none;text-align:center;clip-path:none;}
+:root[data-appearance] .arcade-launcher .tile-choice:hover:not(:disabled) {background:var(--workshop-hover);}
+:root[data-appearance] .arcade-launcher .tile-choice .launcher-glyph {border:0;box-shadow:none;background:transparent;clip-path:none;}
+:root[data-appearance] .arcade-launcher .tile-choice strong {font-size:12px;white-space:normal;overflow-wrap:anywhere;}
+:root[data-appearance] .crew-heading {background:transparent;border:0;box-shadow:none;clip-path:none;padding:0;margin-bottom:12px;}
+:root[data-appearance] .crew-heading::before {display:none;}
+:root[data-appearance] .crew-list {display:flex;flex-direction:column;gap:0;}
+:root[data-appearance] .crew-session-row {display:flex;align-items:center;gap:10px;padding:8px 4px;min-height:58px;width:100%;border:0;border-bottom:1px solid var(--workshop-divider);border-radius:0;box-shadow:none;background:transparent;clip-path:none;transform:none;}
+:root[data-appearance] .crew-session-row::after, :root[data-appearance] .crew-portrait-frame::after {display:none;}
+:root[data-appearance] .crew-portrait-frame {display:grid;place-items:center;width:44px;height:44px;flex:none;background:transparent;box-shadow:none;border:0;border-radius:0;clip-path:none;}
+:root[data-appearance] .crew-portrait-frame .pixel-goblin, :root[data-appearance] .crew-portrait-frame .pixel-goblin > * {width:42px;height:42px;}
+:root[data-appearance] .crew-role-ribbon {background:transparent;border:0;box-shadow:none;clip-path:none;padding:0;color:var(--crew-tint,var(--workshop-jade));font:600 11px/1.2 var(--workshop-font-body);}
+:root[data-appearance] .crew-session-row:hover:not(:disabled) {background:var(--workshop-hover);transform:none;}
+:root[data-appearance] .crew-session-row:focus-visible {outline:2px solid var(--workshop-focus);outline-offset:-2px;}
+:root[data-appearance] .crew-session-details {flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px 8px;}
+:root[data-appearance] .crew-session-copy {min-width:0;flex:1;}
+:root[data-appearance] .sidebar-command-center {background:transparent;color:var(--workshop-gold);border-color:transparent;box-shadow:none;font:inherit;}
+:root[data-appearance] .sidebar-command-center:hover:not(:disabled) {background:var(--workshop-hover);color:var(--workshop-gold);border-color:transparent;}
+@media(prefers-reduced-motion:reduce) {
+  :root[data-appearance] .crew-session-row, :root[data-appearance] .tile-choice, :root[data-appearance] .flexlayout__tab_button {transition:none!important;transform:none!important;}
+}
+@media(forced-colors:active) {
+  :root[data-appearance] .brand strong, :root[data-appearance] .chat-welcome .workshop-gradient-heading {background:none;color:CanvasText;}
+  :root[data-appearance] .flexlayout__tab_button--selected {border-color:Highlight!important;color:CanvasText!important;}
+}

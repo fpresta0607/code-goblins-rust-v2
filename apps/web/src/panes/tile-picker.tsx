@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { GoblinWelcome } from "../GoblinArt";
+import { PixelCharacter } from "../design-system/pixel-character";
+import { LauncherChoice, type WorkshopTone } from "../design-system/primitives";
 import { CrewSessionRow } from "../ArcadeUI";
 import { Icon } from "../Icon";
 import { projectForChat, roleForChat } from "../session-identity";
 import { useWorkspace } from "../workspace-state";
 import { PANE_KINDS, PANE_META, type ToolKind } from "../workspace-layout";
 
-const detail: Record<ToolKind, { label: string; keywords: string; tone: string }> = {
+const detail: Record<ToolKind, { label: string; keywords: string; tone: WorkshopTone }> = {
   ceo: { label: "CEO", keywords: "portfolio coordinator", tone: "gold" },
   chat: { label: "Chat", keywords: "new conversation coding agent", tone: "jade" },
   crew: { label: "Live crew", keywords: "agent sessions workers monitoring", tone: "lavender" },
@@ -37,15 +38,15 @@ export function TilePicker({ projectId, select }: { projectId: string; select: (
     .sort((a,b) => b.updated_at_ms-a.updated_at_ms || a.id.localeCompare(b.id)).slice(0, search ? 8 : 3);
   return <section className="pane tile-picker arcade-launcher" aria-label="Choose a workspace tile">
     <div className="tile-picker-content">
-      <header className="tile-picker-heading"><GoblinWelcome /><h2>What are we exploring?</h2></header>
+      <header className="tile-picker-heading"><PixelCharacter /><h2>What are we exploring?</h2></header>
       <label className="tile-picker-search"><Icon name="search" />
         <input aria-label="Search workspace tools" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a tool or conversation…" />
       </label>
       <div className="tile-picker-grid">
-        {choices.map(kind => <button key={kind} type="button" className="tile-choice" data-tone={detail[kind].tone}
+        {choices.map(kind => <LauncherChoice key={kind} className="tile-choice" tone={detail[kind].tone} glyph={<Icon name={PANE_META[kind].icon} />}
           aria-label={PANE_META[kind].title} title={detail[kind].keywords} onClick={() => select(kind)}>
-          <span className="launcher-glyph"><Icon name={PANE_META[kind].icon} /></span><strong>{detail[kind].label}</strong>
-        </button>)}
+          {detail[kind].label}
+        </LauncherChoice>)}
       </div>
       {!!suggestions.length && <section className="launcher-suggestions" aria-label="Recent conversations">
         <h3>{search ? "Matching conversations" : "Continue working"}</h3>

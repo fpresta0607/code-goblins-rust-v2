@@ -4,7 +4,7 @@ import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { useTurnObservation } from "../use-turn-observation";
 import { Icon } from "../Icon";
-import { GoblinWelcome } from "../GoblinArt";
+import { QuestWelcome } from "../design-system/primitives";
 import { PixelGoblin } from "../ArcadeUI";
 import { SpeechControls } from "../SpeechControls";
 import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
@@ -457,11 +457,8 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           ))}
           </>
         ) : (
-          <div className="chat-welcome">
-            <GoblinWelcome />
-            <div className="welcome-project"><Icon name="folder" />{project.name}</div>
-            <h2>What are we building?</h2>
-          </div>
+          <QuestWelcome className="chat-welcome" character={role} title="What are we building?"
+            context={<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
         )}
       </div>
       <div className="chat-compose">

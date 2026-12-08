@@ -804,7 +804,7 @@ function DockWorkspace({
         );
       },
       reset: () => {
-        const fresh = Model.fromJson(defaultLayout(project.id));
+        const fresh = Model.fromJson(defaultLayout(project.id, firstCeo));
         setModel(fresh);
         setFocused(tabs(fresh)[0]?.getId() || "");
       },
@@ -813,7 +813,7 @@ function DockWorkspace({
     return () => {
       if (commands.current === service) commands.current = null;
     };
-  }, [commands, model, notify, perform, phone, project.id]);
+  }, [commands, model, notify, perform, phone, project.id, firstCeo]);
   const views = tabs(model);
   const active = views.find((node) => node.getId() === focused) || views[0];
   const factory = (node: TabNode) => (

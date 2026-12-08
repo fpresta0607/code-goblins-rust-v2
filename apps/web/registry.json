@@ -1,0 +1,48 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "goblins-workshop",
+  "homepage": "https://github.com/fpresta0607/code-goblins-rust-v2",
+  "items": [
+    {
+      "name": "workshop-character",
+      "type": "registry:ui",
+      "title": "Workshop characters",
+      "description": "Seven original editable pixel characters; runtime-independent presentation.",
+      "files": [
+        {
+          "path": "src/design-system/pixel-character.tsx",
+          "type": "registry:ui",
+          "target": "src/design-system/pixel-character.tsx"
+        },
+        {
+          "path": "src/design-system/workshop.css",
+          "type": "registry:file",
+          "target": "src/design-system/workshop.css"
+        }
+      ]
+    },
+    {
+      "name": "workshop-ui",
+      "type": "registry:block",
+      "title": "Workshop UI",
+      "description": "Original pixel characters, quest welcome, compact launcher and activity primitives. Import the included stylesheet; use your own authorized runtime.",
+      "files": [
+        {
+          "path": "src/design-system/pixel-character.tsx",
+          "type": "registry:ui",
+          "target": "src/design-system/pixel-character.tsx"
+        },
+        {
+          "path": "src/design-system/primitives.tsx",
+          "type": "registry:ui",
+          "target": "src/design-system/primitives.tsx"
+        },
+        {
+          "path": "src/design-system/workshop.css",
+          "type": "registry:file",
+          "target": "src/design-system/workshop.css"
+        }
+      ]
+    }
+  ]
+}
