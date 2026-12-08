@@ -6,6 +6,7 @@
 
 mod failures;
 mod install;
+mod overview;
 mod probe;
 mod routing;
 mod sign_in;
@@ -138,6 +139,8 @@ impl Fixture {
             npm: tools.join("npm"),
             registry_url: REGISTRY_URL.into(),
             fetch: fetch.clone(),
+            // A test changes the registry between two reads.
+            registry_max_age: std::time::Duration::ZERO,
             ..AgentConfig::default()
         };
         configure(&mut config);

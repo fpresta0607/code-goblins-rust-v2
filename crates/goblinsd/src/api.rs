@@ -54,7 +54,10 @@ pub fn routes() -> Router<Control> {
             post(delete_speech),
         )
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/setup", get(setup_status))
+        .route("/v2/agents", get(agents))
         .route("/v2/agents/{id}", get(agent))
+        .route("/v2/agents/{id}/models", get(agent_models))
         .route("/v2/agents/{id}/install", post(install_agent))
         .route("/v2/agents/{id}/probe", post(probe_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
@@ -297,6 +300,44 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"agents": crate::acp_registry::discover().await?}),
     ))
+}
+
+/// Every dependency as found or missing with its version, whether a CEO is
+/// assigned, and how many projects are registered.
+async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    let mut dependencies = crate::setup::programs().await;
+    // The controller cannot run without Herdr Core, so it is found; what is
+    // asked here is whether it answers, and with which version.
+    let herdr = c.sessions.runtime_version().await;
+    dependencies.push(crate::setup::Dependency {
+        id: "herdr_core",
+        name: "Herdr Core",
+        found: true,
+        detail: Some(match &herdr {
+            Ok(_) => format!("requires {}", goblins_core::herdr::PINNED_VERSION),
+            Err(error) => format!("did not answer: {error}"),
+        }),
+        version: herdr.ok(),
+    });
+    dependencies.push(crate::setup::keyring().await);
+    let ceo = c.app.portfolio.ceo().await?;
+    Ok(Json(json!({
+        "dependencies": dependencies,
+        "ceo": {
+            "assigned": ceo.is_some(),
+            "project_id": ceo.as_ref().map(|ceo| &ceo.project_id),
+            "chat_id": ceo.as_ref().map(|ceo| &ceo.chat_id)
+        },
+        "projects": {"registered": c.app.projects.list().await?.len()}
+    })))
+}
+
+async fn agents(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.agents.overview().await?)?))
+}
+
+async fn agent_models(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.agents.models(&id).await?)?))
 }
 
 async fn agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

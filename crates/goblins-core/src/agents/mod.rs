@@ -14,12 +14,17 @@
 mod failure;
 mod install;
 mod observe;
+mod overview;
 mod probe;
 mod sign_in;
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use observe::AgentEvent;
+pub use overview::{
+    AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,
+    SelectedOptions,
+};
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
@@ -53,7 +58,6 @@ pub const REGISTRY_URL: &str =
 const MODULE_VERSION: i64 = 1;
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(15);
-const REGISTRY_FRESH: Duration = Duration::from_secs(15 * 60);
 const REGISTRY_RETRY: Duration = Duration::from_secs(60);
 
 pub type Result<T> = std::result::Result<T, AgentError>;
@@ -124,6 +128,8 @@ pub struct AgentConfig {
     pub npm: PathBuf,
     pub registry_url: String,
     pub fetch: Arc<dyn Fetch>,
+    /// How long a fetched registry is reused before it is fetched again.
+    pub registry_max_age: Duration,
     pub install_timeout: Duration,
     /// How long an agent may take to answer one step of a probe.
     pub probe_timeout: Duration,
@@ -137,6 +143,7 @@ impl Default for AgentConfig {
             npm: PathBuf::from("npm"),
             registry_url: REGISTRY_URL.into(),
             fetch: Arc::new(HttpsFetch),
+            registry_max_age: Duration::from_secs(15 * 60),
             install_timeout: Duration::from_secs(600),
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
@@ -499,9 +506,9 @@ impl AgentService {
         let mut cached = self.registry.lock().await;
         if let Some((fetched, view)) = &*cached {
             let fresh = if view.source == "live" {
-                REGISTRY_FRESH
+                self.config.registry_max_age
             } else {
-                REGISTRY_RETRY
+                self.config.registry_max_age.min(REGISTRY_RETRY)
             };
             if fetched.elapsed() < fresh {
                 return Ok(view.clone());

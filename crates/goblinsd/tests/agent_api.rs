@@ -388,6 +388,133 @@ async fn a_chat_that_names_no_agent_is_refused_while_none_is_ready() {
 }
 
 #[tokio::test]
+async fn one_read_lists_installed_agents_and_the_ones_on_offer() {
+    let mut offered = fixture_agent("agent-ready");
+    offered["icon"] = json!("https://cdn.fixture.invalid/fixture-agent.svg");
+    let f = Fixture::new(json!([
+        offered,
+        {"id": "python-agent", "name": "Python Agent", "version": "3.0.0",
+         "distribution": {"uvx": {"package": "python-agent==3.0.0"}}}
+    ]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (status, listed) = f.call("GET", "/v2/agents", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let agent = &listed["agents"][0];
+    assert_eq!(agent["id"], "fixture-agent");
+    assert_eq!(agent["name"], "Fixture Agent");
+    assert_eq!(agent["state"], "ready");
+    assert_eq!(agent["version"], "1.0.0");
+    assert_eq!(agent["offered_version"], "1.0.0");
+    assert_eq!(agent["update_available"], false);
+    assert_eq!(
+        agent["icon_url"],
+        "https://cdn.fixture.invalid/fixture-agent.svg"
+    );
+    assert_eq!(agent["reason"], Value::Null);
+    assert_eq!(agent["report"]["sign_in_methods"][0]["id"], "login");
+    assert_eq!(listed["agents"].as_array().unwrap().len(), 1);
+    let available = &listed["available"][0];
+    assert_eq!(available["id"], "python-agent");
+    assert_eq!(available["state"], "not_installed");
+    assert_eq!(available["installable"], false);
+    assert!(
+        available["unavailable_reason"]
+            .as_str()
+            .unwrap()
+            .contains("uvx")
+    );
+    assert_eq!(listed["registry"]["source"], "live");
+}
+
+#[tokio::test]
+async fn an_agents_models_are_what_it_reported_at_session_setup() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (status, models) = f.call("GET", "/v2/agents/fixture-agent/models", None).await;
+    let (unknown, _) = f.call("GET", "/v2/agents/nobody/models", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(
+        models["models"],
+        json!([{"id": "preset", "name": "preset"}, {"id": "chosen", "name": "chosen"}])
+    );
+    assert_eq!(models["efforts"][1], json!({"id": "high", "name": "high"}));
+    assert_eq!(models["modes"], json!([]));
+    assert_eq!(models["selected"]["model"], "preset");
+    assert_eq!(models["version"], "1.0.0");
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
+    let f = Fixture::new(json!([])).await;
+    let project = f.root.path().join("project");
+    fs::create_dir(&project).unwrap();
+
+    let (status, before) = f.call("GET", "/v2/setup", None).await;
+    f.call(
+        "POST",
+        "/v2/projects",
+        Some(json!({"id": "project", "name": "Project", "cwd": project})),
+    )
+    .await;
+    let (_, after) = f.call("GET", "/v2/setup", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{before}");
+    let dependencies = before["dependencies"].as_array().unwrap();
+    let ids: Vec<_> = dependencies
+        .iter()
+        .map(|dependency| dependency["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "git",
+            "node",
+            "npm",
+            "uv",
+            "bubblewrap",
+            "herdr_core",
+            "keyring"
+        ]
+    );
+    for dependency in dependencies {
+        assert!(dependency["found"].is_boolean(), "{dependency}");
+        assert!(dependency["name"].is_string(), "{dependency}");
+        // A missing program has no version; a found one may or may not print one.
+        if dependency["found"] == false {
+            assert_eq!(dependency["version"], Value::Null, "{dependency}");
+        }
+    }
+    let herdr = &dependencies[5];
+    assert_eq!(herdr["found"], true);
+    assert_eq!(herdr["version"], "0.1.23");
+    assert_eq!(before["ceo"]["assigned"], false);
+    assert_eq!(before["projects"]["registered"], 0);
+    assert_eq!(after["projects"]["registered"], 1);
+}
+
+#[tokio::test]
+async fn the_agent_and_setup_reads_need_the_owner_token() {
+    let f = Fixture::new(json!([])).await;
+
+    for path in ["/v2/agents", "/v2/setup", "/v2/agents/fixture-agent/models"] {
+        let request = Request::builder()
+            .uri(path)
+            .header("Host", "127.0.0.1:32123")
+            .body(Body::empty())
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     let f = Fixture::new(json!([{
         "id": "python-agent", "name": "Python Agent", "version": "3.0.0",

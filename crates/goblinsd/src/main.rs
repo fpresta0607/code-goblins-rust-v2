@@ -106,6 +106,8 @@ enum Command {
     },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
+    /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
+    Setup,
     /// Register local projects, inspect files, and manage shared context.
     Project {
         #[command(subcommand)]
@@ -362,6 +364,7 @@ async fn main() -> Result<()> {
         Command::Worker { command } => worker_client::run(&state_dir, command).await?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
+        Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,

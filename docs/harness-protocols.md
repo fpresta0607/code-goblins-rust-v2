@@ -133,6 +133,18 @@ A sign-in is keyed by its operation ID like an install, and a repeat starts no s
 One login terminal per agent can be open at a time.
 An `account_id` is refused, because this build signs an agent in as one account.
 
+One read serves the first-run screen and Settings: `GET /v2/agents`, or `goblinsd agent list`.
+It lists every installed agent with its state, its version, the version the registry offers now, whether those differ, its reason, an open login terminal and what it reported.
+It also lists every registry agent that is not installed, with whether this build can install it and why not when it cannot.
+Both lists keep the registry's own order, so the first starter agent is shown first.
+The registry is fetched at most every fifteen minutes; when it cannot be fetched the starter set is listed and the reply says so.
+`GET /v2/agents/{id}/models`, or `goblinsd agent models <id>`, returns the models, modes and effort levels the running version reported at session setup, by config option category.
+It carries no price or context size, because an agent does not report them.
+`GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
+A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
+Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it.
+The older registry listing at `GET /v2/acp/registry` is still sorted by name.
+
 A failure is told in plain words.
 When a probe, a sign-in or a turn fails for a reason the agent or its provider states, the engine journals one typed failure: a category, the agent's own words, and the time to try again when one is stated.
 The categories are `not_signed_in`, `usage_limit`, `not_installed`, `crashed`, `timed_out`, `no_answer`, `install_failed` and `other`.
