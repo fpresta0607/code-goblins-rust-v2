@@ -73,7 +73,12 @@ A worker listed as running belongs to that session; if the session has ended, re
   A new tile kind, launcher tool, card kind or first-run step without a map entry fails `tsc`, so the Quests tile must add its entry when it merges.
   It found that six of the nine launcher tools in `DESIGN.md` are not in the new shell yet and show as disabled: terminal, browser, files, Git, quests and connections. Quests is in flight; the other five are remaining work for the shell, and the older workspace at `#legacy` still holds a terminal and a browser.
 - `worktree-agent-a1f44d0888f87f8e7`: the Quests tile from `DESIGN.md`: each quest as a live stage map with one block per check, the checks of a chosen stage with their evidence, and the project's rules, on typed contracts with "not reported yet" where the engine serves nothing.
-  Running; it reports the routes and fields the engine must add, which belong to step 6 of the remaining work.
+  Merged locally as `4894707` (tip `1b052ee`); the plan card and the tile draw stages through one file, `apps/web/src/ui/stage-graph.tsx`, top to bottom with stages that run together side by side.
+  From live engine data today it shows quests, stages with their goblins and states, a verify stage's gate receipt as its check, and the reason a waiting quest waits.
+  Everything else says "not reported yet" until the engine serves two routes, which belong to step 6 of the remaining work:
+  `GET /v2/tasks/{id}/checks` returning `tier` and `stages` as a list of `{step_id, depends_on, checks}`, each check with `id`, `name`, `result` (passed, failed or not_run), an optional `summary`, `ran_by` (`{kind:"engine"}` or `{kind:"goblin", step_id}`), and for a passed or failed check `commit` and `evidence {receipt_id, command?, output?, findings}`;
+  and `GET /v2/projects/{id}/rules` returning `{rules: [{id, name, count, previous_count}]}`.
+  Known gaps: `/v2/tasks` is still read through the shell's older unvalidated reader, a task whose stage is queued still shows working pips, and the engine's waiting reasons are not written in one style.
 - `worktree-agent-aefd26e048cc08c73`: the five-card tour led by the CEO and the five ideas in the Help tile, with every teaching sentence in `apps/web/src/ui/help/help-content.ts`, the one file the design lint allows them in.
   Merged locally as `6598665`; the owner asked for it on December 8 and `DESIGN.md` has the Tour entry.
   Two cards say less than `DESIGN.md` intends, so that the product claims nothing it does not do yet: the quest card's press starts a new quest and leaves out "open a quest to see what passed" until the Quests tile lands, and the Away card says only that Shift Tab switches modes, because Away is a local setting until the engine work lands.
