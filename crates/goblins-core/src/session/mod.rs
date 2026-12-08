@@ -183,6 +183,10 @@ impl SessionService {
             .collect())
     }
 
+    pub fn session_limit(&self) -> usize {
+        self.policy.max_concurrent_jobs as usize
+    }
+
     /// Status is durable local truth. It does not launch a core or repeat work.
     pub async fn status(&self, id: &str) -> Result<SessionRecord> {
         Ok(store::get(&self.store, id).await?.record)

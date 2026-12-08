@@ -30,11 +30,17 @@ fn node(id: &str, project: &str, priority: i32, depends_on: &[&str]) -> NodeSpec
         follows: None,
     }
 }
+const MORE_SESSIONS_THAN_ANY_PLAN_DRIVES: usize = 32;
+
 fn seen(tasks: BTreeMap<String, TaskState>) -> Observed {
     Observed {
         tasks,
+        session_limit: MORE_SESSIONS_THAN_ANY_PLAN_DRIVES,
         ..Default::default()
     }
+}
+fn nothing_driven() -> Observed {
+    seen(BTreeMap::new())
 }
 fn spec() -> PlanSpec {
     PlanSpec {
@@ -67,7 +73,7 @@ async fn three_projects_release_idle_capacity_and_unlock_dependencies() {
     let mut changed = spec();
     changed.max_active = 2;
     assert!(queue.submit(changed).await.is_err());
-    let first = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let first = queue.advance(nothing_driven()).await.unwrap().unwrap();
     assert_eq!(first.task["project_id"], "alpha");
     let mut tasks = BTreeMap::from([(first.task_id.clone(), TaskState::Planning)]);
     assert!(queue.advance(seen(tasks.clone())).await.unwrap().is_none());
@@ -89,6 +95,61 @@ async fn three_projects_release_idle_capacity_and_unlock_dependencies() {
 }
 
 #[tokio::test]
+async fn work_beyond_the_machines_sessions_waits_unclaimed_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    let mut plan = spec();
+    plan.max_active = 3;
+    plan.nodes.truncate(2);
+    queue.submit(plan).await.unwrap();
+    let mut driven = BTreeMap::from([
+        ("manual-1".to_owned(), TaskState::Implementing),
+        ("manual-2".to_owned(), TaskState::Reviewing),
+    ]);
+    let two_session_machine = |tasks: &BTreeMap<String, TaskState>| Observed {
+        tasks: tasks.clone(),
+        session_limit: 2,
+        ..Default::default()
+    };
+
+    let held_back = queue.advance(two_session_machine(&driven)).await.unwrap();
+    let reasons: Vec<Option<String>> = queue
+        .waiting()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|node| node.reason)
+        .collect();
+    driven.insert("manual-2".to_owned(), TaskState::Ready);
+    let released = queue.advance(two_session_machine(&driven)).await.unwrap();
+
+    assert!(held_back.is_none());
+    let full =
+        Some("waiting for a running task to finish: this machine runs 2 sessions at once".into());
+    assert_eq!(reasons, [full.clone(), full]);
+    assert_eq!(released.unwrap().task["project_id"], "alpha");
+}
+
+#[tokio::test]
+async fn only_claimed_nodes_are_looked_up_on_each_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    let mut plan = spec();
+    plan.max_active = 3;
+    queue.submit(plan).await.unwrap();
+    let claim = queue.advance(nothing_driven()).await.unwrap().unwrap();
+
+    let tracked = queue.tracked().await.unwrap();
+
+    let ids: Vec<&str> = tracked.iter().map(|node| node.task_id.as_str()).collect();
+    assert_eq!(ids, [claim.task_id.as_str()]);
+}
+
+#[tokio::test]
 async fn lost_claim_is_never_redispatched_and_late_task_is_reconciled() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");
@@ -98,12 +159,12 @@ async fn lost_claim_is_never_redispatched_and_late_task_is_reconciled() {
     let mut plan = spec();
     plan.nodes.truncate(1);
     queue.submit(plan).await.unwrap();
-    let claim = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let claim = queue.advance(nothing_driven()).await.unwrap().unwrap();
     drop(queue);
     let queue = PortfolioQueue::open(StateStore::open(&db).unwrap())
         .await
         .unwrap();
-    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
+    assert!(queue.advance(nothing_driven()).await.unwrap().is_none());
     let plans = queue.list().await.unwrap();
     assert_eq!(plans[0].runs[0].nodes[0].phase, Phase::Uncertain);
     assert!(
@@ -136,9 +197,9 @@ async fn recurring_graph_waits_for_completion_and_never_catches_up() {
         interval_seconds: 60,
     });
     queue.submit(plan).await.unwrap();
-    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
+    assert!(queue.advance(nothing_driven()).await.unwrap().is_none());
     clock.0.store(10_000, Ordering::SeqCst);
-    let first = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let first = queue.advance(nothing_driven()).await.unwrap().unwrap();
     let mut tasks = BTreeMap::from([(first.task_id.clone(), TaskState::Ready)]);
     assert!(queue.advance(seen(tasks.clone())).await.unwrap().is_none());
     assert_eq!(queue.list().await.unwrap()[0].runs[1].due_at_ms, 70_000);
@@ -167,7 +228,7 @@ async fn rejects_cycles_and_stops_future_tasks_at_deadline() {
     let mut plan = spec();
     plan.deadline_ms = Some(2_000);
     queue.submit(plan).await.unwrap();
-    let first = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let first = queue.advance(nothing_driven()).await.unwrap().unwrap();
     clock.0.store(2_000, Ordering::SeqCst);
     assert!(
         queue
@@ -206,20 +267,14 @@ async fn ceo_proposal_is_immutable_and_does_not_authorize_dispatch() {
             .await
             .is_err()
     );
-    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
+    assert!(queue.advance(nothing_driven()).await.unwrap().is_none());
     assert!(queue.list().await.unwrap().is_empty());
     let restarted = PortfolioQueue::open(store).await.unwrap();
     assert_eq!(restarted.proposals().await.unwrap()[0].node_count, 3);
     let saved = restarted.proposal("proposal".into()).await.unwrap();
     assert_eq!(saved, proposal);
     restarted.submit(saved.spec).await.unwrap();
-    assert!(
-        restarted
-            .advance(Observed::default())
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(restarted.advance(nothing_driven()).await.unwrap().is_some());
 }
 
 async fn proposed(dir: &tempfile::TempDir) -> PortfolioQueue {
@@ -261,7 +316,7 @@ async fn approving_a_proposal_submits_exactly_the_stored_plan() {
         outcome.plan.unwrap().runs[0].nodes[0].task_id,
         plans[0].runs[0].nodes[0].task_id
     );
-    let dispatch = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let dispatch = queue.advance(nothing_driven()).await.unwrap().unwrap();
     assert_eq!(dispatch.task["project_id"], "alpha");
 }
 
@@ -281,7 +336,7 @@ async fn declining_a_proposal_records_the_note_and_submits_nothing() {
     ));
     assert!(outcome.plan.is_none());
     assert!(queue.list().await.unwrap().is_empty());
-    assert!(queue.advance(Observed::default()).await.unwrap().is_none());
+    assert!(queue.advance(nothing_driven()).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -561,7 +616,7 @@ async fn finished_plans_do_not_count_against_the_plan_limit() {
     let over_the_limit = queue.submit(single_node_plan("one-more")).await;
 
     // Act: one plan's only task becomes ready, and the owner stops another.
-    let claim = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let claim = queue.advance(nothing_driven()).await.unwrap().unwrap();
     let ready = seen(BTreeMap::from([(claim.task_id.clone(), TaskState::Ready)]));
     queue.advance(ready).await.unwrap();
     let after_one_finished = queue.submit(single_node_plan("one-more")).await;
@@ -602,13 +657,13 @@ async fn a_plan_with_an_unresolved_node_stays_open_until_the_owner_stops_it() {
         .await
         .unwrap();
     queue.submit(single_node_plan("plan")).await.unwrap();
-    queue.advance(Observed::default()).await.unwrap().unwrap();
+    queue.advance(nothing_driven()).await.unwrap().unwrap();
 
     // Act
-    queue.advance(Observed::default()).await.unwrap();
+    queue.advance(nothing_driven()).await.unwrap();
     let while_unresolved = queue.list().await.unwrap()[0].clone();
     queue.stop("plan".into()).await.unwrap();
-    queue.advance(Observed::default()).await.unwrap();
+    queue.advance(nothing_driven()).await.unwrap();
     let after_stop = queue.list().await.unwrap()[0].clone();
 
     // Assert
@@ -641,6 +696,7 @@ fn held(state: TaskState, applied: Option<&str>) -> Observed {
     Observed {
         tasks: BTreeMap::from([("held".to_owned(), state)]),
         follow_ups: applied.into_iter().map(str::to_owned).collect(),
+        session_limit: MORE_SESSIONS_THAN_ANY_PLAN_DRIVES,
     }
 }
 
@@ -730,7 +786,7 @@ async fn a_follow_up_whose_held_task_was_not_observed_waits_and_is_not_claimed()
 
     // Act
     let tracked = queue.tracked().await.unwrap();
-    let dispatch = queue.advance(Observed::default()).await.unwrap();
+    let dispatch = queue.advance(nothing_driven()).await.unwrap();
 
     // Assert
     assert_eq!(tracked.len(), 1);

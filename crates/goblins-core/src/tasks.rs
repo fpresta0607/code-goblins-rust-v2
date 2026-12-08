@@ -834,6 +834,7 @@ impl TaskService {
     /// task that exists and of every task still being driven, and which
     /// tracked follow-up claims the task they continue has recorded.
     pub async fn observe(&self, tracked: Vec<Tracked>) -> Result<Observed> {
+        let session_limit = self.sessions.session_limit();
         let ids = serde_json::to_string(
             &tracked
                 .iter()
@@ -871,7 +872,11 @@ impl TaskService {
                 let follow_ups = query
                     .query_map([claims], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
-                Ok(Observed { tasks, follow_ups })
+                Ok(Observed {
+                    tasks,
+                    follow_ups,
+                    session_limit,
+                })
             })
             .await?)
     }

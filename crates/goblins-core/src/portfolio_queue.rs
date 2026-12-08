@@ -141,6 +141,7 @@ pub struct Observed {
     pub tasks: BTreeMap<String, TaskState>,
     /// Follow-up claims recorded as applied.
     pub follow_ups: BTreeSet<String>,
+    pub session_limit: usize,
 }
 
 /// A CEO-authored graph is a proposal only. Its immutable task templates do
@@ -701,8 +702,6 @@ impl PortfolioQueue {
             .await
     }
 
-    /// The nodes of open plans that can still change. The caller reads their
-    /// tasks and passes what it saw to `advance`.
     pub async fn tracked(&self) -> Result<Vec<Tracked>> {
         self.0
             .call(|db, _| {
@@ -710,7 +709,11 @@ impl PortfolioQueue {
                     .into_iter()
                     .flat_map(|plan| plan.record.runs)
                     .flat_map(|run| run.nodes)
-                    .filter(|node| node.phase != Phase::Stopped)
+                    .filter(|node| match node.phase {
+                        Phase::Stopped => false,
+                        Phase::Pending => node.follows.is_some(),
+                        Phase::Dispatching | Phase::Linked | Phase::Uncertain => true,
+                    })
                     .map(|node| Tracked {
                         task_id: node.task_id,
                         follows: node.follows,
@@ -772,7 +775,11 @@ impl PortfolioQueue {
     /// direct manual admission and actual resource reservations remain separate.
     /// A follow-up is claimed only while the task it continues is ready.
     pub async fn advance(&self, observed: Observed) -> Result<Option<Dispatch>> {
-        let Observed { tasks, follow_ups } = observed;
+        let Observed {
+            tasks,
+            follow_ups,
+            session_limit,
+        } = observed;
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
@@ -880,6 +887,11 @@ impl PortfolioQueue {
                                 Some("waiting for the held task to be ready for a follow-up".into());
                         } else if active_count >= record.max_active {
                             node.reason = Some("portfolio active-task limit reached".into());
+                        } else if active_count >= session_limit {
+                            node.reason = Some(format!(
+                                "waiting for a running task to finish: this machine runs {session_limit} session{} at once",
+                                if session_limit == 1 { "" } else { "s" }
+                            ));
                         } else {
                             node.reason = Some("eligible for priority dispatch".into());
                             candidates.push((

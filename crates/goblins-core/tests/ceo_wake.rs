@@ -790,7 +790,10 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
         f.proposals.submit(plan()).await.unwrap();
         let claim = f
             .proposals
-            .advance(Observed::default())
+            .advance(Observed {
+                session_limit: 1,
+                ..Observed::default()
+            })
             .await
             .unwrap()
             .unwrap();
