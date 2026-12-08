@@ -85,24 +85,47 @@ async fn a_terminal_method_starts_the_agents_own_login_as_a_herdr_session() {
         .iter()
         .map(|argument| argument.as_str().unwrap())
         .collect();
-    let program = fixture
-        .folder("fixture-agent", "1.0.0")
-        .join("node_modules/.bin/fixture-agent");
-    let tail = [program.to_str().unwrap(), "agent-auth", "--login"];
-    assert_eq!(argv[argv.len() - 3..], tail);
-    // The method's variable and the distribution's reach the login program.
-    assert!(argv.contains(&"FAKE_LOGIN_HINT=private-hint-value"));
-    assert!(
-        argv.iter()
-            .any(|argument| argument.starts_with("FAKE_AGENT_STATE="))
+    assert_eq!(argv.len(), 3);
+    assert_eq!(argv[1], goblins_core::agents::LOGIN_COMMAND);
+    let descriptor = PathBuf::from(argv[2]);
+    assert_eq!(
+        fs::metadata(&descriptor).unwrap().permissions().mode() & 0o777,
+        0o600
     );
-    // The agent's own records keep the variable by name only.
     let kept = format!(
-        "{}{}",
+        "{}{}{}{}",
         serde_json::to_string(&started).unwrap(),
-        serde_json::to_string(&fixture.service.installs("fixture-agent").await.unwrap()).unwrap()
+        serde_json::to_string(&fixture.service.installs("fixture-agent").await.unwrap()).unwrap(),
+        serde_json::to_string(&fixture.sessions.status(&session_id).await.unwrap()).unwrap(),
+        String::from_utf8_lossy(&fs::read(fixture.path("runtime.json")).unwrap()),
     );
     assert!(!kept.contains("private-hint-value"));
+    let agent_files = fixture.folder("fixture-agent", "1.0.0");
+    let holding: Vec<PathBuf> = files_containing(&fixture.path("state"), "private-hint-value")
+        .into_iter()
+        .filter(|path| !path.starts_with(&agent_files))
+        .collect();
+    assert_eq!(holding, [descriptor.canonicalize().unwrap()]);
+
+    let login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .output()
+        .unwrap();
+
+    assert!(login.status.success());
+    assert!(!descriptor.exists());
+    let launched: Value = serde_json::from_str(
+        fs::read_to_string(fixture.path("agent-state/launches.jsonl"))
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(launched["argv"], json!(["agent-auth", "--login"]));
+    assert_eq!(launched["hint"], "private-hint-value");
+    assert_eq!(launched["engine"], Value::Null);
 }
 
 #[tokio::test]

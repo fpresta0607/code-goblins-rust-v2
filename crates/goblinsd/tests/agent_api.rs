@@ -109,6 +109,9 @@ impl Fixture {
                 registry_max_age: std::time::Duration::ZERO,
                 ..AgentConfig::default()
             },
+            goblins_core::secrets::StoreChoice::File {
+                directory: path("secrets"),
+            },
         )
         .await
         .unwrap();

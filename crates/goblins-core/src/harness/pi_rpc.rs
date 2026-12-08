@@ -35,7 +35,8 @@ pub(super) async fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    journal.secrets = environment(&mut command, &descriptor.environment)?;
+    journal.scrubber =
+        crate::secrets::Scrubber::new(&environment(&mut command, &descriptor.environment)?);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("Pi RPC input unavailable")?;
     let output = child.stdout.take().context("Pi RPC output unavailable")?;

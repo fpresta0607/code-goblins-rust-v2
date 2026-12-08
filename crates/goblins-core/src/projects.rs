@@ -228,11 +228,26 @@ impl ProjectService {
     }
     pub async fn get(&self, id: &str) -> Result<Project> {
         validate_id(id)?;
+        let key = id.to_owned();
         let project = self
-            .list()
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT id,name,cwd,created_at_ms FROM projects_v1 WHERE id=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
+                        [key],
+                        |r| {
+                            Ok(Project {
+                                id: r.get(0)?,
+                                name: r.get(1)?,
+                                cwd: PathBuf::from(r.get::<_, String>(2)?),
+                                created_at_ms: r.get(3)?,
+                            })
+                        },
+                    )
+                    .optional()?)
+            })
             .await?
-            .into_iter()
-            .find(|p| p.id == id)
             .context("project is not registered")?;
         ensure!(
             project
@@ -244,6 +259,29 @@ impl ProjectService {
             "project root changed; register the intended directory explicitly"
         );
         Ok(project)
+    }
+
+    pub async fn owner_of(&self, directory: &Path) -> Result<Option<String>> {
+        let directory = directory.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut worktrees = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                for data in worktrees.query_map([], |r| r.get::<_, String>(0))? {
+                    let worktree: ManagedWorktree = serde_json::from_str(&data?)?;
+                    if worktree.path == directory {
+                        return Ok(Some(worktree.project_id));
+                    }
+                }
+                Ok(db
+                    .query_row(
+                        "SELECT id FROM projects_v1 WHERE cwd=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
+                        [directory.to_string_lossy()],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?)
     }
 
     /// A managed task worktree may use integrations authorized for its source

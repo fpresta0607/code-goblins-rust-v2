@@ -111,7 +111,8 @@ impl GateService {
         store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS gates_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));
           CREATE TABLE IF NOT EXISTS ships_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,operation_id));
           CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
-          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);")?;Ok(())}).await?;
+          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);
+          CREATE INDEX IF NOT EXISTS gates_unsettled_v1 ON gates_v1(project_id,id) WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling');")?;Ok(())}).await?;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM ships_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
@@ -137,19 +138,22 @@ impl GateService {
     pub async fn list(&self, project_id: &str) -> Result<Vec<GateRecord>> {
         self.projects.get(project_id).await?;
         Ok(self
-            .stored_all()
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 ORDER BY id",
+                vec![project_id.to_owned()],
+            )
             .await?
             .into_iter()
-            .filter(|g| g.record.project_id == project_id)
             .map(|g| g.record)
             .collect())
     }
     pub async fn get(&self, project_id: &str, id: &str) -> Result<GateRecord> {
-        self.list(project_id)
+        self.projects.get(project_id).await?;
+        Ok(self
+            .stored(project_id, id)
             .await?
-            .into_iter()
-            .find(|g| g.id == id)
-            .context("verification gate does not exist")
+            .context("verification gate does not exist")?
+            .record)
     }
     pub async fn run(&self, project_id: &str, request: RunGate) -> Result<GateRecord> {
         validate_id(&request.id)?;
@@ -159,12 +163,7 @@ impl GateService {
         let project = self.projects.get(project_id).await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let _guard = self.mutations.lock().await;
-        if let Some(old) = self
-            .stored_all()
-            .await?
-            .into_iter()
-            .find(|g| g.record.id == request.id && g.record.project_id == project_id)
-        {
+        if let Some(old) = self.stored(project_id, &request.id).await? {
             ensure!(
                 old.digest == digest,
                 "gate id is already bound to another request"
@@ -212,7 +211,13 @@ impl GateService {
     }
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.mutations.lock().await;
-        for mut gate in self.stored_all().await? {
+        for mut gate in self
+            .select(
+                "SELECT data FROM gates_v1 WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling') ORDER BY project_id,id",
+                Vec::new(),
+            )
+            .await?
+        {
             if let Err(error) = self.advance_gate(&mut gate).await {
                 gate.record.status = "uncertain".into();
                 gate.record.error = Some(format!(
@@ -315,10 +320,8 @@ impl GateService {
         self.projects.get(project_id).await?;
         let _guard = self.mutations.lock().await;
         let mut gate = self
-            .stored_all()
+            .stored(project_id, gate_id)
             .await?
-            .into_iter()
-            .find(|g| g.record.project_id == project_id && g.record.id == gate_id)
             .context("verification gate does not exist")?;
         if let Some(saved) = &gate.cancel_operation {
             ensure!(
@@ -692,14 +695,24 @@ impl GateService {
         }
         Ok(())
     }
-    async fn stored_all(&self) -> Result<Vec<StoredGate>> {
+    async fn stored(&self, project_id: &str, id: &str) -> Result<Option<StoredGate>> {
+        Ok(self
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 AND id=?2",
+                vec![project_id.to_owned(), id.to_owned()],
+            )
+            .await?
+            .pop())
+    }
+    async fn select(&self, sql: &'static str, arguments: Vec<String>) -> Result<Vec<StoredGate>> {
         Ok(self
             .store
-            .call(|db, _| {
-                let mut statement =
-                    db.prepare("SELECT data FROM gates_v1 ORDER BY project_id,id")?;
+            .call(move |db, _| {
+                let mut statement = db.prepare(sql)?;
                 statement
-                    .query_map([], |r| r.get::<_, String>(0))?
+                    .query_map(rusqlite::params_from_iter(arguments), |r| {
+                        r.get::<_, String>(0)
+                    })?
                     .map(|r| Ok(serde_json::from_str(&r?)?))
                     .collect()
             })

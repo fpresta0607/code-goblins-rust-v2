@@ -39,6 +39,8 @@ enum Command {
     /// Private interactive provider resume inside an owned Herdr PTY.
     #[command(hide = true)]
     InternalHarnessInteractive { descriptor: PathBuf },
+    #[command(hide = true)]
+    InternalAgentLogin { descriptor: PathBuf },
     /// Serve project-scoped MCP over stdio using a private bridge descriptor.
     Mcp {
         #[arg(long)]
@@ -307,6 +309,11 @@ async fn main() -> Result<()> {
             let code = goblins_core::harness::run_interactive(descriptor).await?;
             std::process::exit(code);
         }
+        Command::InternalAgentLogin { descriptor } => {
+            use std::os::unix::process::CommandExt;
+            let mut login = goblins_core::agents::login_command(descriptor).await?;
+            return Err(login.exec().into());
+        }
         Command::Mcp { bridge } => {
             // A provider's terminal interrupt also reaches pipe-based MCP
             // children in its foreground group. The provider controls this
@@ -330,6 +337,7 @@ async fn main() -> Result<()> {
     match args.command {
         Command::InternalHarnessRun { .. }
         | Command::InternalHarnessInteractive { .. }
+        | Command::InternalAgentLogin { .. }
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
@@ -759,6 +767,14 @@ mod tests {
         assert!(
             Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
                 .is_ok()
+        );
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                goblins_core::agents::LOGIN_COMMAND,
+                "/private/login.json"
+            ])
+            .is_ok()
         );
     }
 
