@@ -548,7 +548,7 @@ impl TaskService {
                 task.record.last_error = if task.record.cleanup == CleanupState::Removed {
                     None
                 } else {
-                    Some("Git retained this worktree; commit or preserve its changes and resolve open locks before retrying cleanup".into())
+                    Some("Git retained this worktree. Integrate any task commits into the source checkout and resolve local changes or locks before retrying cleanup.".into())
                 };
                 task.record.worktree = Some(worktree);
             }
