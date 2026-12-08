@@ -292,7 +292,11 @@ fn an_unusable_profile_or_registry_is_refused_with_its_reason() {
 async fn starter_agents_are_offered_not_seeded_and_a_missing_program_is_not_ready() {
     let seeds = seeded_agents().unwrap();
     let ids: Vec<_> = seeds.iter().map(|agent| agent.id.as_str()).collect();
-    assert_eq!(ids, ["claude-acp", "codex-acp", "gemini", "opencode"]);
+    // The data's own order: the first entry is the one a new owner starts with.
+    assert_eq!(
+        ids,
+        ["pi-acp", "claude-acp", "codex-acp", "gemini", "opencode"]
+    );
     for platform in [
         "linux-x86_64",
         "linux-aarch64",
