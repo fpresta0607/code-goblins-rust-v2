@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCrew, ceoState, chatState, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
+import { buildCrew, ceoState, chatState, memberForChat, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
 import type { Chat, ChatTurn, Project, TaskRecord } from "../workspace-api";
 
 const NOW = 10 * RECENT_WINDOW_MS;
@@ -128,6 +128,16 @@ test("the crew lists the newest first and keeps a stable order", () => {
 test("a permission request from a goblin marks only that goblin as waiting", () => {
   const crew = buildCrew(sources({ chats: [chat("pip", { turns: [turn("running")] }), chat("moss", { turns: [turn("running")] })], waitingChatIds: ["moss"] }));
   assert.deepEqual(crew.map((member) => [member.chatId, member.state]), [["moss", "waiting"], ["pip", "working"]]);
+});
+
+test("a conversation reads as its quest when it is that quest's latest goblin, and as itself otherwise", () => {
+  const quest = task("Login tests", { steps: [{ id: "plan", kind: "plan", state: "completed", chat_id: "planner" }, { id: "build", kind: "implement", state: "running", chat_id: "pip" }] });
+  const old = chat("planner", { updated_at_ms: 0, turns: [turn("completed")] });
+  const subject = sources({ tasks: [quest], chats: [old, chat("pip")] });
+  assert.equal(memberForChat("pip", subject)?.title, "Login tests");
+  assert.equal(memberForChat("planner", subject)?.id, "goblin:planner");
+  assert.equal(memberForChat("planner", subject)?.roleName, "Planner");
+  assert.equal(memberForChat("gone", subject), null);
 });
 
 test("the CEO rests on idle after a reply and reports work and waiting", () => {

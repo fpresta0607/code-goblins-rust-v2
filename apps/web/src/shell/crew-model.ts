@@ -60,11 +60,16 @@ export function questState(task: Pick<TaskRecord, "state">, goblinState: GoblinS
   return "idle";
 }
 
-function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
-  let step: TaskRecord["steps"][number] | undefined;
-  for (const candidate of task.steps) {
-    if (candidate.chat_id) step = candidate;
+function latestGoblinStep(task: TaskRecord): TaskRecord["steps"][number] | undefined {
+  let latest: TaskRecord["steps"][number] | undefined;
+  for (const step of task.steps) {
+    if (step.chat_id) latest = step;
   }
+  return latest;
+}
+
+function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
+  const step = latestGoblinStep(task);
   const chat = sources.chats.find((candidate) => candidate.id === step?.chat_id);
   const role = step ? roleForStage(step.kind) : "neutral";
   const goblinState = chat ? chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)) : null;
@@ -109,6 +114,14 @@ export function buildCrew(sources: CrewSources): CrewMember[] {
     ...goblins.map((chat) => ({ createdAtMs: chat.created_at_ms, member: goblinMember(chat, sources) })),
   ];
   return rows.sort((a, b) => b.createdAtMs - a.createdAtMs || a.member.id.localeCompare(b.member.id)).map((row) => row.member);
+}
+
+/** How one conversation reads as a crew row, whether or not the crew still lists it. */
+export function memberForChat(chatId: string, sources: CrewSources): CrewMember | null {
+  const chat = sources.chats.find((candidate) => candidate.id === chatId);
+  if (!chat) return null;
+  const quest = sources.tasks.find((task) => task.state !== "cancelled" && latestGoblinStep(task)?.chat_id === chatId);
+  return quest ? questMember(quest, sources) : goblinMember(chat, sources);
 }
 
 export function ceoState(chat: Chat | undefined, isFresh: boolean, isWaiting: boolean): GoblinState {

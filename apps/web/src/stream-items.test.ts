@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, FOLD_MIN_TOOLS, formatDuration, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
+import { describeTool, FOLD_MIN_TOOLS, formatDuration, streamBlocks, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
 import type { ChatEvent } from "./workspace-api";
 
 const TURN: StreamTurn = { id: "turn", text: "Fix the login tests", state: "completed", error: null };
@@ -135,6 +135,13 @@ test("a short run, a running turn and a failed action are never folded", () => {
   assert.ok(!kinds(turnStreamItems({ ...TURN, state: "running" }, journal(finishedTools(FOLD_MIN_TOOLS)))).includes("fold"));
   const withFailure = journal([...finishedTools(2), { kind: "tool_end", data: { id: "x", name: "Bash", is_error: true } }, ...finishedTools(1)]);
   assert.deepEqual(kinds(reply(turnStreamItems(TURN, withFailure))), ["action", "action", "action", "action"]);
+});
+
+test("adjacent tool rows share one block and other items stand alone", () => {
+  const items = turnStreamItems({ ...TURN, state: "running" }, journal([...finishedTools(2), { kind: "text_delta", text: "Next." }, ...finishedTools(1)]));
+  const blocks = streamBlocks(items);
+  assert.deepEqual(blocks.map((block) => block.kind), ["user", "tools", "text", "tools", "working"]);
+  assert.equal(blocks[1].kind === "tools" && blocks[1].tools.length, 2);
 });
 
 test("the latest plan snapshot replaces the earlier one where the plan first appeared", () => {

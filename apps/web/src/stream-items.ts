@@ -23,6 +23,7 @@ export type StreamItem =
   | { kind: "working"; id: string; phase: WorkingPhase };
 
 export type StreamTurn = Pick<ChatTurn, "id" | "text" | "state" | "error">;
+export type StreamBlock = Exclude<StreamItem, ToolItem> | { kind: "tools"; id: string; tools: readonly ToolItem[] };
 
 // A settled turn folds a run of this many finished actions into one line.
 export const FOLD_MIN_TOOLS = 3;
@@ -296,6 +297,25 @@ function foldFinishedRuns(items: readonly StreamItem[]): StreamItem[] {
   }
   flush();
   return folded;
+}
+
+/** Rows that follow one another read as one tight group, so adjacent tool rows share a block. */
+export function streamBlocks(items: readonly StreamItem[]): StreamBlock[] {
+  const blocks: StreamBlock[] = [];
+  let tools: ToolItem[] = [];
+  const flush = () => {
+    if (tools.length > 0) blocks.push({ kind: "tools", id: `${tools[0].id}:tools`, tools });
+    tools = [];
+  };
+  for (const item of items) {
+    if (item.kind === "action" || item.kind === "connector") tools.push(item);
+    else {
+      flush();
+      blocks.push(item);
+    }
+  }
+  flush();
+  return blocks;
 }
 
 export function turnWorkingPhase(turnState: string): WorkingPhase | null {
