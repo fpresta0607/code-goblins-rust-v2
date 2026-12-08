@@ -1,14 +1,18 @@
 ---
 name: goblins-ui
-description: Use for any Code Goblins V2 React, desktop, mobile, visual, agent conversation, A2UI, asset or motion change.
+description: Use for any Code Goblins V2 React, desktop, mobile, visual, agent conversation, asset or motion change.
 ---
 
-# Goblins Workshop UI
+# Goblins UI
 
-Read root AGENTS.md, DESIGN.md and docs/design-system/README.md first. Use this skill for Goblins itself; external client projects use their own design system and the general design-method.
+Read root `DESIGN.md` first. It is the only design authority.
+Use this skill for Goblins itself; client projects use their own design system.
 
-1. Inspect the actual source, existing tokens/components and relevant V1 artwork before editing.
-2. Inspect relevant real UI references in Mobbin or official product docs; use Awesome DESIGN.md for design rules and Context7 for pinned API details. Record source URLs and limitations.
-3. Extend the shared design system. Use a happy colorful pixel character per agent conversation, provider logos second, one CEO-first workspace, compact optional crew, contextual full-bleed tiles, same rich live chat for every agent. Preserve stable IDs and project permissions. No fake progress or generic nested dashboard cards.
-4. Prefer existing components or vetted, license-checked source from shadcn/Radix/retro registries; do not add redundant engines, libraries or remote assets. Use original/approved artwork with provenance, bounded runtime-backed motion and reduced-motion fallback.
-5. Test real rendered desktop/mobile/narrow panes, keyboard/focus/touch and disconnect/error/loading states. Preserve queue, steering, drafts and scoped action semantics. Run actual checks and cite actual screenshots. Do not claim live integration from fixtures or approve your own independent review.
+1. Open the gallery at `#gallery` and read the source of the primitives in `apps/web/src/ui` before editing.
+2. Find the pattern in real products with Mobbin, look for candidate component code in shadcn, 21st.dev or Magic Patterns, and check library APIs with Context7. Record the source URLs you used.
+3. Build from the tokens in `apps/web/src/styles/tokens.css` and the existing primitives. Add a primitive only with a gallery entry.
+4. Keep every rule in the `DESIGN.md` rules table: no carets, no pills, no dot separators, no truncated labels, border depth of one, spacing from the scale, colors from tokens.
+5. Run the design checks, then review real screenshots of desktop, a narrow tile and phone in both themes, with keyboard focus and reduced motion.
+6. To change a rule, edit `DESIGN.md` in place. Do not add a second design document or append a correction.
+
+Show only state the controller reports, preserve queue, steering, draft and permission behavior, and do not approve your own review.

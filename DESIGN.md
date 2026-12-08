@@ -1,52 +1,136 @@
-# Goblins V2 design contract
+# Goblins design
 
-Status: approved direction from the user's requirements, not a claim that the native shell or global CEO Home is implemented. Preserve the existing independent Rust repository, React components, original mascot, workshop illustration and role portraits. This document guides all coding agents alongside AGENTS.md.
+This file is the single design authority for Goblins V2.
+It states decisions only.
+To change a rule, edit it in place; never append a correction beneath it.
+The owner set this direction on December 8, 2026.
+Where the code differs from this file, the code is behind.
 
-## Canonical Workshop system
+## Product in one screen
 
-Read [the Workshop design contract](docs/design-system/README.md) and [goblins-ui](.agents/skills/goblins-ui/SKILL.md). The owner approved a friendlier, colorful pixel-art evolution and CEO/session-first layout with optional navigation, role-specific characters and contextual tiles. Where the older descriptions below conflict on layout, motion or replacing/supplementing art, the canonical Workshop contract wins. Existing authority and production checks still apply.
+You talk to one CEO.
+The CEO dispatches goblins, and each goblin is one agent session.
+You open a goblin only when you want to see its work.
 
-## Product hierarchy
+- **CEO**: one durable conversation. It is Home.
+- **Goblin**: an agent session with a character, a name and a live stream.
+- **Quest**: the UI word for a task.
+- **Project**: where a quest is dispatched (repository, worktree, permissions). It is a chip on the composer, not a place to navigate to.
+- **Tile**: a view of one goblin, terminal, diff or file. Closing a tile never stops a session.
 
-One CEO coordinates all registered projects, using a persistent conversation and global priority/attention feed. Workers, reviewers, chats and terminals belong to projects; a project is not a separate CEO. Home is a global chat-first command center, not the currently selected project dashboard. Selecting a project or a card opens its scoped workspace without changing the identity of the CEO conversation. Return to Home in one action. Do not introduce a CFO or separate executive layer.
+## The look
 
-## Visual system
+The structure is a modern agent app, in the family of Claude and Cursor: quiet, typographic, with room to breathe.
+The character is retro arcade, and it is carried by exactly four elements.
+Everything else stays plain so those four stand out.
 
-Use the existing Goblins dark design tokens in `apps/web/src/styles.css`: canvas `#080d12`, surface `#121a1e`, border `#2a3834`, text `#edf4f0`, muted `#95a79f`, accent `#6ee7b7`. Preserve the existing asset attribution. Pixelify Sans is for branding and occasional game-like headings; Inter/system sans for reading and controls; monospace for code and terminal output. Keep character art as meaningful decoration or role identity, never a substitute for real task status. Preserve the original crowned CEO, builder, reviewer, tester, planner and finisher atlas, workshop, mascot and Pixelify Sans branding. Aim for an 80s arcade/streaming overlay feel through pixel headings, restrained jade/amber highlights, and lightweight 2D motion built from the original atlas rather than generic robot icons or heavy effects. No Blender, 3D-rendered loops or replacement character art. Working motion follows reported activity; waiting and attention have bounded effects, and reduced-motion mode keeps the original portraits static. Keep text/code clear and avoid flashing, noisy backgrounds or animation that implies activity without runtime evidence. Provide static reduced-motion states. Use the existing focus outlines, icon set and component spacing. Avoid giant dashboard metric cards, redundant toolbars and excessive decoration in working panes. All text and controls must remain legible at narrow widths and when zoomed.
+1. **Goblin portraits.** The original 3D goblins, animated as 2D frame strips.
+2. **Pixel headings.** Pixelify Sans on the wordmark and large headings, with the brand gradient (mint, sky, lavender).
+3. **Keycap buttons.** A hard bottom edge on the primary action. One per view.
+4. **The dialogue frame.** Stepped corners on the decision card, and nowhere else.
 
-## Desktop Home
+The default theme is light and colorful.
+A dark theme ships with it through the same tokens.
 
-- Collapsible left sidebar: global Home, new conversation, projects with activity/attention counts, recent conversations, settings. Keep the machine connection indicator available.
-- Center: persistent CEO conversation and modern multiline composer. Project/context chips, attachments, model/harness auto/manual selection, MCP availability, permissions and send/stop controls. Show action status and tool activity inline, collapsed when appropriate. Preserve draft and scroll position across navigation.
-- Optional right-side Command Center tile: CEO decision-only cards, ordered by actionable urgency and time. Routine progress, ready results and active or queued work belong in the board or conversation, not the inbox. It is a functional inbox, not a decorative summary. Empty state: no decisions currently required. A disconnected feed must show stale/unknown, not empty.
-- The `+` button first creates a real blank tab. Inside that tab, a searchable tool picker offers chat, terminal/shell, browser, IDE/files, Git/changes, tasks, board/graph, resources/diagnostics, verification, context, visual Review, MCP/connections and Command Center. Choosing a tool retains the tab identity, dock placement and project scope; no command launches merely by choosing its tile. A layout control can create a blank split to the right or below. Keep the existing FlexLayout implementation and per-project layout persistence. Add a separate global Home layout identity. Independent tiles have stable identities; closing a view does not stop a session. Use draggable tabs, resizable splits, maximize/restore, keyboard switching, and qualified pop-out windows only once their lifetime/ownership is tested.
+## Layout
 
-## Attention cards
+- **Crew sidebar.** Wordmark, New quest, the CEO pinned on top, then one plain row per goblin: portrait, name, one status word. Settings sit at the bottom. It collapses to a 56px column of faces.
+- **Home.** The CEO's greeting and one composer, centered. Nothing else is on screen until you ask for it.
+- **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
+- **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
+- **Tile chrome.** One thin title line: portrait, name, harness mark, close. No tab strip, no second toolbar.
+- **Stream.** One renderer for the CEO and every goblin. Tool activity folds to one line with a count and opens on click.
+- **Decisions.** One card docked above the composer, with numbered options, a recommended mark and keyboard hints.
+- **Command palette.** Settings, connections, history and every other tool open from it.
+- **Phone.** One focused pane, a composer that respects the safe area, and 44px touch targets. No miniature desktop.
 
-A card exists only for an unresolved decision that cannot be made under existing authorization or resolved autonomously. It identifies its project, task, request type, short reason, recommended next action, available evidence, and supported actions. Examples: authorize a restricted tool request, resolve an ambiguous conflict, answer a blocking question, approve a specific publication request, or restore a required credential. A successful check, ready task, completed delivery, progress update, or recoverable failure alone is not an inbox card. Explicit publication remains required even when a Ready task is not surfaced. Cards support rich Markdown, data tables, charts, diagrams, drawings and visual evidence using the same bounded renderer as chat; the durable radio choices, custom answer, and explicit submission are the authoritative decision controls. A native annotation action on each rich component exposes stable subtargets (diagram nodes and edges, chart points, table cells, diff lines, text blocks and choices). Feedback is saved atomically with the answer against the immutable question and returned to the asking agent. No separate Scrawl integration is required; this is the owner-approved review surface. AG-UI event projection and A2UI component interoperability remain qualification work; no generated executable UI or visual widget may grant permission. Show honest distinctions among queued, running, awaiting decision, verified, PR opened, merge queued, merged, and cleanup pending. Never imply verification from a worker's text or present fabricated activity counts.
+A decision card exists only for a decision the CEO cannot make under its existing authority.
+Progress and results belong in the CEO's messages.
 
-Preserve V1 card behavior as the migration target: global inbox, one-at-a-time card stack, asker identity, recommendation and editable radio choices, explicit Send decision, Skip, attachment drafts, execution output with exit status, delivery receipts, browser sign-in/credential requests, review and shipped receipts in project history, and decision history. A failed delivery is distinct from a sent answer. Open a card to the exact task/conversation/diff. Approve or decline only a current supported request with the relevant scope, candidate, and revision. Snoozing or dismissing a notification cannot grant an approval or unblock a task. Persist card state on the backend and show the same queue on desktop/mobile. Group repetitive observations; don't duplicate an approval card after reconnect. See `docs/native-command-center.md` for the backend contract.
+## Rules
 
-## Project workbench
+These rules remove the look of generated UI.
+Each has an automated check, and a change that fails a check is not done.
 
-A project workspace opens with conversation and relevant work, not a forced fixed arrangement. The file/IDE pane should support project-scoped file tree, read/edit, syntax highlighting, exact-revision saving, diff and diagnostics. Language server features depend on configured tools; do not imply full IDE functionality from a read-only file browser. The native Browser pane includes real tabs, URL, navigation, refresh, local previews and developer diagnostics; agent control requires scoped permissions. Untrusted websites must never share the privileged Goblins control surface or controller credentials. Retain existing Herdr terminals and their attach/reconnect semantics.
+| Rule | Check |
+|---|---|
+| No disclosure carets or dropdown arrows. No `<details>`. A foldable row is clickable as a whole and shows its count | Source lint |
+| No pill shapes. State is one plain word or the goblin's animation. The composer may carry two chips at most | Source lint (`rounded-full` on portraits only) |
+| No dot or bullet separators between pieces of metadata. One secondary line per row | Source lint |
+| No truncated primary labels. Titles are written short and wrap to two lines. Tiles have a minimum width and reflow | Browser check for clipped text |
+| Border depth of one. Lists use spacing and dividers. Chat text sits on the canvas with no bubble | Browser check for nested visible borders |
+| Labels are two words or fewer. No helper text and no disclaimers. An empty state is one line | Copy budget in the gallery |
+| Spacing comes only from the scale: 4, 8, 12, 16, 24, 32 | Source lint for arbitrary values |
+| Colors come only from tokens | Source lint for hex colors outside the token file |
+| Pixelify Sans is used at 18px and above only. No text is smaller than 12px | Source lint and browser check |
+| One primary action per view | Review against the gallery |
 
-## Phone
+## Tokens
 
-The same global CEO conversation and attention queue are the primary views. Use one focused pane at a time, a project/chat drawer, a tile picker, safe-area-aware composer and compact header. Open cards into their scoped view, back to the same scroll position. No miniature desktop grid. Push notifications may point to cards after authenticated pairing; approval authority stays with the backend. Phone use is remote control of an available host, not a claim that a phone runs the Linux execution runtime.
+All values live in `apps/web/src/styles/tokens.css` and nowhere else.
+The file has three layers: primitive (raw palette and scales), semantic (canvas, surface, text, muted, divider, focus, action, success, warning, danger) and component.
+Light values sit on `:root` and dark values on `[data-theme=dark]`.
 
-## Application lifecycle and setup
+- **Type.** Pixelify Sans for display, JetBrains Mono for code, and one body face chosen by the owner. Five sizes: 12, 14, 16, 20, 28.
+- **Space.** 4, 8, 12, 16, 24, 32. Section, block and inline gaps are named tokens.
+- **Shape.** Two radii, one for controls and one for surfaces. Stepped corners belong to the dialogue frame.
+- **Brand gradient.** `linear-gradient(105deg, #6ee7b7 0%, #72beff 52%, #c59aff 100%)`, used on pixel headings only.
 
-The app must feel complete from installation to exit: native installer, resumable first-run setup, Help & setup available before adding a project, account connection and troubleshooting, About, Restart UI, Restart controller, Quit app, Stop engine, and signed update/rollback controls. Distinguish view lifetime from engine lifetime and preserve active jobs where the qualified runtime supports it. Multiple AI accounts and per-host scoped grants use the universal registry; do not copy raw credentials or live database files between machines. See `docs/desktop-lifecycle.md` for platform-specific behavior and acceptance. The browser Help & setup guide is an initial UI feature; native lifecycle operations still require shell implementation.
+## Goblins
 
-## Reference evidence
+Each conversation keeps one character across views and restarts.
+The role comes from the controller (CEO binding or task stage), never from the provider or a guess.
+An unknown role uses the neutral goblin.
+Provider and connector logos identify services and never stand in for a goblin.
 
-- [Awesome DESIGN.md](https://github.com/VoltAgent/awesome-design-md): repository-level design instructions; not a visual template to copy wholesale.
-- [Claude chat home (Mobbin web)](https://mobbin.com/screens/e8c0af18-6e3a-4273-93c1-935e958ff8b3): compact sidebar and central composer.
-- [Claude split workspace (Mobbin web)](https://mobbin.com/screens/ea9df9ea-cd7c-453a-8744-8a2fa3f34ff3): chat beside a live preview.
-- [Bolt coding workspace (Mobbin web)](https://mobbin.com/screens/38707e43-1f98-49b6-9d21-7c607db610d3): side-by-side chat, code and console tabs.
-- [Graphite code and agent view (Mobbin web)](https://mobbin.com/screens/c450a8b2-7986-4be5-bd77-abf387bde25f): file/code inspection with an adjacent agent conversation.
-- [Claude Code desktop documentation](https://code.claude.com/docs/en/desktop#arrange-your-workspace): documented native pane arrangement, file editing, diff, browser, terminals, plan and task views. [Browser pane](https://code.claude.com/docs/en/desktop#browse-external-sites) describes real tab navigation and a separate browser profile.
-- [Introducing the Codex app](https://openai.com/index/introducing-the-codex-app/): project-organized threads and review of agent changes. [Codex April 2026 update](https://openai.com/index/codex-for-almost-everything/): in-app browser, multiple files and terminals, PR review and remote devboxes.
+A portrait has four states: still, working, waiting and done.
+A state changes only when the real runtime state changes.
+Animation is a frame strip played with CSS `steps()`.
+With reduced motion, every portrait is still.
 
-Mobbin returned web alternatives, not actual native Claude Code or Codex captures in the current search. Use official desktop documentation for those specific product capabilities. Maintain the Goblins identity; do not copy a reference's visual branding.
+Art comes from V1: the role atlases, the frame strips and the Blender source that renders them.
+Record the source, license and dimensions of every asset in `apps/web/NOTICE.md`.
+
+## Motion
+
+Transitions take 120ms or 180ms and use transform and opacity only.
+Nothing loops for decoration.
+Motion never implies activity that the runtime has not reported.
+`prefers-reduced-motion` turns all of it off.
+
+## Words
+
+Use sentence case.
+The UI says CEO, goblin, crew and quest.
+A status is one word: working, waiting, done, failed, offline.
+Never show a state the controller has not reported, and never show a finished turn as a verified delivery.
+A control for something unavailable is absent or disabled.
+
+## Components
+
+Shared primitives live in `apps/web/src/ui`, and each one appears in the gallery at `#gallery` in every state and both themes.
+A feature composes primitives; it does not restyle them.
+A new primitive needs a gallery entry and a line in this file's rules if it adds one.
+
+Not part of the design: tab-docked panes, a background illustration behind working panes, keycap tabs, status pills, the Arcade and Minimal appearance switch, and the pixel crew sheet.
+
+## How to change the UI
+
+1. Read this file and open the gallery.
+2. Find the pattern in real products with Mobbin.
+3. Look for candidate component code in shadcn, 21st.dev or Magic Patterns, and check the API with Context7.
+4. Build from tokens and the primitives in `src/ui`.
+5. Run the design checks and compare screenshots in both themes.
+
+## References
+
+- [Claude home](https://mobbin.com/screens/e8c0af18-6e3a-4273-93c1-935e958ff8b3): a greeting, one composer and a slim sidebar of plain rows.
+- [Cursor agents](https://mobbin.com/screens/ef7c23a0-61cc-4d41-8988-7c3d84610f2f): each agent as a quiet row with one status.
+- [Cursor workbench](https://mobbin.com/screens/facfdb37-d755-40d8-b4c9-40f630d826f3): one thin row of text tabs.
+- [Bolt.new](https://mobbin.com/screens/38707e43-1f98-49b6-9d21-7c607db610d3) and [Lindy](https://mobbin.com/screens/9f4affd5-f387-4149-860e-95c83f9bbba5): chat on the left, work on the right.
+- [Replit agent](https://mobbin.com/screens/20a3ac62-d3ef-4bd1-9feb-235af79faa5c): tool activity folded to one line.
+- [Productboard](https://mobbin.com/screens/a4aa36d8-9151-4cc1-bec6-704a1bb846ce): a decision docked above the composer.
+- [Cloudflare AI Playground](https://mobbin.com/screens/7f00be02-2c7c-4b74-b3d2-f15fd334fe55): parallel agents as equal columns.
+
+References show structure only.
+Goblins never uses another product's branding.

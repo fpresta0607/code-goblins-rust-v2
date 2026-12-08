@@ -71,7 +71,7 @@
         "repair",
         "review"
       ],
-      "body": "For Code Goblins V2 UI work only, read root AGENTS.md, DESIGN.md, docs/design-system/README.md and .agents/skills/goblins-ui/SKILL.md from the assigned checkout. Use stable character identities, CEO-first contextual panes, shared conversation renderer, colorful friendly pixel art and semantic tokens. Use approved reference research and pinned library docs, preserve authority and runtime evidence, and verify actual rendered behavior. This optional imported instruction is not a permission grant or a requirement to apply Goblins branding to external projects."
+      "body": "For Code Goblins V2 UI work only, read root AGENTS.md, DESIGN.md and .agents/skills/goblins-ui/SKILL.md from the assigned checkout. Use stable character identities, the CEO-first layout, the shared conversation renderer, the original Goblin art and semantic tokens. Use approved reference research and pinned library docs, preserve authority and runtime evidence, and verify actual rendered behavior. This optional imported instruction is not a permission grant or a requirement to apply Goblins branding to external projects."
     }
   ]
 }
