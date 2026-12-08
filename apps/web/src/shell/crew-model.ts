@@ -113,7 +113,7 @@ function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
     persona: personaForRole(role),
     state: chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)),
     title: chat.title || "Untitled",
-    goblinName: chat.name ?? null,
+    goblinName: role === "ceo" ? null : (chat.name ?? null),
     roleName: ROLE_LABEL[role],
     repository: projectForChat(chat, [...sources.projects])?.name ?? null,
     harness: chat.kind,

@@ -11,6 +11,7 @@ export type MapStage = {
   id: string;
   name: string;
   persona: string;
+  goblin?: string;
   state: GoblinState;
   isReached: boolean;
   checks: Loadable<readonly { result: CheckResult }[]>;
@@ -40,7 +41,7 @@ export function StageNode({ stage, direction, isOpen, onSelect }: StageNodeProps
         <CheckBlocks checks={stage.checks} isCentered={isAcross} />
       </span>
       <span className="relative order-first flex-none">
-        <Goblin persona={stage.persona} state={stage.state} size="md" isChosen={isOpen} className={joinClasses(FADE, !stage.isReached && "opacity-60")} />
+        <Goblin persona={stage.persona} state={stage.state} size="md" label={stage.goblin} isChosen={isOpen} className={joinClasses(FADE, !stage.isReached && "opacity-60")} />
         <span className="absolute -top-1 -right-2 grid place-items-center">
           <StateMark state={stage.state} />
         </span>

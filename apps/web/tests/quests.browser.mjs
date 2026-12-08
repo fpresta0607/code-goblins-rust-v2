@@ -275,7 +275,8 @@ try {
   await expect(questRow("Show the retry banner")).toContainText("waiting for recorded Ready dependencies");
   await expect(questRow("Polish the footer").getByRole("img", { name: "waiting", exact: true })).toBeVisible();
   await expect(questRow("Polish the footer")).toContainText("Builder");
-  await expect(questRow("Checkout retry")).toContainText("Tester");
+  await expect(questRow("Checkout retry")).toContainText("Rollo");
+  await expect(questRow("Checkout retry")).toHaveAccessibleName("Checkout retry, Rollo, Tester, failed");
   await expect(questRow("Write the release notes")).toContainText("Goblin");
   await expect(questRow("Polish the footer")).not.toContainText("waiting");
 
@@ -308,8 +309,12 @@ try {
   await expect(linesInto("Test").first()).toHaveAttribute("data-reached", "false");
   await expect(map.locator("i.stage-line").first()).toHaveCSS("transition-duration", "0.18s");
 
+  await expect(stage("Review")).toHaveAccessibleName(/^Review .*Moss the reviewer/);
+  await expect(stage("Plan")).toHaveAccessibleName(/Iris the planner/);
+  await expect(stage("Test")).not.toHaveAccessibleName(/the tester/);
   const reviewChecks = tile.getByRole("group", { name: "Review checks", exact: true });
-  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Run by the reviewer on commit 4f2a91c");
+  await expect(reviewChecks.locator("div").first()).toContainText("Moss the reviewer");
+  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Run by Moss on commit 4f2a91c");
   await expect(reviewChecks.getByText("Security review", { exact: true })).toBeVisible();
   await expect(reviewChecks.getByRole("button", { name: /^Security review/ })).toHaveCount(0);
 

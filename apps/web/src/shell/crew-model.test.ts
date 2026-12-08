@@ -164,6 +164,13 @@ test("a goblin outside a quest is named for its conversation and its repository 
   assert.equal(member.roleName, "Goblin");
 });
 
+test("a conversation bound as the CEO reads as the CEO, never by a name it held before", () => {
+  const subject = sources({ chats: [chat("ceo-chat", { name: "Pip", turns: [turn("running")] })], ceo: { project_id: "atlas", chat_id: "ceo-chat" } });
+  const member = memberForChat("ceo-chat", subject);
+  assert.equal(member?.goblinName, null);
+  assert.equal(member && nameOrRole(member), "CEO");
+});
+
 test("a goblin outside a quest carries the name the engine gave it", () => {
   const [member] = buildCrew(sources({ chats: [chat("stray", { name: "Fern", turns: [turn("running")] })] }));
   assert.equal(member.goblinName, "Fern");

@@ -24,6 +24,7 @@ export type QuestStageView = {
   id: string;
   name: string;
   persona: string;
+  goblin?: string;
   state: GoblinState;
   isReached: boolean;
   checks: Loadable<readonly QuestCheckView[]>;

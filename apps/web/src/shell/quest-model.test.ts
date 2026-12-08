@@ -39,7 +39,7 @@ const ready = <Data>(data: Data): Loadable<Data> => ({ status: "ready", data });
 const UNAVAILABLE = { status: "unavailable" } as const;
 const LOADING = { status: "loading" } as const;
 const FAILED = { status: "error", message: "The controller did not answer" } as const;
-const LIVE: Pick<CrewSources, "isFresh" | "waitingChatIds"> = { isFresh: true, waitingChatIds: [] };
+const LIVE: Pick<CrewSources, "isFresh" | "waitingChatIds" | "chats"> = { isFresh: true, waitingChatIds: [], chats: [] };
 
 const detail = (checks: Loadable<QuestChecks>, receipts: Loadable<readonly GateReceipt[]> = LOADING, quest = LOGIN, sources = LIVE) => questDetail(quest, checks, receipts, sources);
 const ids = (rows: readonly (readonly QuestStageView[])[]) => rows.map((row) => row.map((stage) => stage.id));
@@ -223,10 +223,10 @@ for (const { name, checks, receipts, plan, test: verify } of PENDING_CASES) {
 
 test("stale data never looks busy, and a goblin waiting on a card waits", () => {
   assert.deepEqual(
-    detail(UNAVAILABLE, LOADING, LOGIN, { isFresh: false, waitingChatIds: [] }).rows.flat().map((stage) => stage.state),
+    detail(UNAVAILABLE, LOADING, LOGIN, { ...LIVE, isFresh: false }).rows.flat().map((stage) => stage.state),
     ["idle", "idle", "idle", "idle"],
   );
-  assert.equal(stageOf(detail(UNAVAILABLE, LOADING, LOGIN, { isFresh: true, waitingChatIds: ["moss-chat"] }).rows, "review")?.state, "waiting");
+  assert.equal(stageOf(detail(UNAVAILABLE, LOADING, LOGIN, { ...LIVE, waitingChatIds: ["moss-chat"] }).rows, "review")?.state, "waiting");
 });
 
 const STEP_STATE_CASES: readonly (readonly [string, string])[] = [
@@ -320,6 +320,35 @@ test("a planned quest has no goblin yet, so it shows the neutral goblin at rest"
 });
 
 const conversation = (id: string, name: string | null): Chat => ({ id, name, title: id, kind: "codex", cwd: ATLAS.cwd, created_at_ms: 0, updated_at_ms: 0, turns: [] });
+
+const NAMED_STAGE_CASES: readonly { case: string; names: Readonly<Record<string, string | null>>; review: string | undefined; test: string | undefined; bylines: readonly string[] }[] = [
+  {
+    case: "a stage whose session has a name carries it with its role, and its goblin's checks name it",
+    names: { "moss-chat": "Moss" },
+    review: "Moss the reviewer",
+    test: undefined,
+    bylines: ["Run by Moss on commit 4f2a91c", "To be run by Moss", "Run by the engine on commit 4f2a91c", "To be run by the tester"],
+  },
+  {
+    case: "a stage whose session carries no name keeps the role words",
+    names: { "moss-chat": null },
+    review: undefined,
+    test: undefined,
+    bylines: ["Run by the reviewer on commit 4f2a91c", "To be run by the reviewer", "Run by the engine on commit 4f2a91c", "To be run by the tester"],
+  },
+];
+
+for (const { case: description, names, review, test: testGoblin, bylines } of NAMED_STAGE_CASES) {
+  test(description, () => {
+    const chats = Object.entries(names).map(([id, name]) => conversation(id, name));
+    const rows = detail(ready(QUEST_CHECKS), LOADING, LOGIN, { ...LIVE, chats }).rows;
+    const shown = ["review", "test"].flatMap((id) => {
+      const checks = stageOf(rows, id)?.checks;
+      return checks?.status === "ready" ? checks.data.map((check) => check.byline) : [];
+    });
+    assert.deepEqual([stageOf(rows, "review")?.goblin, stageOf(rows, "test")?.goblin, shown], [review, testGoblin, bylines]);
+  });
+}
 
 const QUEST_ROW_NAMES: readonly { case: string; name: string | null; expected: readonly [string | null, string] }[] = [
   { case: "names its current goblin", name: "Moss", expected: ["Moss", "Moss"] },

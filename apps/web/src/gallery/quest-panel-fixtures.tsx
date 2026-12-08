@@ -23,7 +23,7 @@ const ready = (checks: readonly QuestCheckView[]): QuestStageView["checks"] => (
 export const QUEST_ROWS: readonly QuestRowView[] = [
   { id: "login", persona: "reviewer", state: "working", title: "Login timeout fix", detail: (
       <>
-        Reviewer
+        Moss
         <HarnessMark harness="claude" className="ml-1 size-3" />
       </>
     ),
@@ -52,7 +52,7 @@ export const LOGIN_DETAIL: QuestDetailView = {
       },
     ],
     [
-      { id: "review", name: "Review", persona: "reviewer", state: "working", isReached: true, checks: ready([passed("review", "Review", { byline: `Run by the reviewer on commit ${COMMIT}`, resultText: "approved" }), notRun("security", "Security review", "the reviewer")]) },
+      { id: "review", name: "Review", persona: "reviewer", goblin: "Moss the reviewer", state: "working", isReached: true, checks: ready([passed("review", "Review", { byline: `Run by Moss on commit ${COMMIT}`, resultText: "approved" }), notRun("security", "Security review", "Moss")]) },
       {
         id: "test",
         name: "Test",
