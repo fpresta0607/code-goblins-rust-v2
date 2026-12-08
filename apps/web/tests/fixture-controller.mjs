@@ -293,6 +293,7 @@ export function createFixtureController() {
     isOffline: false,
     projects,
     sessions,
+    catalog,
     tasks,
     operations,
     chats,

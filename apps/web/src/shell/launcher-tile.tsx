@@ -13,7 +13,7 @@ import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 // Tools that still live in the classic workspace.
-export const UNAVAILABLE_TOOLS = ["browser", "files", "git", "connections"] as const satisfies readonly LauncherToolId[];
+export const UNAVAILABLE_TOOLS = ["browser", "files", "git"] as const satisfies readonly LauncherToolId[];
 
 const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
   settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
@@ -54,6 +54,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     if (toolId === "usage") tiles.choose(tile.id, TOOL_RESULTS.usage.content);
     if (toolId === "quests") tiles.choose(tile.id, TOOL_RESULTS.quests.content);
     if (toolId === "terminal") tiles.choose(tile.id, { kind: "terminal", sessionId: null });
+    if (toolId === "connections") tiles.choose(tile.id, { kind: "connections", connectorId: null });
   };
   const isBelow = content.placement === "down";
 

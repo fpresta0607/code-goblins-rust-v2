@@ -3,6 +3,7 @@ import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import { CardsSection } from "./cards-section";
 import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
+import { ConnectionsSection } from "./connections-section";
 import { ControlsSection } from "./controls-section";
 import { FramesSection } from "./frames-section";
 import { GoblinsSection } from "./goblins-section";
@@ -82,6 +83,7 @@ export function Gallery() {
       </GallerySection>
       <SettingsSection />
       <TerminalSection />
+      <ConnectionsSection />
     </div>
   );
 }

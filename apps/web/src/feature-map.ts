@@ -18,7 +18,8 @@ export type FixtureState =
   | "waiting-approval"
   | "waiting-plan"
   | "quests"
-  | "terminals";
+  | "terminals"
+  | "connectors";
 
 type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
 
@@ -46,6 +47,7 @@ export type FeatureId =
   | "quest-check-evidence"
   | "quest-rules"
   | "terminal-screen"
+  | "connection-detail"
   | `launcher-${OfferedTool}`
   | `${Decision["kind"]}-card`
   | "first-run"
@@ -86,6 +88,7 @@ const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "rad
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
+const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -134,12 +137,15 @@ export const FEATURES = {
   "quest-rules": { name: "Rules", mark: "quest-rules", state: "quests", reach: everywhere(OPEN_QUESTS) },
   terminal: { name: "Terminal", mark: "terminal", state: "terminals", reach: everywhere(OPEN_TERMINAL) },
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
+  connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
+  "connection-detail": { name: "Connector detail", mark: "connection-detail", state: "connectors", reach: everywhere([...OPEN_CONNECTIONS, press("GitHub", { isNamePrefix: true, within: "connections" })]) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
   "launcher-usage": { name: "Usage tool", mark: "usage", state: "ready", reach: everywhere([NEW_TILE, press("Usage", { within: "launcher" })]) },
   "launcher-quests": { name: "Quests tool", mark: "quests", state: "quests", reach: everywhere(OPEN_QUESTS) },
   "launcher-terminal": { name: "Terminal tool", mark: "terminal", state: "ready", reach: everywhere(OPEN_TERMINAL) },
+  "launcher-connections": { name: "Connections tool", mark: "connections", state: "ready", reach: everywhere(OPEN_CONNECTIONS) },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },

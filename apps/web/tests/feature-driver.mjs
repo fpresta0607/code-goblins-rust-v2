@@ -146,6 +146,17 @@ function addTerminal(fixture) {
   fixture.sessions.push({ ...fixture.sessions[0], id: "terminal-atlas", address: "terminal-terminal-atlas", created_at_ms: 1, updated_at_ms: 1 });
 }
 
+function addConnectors(fixture) {
+  fixture.catalog.document.auth_profiles.push({ id: "github-login", label: "GitHub login", enabled: true, kind: "bearer_token", readiness: "needs_login", project_roots: [] });
+  fixture.catalog.document.mcp_servers.push(
+    { id: "github", label: "GitHub", enabled: true, transport: { kind: "http", url: "https://mcp.example" }, auth_profile_id: "github-login", allowed_tools: ["search_issues", "create_issue"], approval_required: true, project_roots: [] },
+    { id: "sentry", label: "Sentry", enabled: false, transport: { kind: "http", url: "https://mcp.example" }, allowed_tools: ["list_issues"], approval_required: false, project_roots: [] },
+  );
+  const call = (operation_id, tool, state, minutesAgo) => ({ operation_id, project_id: "atlas", server_id: "github", tool, state, result: null, error: null, created_at_ms: Date.now() - minutesAgo * 60_000 });
+  fixture.operations.push(call("approval-search", "search_issues", "awaiting_approval", 0), call("issue-made", "create_issue", "complete", 30), call("issue-refused", "create_issue", "denied", 180));
+  fixture.approvals.push({ operation_id: "approval-search", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: { query: "login" }, created_at_ms: Date.now() });
+}
+
 const FIXTURE_STATES = {
   "first-run": (fixture) => {
     fixture.agents = {
@@ -210,6 +221,10 @@ const FIXTURE_STATES = {
   terminals: (fixture) => {
     addCeo(fixture);
     addTerminal(fixture);
+  },
+  connectors: (fixture) => {
+    addCeo(fixture);
+    addConnectors(fixture);
   },
 };
 

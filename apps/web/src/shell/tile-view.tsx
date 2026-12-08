@@ -1,4 +1,5 @@
 import { CommandCenterTile } from "./command-center-tile";
+import { ConnectionsTile } from "./connections-tile";
 import { GoblinTile } from "./goblin-tile";
 import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
@@ -26,6 +27,8 @@ export function TileView({ tile }: { tile: Tile }) {
       return <QuestsTile tileId={tile.id} questId={content.questId} />;
     case "terminal":
       return <TerminalTile key={content.sessionId} tileId={tile.id} sessionId={content.sessionId} />;
+    case "connections":
+      return <ConnectionsTile tileId={tile.id} connectorId={content.connectorId} />;
     case "launcher":
       return <LauncherTile tile={tile} content={content} />;
   }

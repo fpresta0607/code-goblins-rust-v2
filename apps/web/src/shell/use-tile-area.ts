@@ -26,6 +26,7 @@ function isSameContent(a: TileContent, b: TileContent): boolean {
 function showsSame(a: TileContent, b: TileContent): boolean {
   if (a.kind === "usage" && b.kind === "usage") return a.chatId === b.chatId;
   if (a.kind === "quests" && b.kind === "quests") return a.questId === b.questId;
+  if (a.kind === "connections" && b.kind === "connections") return a.connectorId === b.connectorId;
   return true;
 }
 
