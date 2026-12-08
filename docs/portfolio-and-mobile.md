@@ -14,6 +14,13 @@ goblinsd portfolio stop three-project-docs
 
 The assigned writable CEO conversation may call `goblins_propose_graph` with `{ "id": "stable-request-id", "plan": { ... } }` using the same plan structure. The controller checks the current owner-bound chat and persists an immutable proposal. A proposal has no launch, credential or approval authority. Home lists proposals, loads their full JSON for review, and requires separate owner authorization to start a plan. Other chats and read-only review cannot submit proposals. The owner may edit before submitting.
 
+The owner answers a stored proposal once, with the controller token.
+`POST /v2/portfolio/proposals/{id}/approve` admits exactly the stored plan through the same checks as a direct submission, in the transaction that records the approval.
+`POST /v2/portfolio/proposals/{id}/decline` takes `{"note": "..."}` with an optional note of at most 512 bytes, records the decline and admits nothing.
+Repeating an identical answer returns the recorded outcome, and a proposal answered one way cannot be answered the other way.
+The proposal listing shows `pending`, `approved` or `declined`, and the CEO reads the same state by repeating its identical proposal call.
+An approval is refused while a different plan already uses the proposed plan ID, so decline a proposal the owner edited and submitted directly.
+
 A playbook is a saved graph for one kind of work.
 The assigned CEO lists them with `goblins_playbooks` and proposes one with `goblins_propose_playbook` and `{ "id": "stable-request-id", "playbook_id": "design-work", "project_id": "...", "objective": "..." }`.
 The controller fills in the project and the objective and stores the result exactly like a `goblins_propose_graph` proposal, so the same owner review applies and nothing is launched.
@@ -26,7 +33,25 @@ A dependency unlocks only when its recorded task reaches Ready. Ready is not a m
 
 A writable task stage and the assigned CEO can exchange instructions and concise progress or blockers through their existing MCP bridges. `goblins_task_message_send` accepts a stable `id` and `text`. The CEO supplies `task_id`. The controller derives a worker's task from its current stage and worktree. `goblins_task_messages` replays the conversation after a cursor, and `goblins_task_message_ack` records receipt of an incoming sequence. The SQLite ledger survives controller restart and carries the conversation into repair stages. Keep secrets and raw output in their existing scoped stores.
 
-Messages operate within the existing authorization for a task. Read-only planning and review stages remain independent. Agents read their messages through the bridge during a turn. Automatic wakeups and provider-supported delivery into a running turn require separate orchestration work.
+Messages operate within the existing authorization for a task. Read-only planning and review stages remain independent. Agents read their messages through the bridge during a turn.
+An unread worker message wakes the CEO as described below.
+A CEO message does not wake a worker, and provider-supported delivery into a running turn requires separate orchestration work.
+
+## CEO wakes
+
+The controller wakes the assigned CEO by queueing one message in its conversation, through the same durable queue Home and the phone use.
+A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, and when the owner approves or declines a proposal.
+The message says what changed and which tool holds the detail.
+It is a controller report, not an owner instruction, and it grants no permission.
+At most one wake is outstanding, so changes that happen while a wake is queued or its turn is running arrive together in the next one.
+A task is reported in the state it holds when the wake is written, so work that already moved on is not reported.
+The cursor and the owed wake are saved in one transaction before the message is queued, and the queue is idempotent by message ID, so a controller restart neither loses a wake nor sends it twice.
+A wake never starts a conversation, and changes are not kept for a CEO that is unassigned or has no turn yet.
+The cursor starts at the first controller tick after this feature is installed, so earlier history is not reported.
+The owner can edit, cancel or send next a queued wake like any other queued message, and a cancelled wake is not sent again.
+`GET /v2/portfolio/ceo` reports the owed wake and the reason when the queue refused it; the refused wake is retried every tick.
+A plan node whose task could not be created is shown in the plan and does not wake the CEO.
+Fixture tests cover these rules; no live agent has received a wake.
 
 ## Optional phone gateway
 

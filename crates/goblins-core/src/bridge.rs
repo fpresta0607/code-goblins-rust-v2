@@ -4,6 +4,7 @@
 use crate::{
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
+    portfolio_queue::ProposalStatus,
     projects::{ProjectService, WriteContext, validate_id},
     state::{StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
@@ -68,6 +69,7 @@ pub struct BridgeService {
     mcp: Arc<McpService>,
     questions: crate::questions::QuestionInbox,
     task_messages: TaskMessages,
+    ceo_wake: crate::ceo_wake::CeoWake,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
     root: PathBuf,
     origin: String,
@@ -94,9 +96,11 @@ impl BridgeService {
         }).await?;
         let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
         let task_messages = TaskMessages::open(store.clone()).await?;
+        let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;
         let service = Arc::new(Self {
             questions,
             task_messages,
+            ceo_wake,
             orchestration: std::sync::OnceLock::new(),
             store,
             projects,
@@ -302,6 +306,24 @@ impl BridgeService {
         Ok(())
     }
 
+    /// Reading an answer in a turn settles it, so no wake repeats it later.
+    async fn owner_decision(
+        &self,
+        scope: &BridgeScope,
+        question_id: String,
+    ) -> Result<Option<crate::questions::Answer>> {
+        let answer = self
+            .questions
+            .decision(scope.project_id.clone(), question_id.clone())
+            .await?;
+        if answer.is_some() {
+            self.ceo_wake
+                .settle_question(&scope.project_id, &question_id)
+                .await?;
+        }
+        Ok(answer)
+    }
+
     async fn propose_plan(
         &self,
         scope: &BridgeScope,
@@ -311,7 +333,17 @@ impl BridgeService {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
         let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
-        Ok(json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}))
+        Ok(match proposal.status {
+            ProposalStatus::Pending => {
+                json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false})
+            }
+            ProposalStatus::Approved { .. } => {
+                json!({"proposal_id":proposal.id,"status":"approved","plan_id":proposal.spec.id})
+            }
+            ProposalStatus::Declined { note, .. } => {
+                json!({"proposal_id":proposal.id,"status":"declined","owner_note":note})
+            }
+        })
     }
 
     pub async fn call(&self, scope: &BridgeScope, call: AgentToolCall) -> Result<Value> {
@@ -384,10 +416,15 @@ impl BridgeService {
                         recommended: a.recommended,
                     })
                     .await?;
-                let answer = self
-                    .questions
-                    .decision(scope.project_id.clone(), id)
-                    .await?;
+                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+                if portfolio.ceo().await?.is_some_and(|ceo| {
+                    ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id
+                }) {
+                    self.ceo_wake
+                        .track_question(&scope.project_id, &id, &a.id)
+                        .await?;
+                }
+                let answer = self.owner_decision(scope, id).await?;
                 Ok(json!({"id":a.id, "answer":answer}))
             }
             "goblins_owner_decision" => {
@@ -398,9 +435,7 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let id = scoped_question_id(&scope.chat_id, &a.id)?;
-                Ok(
-                    json!({"id":a.id,"answer":self.questions.decision(scope.project_id.clone(),id).await?}),
-                )
+                Ok(json!({"id":a.id,"answer":self.owner_decision(scope, id).await?}))
             }
             "goblins_task_message_send" => Ok(serde_json::to_value(
                 self.task_messages
@@ -663,7 +698,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_graph",
-            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner reviews and explicitly authorizes the plan in Home.",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
             json!({"id":string(),"plan":{"type":"object"}}),
             vec!["id", "plan"],
         ),
@@ -675,7 +710,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_playbook",
-            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner reviews and explicitly authorizes the plan in Home. The id names the proposal and the plan; keep it stable. Say which playbook you chose and why.",
+            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Say which playbook you chose and why.",
             json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string()}),
             vec!["id", "playbook_id", "project_id", "objective"],
         ),

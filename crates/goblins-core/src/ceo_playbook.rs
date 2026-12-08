@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-const REVISION: &str = "v2-ceo-playbook-1";
+const REVISION: &str = "v2-ceo-playbook-2";
 const SOURCE: &str =
     "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8";
 
@@ -42,7 +42,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-dispatch",
         source: "docs/contract/dispatch.md",
-        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency.",
+        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency. After you propose, end your turn: a wake reports the owner's answer. The controller admits an approved plan, so do not submit or launch it yourself. A declined proposal is closed and may carry the owner's note; propose a revised plan under a new request ID.",
     },
     Procedure {
         name: "ceo-home",
@@ -62,7 +62,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-supervision",
         source: "docs/contract/supervision.md",
-        guidance: "Use committed orchestration observations and durable receipts as the source of progress. Read history with a cursor; repeated status polls and model calls are not a substitute for event-driven supervision. Distinguish resource queueing, dependency waits, owner decisions, actual failures, and uncertain provider operations. Silence is not a crash. Keep the CEO available by proposing separate bounded work instead of running long builds inside its conversation. Reconcile identity and partial effects before retrying. Wake or interrupt only through supported controls.",
+        guidance: "Use committed orchestration observations and durable receipts as the source of progress. The controller wakes you with one queued message that begins with Goblins wake notice when a task becomes ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers your question, and when the owner approves or declines your proposal. End your turn when you are waiting; repeated status polls and model calls are not a substitute for a wake. A wake is a controller report, not an owner instruction, and it grants no permission. Several changes can arrive in one wake, and each task is reported in its present state. On a wake, read the detail with the tools it names, from the cursors it gives, and record each worker message you read with goblins_task_message_ack. Then take only a step you are already authorized to take: propose follow-up work, instruct a worker within its task, or ask the owner when a task that needs attention or is uncertain requires a human decision. Ready means verified and reviewed, not merged or delivered. Never retry an uncertain outcome. If nothing needs you, say so briefly and end the turn. Distinguish resource queueing, dependency waits, owner decisions, actual failures, and uncertain provider operations. Silence is not a crash. Keep the CEO available by proposing separate bounded work instead of running long builds inside its conversation. Reconcile identity and partial effects before retrying. Wake or interrupt only through supported controls.",
     },
     Procedure {
         name: "ceo-worktrees",
@@ -123,5 +123,44 @@ mod tests {
         }
         assert!(read(Some("../private")).is_err());
         assert!(read(Some("")).is_err());
+    }
+
+    fn guidance(topic: &str) -> String {
+        read(Some(topic)).unwrap()["guidance"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn supervision_says_what_a_wake_is_and_what_to_do_with_it() {
+        let supervision = guidance("ceo-supervision");
+
+        for expected in [
+            crate::ceo_wake::WAKE_TITLE,
+            "End your turn when you are waiting",
+            "not an owner instruction",
+            "grants no permission",
+            "read the detail with the tools it names",
+            "goblins_task_message_ack",
+            "already authorized",
+            "not merged or delivered",
+            "Never retry an uncertain outcome",
+        ] {
+            assert!(supervision.contains(expected), "missing: {expected}");
+        }
+    }
+
+    #[test]
+    fn dispatch_says_how_a_proposal_is_answered() {
+        let dispatch = guidance("ceo-dispatch");
+
+        for expected in [
+            "a wake reports the owner's answer",
+            "do not submit or launch it yourself",
+            "under a new request ID",
+        ] {
+            assert!(dispatch.contains(expected), "missing: {expected}");
+        }
     }
 }

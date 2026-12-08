@@ -15,6 +15,7 @@ use uuid::Uuid;
 const MAX_PLANS: usize = 64;
 const MAX_PROPOSALS: usize = 64;
 const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
+const MAX_DECLINE_NOTE_BYTES: usize = 512;
 const MAX_NODES: usize = 32;
 const MAX_RUNS: u32 = 16;
 
@@ -110,12 +111,50 @@ pub struct Dispatch {
 
 /// A CEO-authored graph is a proposal only. Its immutable task templates do
 /// not create reservations, grant credentials, or authorize execution.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PlanProposal {
     pub id: String,
     pub chat_id: String,
     pub created_at_ms: i64,
     pub spec: PlanSpec,
+    #[serde(flatten)]
+    pub status: ProposalStatus,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredProposal {
+    id: String,
+    chat_id: String,
+    created_at_ms: i64,
+    spec: PlanSpec,
+}
+
+/// The owner's one recorded answer to a proposal. It never changes afterwards.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProposalStatus {
+    Pending,
+    Approved {
+        resolved_at_ms: i64,
+    },
+    Declined {
+        resolved_at_ms: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProposalDecision {
+    Approve,
+    Decline { note: Option<String> },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProposalOutcome {
+    pub proposal: PlanProposal,
+    /// The submitted plan of an approved proposal.
+    pub plan: Option<PlanRecord>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -127,6 +166,8 @@ pub struct ProposalSummary {
     pub title: String,
     pub node_count: usize,
     pub project_ids: BTreeSet<String>,
+    #[serde(flatten)]
+    pub status: ProposalStatus,
 }
 
 pub struct PortfolioQueue(StateStore);
@@ -268,19 +309,85 @@ fn save(db: &Connection, plan: &StoredPlan) -> Result<()> {
     Ok(())
 }
 
+/// The one admission path for a plan, shared by a direct owner submission and
+/// an approved proposal. The caller owns the transaction.
+fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> {
+    validate(&spec)?;
+    if let Some(existing) = load(db, &spec.id)? {
+        if existing.spec != spec {
+            return Err(invalid("plan ID already describes different work"));
+        }
+        return Ok(existing.record);
+    }
+    let count: i64 = db.query_row("SELECT count(*) FROM portfolio_plans_v1", [], |r| r.get(0))?;
+    if count >= MAX_PLANS as i64 {
+        return Err(invalid("portfolio plan history limit reached"));
+    }
+    if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
+        return Err(invalid("portfolio deadline has already passed"));
+    }
+    let record = PlanRecord {
+        id: spec.id.clone(),
+        title: spec.title.clone(),
+        max_active: spec.max_active,
+        deadline_ms: spec.deadline_ms,
+        total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
+        stopped: false,
+        runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
+    };
+    save(
+        db,
+        &StoredPlan {
+            spec,
+            record: record.clone(),
+        },
+    )?;
+    Ok(record)
+}
+
+const PROPOSAL_ROWS: &str = "SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposals_v1 p LEFT JOIN portfolio_proposal_resolutions_v1 r ON r.proposal_id=p.id";
+
+fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
+    let stored: StoredProposal = serde_json::from_str(&row.get::<_, String>(0)?)?;
+    let decision: Option<String> = row.get(1)?;
+    let status = match (decision.as_deref(), row.get::<_, Option<i64>>(3)?) {
+        (None, None) => ProposalStatus::Pending,
+        (Some("approved"), Some(resolved_at_ms)) => ProposalStatus::Approved { resolved_at_ms },
+        (Some("declined"), Some(resolved_at_ms)) => ProposalStatus::Declined {
+            resolved_at_ms,
+            note: row.get(2)?,
+        },
+        _ => return Err(invalid("stored proposal resolution is invalid")),
+    };
+    Ok(PlanProposal {
+        id: stored.id,
+        chat_id: stored.chat_id,
+        created_at_ms: stored.created_at_ms,
+        spec: stored.spec,
+        status,
+    })
+}
+
+fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProposal>> {
+    let mut statement = db.prepare(&format!("{PROPOSAL_ROWS} WHERE p.id=?1"))?;
+    let mut rows = statement.query([id])?;
+    rows.next()?.map(read_proposal).transpose()
+}
+
 impl PortfolioQueue {
     pub async fn open(store: StateStore) -> Result<Self> {
         store.call(|db, _| {
             db.execute_batch("CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
-                CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));")?;
+                CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
+                CREATE TABLE IF NOT EXISTS portfolio_proposal_resolutions_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,proposal_id TEXT NOT NULL UNIQUE REFERENCES portfolio_proposals_v1(id),decision TEXT NOT NULL CHECK(decision IN ('approved','declined')),note TEXT,resolved_at_ms INTEGER NOT NULL);")?;
             Ok(())
         }).await?;
         Ok(Self(store))
     }
 
     /// The MCP caller must verify that the source is the currently bound
-    /// CEO chat. This service only persists a proposal. `submit` is a
-    /// separate owner operation even if an agent asks to run the graph.
+    /// CEO chat. This service only persists a proposal. `submit` and `resolve`
+    /// are separate owner operations even if an agent asks to run the graph.
     pub async fn propose(
         &self,
         id: String,
@@ -296,15 +403,7 @@ impl PortfolioQueue {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                let previous: Option<String> = tx
-                    .query_row(
-                        "SELECT body FROM portfolio_proposals_v1 WHERE id=?1",
-                        [&id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(previous) = previous {
-                    let proposal: PlanProposal = serde_json::from_str(&previous)?;
+                if let Some(proposal) = load_proposal(&tx, &id)? {
                     if proposal.chat_id != chat_id || proposal.spec != spec {
                         return Err(invalid("proposal ID already identifies another graph"));
                     }
@@ -317,7 +416,7 @@ impl PortfolioQueue {
                 if count >= MAX_PROPOSALS as i64 {
                     return Err(invalid("portfolio proposal history limit reached"));
                 }
-                let proposal = PlanProposal {
+                let stored = StoredProposal {
                     id,
                     chat_id,
                     created_at_ms: clock.now_ms(),
@@ -325,10 +424,85 @@ impl PortfolioQueue {
                 };
                 tx.execute(
                     "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
-                    params![proposal.id, serde_json::to_string(&proposal)?],
+                    params![stored.id, serde_json::to_string(&stored)?],
                 )?;
                 tx.commit()?;
-                Ok(proposal)
+                Ok(PlanProposal {
+                    id: stored.id,
+                    chat_id: stored.chat_id,
+                    created_at_ms: stored.created_at_ms,
+                    spec: stored.spec,
+                    status: ProposalStatus::Pending,
+                })
+            })
+            .await
+    }
+
+    /// The owner's answer to a stored proposal. Approval admits exactly the
+    /// stored plan in the transaction that records the answer; a decline admits
+    /// nothing. An identical repeat returns the recorded outcome.
+    pub async fn resolve(&self, id: String, decision: ProposalDecision) -> Result<ProposalOutcome> {
+        if let ProposalDecision::Decline { note: Some(note) } = &decision
+            && (note.trim().is_empty()
+                || note.len() > MAX_DECLINE_NOTE_BYTES
+                || note.contains('\0'))
+        {
+            return Err(invalid(
+                "decline note must contain 1 to 512 bytes of text without NUL",
+            ));
+        }
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let mut proposal =
+                    load_proposal(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+                let now = clock.now_ms();
+                match (&proposal.status, &decision) {
+                    (ProposalStatus::Pending, ProposalDecision::Approve) => {
+                        tx.execute(
+                            "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,resolved_at_ms) VALUES(?1,'approved',?2)",
+                            params![id, now],
+                        )?;
+                        proposal.status = ProposalStatus::Approved {
+                            resolved_at_ms: now,
+                        };
+                    }
+                    (ProposalStatus::Pending, ProposalDecision::Decline { note }) => {
+                        tx.execute(
+                            "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,note,resolved_at_ms) VALUES(?1,'declined',?2,?3)",
+                            params![id, note, now],
+                        )?;
+                        proposal.status = ProposalStatus::Declined {
+                            resolved_at_ms: now,
+                            note: note.clone(),
+                        };
+                    }
+                    (ProposalStatus::Approved { .. }, ProposalDecision::Approve) => {}
+                    (
+                        ProposalStatus::Declined { note: recorded, .. },
+                        ProposalDecision::Decline { note },
+                    ) => {
+                        if recorded != note {
+                            return Err(invalid(
+                                "proposal was already declined with a different note",
+                            ));
+                        }
+                    }
+                    (ProposalStatus::Approved { .. }, ProposalDecision::Decline { .. }) => {
+                        return Err(invalid("proposal was already approved"));
+                    }
+                    (ProposalStatus::Declined { .. }, ProposalDecision::Approve) => {
+                        return Err(invalid("proposal was already declined"));
+                    }
+                }
+                let plan = match decision {
+                    ProposalDecision::Approve => {
+                        Some(submit_plan(&tx, now, proposal.spec.clone())?)
+                    }
+                    ProposalDecision::Decline { .. } => None,
+                };
+                tx.commit()?;
+                Ok(ProposalOutcome { proposal, plan })
             })
             .await
     }
@@ -336,11 +510,11 @@ impl PortfolioQueue {
     pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
         self.0
             .call(|db, _| {
-                let mut stmt = db.prepare("SELECT body FROM portfolio_proposals_v1 ORDER BY id")?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                let mut stmt = db.prepare(PROPOSAL_ROWS)?;
+                let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
-                for row in rows {
-                    let proposal: PlanProposal = serde_json::from_str(&row?)?;
+                while let Some(row) = rows.next()? {
+                    let proposal = read_proposal(row)?;
                     proposals.push(ProposalSummary {
                         id: proposal.id,
                         chat_id: proposal.chat_id,
@@ -354,6 +528,7 @@ impl PortfolioQueue {
                             .iter()
                             .filter_map(|node| node.task["project_id"].as_str().map(str::to_owned))
                             .collect(),
+                        status: proposal.status,
                     });
                 }
                 proposals
@@ -366,56 +541,16 @@ impl PortfolioQueue {
     pub async fn proposal(&self, id: String) -> Result<PlanProposal> {
         self.0
             .call(move |db, _| {
-                let body: Option<String> = db
-                    .query_row(
-                        "SELECT body FROM portfolio_proposals_v1 WHERE id=?1",
-                        [&id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                Ok(serde_json::from_str(
-                    &body.ok_or_else(|| invalid("unknown portfolio proposal"))?,
-                )?)
+                load_proposal(db, &id)?.ok_or_else(|| invalid("unknown portfolio proposal"))
             })
             .await
     }
 
     pub async fn submit(&self, spec: PlanSpec) -> Result<PlanRecord> {
-        validate(&spec)?;
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                if let Some(existing) = load(&tx, &spec.id)? {
-                    if existing.spec != spec {
-                        return Err(invalid("plan ID already describes different work"));
-                    }
-                    return Ok(existing.record);
-                }
-                let count: i64 =
-                    tx.query_row("SELECT count(*) FROM portfolio_plans_v1", [], |r| r.get(0))?;
-                if count >= MAX_PLANS as i64 {
-                    return Err(invalid("portfolio plan history limit reached"));
-                }
-                let now = clock.now_ms();
-                if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
-                    return Err(invalid("portfolio deadline has already passed"));
-                }
-                let record = PlanRecord {
-                    id: spec.id.clone(),
-                    title: spec.title.clone(),
-                    max_active: spec.max_active,
-                    deadline_ms: spec.deadline_ms,
-                    total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
-                    stopped: false,
-                    runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
-                };
-                save(
-                    &tx,
-                    &StoredPlan {
-                        spec,
-                        record: record.clone(),
-                    },
-                )?;
+                let record = submit_plan(&tx, clock.now_ms(), spec)?;
                 tx.commit()?;
                 Ok(record)
             })
