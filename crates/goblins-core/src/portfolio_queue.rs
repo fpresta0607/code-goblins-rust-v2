@@ -12,8 +12,12 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-const MAX_PLANS: usize = 64;
-const MAX_PROPOSALS: usize = 64;
+/// Plans the scheduler still has to look at on every pass.
+const MAX_OPEN_PLANS: usize = 64;
+/// Proposals the owner has not answered yet.
+const MAX_PENDING_PROPOSALS: usize = 64;
+/// Finished plans and answered proposals a listing returns, newest first.
+const MAX_LISTED_HISTORY: usize = 64;
 const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const MAX_DECLINE_NOTE_BYTES: usize = 512;
 pub(crate) const MAX_NODES: usize = 32;
@@ -101,6 +105,10 @@ pub struct PlanRecord {
     pub deadline_ms: Option<i64>,
     pub total_runs: u32,
     pub stopped: bool,
+    /// Set once nothing in the plan can still be claimed or change. A finished
+    /// plan is no longer reconciled and does not count against the plan limit.
+    #[serde(default)]
+    pub finished_at_ms: Option<i64>,
     pub runs: Vec<RunRecord>,
 }
 
@@ -333,10 +341,34 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
     }
 }
 
-fn all(db: &Connection) -> Result<Vec<StoredPlan>> {
-    let mut stmt = db.prepare("SELECT body FROM portfolio_plans_v1 ORDER BY id")?;
+const OPEN: &str = "json_extract(body,'$.record.finished_at_ms') IS NULL";
+
+fn open_plans(db: &Connection) -> Result<Vec<StoredPlan>> {
+    let mut stmt = db.prepare(&format!(
+        "SELECT body FROM portfolio_plans_v1 WHERE {OPEN} ORDER BY id"
+    ))?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+}
+
+/// Whether nothing in the plan can still be claimed or change. An unresolved
+/// node keeps a plan open until the owner stops it; after a stop only work
+/// the controller is still driving does.
+fn is_finished(record: &PlanRecord) -> bool {
+    record
+        .runs
+        .iter()
+        .flat_map(|run| &run.nodes)
+        .all(|node| match node.phase {
+            Phase::Stopped => true,
+            Phase::Pending | Phase::Dispatching => false,
+            Phase::Uncertain => record.stopped,
+            Phase::Linked => match node.task_state {
+                Some(TaskState::Ready | TaskState::Cancelled) => true,
+                Some(state) => record.stopped && !active(state),
+                None => false,
+            },
+        })
 }
 
 fn load(db: &Connection, id: &str) -> Result<Option<StoredPlan>> {
@@ -376,9 +408,15 @@ fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> 
         }
         return Ok(existing.record);
     }
-    let count: i64 = db.query_row("SELECT count(*) FROM portfolio_plans_v1", [], |r| r.get(0))?;
-    if count >= MAX_PLANS as i64 {
-        return Err(invalid("portfolio plan history limit reached"));
+    let open: i64 = db.query_row(
+        &format!("SELECT count(*) FROM portfolio_plans_v1 WHERE {OPEN}"),
+        [],
+        |r| r.get(0),
+    )?;
+    if open >= MAX_OPEN_PLANS as i64 {
+        return Err(invalid(
+            "too many portfolio plans are still open; stop one or let one finish",
+        ));
     }
     if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
         return Err(invalid("portfolio deadline has already passed"));
@@ -390,6 +428,7 @@ fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> 
         deadline_ms: spec.deadline_ms,
         total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
         stopped: false,
+        finished_at_ms: None,
         runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
     };
     save(
@@ -437,6 +476,8 @@ impl PortfolioQueue {
             db.execute_batch("CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
                 CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
                 CREATE TABLE IF NOT EXISTS portfolio_proposal_resolutions_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,proposal_id TEXT NOT NULL UNIQUE REFERENCES portfolio_proposals_v1(id),decision TEXT NOT NULL CHECK(decision IN ('approved','declined')),note TEXT,resolved_at_ms INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS portfolio_open_plans_v1 ON portfolio_plans_v1(id) WHERE json_extract(body,'$.record.finished_at_ms') IS NULL;
+                CREATE INDEX IF NOT EXISTS portfolio_finished_plans_v1 ON portfolio_plans_v1(json_extract(body,'$.record.finished_at_ms')) WHERE json_extract(body,'$.record.finished_at_ms') IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS portfolio_stalls_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL,node_id TEXT NOT NULL,project_id TEXT NOT NULL,title TEXT NOT NULL,reason TEXT NOT NULL,created_at_ms INTEGER NOT NULL);")?;
             Ok(())
         }).await?;
@@ -467,12 +508,16 @@ impl PortfolioQueue {
                     }
                     return Ok(proposal);
                 }
-                let count: i64 =
-                    tx.query_row("SELECT count(*) FROM portfolio_proposals_v1", [], |r| {
-                        r.get(0)
-                    })?;
-                if count >= MAX_PROPOSALS as i64 {
-                    return Err(invalid("portfolio proposal history limit reached"));
+                // Each resolution answers exactly one stored proposal.
+                let pending: i64 = tx.query_row(
+                    "SELECT (SELECT count(*) FROM portfolio_proposals_v1)-(SELECT count(*) FROM portfolio_proposal_resolutions_v1)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if pending >= MAX_PENDING_PROPOSALS as i64 {
+                    return Err(invalid(
+                        "too many portfolio proposals await the owner's answer",
+                    ));
                 }
                 let stored = StoredProposal {
                     id,
@@ -565,10 +610,21 @@ impl PortfolioQueue {
             .await
     }
 
+    /// Every proposal the owner has not answered, and the most recently
+    /// answered ones. An older proposal is still read by its ID.
     pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
         self.0
             .call(|db, _| {
-                let mut stmt = db.prepare(PROPOSAL_ROWS)?;
+                let mut stmt = db.prepare(&format!(
+                    "SELECT body,decision,note,resolved_at_ms FROM (
+                        SELECT p.body,NULL AS decision,NULL AS note,NULL AS resolved_at_ms FROM portfolio_proposals_v1 p
+                        WHERE NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 r WHERE r.proposal_id=p.id))
+                     UNION ALL
+                     SELECT body,decision,note,resolved_at_ms FROM (
+                        SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposal_resolutions_v1 r
+                        JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
+                        ORDER BY r.seq DESC LIMIT {MAX_LISTED_HISTORY})"
+                ))?;
                 let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
                 while let Some(row) = rows.next()? {
@@ -621,9 +677,20 @@ impl PortfolioQueue {
             .await
     }
 
+    /// Every open plan, then the most recently finished ones.
     pub async fn list(&self) -> Result<Vec<PlanRecord>> {
         self.0
-            .call(|db, _| Ok(all(db)?.into_iter().map(|plan| plan.record).collect()))
+            .call(|db, _| {
+                let mut plans = open_plans(db)?;
+                let mut stmt = db.prepare(&format!(
+                    "SELECT body FROM portfolio_plans_v1 WHERE json_extract(body,'$.record.finished_at_ms') IS NOT NULL
+                     ORDER BY json_extract(body,'$.record.finished_at_ms') DESC LIMIT {MAX_LISTED_HISTORY}"
+                ))?;
+                for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    plans.push(serde_json::from_str(&row?)?);
+                }
+                Ok(plans.into_iter().map(|plan| plan.record).collect())
+            })
             .await
     }
 
@@ -632,7 +699,7 @@ impl PortfolioQueue {
         self.0
             .call(|db, _| {
                 let mut waiting = Vec::new();
-                for plan in all(db)? {
+                for plan in open_plans(db)? {
                     let record = plan.record;
                     for node in record.runs.into_iter().flat_map(|run| run.nodes) {
                         if node.phase == Phase::Pending {
@@ -684,7 +751,7 @@ impl PortfolioQueue {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
-                let mut plans = all(&tx)?;
+                let mut plans = open_plans(&tx)?;
                 let active_count = tasks.values().filter(|state| active(**state)).count();
                 let mut candidates = Vec::new();
                 let mut stalls = Vec::new();
@@ -822,7 +889,10 @@ impl PortfolioQueue {
                         task,
                     }
                 });
-                for plan in &plans {
+                for plan in &mut plans {
+                    if is_finished(&plan.record) {
+                        plan.record.finished_at_ms = Some(now);
+                    }
                     save(&tx, plan)?;
                 }
                 for (plan_id, node) in &stalls {

@@ -351,6 +351,14 @@ impl BridgeService {
         Ok(())
     }
 
+    async fn is_assigned_ceo(&self, scope: &BridgeScope) -> Result<bool> {
+        let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+        Ok(portfolio
+            .ceo()
+            .await?
+            .is_some_and(|ceo| ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id))
+    }
+
     /// Reading an answer in a turn settles it, so no wake repeats it later.
     async fn owner_decision(
         &self,
@@ -510,10 +518,7 @@ impl BridgeService {
                         recommended: a.recommended,
                     })
                     .await?;
-                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
-                if portfolio.ceo().await?.is_some_and(|ceo| {
-                    ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id
-                }) {
+                if self.is_assigned_ceo(scope).await? {
                     self.ceo_wake
                         .track_question(&scope.project_id, &id, &a.id)
                         .await?;
@@ -532,7 +537,13 @@ impl BridgeService {
                     id: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                let mut id = scoped_question_id(&scope.chat_id, &a.id)?;
+                if self.is_assigned_ceo(scope).await? {
+                    id = self
+                        .ceo_wake
+                        .question_id(&scope.project_id, &a.id, id)
+                        .await?;
+                }
                 Ok(json!({"id":a.id,"answer":self.owner_decision(scope, id).await?}))
             }
             "goblins_task_message_send" => Ok(serde_json::to_value(

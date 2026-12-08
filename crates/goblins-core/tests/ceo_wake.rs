@@ -149,13 +149,31 @@ impl Fixture {
         let questions = QuestionInbox::open(store.clone()).await.unwrap();
         Orchestration::open(store.clone()).await.unwrap();
         let wake = CeoWake::open(store).await.unwrap();
-        chats
+        let fixture = Self {
+            root,
+            database: state_dir.join("state.sqlite3"),
+            sessions,
+            chats,
+            bridge,
+            portfolio,
+            proposals,
+            questions,
+            wake,
+            _tasks: tasks,
+        };
+        fixture.create_chat(CEO).await;
+        fixture
+    }
+
+    /// A conversation in the registered project that has no turn yet.
+    async fn create_chat(&self, id: &str) {
+        self.chats
             .create(ChatCreateRequest {
-                id: CEO.into(),
+                id: id.into(),
                 title: None,
                 kind: HarnessKind::Codex,
                 executable: "/bin/true".into(),
-                cwd: source,
+                cwd: self.root.path().join(PROJECT),
                 model: None,
                 resources: ResourceRequest {
                     memory_bytes: 1024 * 1024,
@@ -168,18 +186,26 @@ impl Fixture {
             })
             .await
             .unwrap();
-        Self {
-            root,
-            database: state_dir.join("state.sqlite3"),
-            sessions,
-            chats,
-            bridge,
-            portfolio,
-            proposals,
-            questions,
-            wake,
-            _tasks: tasks,
-        }
+    }
+
+    /// The owner hands the CEO role to `chat`, a new conversation, and starts it.
+    async fn succeed_with_started(&self, chat: &str) {
+        self.create_chat(chat).await;
+        self.portfolio
+            .succeed(self.portfolio.ceo().await.unwrap().unwrap(), chat.into())
+            .await
+            .unwrap();
+        self.chats
+            .turn(
+                chat,
+                TurnRequest {
+                    id: "start".into(),
+                    text: "Begin supervising.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        self.complete_turn_in(chat, "start").await;
     }
 
     /// An assigned CEO whose first turn has completed.
@@ -221,9 +247,13 @@ impl Fixture {
     /// Ends a CEO turn the way a finished wrapper does: a private receipt and
     /// a terminal that exited. Pending queued messages may then be dispatched.
     async fn complete_turn(&self, turn_id: &str) {
+        self.complete_turn_in(CEO, turn_id).await;
+    }
+
+    async fn complete_turn_in(&self, chat_id: &str, turn_id: &str) {
         self.chats.tick().await.unwrap();
         self.sessions.tick().await.unwrap();
-        let chat = self.chats.status(CEO).await.unwrap();
+        let chat = self.chats.status(chat_id).await.unwrap();
         let turn = chat.turns.iter().find(|turn| turn.id == turn_id).unwrap();
         let address = self
             .sessions
@@ -236,14 +266,14 @@ impl Fixture {
             .sql()
             .query_row(
                 "SELECT stored FROM harness_turns WHERE chat_id=?1 AND id=?2",
-                params![CEO, turn_id],
+                params![chat_id, turn_id],
                 |row| row.get(0),
             )
             .unwrap();
         let stored: Value = serde_json::from_str(&stored).unwrap();
         write_json(
             &PathBuf::from(stored["directory"].as_str().unwrap()).join("result.json"),
-            &json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":"provider-ceo","exit_code":0,"error":null}),
+            &json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":format!("provider-{chat_id}"),"exit_code":0,"error":null}),
         )
         .unwrap();
         let path = self.root.path().join("terminals.json");
@@ -255,7 +285,7 @@ impl Fixture {
         fs::write(path, terminals.to_string()).unwrap();
         self.sessions.tick().await.unwrap();
         self.chats.tick().await.unwrap();
-        let chat = self.chats.status(CEO).await.unwrap();
+        let chat = self.chats.status(chat_id).await.unwrap();
         let turn = chat.turns.iter().find(|turn| turn.id == turn_id).unwrap();
         assert_eq!(turn.state, TurnState::Completed, "{:?}", turn.error);
     }
@@ -788,6 +818,159 @@ async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
         "{}",
         wakes[0]
     );
+}
+
+#[tokio::test]
+async fn a_successor_receives_the_wake_that_the_full_conversation_refused() {
+    // Arrange: a CEO conversation whose queue is full, so the owed wake is refused.
+    let f = Fixture::started().await;
+    f.tick().await;
+    for number in 0..64 {
+        f.chats
+            .enqueue(
+                CEO,
+                TurnRequest {
+                    id: format!("owner-{number}"),
+                    text: "Owner message.".into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    f.task("task-1", "ready");
+    f.tick().await;
+    let refused = f.wake.status().await.unwrap();
+    f.create_chat("ceo-2").await;
+
+    // Act: the owner hands the role over, and later starts the successor.
+    let successor = f
+        .portfolio
+        .succeed(f.portfolio.ceo().await.unwrap().unwrap(), "ceo-2".into())
+        .await
+        .unwrap();
+    f.tick().await;
+    let before_start = f.wake.status().await.unwrap();
+    let queued_before_start = f.chats.status("ceo-2").await.unwrap().message_queue.len();
+    f.chats
+        .turn(
+            "ceo-2",
+            TurnRequest {
+                id: "start".into(),
+                text: "Begin supervising.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    f.complete_turn_in("ceo-2", "start").await;
+    f.tick().await;
+
+    // Assert
+    assert!(refused.pending_id.is_some() && !refused.is_enqueued);
+    assert_eq!(successor.chat_id, "ceo-2");
+    assert_eq!(before_start.pending_id, refused.pending_id);
+    assert!(!before_start.is_enqueued);
+    assert_eq!(queued_before_start, 0);
+    let delivered = f.wake.status().await.unwrap();
+    assert_eq!(delivered.pending_id, refused.pending_id);
+    assert!(delivered.is_enqueued);
+    assert_eq!(delivered.last_error, None);
+    let queue = f.chats.status("ceo-2").await.unwrap().message_queue;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(Some(&queue[0].id), refused.pending_id.as_ref());
+    assert!(queue[0].text.contains("Task task-1 "));
+    assert!(f.wakes().await.is_empty());
+    assert_eq!(f.chats.status(CEO).await.unwrap().turns[0].id, "start");
+}
+
+#[tokio::test]
+async fn only_the_named_current_conversation_is_succeeded_and_a_repeat_changes_nothing() {
+    // Arrange
+    let f = Fixture::new().await;
+    f.assign_ceo().await;
+    f.create_chat("ceo-2").await;
+    f.create_chat("ceo-3").await;
+    let current = f.portfolio.ceo().await.unwrap().unwrap();
+
+    // Act
+    let first = f
+        .portfolio
+        .succeed(current.clone(), "ceo-2".into())
+        .await
+        .unwrap();
+    let repeated = f
+        .portfolio
+        .succeed(current.clone(), "ceo-2".into())
+        .await
+        .unwrap();
+    let stale = f.portfolio.succeed(current.clone(), "ceo-3".into()).await;
+    let unknown = f.portfolio.succeed(first.clone(), "missing".into()).await;
+    let itself = f.portfolio.succeed(first.clone(), "ceo-2".into()).await;
+
+    // Assert
+    assert_eq!(first.chat_id, "ceo-2");
+    assert_eq!(repeated, first);
+    assert!(
+        stale
+            .unwrap_err()
+            .to_string()
+            .contains("CEO assignment changed")
+    );
+    assert!(unknown.is_err() && itself.is_err());
+    assert_eq!(f.portfolio.ceo().await.unwrap(), Some(first));
+    assert_eq!(f.portfolio.predecessors().await.unwrap(), [CEO]);
+}
+
+#[tokio::test]
+async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() {
+    // Arrange: the first CEO conversation proposed a plan and asked a question.
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.proposals
+        .propose("proposal-1".into(), CEO.into(), plan())
+        .await
+        .unwrap();
+    f.tool(
+        &f.ceo_scope(),
+        "goblins_ask_owner",
+        json!({"id":"pick-base","prompt":"Which base?","choices":["main","release"]}),
+    )
+    .await;
+    f.succeed_with_started("ceo-2").await;
+    let successor = BridgeScope {
+        chat_id: "ceo-2".into(),
+        ..f.ceo_scope()
+    };
+
+    // Act: the owner answers both after the handover.
+    f.proposals
+        .resolve("proposal-1".into(), ProposalDecision::Approve)
+        .await
+        .unwrap();
+    f.answer_question().await;
+    f.tick().await;
+    let read = f
+        .tool(
+            &successor,
+            "goblins_owner_decision",
+            json!({"id":"pick-base"}),
+        )
+        .await;
+
+    // Assert
+    let queue = f.chats.status("ceo-2").await.unwrap().message_queue;
+    assert_eq!(queue.len(), 1);
+    assert!(
+        queue[0]
+            .text
+            .contains(r#"- The owner approved your proposal for plan plan-1 "Portfolio"."#)
+    );
+    assert!(
+        queue[0]
+            .text
+            .contains("- The owner answered your question pick-base.")
+    );
+    assert_eq!(read["answer"]["index"], 0);
+    assert!(f.wakes().await.is_empty());
 }
 
 #[tokio::test]

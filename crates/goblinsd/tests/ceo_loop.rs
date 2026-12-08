@@ -442,9 +442,18 @@ impl Fixture {
         value
     }
 
-    fn ceo_capability(&self) -> String {
+    /// The scoped bridge capability of the conversation that is the CEO now.
+    async fn ceo_capability(&self) -> String {
+        let ceo = self.application.portfolio.ceo().await.unwrap().unwrap();
         let descriptor: Value = serde_json::from_slice(
-            &fs::read(self.root.path().join("state/bridges/ceo/bridge.json")).unwrap(),
+            &fs::read(
+                self.root
+                    .path()
+                    .join("state/bridges")
+                    .join(ceo.chat_id)
+                    .join("bridge.json"),
+            )
+            .unwrap(),
         )
         .unwrap();
         descriptor["capability_token"].as_str().unwrap().to_owned()
@@ -456,7 +465,10 @@ impl Fixture {
             "POST",
             "/v2/agent/tools/call",
             Some(json!({"name":name,"arguments":arguments})),
-            Some(("Authorization", format!("Bearer {}", self.ceo_capability()))),
+            Some((
+                "Authorization",
+                format!("Bearer {}", self.ceo_capability().await),
+            )),
         )
         .await
     }
@@ -636,7 +648,7 @@ async fn resolving_a_proposal_requires_the_owner_token() {
     let proposal = f.propose("ceo-plan").await;
 
     for action in ["approve", "decline"] {
-        for credential in [None, Some(("X-Goblins-Token", f.ceo_capability()))] {
+        for credential in [None, Some(("X-Goblins-Token", f.ceo_capability().await))] {
             let (status, _) = f
                 .send(
                     "POST",
@@ -892,6 +904,53 @@ async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
         json!([{"plan_id":"plan-b","node_id":"work","project_id":"project",
             "title":"Build the fixture feature","reason":"portfolio active-task limit reached"}])
     );
+}
+
+#[tokio::test]
+async fn the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conversation() {
+    // Arrange
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let earlier_capability = f.ceo_capability().await;
+    let hand_over = json!({"project_id":"project","chat_id":"ceo","profile_id":"fixture"});
+
+    // Act
+    let handed = f
+        .ok("POST", "/v2/portfolio/ceo/successor", hand_over.clone())
+        .await;
+    let successor = handed["ceo"]["chat_id"].as_str().unwrap().to_owned();
+    let (stale_status, _) = f
+        .call("POST", "/v2/portfolio/ceo/successor", Some(hand_over))
+        .await;
+    let (earlier_status, _) = f
+        .send(
+            "POST",
+            "/v2/agent/tools/call",
+            Some(json!({"name":"goblins_playbooks","arguments":{}})),
+            Some(("Authorization", format!("Bearer {earlier_capability}"))),
+        )
+        .await;
+    let started = f
+        .ok(
+            "POST",
+            "/v2/portfolio/ceo/start",
+            json!({"project_id":"project","chat_id":successor}),
+        )
+        .await;
+    let proposal = f.propose("after-handover").await;
+
+    // Assert
+    assert_ne!(successor, "ceo");
+    assert_eq!(handed["previous"]["chat_id"], "ceo");
+    assert_eq!(stale_status, StatusCode::BAD_REQUEST);
+    assert_eq!(earlier_status, StatusCode::BAD_REQUEST);
+    let state = f.call("GET", "/v2/portfolio/ceo", None).await.1;
+    assert_eq!(state["ceo"]["chat_id"], successor.as_str());
+    assert_eq!(state["previous"], json!(["ceo"]));
+    let earlier = f.call("GET", "/v2/chats/ceo", None).await.1;
+    assert_eq!(earlier["chat"]["turns"][0]["id"], "ceo-startup-v1");
+    assert_eq!(started["turn"]["id"], "ceo-startup-v1");
+    assert_eq!(f.listed_state(&proposal).await, "pending");
 }
 
 #[tokio::test]

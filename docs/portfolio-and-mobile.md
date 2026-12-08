@@ -29,6 +29,26 @@ A stage's skills must be approved for the project before its task can be dispatc
 
 A dependency unlocks only when its recorded task reaches Ready. Ready is not a merge or delivery receipt. Tasks run in separate worktrees. The graph does not cherry-pick or merge a predecessor into a dependent task. For same-repository work that consumes previous code, integrate the predecessor and explicitly select the correct base before authorizing dependent work. Higher priority wins among eligible nodes, with earlier deadlines preferred for ties. The per-plan active-task threshold is advisory scheduling admission, not a machine-wide hard limit; the existing task service and resource reservations still control dispatch. Other submissions can race with the scheduler. `not_before_ms` and `deadline_ms` use UTC Unix milliseconds. Optional `repeat: {"runs": 3, "interval_seconds": 86400}` schedules a bounded new graph relative to completion, not a cron schedule or missed-run backfill. A stop or deadline prevents future claims; it does not cancel claimed tasks. A missing task after a durable claim is marked uncertain, never replayed automatically. Inspect the linked task, reconcile any effects and authorize a replacement explicitly if necessary.
 
+## Limits apply to what is open
+
+At most 64 proposals can await the owner's answer.
+An answered proposal no longer counts, so the CEO can keep proposing for the life of the installation.
+`GET /v2/portfolio/proposals` returns every unanswered proposal and the 64 most recently answered ones; an older proposal is still read by its ID.
+At most 64 plans can be open, because the scheduler reads every open plan on each pass.
+A plan is finished, and stops counting, once no node is waiting or being claimed and every claimed task is `ready` or cancelled.
+A node whose task needs attention, is uncertain or was never observed keeps its plan open until the owner stops the plan; after a stop only tasks the controller is still driving keep it open.
+A finished plan records `finished_at_ms` and is no longer reconciled, so its nodes show the states they held when it finished.
+`GET /v2/portfolio/plans` returns every open plan and the 64 most recently finished ones.
+
+A conversation takes at most 1000 turns and 1000 queued messages, and that limit also holds for the CEO conversation.
+When the CEO conversation is full, its queue refuses the wake and `GET /v2/portfolio/ceo` shows the refusal in `wake.last_error`.
+The owner then hands the role to a successor with `POST /v2/portfolio/ceo/successor` and `{ "project_id": "...", "chat_id": "the current CEO conversation", "profile_id": "..." }`.
+The controller creates a new conversation in the same project and assigns it in one compare-and-set, so a stale request or a second client changes nothing.
+The owner starts the successor with `POST /v2/portfolio/ceo/start`, exactly as for the first CEO; a handover never starts a conversation by itself.
+The earlier conversation is never deleted: `GET /v2/portfolio/ceo` lists it in `previous`, its turns stay readable under `/v2/chats/{id}`, and it holds no CEO authority after the handover.
+A wake the full conversation refused is delivered once to the successor after its first turn, and the owner's answers to what an earlier conversation proposed or asked reach the successor.
+There is one CEO conversation at a time, and the role moves only by this owner request.
+
 ## Follow-ups to held work
 
 A follow-up hands more work to the goblin that already holds a task, in that task's own worktree and conversation, so no new session starts.

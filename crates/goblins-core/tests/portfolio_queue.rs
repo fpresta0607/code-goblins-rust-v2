@@ -451,6 +451,173 @@ async fn a_decline_note_must_be_short_nonblank_text() {
     );
 }
 
+fn single_node_plan(id: &str) -> PlanSpec {
+    let mut plan = spec();
+    plan.id = id.into();
+    plan.nodes.truncate(1);
+    plan
+}
+
+#[tokio::test]
+async fn answered_proposals_do_not_count_against_the_proposal_limit() {
+    // Arrange: as many unanswered proposals as the queue holds.
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    let propose = |number: usize| {
+        queue.propose(
+            format!("proposal-{number}"),
+            "ceo".into(),
+            single_node_plan(&format!("plan-{number}")),
+        )
+    };
+    for number in 0..64 {
+        propose(number).await.unwrap();
+    }
+
+    // Act
+    let over_the_limit = propose(64).await;
+    for number in 0..64 {
+        queue
+            .resolve(format!("proposal-{number}"), decline(None))
+            .await
+            .unwrap();
+    }
+    let mut after_answers = Vec::new();
+    for number in 64..128 {
+        after_answers.push(propose(number).await);
+    }
+    let over_the_limit_again = propose(128).await;
+
+    // Assert
+    assert!(
+        over_the_limit
+            .unwrap_err()
+            .to_string()
+            .contains("await the owner's answer")
+    );
+    assert!(after_answers.iter().all(Result::is_ok));
+    assert!(over_the_limit_again.is_err());
+    let listed = queue.proposals().await.unwrap();
+    let pending = listed
+        .iter()
+        .filter(|proposal| proposal.status == ProposalStatus::Pending)
+        .count();
+    assert_eq!(pending, 64);
+    assert_eq!(listed.len(), 128);
+    assert!(queue.proposal("proposal-0".into()).await.is_ok());
+}
+
+#[tokio::test]
+async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answered_ones() {
+    // Arrange: more answered proposals than the listing keeps, then pending ones.
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    for number in 0..70 {
+        let id = format!("answered-{number:02}");
+        queue
+            .propose(id.clone(), "ceo".into(), single_node_plan(&id))
+            .await
+            .unwrap();
+        queue.resolve(id, decline(None)).await.unwrap();
+    }
+    for number in 0..3 {
+        let id = format!("pending-{number}");
+        queue
+            .propose(id.clone(), "ceo".into(), single_node_plan(&id))
+            .await
+            .unwrap();
+    }
+
+    // Act
+    let listed = queue.proposals().await.unwrap();
+
+    // Assert
+    let ids: Vec<&str> = listed.iter().map(|proposal| proposal.id.as_str()).collect();
+    assert_eq!(listed.len(), 67);
+    for pending in ["pending-0", "pending-1", "pending-2"] {
+        assert!(ids.contains(&pending));
+    }
+    assert!(ids.contains(&"answered-69") && ids.contains(&"answered-06"));
+    assert!(!ids.contains(&"answered-05"));
+}
+
+#[tokio::test]
+async fn finished_plans_do_not_count_against_the_plan_limit() {
+    // Arrange: as many open plans as the queue holds.
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    for number in 0..64 {
+        queue
+            .submit(single_node_plan(&format!("plan-{number:02}")))
+            .await
+            .unwrap();
+    }
+    let over_the_limit = queue.submit(single_node_plan("one-more")).await;
+
+    // Act: one plan's only task becomes ready, and the owner stops another.
+    let claim = queue.advance(Observed::default()).await.unwrap().unwrap();
+    let ready = seen(BTreeMap::from([(claim.task_id.clone(), TaskState::Ready)]));
+    queue.advance(ready).await.unwrap();
+    let after_one_finished = queue.submit(single_node_plan("one-more")).await;
+    let still_full = queue.submit(single_node_plan("two-more")).await;
+    queue.stop("plan-63".into()).await.unwrap();
+    queue
+        .advance(seen(BTreeMap::from([(claim.task_id, TaskState::Ready)])))
+        .await
+        .unwrap();
+    let after_one_stopped = queue.submit(single_node_plan("two-more")).await;
+
+    // Assert
+    assert!(
+        over_the_limit
+            .unwrap_err()
+            .to_string()
+            .contains("plans are still open")
+    );
+    assert!(after_one_finished.is_ok());
+    assert!(still_full.is_err());
+    assert!(after_one_stopped.is_ok());
+    let plans = queue.list().await.unwrap();
+    assert_eq!(plans.len(), 66);
+    let finished: Vec<&str> = plans
+        .iter()
+        .filter(|plan| plan.finished_at_ms.is_some())
+        .map(|plan| plan.id.as_str())
+        .collect();
+    assert_eq!(finished.len(), 2);
+    assert!(finished.contains(&claim.plan_id.as_str()) && finished.contains(&"plan-63"));
+}
+
+#[tokio::test]
+async fn a_plan_with_an_unresolved_node_stays_open_until_the_owner_stops_it() {
+    // Arrange: a claimed task that never appears.
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    queue.submit(single_node_plan("plan")).await.unwrap();
+    queue.advance(Observed::default()).await.unwrap().unwrap();
+
+    // Act
+    queue.advance(Observed::default()).await.unwrap();
+    let while_unresolved = queue.list().await.unwrap()[0].clone();
+    queue.stop("plan".into()).await.unwrap();
+    queue.advance(Observed::default()).await.unwrap();
+    let after_stop = queue.list().await.unwrap()[0].clone();
+
+    // Assert
+    assert_eq!(while_unresolved.runs[0].nodes[0].phase, Phase::Uncertain);
+    assert_eq!(while_unresolved.finished_at_ms, None);
+    assert_eq!(after_stop.runs[0].nodes[0].phase, Phase::Uncertain);
+    assert!(after_stop.finished_at_ms.is_some());
+}
+
 fn follow_up_plan() -> PlanSpec {
     PlanSpec {
         id: "more-for-held".into(),

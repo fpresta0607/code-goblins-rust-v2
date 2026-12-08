@@ -178,6 +178,31 @@ impl CeoWake {
             .await
     }
 
+    /// The stored question the assigned CEO means by `request_id`: its own if
+    /// it asked one under that ID, otherwise the latest an earlier CEO
+    /// conversation asked, so a successor can read the answer a wake reports.
+    pub(crate) async fn question_id(
+        &self,
+        project_id: &str,
+        request_id: &str,
+        own_question_id: String,
+    ) -> StateResult<String> {
+        let key = (project_id.to_owned(), request_id.to_owned());
+        self.0
+            .call(move |db, _| {
+                let tracked: Option<String> = db
+                    .query_row(
+                        "SELECT question_id FROM ceo_wake_questions_v1 WHERE project_id=?1 AND request_id=?2
+                         ORDER BY question_id=?3 DESC,rowid DESC LIMIT 1",
+                        params![key.0, key.1, own_question_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                Ok(tracked.unwrap_or(own_question_id))
+            })
+            .await
+    }
+
     /// Record a question a task's goblin put to the owner, so the CEO learns
     /// that the task waits for a person. `project_id` is where the question
     /// is stored, the stage's own worktree project.
@@ -232,8 +257,26 @@ impl CeoWake {
                 saved_wake(db)
             })
             .await?;
-        if let Some(wake) = pending {
+        if let Some(mut wake) = pending {
             if !wake.is_enqueued {
+                if let Some(ceo) = ceo.filter(|ceo| ceo.chat_id != wake.chat_id) {
+                    // The role moved to a successor before this wake could be
+                    // queued. It waits until the owner has started that chat.
+                    if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+                        return Ok(());
+                    }
+                    wake.chat_id = ceo.chat_id.clone();
+                    let saved = serde_json::to_string(&wake)?;
+                    self.0
+                        .call(move |db, _| {
+                            db.execute(
+                                "UPDATE ceo_wake_v1 SET pending=?1 WHERE singleton=1",
+                                [saved],
+                            )?;
+                            Ok(())
+                        })
+                        .await?;
+                }
                 return self.deliver(chats, wake).await;
             }
             let chat = chats.status(&wake.chat_id).await?;
@@ -468,7 +511,10 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             "SELECT json_extract(p.body,'$.spec.id'),json_extract(p.body,'$.spec.title'),r.decision,r.note
              FROM portfolio_proposal_resolutions_v1 r
              JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
-             WHERE r.seq>?1 AND r.seq<=?2 AND json_extract(p.body,'$.chat_id')=?3 ORDER BY r.seq",
+             WHERE r.seq>?1 AND r.seq<=?2
+               AND (json_extract(p.body,'$.chat_id')=?3 OR json_extract(p.body,'$.chat_id') IN
+                    (SELECT chat_id FROM portfolio_ceo_history_v1))
+             ORDER BY r.seq",
         )?
         .query_map(
             params![from.resolution_seq, to.resolution_seq, ceo_chat],
