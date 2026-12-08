@@ -1,0 +1,124 @@
+@layer theme, base, legacy, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+/* Tokens sit in base, above theme, so the real values beat the same-named
+   variables Tailwind emits for the inline mappings below. */
+@import "./tokens.css" layer(base);
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+
+@import "flexlayout-react/style/alpha_dark.css" layer(legacy);
+@import "../styles.css" layer(legacy);
+@import "../arcade-keycaps.css" layer(legacy);
+
+@source "../gallery";
+@source "../ui";
+
+@theme {
+  --color-*: initial;
+  --spacing: initial;
+  --spacing-*: initial;
+  --text-*: initial;
+  --font-*: initial;
+  --radius-*: initial;
+}
+
+@theme inline {
+  --color-canvas: var(--color-canvas);
+  --color-sunk: var(--color-sunk);
+  --color-surface: var(--color-surface);
+  --color-text: var(--color-text);
+  --color-muted: var(--color-muted);
+  --color-edge: var(--color-edge);
+  --color-divider: var(--color-divider);
+  --color-tint: var(--color-tint);
+  --color-focus: var(--color-focus);
+  --color-action: var(--color-action);
+  --color-action-edge: var(--color-action-edge);
+  --color-on-action: var(--color-on-action);
+  --color-working: var(--color-working);
+  --color-waiting: var(--color-waiting);
+  --color-danger: var(--color-danger);
+  --color-added: var(--color-added);
+  --color-removed: var(--color-removed);
+
+  --color-background: var(--color-canvas);
+  --color-foreground: var(--color-text);
+  --color-primary: var(--color-action);
+  --color-primary-foreground: var(--color-on-action);
+  --color-muted-foreground: var(--color-muted);
+  --color-border: var(--color-divider);
+  --color-ring: var(--color-focus);
+  --color-popover: var(--color-surface);
+  --color-popover-foreground: var(--color-text);
+  --color-accent: var(--color-tint);
+  --color-accent-foreground: var(--color-text);
+  --color-destructive: var(--color-danger);
+
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+  --font-mono: var(--font-mono);
+
+  --text-xs: var(--text-xs);
+  --text-sm: var(--text-sm);
+  --text-md: var(--text-md);
+  --text-lg: var(--text-lg);
+  --text-xl: var(--text-xl);
+  --text-hero: var(--text-hero);
+
+  --radius-control: var(--radius-control);
+  --radius-surface: var(--radius-surface);
+
+  --spacing-1: var(--space-1);
+  --spacing-2: var(--space-2);
+  --spacing-3: var(--space-3);
+  --spacing-4: var(--space-4);
+  --spacing-6: var(--space-6);
+  --spacing-8: var(--space-8);
+}
+
+@layer components {
+  .ui,
+  .ui *,
+  .ui *::before,
+  .ui *::after {
+    box-sizing: border-box;
+  }
+
+  .ui h1,
+  .ui h2,
+  .ui h3,
+  .ui h4,
+  .ui h5,
+  .ui h6,
+  .ui p {
+    margin: 0;
+    font: inherit;
+  }
+
+  .ui ul,
+  .ui ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ui button {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .ui input,
+  .ui select,
+  .ui textarea {
+    font: inherit;
+    color: inherit;
+  }
+}

@@ -1,15 +1,21 @@
-import { StrictMode } from "react";
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { Home } from "./home";
-import "flexlayout-react/style/alpha_dark.css";
-import "./styles.css";
-import "./arcade-keycaps.css";
+import "./styles/app.css";
+
+const Gallery = lazy(() => import("./gallery/gallery").then((module) => ({ default: module.Gallery })));
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Goblins Home root is missing");
 createRoot(root).render(
   <StrictMode>
-    <Home />
+    {location.hash === "#gallery" ? (
+      <Suspense fallback={null}>
+        <Gallery />
+      </Suspense>
+    ) : (
+      <Home />
+    )}
   </StrictMode>,
 );
 

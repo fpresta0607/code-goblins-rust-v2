@@ -28,7 +28,7 @@
 
   /* Primitive: type */
   --font-display: "Pixelify Sans", ui-monospace, monospace;
-  --font-body: "Nunito", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
   --text-xs: 12px;
   --text-sm: 14px;
