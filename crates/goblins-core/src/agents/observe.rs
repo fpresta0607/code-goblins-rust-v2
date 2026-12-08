@@ -3,8 +3,10 @@
 //! login terminal that has ended. Each failure is journaled once as a typed
 //! event and, when it means the agent cannot work, reflected in its state.
 
-use super::{AgentFailure, AgentService, AgentState, FailureCategory, Result, safe_id};
-use crate::{harness::TurnFailure, state::now_ms};
+use super::{
+    AgentFailure, AgentService, AgentState, Event, FailureCategory, Result, TurnOutcome, safe_id,
+};
+use crate::{harness::FinishedTurn, state::now_ms};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -70,7 +72,7 @@ impl AgentService {
         agent_id: &str,
         version: &str,
         failure: &AgentFailure,
-        turn: Option<&TurnFailure>,
+        turn: Option<&FinishedTurn>,
     ) -> Result<bool> {
         let mut data = json!({
             "category": failure.category,
@@ -122,48 +124,41 @@ impl AgentService {
     /// and take an agent out of routing when the reason means it cannot work.
     async fn observe_turns(&self) -> Result<()> {
         let since = self.turns_seen_until.load(Ordering::Acquire);
-        for turn in self.chats.turn_failures(since).await? {
+        for turn in self.chats.finished_turns(since).await? {
             self.turns_seen_until
                 .fetch_max(turn.finished_at_ms, Ordering::AcqRel);
-            // A turn belongs to an agent when its program is in that agent's folder.
             let Ok(inside) = turn.executable.strip_prefix(&self.directory) else {
                 continue;
             };
             let mut parts = inside
                 .components()
-                .map(|part| part.as_os_str().to_string_lossy());
+                .map(|part| part.as_os_str().to_string_lossy().into_owned());
             let (Some(agent_id), Some(version)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            let Some(mut status) = self.load_status(&agent_id).await? else {
+            let Some(status) = self.load_status(&agent_id).await? else {
                 continue;
             };
-            if !self
-                .journal_failure(&agent_id, &version, &turn.failure, Some(&turn))
-                .await?
-            {
-                continue;
-            }
-            let state = match turn.failure.category {
-                FailureCategory::NotSignedIn => AgentState::NeedsSignIn,
-                FailureCategory::UsageLimit | FailureCategory::NotInstalled => AgentState::Failed,
-                // A crash, a timeout or an empty turn says nothing lasting
-                // about the agent; the journal entry is the record of it.
-                _ => continue,
+            let outcome = match &turn.failure {
+                Some(failure) => {
+                    let probed_since = self
+                        .install_record(&agent_id, &version)
+                        .await?
+                        .and_then(|record| record.probed_at_ms)
+                        .is_some_and(|probed| probed > failure.at_ms);
+                    let first_look = self
+                        .journal_failure(&agent_id, &version, failure, Some(&turn))
+                        .await?;
+                    match (turn.completed, first_look && !probed_since) {
+                        (true, _) => TurnOutcome::Completed,
+                        (false, true) => TurnOutcome::Failed(failure.clone()),
+                        (false, false) => continue,
+                    }
+                }
+                None => TurnOutcome::Completed,
             };
-            // A probe that passed after the turn failed is the newer finding.
-            let probed_since = self
-                .install_record(&agent_id, &version)
-                .await?
-                .and_then(|record| record.probed_at_ms)
-                .is_some_and(|probed| probed > turn.failure.at_ms);
-            if status.version.as_deref() != Some(&*version) || probed_since {
-                continue;
-            }
-            status.state = state;
-            status.reason = Some(turn.failure);
-            status.updated_at_ms = now_ms();
-            self.save_status(&status).await?;
+            self.record_event(status, &Event::TurnEnded { version, outcome })
+                .await?;
         }
         Ok(())
     }

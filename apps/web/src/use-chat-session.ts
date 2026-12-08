@@ -1,6 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { DraftStore } from "./chat-drafts";
-import { canSend, findActiveTurn, pendingMessages, stopTarget } from "./chat-session";
+import { canSend, draftAfterSend, findActiveTurn, ownerMessages, pendingMessages, sendNowTarget, steerOutcome, stopTarget } from "./chat-session";
 import type { OperationIntents } from "./operation-intents";
 import { errorMessage } from "./use-polled";
 import type { Chat, QueuedMessage, WorkspaceClient } from "./workspace-api";
@@ -22,6 +22,7 @@ export function useChatSession({ api, chat, isConnected, drafts, intents, onChan
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState("");
   const isInFlight = useRef(false);
+  const sendNowTurnId = sendNowTarget(chat);
 
   const run = async (action: () => Promise<void>) => {
     if (isInFlight.current) return;
@@ -46,7 +47,18 @@ export function useChatSession({ api, chat, isConnected, drafts, intents, onChan
     void run(async () => {
       await api.enqueueMessage(chat.id, { id: intents.operation(scope, { text }), text });
       intents.complete(scope);
-      drafts.write(chat.id, "");
+      drafts.write(chat.id, draftAfterSend(drafts.read(chat.id), text));
+    });
+  };
+
+  const sendNow = () => {
+    if (!chat || !sendNowTurnId || !canSend(chat, draft, isConnected, isBusy)) return;
+    const text = draft.trim();
+    const scope = `steer:${chat.id}:${sendNowTurnId}`;
+    void run(async () => {
+      await api.steerTurn(chat.id, sendNowTurnId, { id: intents.operation(scope, { text }), text });
+      intents.complete(scope);
+      drafts.write(chat.id, draftAfterSend(drafts.read(chat.id), text));
     });
   };
 
@@ -73,19 +85,24 @@ export function useChatSession({ api, chat, isConnected, drafts, intents, onChan
     });
   };
 
+  const isSendable = canSend(chat, draft, isConnected, isBusy);
   return {
     draft,
     setDraft: (text: string) => {
       if (chatId) drafts.write(chatId, text);
     },
     send,
+    sendNow,
     stop,
     actOnQueued,
     isBusy,
     error,
+    history: ownerMessages(chat),
     activeTurn: findActiveTurn(chat),
     queued: pendingMessages(chat),
-    canSend: canSend(chat, draft, isConnected, isBusy),
+    sentNow: steerOutcome(chat),
+    canSend: isSendable,
+    canSendNow: isSendable && sendNowTurnId !== null,
     canStop: isConnected && !isBusy && stopTarget(chat) !== null,
   };
 }

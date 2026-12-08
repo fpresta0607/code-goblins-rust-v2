@@ -19,8 +19,8 @@ export const IDEAS = [
     icon: "task",
     name: "Quests",
     detail: "work, checked before it lands",
-    text: "A quest is one piece of work, and it is checked before it lands.",
-    press: "New quest",
+    text: "A quest is one piece of work, and it is checked before it lands. Open a quest to see what passed.",
+    press: "Open quests",
   },
   {
     id: "goblin",
@@ -52,12 +52,13 @@ export type IdeaId = (typeof IDEAS)[number]["id"];
 
 export const TOUR = {
   title: "A short tour",
-  text: "The tour shows five ideas, one card each. Help can start it again at any time.",
+  text: "The tour shows five ideas, one card each. Help can start it later.",
   start: "Start tour",
   decline: "Not now",
   leave: "End tour",
   next: "Next",
   done: "Done",
+  awayOn: "Away is on",
   detail: "five cards from the CEO",
 } as const;
 
@@ -74,5 +75,8 @@ export const HELP_KEYS: readonly HelpKey[] = [
   { keys: ["Ctrl", "K"], label: "Open anything" },
   { keys: ["Shift", "Tab"], label: "Ask first or Away" },
   { keys: ["Enter"], label: "Send" },
+  { keys: ["Ctrl", "Enter"], label: "Send now" },
   { keys: ["Esc"], label: "Stop a goblin" },
+  { keys: ["Up"], label: "Earlier messages" },
+  { keys: ["@"], label: "Mention files" },
 ];

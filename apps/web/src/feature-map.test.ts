@@ -52,7 +52,12 @@ const ID_CASES: readonly (readonly [string, boolean])[] = [
   ["tour-terminal", false],
   ["", false],
   ["Home", false],
-  ["launcher-terminal", false],
+  ["launcher-terminal", true],
+  ["launcher-connections", true],
+  ["terminal-screen", true],
+  ["connection-detail", true],
+  ["launcher-browser", false],
+  ["launcher-git", false],
   ["toString", false],
   ["constructor", false],
 ];

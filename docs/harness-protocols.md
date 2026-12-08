@@ -48,7 +48,11 @@ These flags require provider versions that implement them. An unsupported flag f
 
 ## Environment and Linux containment
 
-`inherit_core` preserves the existing Herdr account environment for the native Claude, Codex and Pi children. Agent, login, probe and package-manager children start from an empty environment plus a fixed base list and the variables the owner named, in either mode. `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
+`inherit_core` preserves the existing Herdr account environment for the native Claude, Codex and Pi children. Agent, login, probe and package-manager children start from an empty environment plus the fixed base list in `child_process.rs`, in either mode.
+The provider keys and variables the owner saved live in the secret store: the system keyring (Secret Service on Linux, Keychain on macOS) or, when none can be reached, an encrypted file in the controller's state.
+An agent started over ACP, and its sign-in terminal, receive the saved values only through that child's own environment, read from the store when it starts; nothing stores them in the session's command or descriptor.
+A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
+`allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
 
 Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables/generated configs, and explicitly selected runtime or credential paths. Whole-root and whole-home mounts are rejected. The controller's state directory is not mounted. Pi gets only its dedicated session storage directory.
 
@@ -86,12 +90,13 @@ Agents are data.
 One function turns an installed entry into a catalog profile, so a new agent needs new data and no engine code.
 An agent is installed from the registry into its own folder, `agents/<id>/<version>/` under the private state directory, by `POST /v2/agents/{id}/install` or `goblinsd agent install <id>`.
 The entry comes from the live registry, or from the starter set when the registry cannot be fetched, and the install record says which.
-A binary listed for this platform is downloaded over HTTPS, checked against the registry's SHA-256 when one is published, and unpacked with the system `tar` or `unzip`.
+A binary listed for this platform must publish a SHA-256 and is refused without one.
+It is downloaded over credential-free HTTPS from public addresses only, checked against that SHA-256, and unpacked with the system `tar` or `unzip`.
 Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts`, and the installed package must report the registry's version.
 An agent published only for `uvx` is refused with that reason, because this build cannot install one yet.
 The catalog profile names the absolute program inside the folder and carries the distribution's arguments; its variables travel in an environment profile named `<id>-env`.
 A distribution variable whose name looks like a credential is refused, as it is for any environment profile.
-The install record is written before anything is fetched and says `installed` only when the files are in place, and the profile joins the catalog, new or existing, after that.
+The install record is written before anything is fetched and says `installed` only when the files are in place, and the profile joins the catalog after that, but a first install only once its probe has passed.
 An install that fails, runs past ten minutes or is cut off by a restart is recorded as failed with the reason and repeated only when the owner asks again.
 Asking again for an installed version fetches nothing.
 The request carries an `operation_id`, one per press of the owner's button.
@@ -124,7 +129,7 @@ Sign-in uses the methods the agent advertises: `POST /v2/agents/{id}/sign-in` wi
 Without a method the agent's only one is used; when it advertises several, the reply lists them and nothing is started.
 For a method of type `agent` the engine calls `authenticate`, waits up to 110 seconds, and then sets a session up, so the agent is `ready` only if that session was created.
 For a method of type `terminal` the engine queues the agent's own program as a Herdr terminal session, with the installed arguments followed by the method's, and returns the session ID for a terminal tile.
-The session runs `goblinsd internal-agent-login <descriptor>`, which reads a private descriptor file that holds references to the owner's secrets and not their values, deletes the file, and starts the login program.
+The session runs `goblinsd internal-agent-login <descriptor>`, which reads a private descriptor file that holds the secret store addresses of the owner's secrets and not their values, deletes the file, reads those values from the store and starts the login program from an empty environment plus the fixed base list.
 The method's variables are set over the distribution's in that descriptor, so they are not part of the session's stored command.
 The engine does not read, store or log what the owner types into that terminal.
 When the terminal ends, the controller probes the agent once and its state is whatever it then reports.
@@ -135,12 +140,13 @@ An `account_id` is refused, because this build signs an agent in as one account.
 
 An installed agent moves to the version the registry offers with `POST /v2/agents/{id}/update` and an `operation_id`, or `goblinsd agent update <id>`.
 The newer version is installed into its own folder beside the running one and given the same probe there, while the catalog still runs the current version.
-It takes over when its probe passed, and also when the only thing it refused was a session for want of sign-in: that is the account's to fix, not a fault of the version, so the agent then shows `needs_sign_in` and the owner's sign-in works on the version that runs.
-It takes over only when no turn of the agent is queued, running or being cancelled; until then the agent's `pending_update` names it, and the controller switches at its next look once the agent is quiet.
-A conversation created before the switch keeps the program it was created with, so its turns stay on the older version.
+It takes over when its probe passed.
+When the only thing it refused was a session for want of sign-in, it does not take over: the running version keeps working, the agent's `candidate` shows the newer version at the stage `waiting_for_sign_in`, and the owner's sign-in then works on that newer version.
+It takes over only when no turn of the agent is queued, running, being cancelled or uncertain in its launch; until then the agent's `candidate` names it at the stage `waiting_for_quiet`, and the controller switches at its next look once the agent is quiet.
+A conversation created before the switch moves to the current version at its next turn when that version can load the saved session, and otherwise stays on the version that last ran it.
 A version that cannot be fetched or fails its probe never takes over: the agent keeps running what it ran, and the update record says `rolled_back` with the reason in plain words.
 The version that ran before is named `previous_version`, and no version folder is removed.
-The agent's `update` record keeps the last update's version, the version it came from, its outcome, `switched`, `waiting_for_turn` or `rolled_back`, and the reason when it did not take over.
+The agent's `update` record keeps the last update's version, the version it came from, its outcome, `switched`, `waiting_for_quiet`, `waiting_for_sign_in`, `rolled_back` or `returned`, and the reason when it did not take over.
 An update is keyed by its operation ID like an install, and a repeat installs nothing again.
 When the registry offers the version that runs, an update does nothing.
 
@@ -167,7 +173,7 @@ For a turn the journal event is `agent_failure`, the turn record carries the sam
 An error the agent gives in reply to the prompt makes the turn `failed`; a reply that never arrives leaves it `uncertain` as before, with a `crashed` or `timed_out` failure beside it.
 A turn that ends normally with the agent having said and done nothing after the prompt stays `completed` and carries a `no_answer` failure.
 An adapter can end a turn that way when its provider refused the request, and the engine then has no reason to show beyond that.
-Text an agent sends before it has the prompt is not taken as the answer.
+Text an agent sends before its session reply is not taken as the answer.
 The controller copies a turn's failure onto the agent once: `not_signed_in` makes the agent `needs_sign_in`, and `usage_limit` or `not_installed` makes it `failed`, unless a probe has passed since.
 Other categories are journaled on the agent and leave its state alone.
 An agent failed for a usage limit is probed once when the stated time has passed; with no stated time it stays failed until the owner probes it.

@@ -163,8 +163,17 @@ jobs:
                       var elements = new List<KeyValuePair<string, int>>();
                       var element = new System.Runtime.InteropServices.ComTypes.STATSTG[1];
                       uint fetched;
-                      while (enumerator.Next(1, element, out fetched) == 0 && fetched == 1)
+                      while (true)
                       {
+                          int result = enumerator.Next(1, element, out fetched);
+                          if (result == 1 && fetched == 0)
+                          {
+                              break;
+                          }
+                          if (result != 0 || fetched != 1)
+                          {
+                              throw new InvalidOperationException(string.Format("Listing the MSI's streams and storages stopped with result 0x{0:x8} after {1} elements.", result, elements.Count));
+                          }
                           elements.Add(new KeyValuePair<string, int>(element[0].pwcsName, element[0].type));
                       }
                       Marshal.ReleaseComObject(enumerator);
@@ -211,6 +220,9 @@ jobs:
           $random = '\AI[0-9a-f]{32}\z'
           $guid = '\A\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}\z'
           $tables = @((Read-Table '_Tables').Rows | ForEach-Object { $_['Name'] }) | Sort-Object -CaseSensitive
+          foreach ($table in $tables) {
+            if ($table -cnotmatch '\A[A-Za-z_][A-Za-z0-9_.]*\z') { throw 'The MSI holds a table whose name is not an MSI identifier.' }
+          }
           $content = [ordered]@{}
           foreach ($table in $tables) { $content[$table] = Read-Table $table }
           $exported = Join-Path $env:RUNNER_TEMP 'msi-streams'

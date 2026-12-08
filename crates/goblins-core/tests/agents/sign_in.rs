@@ -194,6 +194,25 @@ async fn a_method_the_agent_did_not_advertise_is_refused() {
 }
 
 #[tokio::test]
+async fn a_sign_in_refused_before_it_starts_leaves_its_operation_id_unused() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+
+    let refused = fixture
+        .service
+        .sign_in("fixture-agent", "press-1", Some("made-up"))
+        .await
+        .unwrap_err();
+    let signed = fixture
+        .service
+        .sign_in("fixture-agent", "press-1", Some("login"))
+        .await
+        .unwrap();
+
+    assert!(matches!(refused, AgentError::Invalid(_)), "{refused}");
+    assert_eq!(signed.outcome, SignInOutcome::SignedIn);
+}
+
+#[tokio::test]
 async fn repeating_a_sign_in_operation_starts_no_second_terminal() {
     let fixture = Fixture::signed_out("agent-auth").await;
     let sign_in = || {

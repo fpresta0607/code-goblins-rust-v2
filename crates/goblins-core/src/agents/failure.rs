@@ -299,67 +299,107 @@ pub(crate) struct TurnFailureReport {
     pub failure: AgentFailure,
 }
 
-fn secret_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [
-        "key",
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "credential",
-        "authorization",
-        "cookie",
-    ]
-    .iter()
-    .any(|part| name.contains(part))
+const REDACTED: &str = "[redacted]";
+const QUOTES_AND_BRACKETS: [char; 8] = ['"', '\'', '`', '(', '[', '{', '<', ','];
+const TOKEN_SYMBOLS: &str = "_-+/=";
+const MIN_RANDOM_TOKEN: usize = 24;
+const MIN_RANDOM_BITS_PER_CHARACTER: f64 = 3.5;
+
+fn names_a_secret(name: &str) -> bool {
+    let name = name.trim_matches(QUOTES_AND_BRACKETS);
+    !name.is_empty() && crate::integrations::sensitive_variable_name(name)
 }
 
-fn redact_word(word: &str, after_bearer: bool) -> Option<String> {
-    let bare = word.trim_start_matches(['"', '\'', '(', '[', '<', '`']);
-    let lower = bare.to_ascii_lowercase();
-    if after_bearer
-        || [
-            "sk-",
-            "ghp_",
-            "gho_",
-            "github_pat_",
-            "xoxb-",
-            "xoxp-",
-            "npm_",
-        ]
+fn bits_per_character(token: &str) -> f64 {
+    let mut counts = [0_u32; 128];
+    for byte in token.bytes() {
+        counts[usize::from(byte & 0x7f)] += 1;
+    }
+    let length = token.len() as f64;
+    counts
         .iter()
-        .any(|prefix| lower.starts_with(prefix))
-    {
-        return Some("[redacted]".into());
+        .filter(|count| **count > 0)
+        .map(|count| {
+            let share = f64::from(*count) / length;
+            -share * share.log2()
+        })
+        .sum()
+}
+
+fn random_looking(word: &str) -> bool {
+    let token =
+        word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c)));
+    token.len() >= MIN_RANDOM_TOKEN
+        && !token.starts_with('/')
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c))
+        && token.chars().any(|c| c.is_ascii_digit())
+        && token.chars().any(|c| c.is_ascii_alphabetic())
+        && bits_per_character(token) >= MIN_RANDOM_BITS_PER_CHARACTER
+}
+
+fn address_without_secrets(word: &str) -> Option<String> {
+    let start = word.find("://")?;
+    let (lead, rest) = word.split_at(start + 3);
+    let path_start = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(path_start);
+    let host = match authority.rsplit_once('@') {
+        Some((_, host)) => format!("{REDACTED}@{host}"),
+        None => authority.to_owned(),
+    };
+    let (path, hidden) = match tail.find(['?', '#']) {
+        Some(index) => (&tail[..index], format!("?{REDACTED}")),
+        None => (tail, String::new()),
+    };
+    let kept = format!("{lead}{host}{path}{hidden}");
+    (kept != word).then_some(kept)
+}
+
+fn secret_pair(word: &str) -> Option<String> {
+    let separator = word.find(['=', ':'])?;
+    let (name, value) = (&word[..separator], &word[separator + 1..]);
+    (!value.is_empty() && names_a_secret(name))
+        .then(|| format!("{name}{}{REDACTED}", &word[separator..=separator]))
+}
+
+fn redact_word(word: &str) -> Option<String> {
+    if word.contains("://") {
+        return address_without_secrets(word);
     }
-    if let Some((name, value)) = bare.split_once(['=', ':'])
-        && !value.is_empty()
-        && !value.starts_with("//")
-        && secret_name(name)
-    {
-        return Some(format!("{name}=[redacted]"));
+    if let Some(pair) = secret_pair(word) {
+        return Some(pair);
     }
-    // A URL that carries a user name or password before its host.
-    if let Some((scheme, rest)) = bare.split_once("://")
-        && let Some((userinfo, host)) = rest.split_once('@')
-        && !userinfo.contains('/')
-    {
-        return Some(format!("{scheme}://[redacted]@{host}"));
-    }
-    None
+    (crate::integrations::value_looks_like_credential(word.trim_matches(QUOTES_AND_BRACKETS))
+        || random_looking(word))
+    .then(|| REDACTED.to_owned())
+}
+
+fn introduces_a_secret(word: &str) -> bool {
+    let bare = word.trim_end_matches(['"', '\'']);
+    bare.eq_ignore_ascii_case("bearer")
+        || bare.eq_ignore_ascii_case("basic")
+        || (bare.ends_with([':', '=']) && names_a_secret(&bare[..bare.len() - 1]))
 }
 
 /// One bounded line of someone else's words, safe to store and show.
 pub(crate) fn plain(text: &str) -> String {
     let mut words = Vec::new();
-    let mut after_bearer = false;
+    let mut hides_next = false;
     for word in text.split(|c: char| c.is_whitespace() || c.is_control()) {
         if word.is_empty() {
             continue;
         }
-        words.push(redact_word(word, after_bearer).unwrap_or_else(|| word.to_owned()));
-        after_bearer = word.eq_ignore_ascii_case("bearer");
+        let introduces = introduces_a_secret(word);
+        let scheme = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
+        words.push(if hides_next && !scheme {
+            REDACTED.to_owned()
+        } else if introduces {
+            word.to_owned()
+        } else {
+            redact_word(word).unwrap_or_else(|| word.to_owned())
+        });
+        hides_next = introduces;
     }
     let line = words.join(" ");
     match line.char_indices().nth(MAX_MESSAGE) {
@@ -385,6 +425,65 @@ mod tests {
              Authorization: Bearer [redacted] and OPENAI_API_KEY=[redacted] or [redacted]"
         );
         assert_eq!(plain(&"é".repeat(2000)).chars().count(), MAX_MESSAGE + 3);
+    }
+
+    #[test]
+    fn an_unknown_secret_in_someone_elses_words_never_reaches_the_record() {
+        let signed_token = [
+            "eyJhbGciOiJIUzI1NiJ9",
+            "eyJzdWIiOiJvd25lciJ9",
+            "c2lnbmF0dXJlLXZhbHVlLXg",
+        ]
+        .join(".");
+        let signed = signed_token.as_str();
+        let access_key_id = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+        let access_key = access_key_id.as_str();
+        let random = "Zq7XkP2mWv9RtY4nLb8sHc3JdF6gQe1A";
+        for (text, secret) in [
+            (
+                "Open https://auth.example.com/device?code=ABCD-1234&state=s3cr3t to sign in",
+                "ABCD-1234",
+            ),
+            (
+                "Open https://auth.example.com/device?code=ABCD-1234&state=s3cr3t to sign in",
+                "s3cr3t",
+            ),
+            (
+                "fetch https://owner:hunter2@registry.example/pkg failed",
+                "hunter2",
+            ),
+            (
+                r#"config {"api_key": "plainvalue77"} was refused"#,
+                "plainvalue77",
+            ),
+            (
+                r#"config {"client_secret":"plainvalue77"} was refused"#,
+                "plainvalue77",
+            ),
+            (&format!("token {signed} expired"), signed),
+            (&format!("the agent printed {random} and stopped"), random),
+            (&format!("access key {access_key} is not valid"), access_key),
+        ] {
+            let kept = plain(text);
+            assert!(!kept.contains(secret), "{secret} kept in {kept}");
+        }
+    }
+
+    #[test]
+    fn plain_words_paths_and_addresses_without_secrets_stay_readable() {
+        for text in [
+            "Not logged in. Please run /login",
+            "npm error 404 Not Found: @scope/fixture-agent@1.1.0 is not in the registry",
+            "the program /home/owner/.local/share/goblins-v2/agents/fixture-agent/1.0.0/bin/agent exited",
+            "You've hit your usage limit. Try again in 2 hours 5 minutes.",
+            "see https://status.example.com/incidents for details",
+        ] {
+            assert_eq!(plain(text), text);
+        }
+        assert_eq!(
+            plain("Open https://auth.example.com/device?code=ABCD-1234 to sign in"),
+            "Open https://auth.example.com/device?[redacted] to sign in"
+        );
     }
 
     const NOW: i64 = 1_798_000_000_000;

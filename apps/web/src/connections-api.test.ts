@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createConnectionsClient } from "./connections-api.ts";
+
+type Call = { path: string; options: RequestInit };
+
+async function withResponses<Result>(responses: readonly { status?: number; body: unknown }[], run: (calls: Call[]) => Promise<Result>): Promise<Result> {
+  const calls: Call[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    const response = responses[calls.length] ?? responses[responses.length - 1];
+    calls.push({ path: String(input), options: options ?? {} });
+    return new Response(JSON.stringify(response.body), { status: response.status ?? 200 });
+  };
+  try {
+    return await run(calls);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+const GITHUB = {
+  id: "github",
+  label: "GitHub",
+  enabled: true,
+  transport: { kind: "http", url: "https://mcp.example/?key=never-shown" },
+  environment_id: null,
+  auth_profile_id: "github-login",
+  project_roots: [],
+  allowed_tools: ["search_issues", "create_issue"],
+  approval_required: true,
+};
+const BROWSER = { id: "browser-tools", label: "Browser tools", transport: { kind: "stdio", executable: "/usr/bin/playwright-mcp", arguments: [] } };
+const LOGIN = { id: "github-login", label: "GitHub login", enabled: true, kind: "bearer_token", readiness: "needs_login", credential: { kind: "file", path: "/never/shown" }, project_roots: [] };
+const CATALOG = { schema_version: 1, revision: 4, document: { harnesses: [], environments: [], browsers: [], auth_profiles: [LOGIN], mcp_servers: [GITHUB, BROWSER] }, runtime: {} };
+
+test("the catalog gives each connector, with nothing about where it runs beyond its kind", async () => {
+  await withResponses([{ body: CATALOG }], async (calls) => {
+    const catalog = await createConnectionsClient("token").catalog();
+    assert.equal(calls[0].path, "/v2/catalog");
+    assert.equal(new Headers(calls[0].options.headers).get("X-Goblins-Token"), "token");
+    assert.deepEqual(catalog.connectors, [
+      { id: "github", label: "GitHub", enabled: true, allowed_tools: ["search_issues", "create_issue"], transport: { kind: "http" }, approval_required: true, auth_profile_id: "github-login" },
+      { id: "browser-tools", label: "Browser tools", enabled: false, allowed_tools: [], transport: { kind: "stdio" }, approval_required: true },
+    ]);
+    assert.deepEqual(catalog.signIns, [{ id: "github-login", label: "GitHub login", readiness: "needs_login" }]);
+    assert.ok(!JSON.stringify(catalog).includes("never"));
+  });
+});
+
+test("a connector with an unknown transport is refused", async () => {
+  const unknown = { ...CATALOG, document: { ...CATALOG.document, mcp_servers: [{ ...GITHUB, transport: { kind: "pigeon" } }] } };
+  await withResponses([{ body: unknown }], async () => {
+    await assert.rejects(createConnectionsClient("token").catalog());
+  });
+});
+
+const CALL = { operation_id: "op-1", project_id: "atlas", server_id: "github", tool: "search_issues", state: "complete", result: { content: [{ type: "text", text: "<script>x</script>" }] }, error: null, created_at_ms: 5 };
+
+test("past calls are read per project and carry no result", async () => {
+  await withResponses([{ body: { operations: [CALL] } }], async (calls) => {
+    const history = await createConnectionsClient("token").calls("shop api");
+    assert.equal(calls[0].path, "/v2/mcp/operations?project_id=shop%20api");
+    assert.deepEqual(history, [{ operation_id: "op-1", project_id: "atlas", server_id: "github", tool: "search_issues", state: "complete", created_at_ms: 5 }]);
+  });
+});
+
+for (const state of ["awaiting_approval", "pending", "complete", "uncertain", "denied"]) {
+  test(`a call that is ${state} is read`, async () => {
+    await withResponses([{ body: { operations: [{ ...CALL, state }] } }], async () => {
+      const [call] = await createConnectionsClient("token").calls("atlas");
+      assert.equal(call.state, state);
+    });
+  });
+}
+
+test("a call in a state this build does not know is refused", async () => {
+  await withResponses([{ body: { operations: [{ ...CALL, state: "approved_forever" }] } }], async () => {
+    await assert.rejects(createConnectionsClient("token").calls("atlas"));
+  });
+});

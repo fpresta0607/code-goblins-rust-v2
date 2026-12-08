@@ -115,18 +115,20 @@ function addQuest(fixture) {
   fixture.questChecks.set("login-fix", {
     tier: "standard",
     stages: [
-      { step_id: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
+      { step_id: "plan", kind: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
       {
         step_id: "build",
+        kind: "implement",
         depends_on: ["plan"],
         checks: [
           ran("type-check", "Type check", undefined, { command: ["npx", "tsc", "--noEmit"] }),
           ran("unit-tests", "Unit tests", "212 passed", { command: ["npm", "test"], output: "tests 212\npass 212\nfail 0" }),
         ],
       },
-      { step_id: "review", depends_on: ["build"], checks: [{ ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } }] },
+      { step_id: "review", kind: "review", depends_on: ["build"], checks: [{ ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } }] },
       {
         step_id: "test",
+        kind: "verify",
         depends_on: ["build"],
         checks: [
           { ...ran("acceptance-tests", "Acceptance tests", "1 of 4 failed", { command: ["npm", "run", "test:browser"], findings: ["The refresh timer starts after the token has expired"] }), result: "failed" },
@@ -140,6 +142,21 @@ function addQuest(fixture) {
     { id: "comments", name: "Comments", count: 1204, previous_count: 2160 },
     { id: "engine-sleeps", name: "Engine sleeps", count: 12, previous_count: 11 },
   ]);
+}
+
+function addTerminal(fixture) {
+  fixture.sessions.push({ ...fixture.sessions[0], id: "terminal-atlas", address: "terminal-terminal-atlas", created_at_ms: 1, updated_at_ms: 1 });
+}
+
+function addConnectors(fixture) {
+  fixture.catalog.document.auth_profiles.push({ id: "github-login", label: "GitHub login", enabled: true, kind: "bearer_token", readiness: "needs_login", project_roots: [] });
+  fixture.catalog.document.mcp_servers.push(
+    { id: "github", label: "GitHub", enabled: true, transport: { kind: "http", url: "https://mcp.example" }, auth_profile_id: "github-login", allowed_tools: ["search_issues", "create_issue"], approval_required: true, project_roots: [] },
+    { id: "sentry", label: "Sentry", enabled: false, transport: { kind: "http", url: "https://mcp.example" }, allowed_tools: ["list_issues"], approval_required: false, project_roots: [] },
+  );
+  const call = (operation_id, tool, state, minutesAgo) => ({ operation_id, project_id: "atlas", server_id: "github", tool, state, result: null, error: null, created_at_ms: Date.now() - minutesAgo * 60_000 });
+  fixture.operations.push(call("approval-search", "search_issues", "awaiting_approval", 0), call("issue-made", "create_issue", "complete", 30), call("issue-refused", "create_issue", "denied", 180));
+  fixture.approvals.push({ operation_id: "approval-search", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: { query: "login" }, created_at_ms: Date.now() });
 }
 
 const FIXTURE_STATES = {
@@ -158,6 +175,11 @@ const FIXTURE_STATES = {
   crew: (fixture) => {
     addCeo(fixture);
     addGoblin(fixture);
+  },
+  steering: (fixture) => {
+    addCeo(fixture);
+    const turn = addGoblin(fixture);
+    Object.assign(fixture.chats.at(-1), { kind: "pi", live_steering: { turn_id: turn.id, available: true, operations: [] } });
   },
   streaming: (fixture) => {
     const chat = addCeo(fixture);
@@ -202,6 +224,14 @@ const FIXTURE_STATES = {
   quests: (fixture) => {
     addCeo(fixture);
     addQuest(fixture);
+  },
+  terminals: (fixture) => {
+    addCeo(fixture);
+    addTerminal(fixture);
+  },
+  connectors: (fixture) => {
+    addCeo(fixture);
+    addConnectors(fixture);
   },
 };
 

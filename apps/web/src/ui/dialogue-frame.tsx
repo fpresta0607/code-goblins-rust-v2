@@ -1,10 +1,11 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, ReactNode, Ref } from "react";
 import { joinClasses } from "./join-classes";
 
-type DialogueFrameProps = Pick<HTMLAttributes<HTMLDivElement>, "role" | "aria-label" | "data-feature"> & {
+type DialogueFrameProps = Pick<HTMLAttributes<HTMLDivElement>, "role" | "aria-label" | "data-feature" | "onKeyDown"> & {
   children: ReactNode;
   className?: string;
   bodyClassName?: string;
+  ref?: Ref<HTMLDivElement>;
 };
 
 export function DialogueFrame({ children, className, bodyClassName = "grid grid-cols-1 gap-3 p-4", ...frameProps }: DialogueFrameProps) {

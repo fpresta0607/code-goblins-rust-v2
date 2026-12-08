@@ -74,9 +74,9 @@ In 2.0 each machine runs its own controller with its own state.
 Git and the project's host are the only layer an owner's machines share: branches, pull requests and issues.
 Running a task on a paired worker, and keeping two controllers in step, are after 2.0.
 Everything runs on the owner's machine, and Goblins starts no cloud machine.
-On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the installer prepares.
+On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the app prepares on its first launch.
 Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
-On Windows the engine uses the owner's existing Ubuntu distribution in WSL2, and the installer sets one up when none exists.
+On Windows the engine uses the owner's existing Ubuntu distribution in WSL2, and the app's first launch sets one up when none exists.
 Browser control in 2.0 is a connector like any other: Playwright MCP by default, headless with an isolated profile and shown in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
 Neither needs a browser extension, and neither is treated as a security boundary.
 Control of the owner's whole desktop is after 2.0.

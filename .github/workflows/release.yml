@@ -1178,7 +1178,16 @@ jobs:
           $MANIFEST_SHA256  $MANIFEST
           EOF
           (cd release && sha256sum --check --strict SHA256SUMS)
-          test "$(ls -A release | wc -l)" -eq 9
+          cp "release/Code-Goblins_${VERSION}_x64.msi" release/Code-Goblins_x64.msi
+          cp "release/Code-Goblins_${VERSION}_aarch64.dmg" release/Code-Goblins_aarch64.dmg
+          cp "release/Code-Goblins_${VERSION}_amd64.deb" release/Code-Goblins_amd64.deb
+          cat >> release/SHA256SUMS <<EOF
+          $WINDOWS_SHA256  Code-Goblins_x64.msi
+          $DISK_IMAGE_SHA256  Code-Goblins_aarch64.dmg
+          $LINUX_SHA256  Code-Goblins_amd64.deb
+          EOF
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          test "$(ls -A release | wc -l)" -eq 12
       - name: Write the release notes
         run: |
           set -euo pipefail

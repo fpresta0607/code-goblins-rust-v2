@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canSend, findActiveTakeover, findActiveTurn, pendingMessages, stopTarget, windowTurns } from "./chat-session.ts";
-import type { Chat, ChatTakeover, ChatTurn, QueuedMessage } from "./workspace-api";
+import { canSend, draftAfterSend, findActiveTakeover, findActiveTurn, ownerMessages, pendingMessages, projectOfChat, sendNowTarget, steerOutcome, stopTarget, windowTurns } from "./chat-session.ts";
+import type { Chat, ChatTakeover, ChatTurn, QueuedMessage, SteeringOperation } from "./workspace-api";
 
 const turn = (id: string, state: string): ChatTurn => ({ id, session_id: "session", state, text: id, created_at_ms: 0, updated_at_ms: 0 });
 const takeover = (operation_id: string, state: string): ChatTakeover => ({ operation_id, session_id: "terminal", provider_session_id: "provider", state, created_at_ms: 0, updated_at_ms: 0 });
@@ -55,6 +55,78 @@ for (const { name, chat: subject, draft, isConnected, isBusy, expected } of SEND
     assert.equal(canSend(subject, draft, isConnected, isBusy), expected);
   });
 }
+
+test("the owner's earlier messages are the turns in order, then the messages still queued", () => {
+  const subject = chat({ turns: [turn("first", "completed"), turn("second", "running")], message_queue: [queued("third", "pending"), queued("gone", "cancelled")] });
+  assert.deepEqual(ownerMessages(subject), ["first", "second", "third"]);
+});
+
+test("blank messages and a message repeated back to back are recalled once", () => {
+  const texts = ["Run it", "Run it", "  ", "Ship it", "Run it"];
+  const subject = chat({ turns: texts.map((text, index) => ({ ...turn(`t${index}`, "completed"), text })) });
+  assert.deepEqual(ownerMessages(subject), ["Run it", "Ship it", "Run it"]);
+  assert.deepEqual(ownerMessages(undefined), []);
+});
+
+const steering = (available: boolean, turnId = "now", operations: SteeringOperation[] = []): Chat["live_steering"] => ({ turn_id: turnId, available, operations });
+
+const SEND_NOW_CASES: readonly { name: string; chat: Chat | undefined; expected: string | null }[] = [
+  { name: "a running turn the engine offers live steering for", chat: chat({ kind: "pi", turns: [turn("now", "running")], live_steering: steering(true) }), expected: "now" },
+  { name: "nothing when the engine reports no live steering", chat: chat({ turns: [turn("now", "running")] }), expected: null },
+  { name: "nothing while the engine is not accepting steering", chat: chat({ kind: "pi", turns: [turn("now", "running")], live_steering: steering(false) }), expected: null },
+  { name: "nothing when steering names another turn", chat: chat({ kind: "pi", turns: [turn("now", "running")], live_steering: steering(true, "before") }), expected: null },
+  { name: "nothing for a queued turn that has not started", chat: chat({ kind: "pi", turns: [turn("now", "queued")], live_steering: steering(true) }), expected: null },
+  { name: "nothing without a chat", chat: undefined, expected: null },
+];
+
+for (const { name, chat: subject, expected } of SEND_NOW_CASES) {
+  test(`send now targets ${name}`, () => {
+    assert.equal(sendNowTarget(subject), expected);
+  });
+}
+
+const sentNow = (...states: SteeringOperation["state"][]) =>
+  chat({ kind: "pi", turns: [turn("now", "running")], live_steering: steering(false, "now", states.map((state, index) => ({ id: `steer-${index}`, turn_id: "now", state }))) });
+
+const OUTCOME_CASES: readonly (readonly [string, Chat, SteeringOperation["state"] | null])[] = [
+  ["one message taken", sentNow("accepted"), "accepted"],
+  ["one waiting beside one taken", sentNow("accepted", "pending"), "pending"],
+  ["an unconfirmed one above all others", sentNow("rejected", "uncertain", "pending", "not_sent"), "uncertain"],
+  ["a refused one above one the turn ended before", sentNow("not_sent", "rejected"), "rejected"],
+  ["one the turn ended before above one waiting", sentNow("pending", "not_sent"), "not_sent"],
+  ["nothing sent now in this turn", sentNow(), null],
+  ["a chat without live steering", chat(), null],
+];
+
+for (const [name, subject, expected] of OUTCOME_CASES) {
+  test(`what was sent now shows ${name}`, () => {
+    assert.equal(steerOutcome(subject), expected);
+  });
+}
+
+const AFTER_SEND_CASES: readonly (readonly [string, string, string, string])[] = [
+  ["the sent text leaves the composer", "Ship it", "Ship it", ""],
+  ["spaces around the sent text do not keep it", "  Ship it\n", "Ship it", ""],
+  ["text typed while the send was in flight stays", "Ship it, then tell me", "Ship it", "Ship it, then tell me"],
+  ["a draft cleared meanwhile stays cleared", "", "Ship it", ""],
+];
+
+for (const [name, current, sent, expected] of AFTER_SEND_CASES) {
+  test(`after a send, ${name}`, () => {
+    assert.equal(draftAfterSend(current, sent), expected);
+  });
+}
+
+test("a conversation's files are the files of the project it works in", () => {
+  const projects = [
+    { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 },
+    { id: "task-1", name: "Login fix", cwd: "/worktrees/task-1", created_at_ms: 0 },
+  ];
+  assert.equal(projectOfChat(chat({ cwd: "/worktrees/task-1" }), projects), "task-1");
+  assert.equal(projectOfChat(chat({ cwd: "/projects/atlas" }), projects), "atlas");
+  assert.equal(projectOfChat(chat({ cwd: "/elsewhere" }), projects), null);
+  assert.equal(projectOfChat(undefined, projects), null);
+});
 
 test("the stream shows the newest turns and counts the earlier ones", () => {
   const turns = ["a", "b", "c", "d", "e"].map((id) => turn(id, "completed"));

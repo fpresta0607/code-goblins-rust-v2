@@ -16,7 +16,7 @@ export function QuestDetail({ quest, initialCheckId, onRetryChecks }: QuestDetai
   const [chosenStageId, setChosenStageId] = useState<string | null>(null);
   const [openCheckId, setOpenCheckId] = useState<string | null>(initialCheckId ?? null);
   const stages = quest.rows.flat();
-  const stage = stages.find((candidate) => candidate.id === chosenStageId) ?? stages.at(-1);
+  const stage = stages.find((candidate) => candidate.id === chosenStageId) ?? stages.filter((candidate) => candidate.isReached).at(-1) ?? stages[0];
   return (
     <div data-feature="quest-stage-map" className="grid gap-3 py-2">
       {quest.tier && <p className="text-xs text-muted">{quest.tier}</p>}

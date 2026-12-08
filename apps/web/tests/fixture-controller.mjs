@@ -285,11 +285,15 @@ export function createFixtureController() {
     expires_at_ms: Date.now() + 300000,
   };
   const sshProfiles = new Map();
+  const observedSessions = new Set();
   const fixture = {
     requests,
     frames,
+    sockets: [],
+    isOffline: false,
     projects,
     sessions,
+    catalog,
     tasks,
     operations,
     chats,
@@ -321,6 +325,7 @@ export function createFixtureController() {
     gates,
     questChecks: new Map(),
     rules: new Map(),
+    isServingFiles: true,
     install,
   };
   async function install(page) {
@@ -329,11 +334,12 @@ export function createFixtureController() {
       (ws) => {
         const id = new URL(ws.url()).pathname.split("/")[3];
         frames.push({ type: "attached", url: ws.url() });
+        fixture.sockets.push({ id, ws });
         ws.onMessage((data) => {
           const frame = JSON.parse(String(data));
           frames.push({ id, ...frame });
         });
-        ws.send(JSON.stringify({ type: "ready" }));
+        ws.send(JSON.stringify({ type: "ready", cols: 80, rows: 24, observe: observedSessions.has(id) }));
         ws.send(
           Buffer.from(
             `\x1b[32m${id}\x1b[0m ~/projects/atlas\r\n$ cargo check\r\n    Checking atlas v0.1.0\r\n    Finished dev profile in 0.42s\r\n$ `,
@@ -351,6 +357,11 @@ export function createFixtureController() {
       const request = route.request(),
         url = new URL(request.url()),
         method = request.method();
+      if (url.pathname.startsWith("/v2/") && fixture.isOffline) {
+        fixture.failedOnPurpose.add(url.href);
+        await route.abort("connectionrefused");
+        return;
+      }
       if (url.pathname.startsWith("/v2/")) {
         assert.equal(request.headers()["x-goblins-token"], "browser-test-token");
         assert.ok(!url.search.includes("token"));
@@ -594,6 +605,17 @@ export function createFixtureController() {
           assert.ok(["queued", "running"].includes(turn.state), "only an active turn can be cancelled");
           turn.state = "cancelled";
           value = { turn };
+        } else if (parts[2] === "chats" && parts[4] === "turns" && parts[6] === "steer" && method === "POST") {
+          const steering = chats.find((c) => c.id === parts[3]).live_steering;
+          const repeated = steering.operations.find((operation) => operation.id === body.id);
+          if (repeated) value = { steer: repeated };
+          else {
+            assert.ok(steering.available && steering.turn_id === parts[5], "a message is sent now only into a turn the engine offers live steering for");
+            const operation = { id: body.id, turn_id: parts[5], state: "pending" };
+            steering.operations.push(operation);
+            steering.available = false;
+            value = { steer: operation };
+          }
         } else if (
           parts[2] === "chats" &&
           parts[4] === "turns" &&
@@ -684,14 +706,16 @@ export function createFixtureController() {
               (event) => event.seq > Number(url.searchParams.get("after_seq")),
             ),
           };
-        } else if (url.pathname.endsWith("/terminal/ticket"))
+        } else if (url.pathname.endsWith("/terminal/ticket")) {
+          if (body.observe) observedSessions.add(parts[3]);
+          else observedSessions.delete(parts[3]);
           value = {
             ticket: `fixture-ticket-${requests.length}`,
             protocol: "goblins-terminal",
             path: `/v2/sessions/${parts[3]}/terminal/ws`,
             observe: body.observe,
           };
-        else if (url.pathname.endsWith("/read"))
+        } else if (url.pathname.endsWith("/read"))
           value = {
             text: `Snapshot of ${parts[3]}`,
             complete: true,
@@ -705,7 +729,12 @@ export function createFixtureController() {
         else if (url.pathname.endsWith("/acknowledge")) {
           sessions.find((s) => s.id === parts[3]).unresolved_operations = [];
           value = { session: sessions.find((s) => s.id === parts[3]) };
-        } else if (parts[2] === "projects" && parts[4] === "files")
+        } else if (parts[2] === "projects" && parts[4] === "files") {
+          if (!fixture.isServingFiles) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 404, json: { error: "not found" } });
+            return;
+          }
           value = {
             files: [
               { path: "README.md", kind: "file" },
@@ -715,7 +744,7 @@ export function createFixtureController() {
             ],
             truncated: false,
           };
-        else if (parts[2] === "projects" && parts[4] === "image") {
+        } else if (parts[2] === "projects" && parts[4] === "image") {
           const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64");
           await route.fulfill({ status:200, body:bytes, headers: {
             "content-type":"image/png", "x-goblins-sha256":createHash("sha256").update(bytes).digest("hex"),

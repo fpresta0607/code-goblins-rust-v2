@@ -51,6 +51,7 @@ export function ControlsSection() {
           <GlyphKey glyph="send" label="Send" onClick={noop} />
           <GlyphKey glyph="send" label="Send empty" disabled />
           <GlyphKey glyph="stop" label="Stop" onClick={noop} />
+          <GlyphKey glyph="now" label="Send now" onClick={noop} />
           <GlyphKey glyph="confirm" label="Save" onClick={noop} />
           <IconButton isLarge isStrong icon="attach" label="Attach large" onClick={noop} />
           <IconButton icon="close" label="Close" disabled />

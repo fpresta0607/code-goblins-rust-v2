@@ -12,12 +12,15 @@ export type FixtureState =
   | "first-run"
   | "ready"
   | "crew"
+  | "steering"
   | "streaming"
   | "waiting-question"
   | "waiting-permission"
   | "waiting-approval"
   | "waiting-plan"
-  | "quests";
+  | "quests"
+  | "terminals"
+  | "connectors";
 
 type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
 
@@ -27,6 +30,8 @@ export type FeatureId =
   | "away"
   | "ceo"
   | "slash-menu"
+  | "mention-menu"
+  | "send-now"
   | "command-center-button"
   | "alert"
   | "crew-faces"
@@ -41,9 +46,13 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | TileContent["kind"]
+  | "quest-project"
   | "quest-stage-map"
+  | "quest-stage"
   | "quest-check-evidence"
   | "quest-rules"
+  | "terminal-screen"
+  | "connection-detail"
   | `launcher-${OfferedTool}`
   | `${Decision["kind"]}-card`
   | "first-run"
@@ -82,7 +91,10 @@ const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: 
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
+const TYPE_TO_BUILDER: Step = { kind: "type", field: "Message Builder", text: "Also cover the expired case" };
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
+const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
+const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -92,6 +104,16 @@ export const FEATURES = {
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
+  "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
+  "send-now": {
+    name: "Send now",
+    mark: "send-now",
+    state: "steering",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), TYPE_TO_BUILDER],
+      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_BUILDER],
+    },
+  },
   "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },
   alert: { name: "Alert", mark: "alert", state: "waiting-question", reach: ON_DESKTOP },
   "crew-faces": { name: "Crew faces", mark: "crew-faces", state: "crew", reach: { phone: [] } },
@@ -121,7 +143,14 @@ export const FEATURES = {
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
   quests: { name: "Quests", mark: "quests", state: "quests", reach: everywhere(searchFor("quests", press("Quests Stages, checks, rules", { within: "launcher" }))) },
+  "quest-project": { name: "Project group", mark: "quest-project", state: "quests", reach: everywhere(OPEN_QUESTS) },
   "quest-stage-map": { name: "Stage map", mark: "quest-stage-map", state: "quests", reach: everywhere(OPEN_QUEST) },
+  "quest-stage": {
+    name: "Stage",
+    mark: "quest-stage",
+    state: "quests",
+    reach: everywhere([...OPEN_QUEST, press("Build", { isNamePrefix: true, within: "quest-stage-map" })]),
+  },
   "quest-check-evidence": {
     name: "Check evidence",
     mark: "quest-check-evidence",
@@ -129,11 +158,17 @@ export const FEATURES = {
     reach: everywhere([...OPEN_QUEST, press("Build", { isNamePrefix: true, within: "quest-stage-map" }), press("Unit tests", { isNamePrefix: true, within: "quest-stage-map" })]),
   },
   "quest-rules": { name: "Rules", mark: "quest-rules", state: "quests", reach: everywhere(OPEN_QUESTS) },
+  terminal: { name: "Terminal", mark: "terminal", state: "terminals", reach: everywhere(OPEN_TERMINAL) },
+  "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
+  connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
+  "connection-detail": { name: "Connector detail", mark: "connection-detail", state: "connectors", reach: everywhere([...OPEN_CONNECTIONS, press("GitHub", { isNamePrefix: true, within: "connections" })]) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
   "launcher-usage": { name: "Usage tool", mark: "usage", state: "ready", reach: everywhere([NEW_TILE, press("Usage", { within: "launcher" })]) },
   "launcher-quests": { name: "Quests tool", mark: "quests", state: "quests", reach: everywhere(OPEN_QUESTS) },
+  "launcher-terminal": { name: "Terminal tool", mark: "terminal", state: "ready", reach: everywhere(OPEN_TERMINAL) },
+  "launcher-connections": { name: "Connections tool", mark: "connections", state: "ready", reach: everywhere(OPEN_CONNECTIONS) },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },

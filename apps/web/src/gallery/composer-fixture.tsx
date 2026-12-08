@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentCommand } from "../stream-items";
 import { Composer } from "../ui/composer";
 import type { ComposerMode } from "../ui/composer-mode";
+import type { Loadable } from "../ui/loadable";
 import { commandDraft, slashItems, slashQuery } from "../ui/slash-commands";
 import { noop } from "./fixtures";
 
@@ -11,9 +12,12 @@ type ComposerFixtureProps = {
   placeholder: string;
   initialDraft?: string;
   commands?: readonly AgentCommand[];
+  files?: Loadable<readonly string[]>;
+  isTurnRunning?: boolean;
+  canSendNow?: boolean;
 };
 
-export function ComposerFixture({ variant, initialMode, placeholder, initialDraft = "", commands }: ComposerFixtureProps) {
+export function ComposerFixture({ variant, initialMode, placeholder, initialDraft = "", commands, files, isTurnRunning = false, canSendNow = false }: ComposerFixtureProps) {
   const [mode, setMode] = useState(initialMode);
   const [draft, setDraft] = useState(initialDraft);
   const query = slashQuery(draft);
@@ -25,11 +29,14 @@ export function ComposerFixture({ variant, initialMode, placeholder, initialDraf
       draft={draft}
       placeholder={placeholder}
       slash={slash}
+      mention={files && { files, onRetry: noop }}
       onDraftChange={setDraft}
       onModeChange={setMode}
       onAttach={noop}
       onDictate={noop}
       onSend={noop}
+      onSendNow={canSendNow ? noop : undefined}
+      onStop={isTurnRunning ? noop : undefined}
     />
   );
 }

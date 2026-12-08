@@ -29,6 +29,8 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
 const SETTINGS_SECTION = 'section[aria-labelledby="settings-heading"]';
 const QUESTS_SECTION = 'section[aria-labelledby="quests-heading"]';
+const TERMINAL_SECTION = 'section[aria-labelledby="terminal-heading"]';
+const CONNECTIONS_SECTION = 'section[aria-labelledby="connections-heading"]';
 /** A fictional key. It must never leave the field it is typed into. */
 const TYPED_SECRET = "example-value-typed-in-the-test";
 
@@ -141,10 +143,14 @@ async function assertSettingsContent(page, label) {
 
   const help = scene("Settings and Help").getByRole("region", { name: "Help", exact: true });
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
-  await assertShown(help, ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Stop a goblin"], label);
+  await assertShown(
+    help,
+    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention files"],
+    label,
+  );
   await assertShown(state("Help: no CEO to ask"), ["The CEO", "Away"], label);
   assert.equal(await state("Help: no CEO to ask").getByText("Start tour", { exact: true }).count(), 0, `${label}: no tour while there is no CEO`);
-  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Esc"], `${label}: the keys worth knowing`);
+  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Ctrl", "Enter", "Esc", "Up", "@"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
   await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M"], label);
@@ -317,6 +323,19 @@ async function assertSettingsBehavior(page, consoleLines) {
   await keys.getByRole("button", { name: "Remove OpenRouter key" }).filter({ hasText: "Remove" }).waitFor();
 }
 
+async function assertToolsContent(page, label) {
+  const terminal = page.locator(TERMINAL_SECTION);
+  await assertShown(terminal.getByRole("group", { name: "Terminal: terminals", exact: true }), ["atlas 2", "starting", "Start in", "shop-api"], label);
+  await assertShown(terminal.getByRole("group", { name: "Terminal: no projects", exact: true }), ["No terminals yet", "No projects yet"], label);
+  assert.equal(await terminal.getByRole("group", { name: "Terminal: starting", exact: true }).getByRole("button", { disabled: true }).count(), 2, `${label}: nothing starts twice`);
+  const connections = page.locator(CONNECTIONS_SECTION);
+  const open = connections.getByRole("group", { name: "Connections: row open", exact: true });
+  await assertShown(open, ["Remote server", "Asks first", "Needs sign-in", "list_pull_requests", "Approvals", "Atlas, just now", "denied", "Registry and sign-in not reported yet"], label);
+  await assertNamed(open, "img", ["waiting", "running", "ran", "unknown"], label);
+  await assertShown(connections.getByRole("group", { name: "Connections: nothing yet", exact: true }), ["No tools allowed", "No calls yet"], label);
+  await assertShown(connections.getByRole("group", { name: "Connections: no connectors", exact: true }), ["No connectors yet"], label);
+}
+
 const SERVED_TODAY = {
   "/v2/playbooks": { playbooks: [{ id: "bug-fix", title: "Bug fix", when_to_use: "", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }] }] },
   "/v2/catalog": {
@@ -407,6 +426,7 @@ try {
     await chooseTheme(page, theme);
     await assertClean(page, ".ui", theme);
     await assertSettingsContent(page, theme);
+    await assertToolsContent(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
   await assertClean(page, SETTINGS_SECTION, "after pressing");
@@ -423,6 +443,11 @@ try {
     await assertClean(phone, SETTINGS_SECTION, label);
     assert.deepEqual(await phone.evaluate(overflowing, QUESTS_SECTION), [], `${label}: no quest state reaches past the edge`);
     await assertClean(phone, QUESTS_SECTION, label);
+    for (const section of [TERMINAL_SECTION, CONNECTIONS_SECTION]) {
+      assert.deepEqual(await phone.evaluate(overflowing, section), [], `${label}: nothing in ${section} reaches past the edge`);
+      await assertClean(phone, section, label);
+    }
+    await assertToolsContent(phone, label);
     await assertSettingsContent(phone, label);
   }
   await phone.close();
@@ -430,6 +455,7 @@ try {
   assert.deepEqual(errors, []);
   console.log("Passed gallery button names, text sizes, border depth, clipped text and images in both themes");
   console.log("Passed settings, usage and help content, behavior, secrecy and live empty states in both themes at desktop and phone width");
+  console.log("Passed terminal and connections states in both themes at desktop and phone width");
 } finally {
   await browser?.close();
   server.close();

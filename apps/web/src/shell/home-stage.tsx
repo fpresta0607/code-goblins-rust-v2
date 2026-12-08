@@ -5,7 +5,7 @@ import { IconButton } from "../ui/icon-button";
 import { joinClasses } from "../ui/join-classes";
 import { Keycap } from "../ui/keycap";
 import { PixelHeading } from "../ui/pixel-heading";
-import type { ComposerSlash } from "../ui/composer";
+import type { ComposerMention, ComposerSlash } from "../ui/composer";
 import type { ChatSession } from "../use-chat-session";
 import { HomeComposer, type HomeBlocker } from "./home-composer";
 import { useShell } from "./shell-context";
@@ -13,6 +13,7 @@ import { useShell } from "./shell-context";
 type HomeStageProps = {
   session: ChatSession;
   slash: ComposerSlash & { error: string };
+  mention: ComposerMention;
   ceoState: GoblinState;
   blocker: HomeBlocker | null;
   connectionError: string;
@@ -21,11 +22,11 @@ type HomeStageProps = {
 };
 
 /** Home: the CEO's greeting and one composer over the workshop, and the Command Center button only while a card waits. */
-export function HomeStage({ session, slash, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
+export function HomeStage({ session, slash, mention, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
   const { mode, decisions, openCommandCenter, tiles } = useShell();
   const waitingCount = decisions.queue.length;
   return (
-    <div data-feature="home" className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center justify-items-center gap-6 p-8", mode === "away" ? "wall-away" : "wall-home")}>
+    <div data-feature="home" className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center-safe justify-items-center gap-6 overflow-auto p-8", mode === "away" ? "wall-away" : "wall-home")}>
       <div className="absolute top-4 right-4 flex items-center gap-4">
         {alert}
         <IconButton icon="plus" label="New tile" onClick={() => tiles.openLauncher(null)} />
@@ -36,7 +37,7 @@ export function HomeStage({ session, slash, ceoState, blocker, connectionError, 
           {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
         </PixelHeading>
       </div>
-      <HomeComposer session={session} slash={slash} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
+      <HomeComposer session={session} slash={slash} mention={mention} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
       {waitingCount > 0 && (
         <Keycap isLarge icon="inbox" count={waitingCount} aria-label={`Command Center, ${waitingCount} waiting`} data-feature="command-center-button" onClick={openCommandCenter}>
           Command Center
