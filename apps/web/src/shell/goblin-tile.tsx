@@ -1,0 +1,69 @@
+import { Icon } from "../Icon";
+import { Composer } from "../ui/composer";
+import { Goblin } from "../ui/goblin";
+import { TileInput } from "../ui/tile-input";
+import { useChatSession } from "../use-chat-session";
+import { CrewDetail } from "./crew-detail";
+import { memberForChat } from "./crew-model";
+import { QueuedRow } from "./queued-row";
+import { SessionStream } from "./session-stream";
+import { useShell } from "./shell-context";
+import { StatusLine } from "./status-line";
+import { TileFrame } from "./tile-frame";
+
+/** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
+export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
+  const { api, chats, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode } = useShell();
+  const chat = chats.find((candidate) => candidate.id === chatId);
+  const member = memberForChat(chatId, crewSources);
+  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
+
+  if (!chat || !member) {
+    return (
+      <TileFrame tileId={tileId} lead={<Icon name="question" />} name="Goblin">
+        <StatusLine text={crewSources.chats.length === 0 && !isFresh ? "Looking for this goblin" : "This goblin is gone"} className="p-4" />
+      </TileFrame>
+    );
+  }
+
+  const placeholder = `Message ${member.roleName}`;
+  const onStop = session.canStop ? session.stop : undefined;
+  const field = isPhone ? (
+    <div className="dock-safe px-3">
+      <Composer variant="dock" mode={mode} draft={session.draft} placeholder={placeholder} canSend={session.canSend} onDraftChange={session.setDraft} onModeChange={setMode} onSend={session.send} onStop={onStop} />
+    </div>
+  ) : (
+    <TileInput draft={session.draft} placeholder={placeholder} canSend={session.canSend} onDraftChange={session.setDraft} onSend={session.send} onStop={onStop} />
+  );
+
+  return (
+    <TileFrame
+      tileId={tileId}
+      lead={<Goblin persona={member.persona} state={member.state} size="sm" />}
+      name={member.title}
+      detail={<CrewDetail member={member} />}
+      footer={
+        <div className="flex-none">
+          {session.error && <StatusLine tone="danger" text={session.error} className="px-4 pb-2" />}
+          {field}
+        </div>
+      }
+    >
+      <SessionStream
+        isDense
+        chat={chat}
+        emptyText="Nothing yet"
+        onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
+        trailing={session.queued.map((message) => (
+          <QueuedRow
+            key={message.id}
+            message={message}
+            isBusy={session.isBusy}
+            onSendNext={() => session.actOnQueued(message, "send_next")}
+            onCancel={() => session.actOnQueued(message, "cancel")}
+          />
+        ))}
+      />
+    </TileFrame>
+  );
+}

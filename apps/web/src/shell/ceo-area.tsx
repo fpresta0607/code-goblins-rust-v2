@@ -1,0 +1,64 @@
+import type { ReactNode } from "react";
+import { Goblin } from "../ui/goblin";
+import type { GoblinState } from "../ui/goblin-art";
+import { useChatSession } from "../use-chat-session";
+import type { Chat } from "../workspace-api";
+import { CeoColumn } from "./ceo-column";
+import type { HomeBlocker } from "./home-composer";
+import { HomeStage } from "./home-stage";
+import { PhoneHome } from "./phone-home";
+import { PhoneTopBar } from "./phone-top-bar";
+import { useShell } from "./shell-context";
+import { Workbench } from "./workbench";
+
+type CeoAreaProps = {
+  chat: Chat | undefined;
+  view: "home" | "chat";
+  ceoState: GoblinState;
+  blocker: HomeBlocker | null;
+  connectionError: string;
+  focusRevision: number;
+  alert: ReactNode;
+  onSent: () => void;
+  onOpenConversation: () => void;
+};
+
+/** The CEO's one conversation in whichever view shows it: Home, the column beside the tiles, or the phone. */
+export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusRevision, alert, onSent, onOpenConversation }: CeoAreaProps) {
+  const { api, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
+  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
+  const homeSession = {
+    ...session,
+    send: () => {
+      if (!session.canSend) return;
+      session.send();
+      onSent();
+    },
+  };
+  const column = <CeoColumn chat={chat} session={session} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
+
+  if (isPhone && view === "home") {
+    return (
+      <PhoneHome
+        session={homeSession}
+        ceoState={ceoState}
+        blocker={blocker}
+        connectionError={connectionError}
+        hasCeoConversation={(chat?.turns.length ?? 0) > 0}
+        onOpenCeo={onOpenConversation}
+      />
+    );
+  }
+  if (isPhone) {
+    return (
+      <>
+        <PhoneTopBar lead={<Goblin persona="ceo" state={ceoState} size="sm" />} name="CEO" detail="all projects" onBack={showHome} />
+        <div className="min-h-0 flex-1">{column}</div>
+      </>
+    );
+  }
+  if (view === "home") {
+    return <HomeStage session={homeSession} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
+  }
+  return <Workbench ceoColumn={column} />;
+}

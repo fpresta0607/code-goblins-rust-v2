@@ -18,8 +18,7 @@ export function Tile({ lead, name, detail, action, children, footer, onNewTile, 
       <header className="flex items-center gap-2 pr-2 pl-3">
         <span className="grid flex-none place-items-center text-muted">{lead}</span>
         <h2 className="font-semibold">{name}</h2>
-        {detail && <span className="inline-flex items-center gap-1 text-xs text-muted">{detail}</span>}
-        <span className="flex-1" />
+        <span className="tile-detail text-xs text-muted">{detail}</span>
         {action}
         {onNewTile && <IconButton icon="plus" label="New tile" onClick={onNewTile} />}
         <IconButton icon="close" label="Close tile" onClick={onClose} />

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "@playwright/test";
+import { inspectUi } from "./inspect-ui.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const types = {
@@ -27,50 +28,6 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-function inspectGallery() {
-  const root = document.querySelector(".ui");
-  const everything = [...root.querySelectorAll("*")];
-  const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`;
-
-  const unnamedButtons = [...root.querySelectorAll("button")]
-    .filter((button) => !(button.getAttribute("aria-label") || button.textContent.trim() || button.getAttribute("title")))
-    .map(describe);
-
-  const smallText = everything
-    .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-    .filter((element) => parseFloat(getComputedStyle(element).fontSize) < 12)
-    .map(describe);
-
-  const smallPixelText = everything
-    .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-    .filter((element) => getComputedStyle(element).fontFamily.includes("Pixelify") && parseFloat(getComputedStyle(element).fontSize) < 18)
-    .map(describe);
-
-  const isBox = (element) => {
-    if (element.hasAttribute("data-frame")) return true;
-    const style = getComputedStyle(element);
-    return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== "none" && style[`border${side}Color`] !== "rgba(0, 0, 0, 0)").length >= 3;
-  };
-  const nestedBorders = everything
-    .filter((element) => !element.hasAttribute("data-keycap") && isBox(element))
-    .filter((element) => {
-      for (let ancestor = element.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
-        if (isBox(ancestor)) return true;
-      }
-      return false;
-    })
-    .map(describe);
-
-  const clippedText = everything
-    .filter((element) => element.children.length === 0 && element.textContent.trim())
-    .filter((element) => getComputedStyle(element).overflowX !== "visible" && element.scrollWidth > element.clientWidth + 1)
-    .map(describe);
-
-  const brokenImages = [...root.querySelectorAll("img")].filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src);
-
-  return { unnamedButtons, smallText, smallPixelText, nestedBorders, clippedText, brokenImages };
-}
-
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.GOBLINS_TEST_CHROMIUM });
@@ -86,7 +43,7 @@ try {
     await page.getByRole("button", { name: theme }).click();
     await page.evaluate(() => document.fonts.ready);
     await page.waitForLoadState("networkidle");
-    const found = await page.evaluate(inspectGallery);
+    const found = await page.evaluate(inspectUi);
     for (const [rule, offenders] of Object.entries(found)) {
       assert.deepEqual(offenders, [], `${theme}: ${rule}`);
     }

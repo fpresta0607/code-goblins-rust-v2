@@ -16,6 +16,7 @@
 @import "../design-system/workspace-skin.css" layer(legacy);
 
 @source "../gallery";
+@source "../shell";
 @source "../ui";
 
 @theme {
@@ -77,6 +78,7 @@
   --radius-control: var(--radius-control);
   --radius-surface: var(--radius-surface);
 
+  --spacing-0: 0px;
   --spacing-1: var(--space-1);
   --spacing-2: var(--space-2);
   --spacing-3: var(--space-3);
@@ -220,6 +222,71 @@
   }
 }
 
+@utility wall-away {
+  background:
+    linear-gradient(var(--color-sunk) 18%, transparent 44%),
+    url("../assets/roster/backgrounds/workshop-afk.webp") center bottom / max(100%, var(--scene-art-width)) auto no-repeat,
+    var(--color-sunk);
+  [data-theme="light"] & {
+    background: none;
+  }
+}
+
+@utility wall-home-phone {
+  background:
+    linear-gradient(var(--color-sunk) 58%, transparent 74%),
+    url("../assets/roster/backgrounds/workshop-regular.webp") right bottom / auto 62% no-repeat,
+    var(--color-sunk);
+  [data-theme="light"] & {
+    background: none;
+  }
+}
+
+@utility wall-away-phone {
+  background:
+    linear-gradient(var(--color-sunk) 58%, transparent 74%),
+    url("../assets/roster/backgrounds/workshop-afk.webp") right bottom / auto 62% no-repeat,
+    var(--color-sunk);
+  [data-theme="light"] & {
+    background: none;
+  }
+}
+
+@utility tile-divider {
+  flex: none;
+  background: var(--color-divider);
+  transition: background-color var(--dur-fast);
+  &[data-separator="hover"],
+  &[data-separator="active"] {
+    background: var(--color-focus);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+/* A field inside a frame shows its focus on the frame, so no box sits inside a box. */
+@utility field-frame {
+  &:has(:is(input, textarea):focus-visible) {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  & :is(input, textarea):focus-visible {
+    outline: none;
+  }
+}
+
+@utility touch-targets {
+  & button {
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+  }
+}
+
+@utility dock-safe {
+  padding-bottom: max(var(--space-4), env(safe-area-inset-bottom));
+}
+
 @utility wall-chat {
   background:
     linear-gradient(var(--color-canvas) 30%, color-mix(in srgb, var(--color-canvas) 55%, transparent)),
@@ -255,7 +322,25 @@
 }
 
 @utility grid-tile {
-  grid-template: var(--tile-title-height) minmax(0, 1fr) auto / minmax(0, 1fr);
+  grid-template: minmax(var(--tile-title-height), auto) minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+
+/* A tile's detail gives way to its name: an item that does not fit drops whole to a second line that is never shown. */
+@utility tile-detail {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-1);
+  min-width: 0;
+  height: 1lh;
+  overflow: hidden;
+  /* An empty first item holds the shown line, so the first real item wraps away too instead of being cut. */
+  &::before {
+    content: "";
+    height: 100%;
+    margin-right: calc(var(--space-1) * -1);
+  }
 }
 
 @utility grid-bars {

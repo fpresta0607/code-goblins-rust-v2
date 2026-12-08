@@ -26,7 +26,8 @@ export function Goblin({ persona, state, size, isLive = false, className }: Gobl
   const shouldPlay = playsLoop(state, isLive);
   return (
     <picture className="contents">
-      {shouldPlay && <source media="(prefers-reduced-motion: reduce)" srcSet={portrait} />}
+      {/* The picture has no box of its own, so its source must not become a flex or grid item beside the image. */}
+      {shouldPlay && <source media="(prefers-reduced-motion: reduce)" srcSet={portrait} className="hidden" />}
       <img
         src={shouldPlay ? ANIMATIONS[animationKey(persona, state)] : portrait}
         alt=""

@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildDecisionQueue, cardPosition, formatAge, permissionChoices, questionCopy, questionDecision, questionOptionId, type DecisionSources } from "./decision-queue.ts";
+import type { AcpPermission, Approval, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
+
+const NOW = 1_000_000;
+
+const permission = (id: string, parts: Partial<AcpPermission> = {}): AcpPermission => ({
+  id,
+  chat_id: "chat",
+  turn_id: "turn",
+  title: "Run scoped tests",
+  tool_kind: "execute",
+  options: [
+    { index: 0, kind: "allow_once", label: "Run tests" },
+    { index: 1, kind: "reject_once", label: "Deny" },
+  ],
+  created_at_ms: NOW - 1000,
+  expires_at_ms: NOW + 60_000,
+  ...parts,
+});
+const question = (id: string, parts: Partial<OwnerQuestion> = {}): OwnerQuestion => ({
+  id,
+  project_id: "atlas",
+  prompt: "Which first?",
+  choices: ["Checks", "Review"],
+  recommended: 0,
+  answer: null,
+  created_at_ms: NOW - 5000,
+  ...parts,
+});
+const approval = (operation_id: string, parts: Partial<Approval> = {}): Approval => ({
+  operation_id,
+  project_id: "atlas",
+  server_id: "browser-tools",
+  tool: "browser_navigate",
+  state: "awaiting_approval",
+  arguments: {},
+  created_at_ms: NOW - 3000,
+  ...parts,
+});
+const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): PortfolioProposalSummary => ({
+  id,
+  chat_id: "ceo",
+  created_at_ms: NOW - 4000,
+  plan_id: `plan-${id}`,
+  title: "Checkout hardening",
+  node_count: 2,
+  project_ids: ["atlas"],
+  ...parts,
+});
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], ...parts });
+const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
+
+test("nothing waiting is an empty queue", () => {
+  assert.deepEqual(buildDecisionQueue(sources(), NOW), []);
+});
+
+test("permission requests come first, soonest deadline on top, then the rest oldest first", () => {
+  assert.deepEqual(
+    ids({
+      permissions: [permission("late", { expires_at_ms: NOW + 90_000 }), permission("soon", { expires_at_ms: NOW + 10_000 })],
+      questions: [question("oldest", { created_at_ms: NOW - 9000 })],
+      approvals: [approval("newest", { created_at_ms: NOW - 1000 })],
+      proposals: [proposal("middle", { created_at_ms: NOW - 4000 })],
+    }),
+    ["permission:chat:turn:soon", "permission:chat:turn:late", "question:atlas:oldest", "plan:middle", "approval:newest"],
+  );
+});
+
+test("cards of the same age keep a stable order", () => {
+  const same = { created_at_ms: NOW - 2000 };
+  assert.deepEqual(ids({ questions: [question("b", same), question("a", same)] }), ["question:atlas:a", "question:atlas:b"]);
+});
+
+const EXCLUDED: readonly { name: string; parts: Partial<DecisionSources> }[] = [
+  { name: "an answered question", parts: { questions: [question("done", { answer: { kind: "skip" } })] } },
+  { name: "an expired permission request", parts: { permissions: [permission("old", { expires_at_ms: NOW })] } },
+  { name: "a tool call that is no longer awaiting approval", parts: { approvals: [approval("ran", { state: "complete" })] } },
+  { name: "a proposal whose plan was already submitted", parts: { proposals: [proposal("p")], submittedPlanIds: ["plan-p"] } },
+];
+
+for (const { name, parts } of EXCLUDED) {
+  test(`${name} is not waiting`, () => {
+    assert.deepEqual(ids(parts), []);
+  });
+}
+
+const POSITION_CASES: readonly { name: string; selectedId: string | null; lastPosition: number; expected: number }[] = [
+  { name: "follows the selected card when earlier cards resolve", selectedId: "question:atlas:c", lastPosition: 5, expected: 2 },
+  { name: "stays at the same place when the selected card resolves", selectedId: "question:atlas:gone", lastPosition: 1, expected: 1 },
+  { name: "steps back when the last card resolves", selectedId: "question:atlas:gone", lastPosition: 3, expected: 2 },
+  { name: "starts on the first card", selectedId: null, lastPosition: 0, expected: 0 },
+];
+
+for (const { name, selectedId, lastPosition, expected } of POSITION_CASES) {
+  test(`the pager ${name}`, () => {
+    const queue = buildDecisionQueue(sources({ questions: ["a", "b", "c"].map((id, index) => question(id, { created_at_ms: index })) }), NOW);
+    assert.equal(cardPosition(queue, selectedId, lastPosition), expected);
+  });
+}
+
+test("the pager rests at zero on an empty queue", () => {
+  assert.equal(cardPosition([], "question:atlas:gone", 4), 0);
+});
+
+const AGE_CASES: readonly (readonly [number, string])[] = [
+  [20_000, "now"],
+  [4 * 60_000, "4m"],
+  [3 * 3_600_000, "3h"],
+  [50 * 3_600_000, "2d"],
+];
+
+for (const [elapsedMs, expected] of AGE_CASES) {
+  test(`a card ${elapsedMs}ms old reads ${expected}`, () => {
+    assert.equal(formatAge(NOW, NOW + elapsedMs), expected);
+  });
+}
+
+test("a prompt splits into the question, short notes and its evidence", () => {
+  const chart = JSON.stringify({ version: 1, kind: "bar", title: "Evidence", unit: "minutes", items: [{ label: "Checks", value: 2 }] });
+  const copy = questionCopy(["## Fix the race now, or ship?", "", "- The test fails 1 run in 12.", "- **Fixing it holds the release.**", "```goblin-ui", chart, "```"].join("\n"));
+  assert.equal(copy.question, "Fix the race now, or ship?");
+  assert.deepEqual(copy.notes, [{ text: "The test fails 1 run in 12." }, { text: "Fixing it holds the release.", isStrong: true }]);
+  assert.deepEqual(copy.evidence.map((widget) => widget.title), ["Evidence"]);
+});
+
+test("a one-line prompt has no notes and no evidence", () => {
+  assert.deepEqual(questionCopy("Which task should run first?"), { question: "Which task should run first?", notes: [], evidence: [] });
+});
+
+test("a chosen option answers by its index and Other answers with the typed text", () => {
+  assert.deepEqual(questionDecision(questionOptionId(1), ""), { kind: "choice", index: 1 });
+  assert.deepEqual(questionDecision("other", "  Ask Moss first  "), { kind: "custom", text: "Ask Moss first" });
+});
+
+test("a permission request maps its one-time options by what they do", () => {
+  assert.deepEqual(permissionChoices(permission("p")), { allowIndex: 0, rejectIndex: 1 });
+  assert.deepEqual(permissionChoices(permission("p", { options: [{ index: 3, kind: "reject_once", label: "No" }] })), { allowIndex: null, rejectIndex: 3 });
+});
