@@ -236,7 +236,8 @@ fn initialize(path: &Path) -> Result<Connection> {
             let mut file = path.as_os_str().to_owned();
             file.push(suffix);
             match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
                 result => result?,
             }
         }

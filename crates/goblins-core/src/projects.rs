@@ -644,11 +644,14 @@ impl ProjectService {
         )
         .await?;
         if ancestry.status == 1 {
-            record.state = "cleanup_pending".into();
-            self.save_worktree(&record).await?;
-            return Ok(record);
+            if !self.has_completed_merge(&record.path, tip).await? {
+                record.state = "cleanup_pending".into();
+                self.save_worktree(&record).await?;
+                return Ok(record);
+            }
+        } else {
+            ancestry.checked()?;
         }
-        ancestry.checked()?;
         let output = git_read(
             &project.cwd,
             &[
@@ -678,6 +681,29 @@ impl ProjectService {
             }).await?;
         }
         Ok(record)
+    }
+    /// A squash merge leaves the task tip outside the source history, so the
+    /// engine's own completed merge receipt for exactly that head proves it landed.
+    async fn has_completed_merge(&self, worktree: &Path, head: &str) -> Result<bool> {
+        let (path, head) = (worktree.to_string_lossy().into_owned(), head.to_owned());
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let has_receipts: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_operations_v1')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !has_receipts {
+                    return Ok(false);
+                }
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_operations_v1 d JOIN projects_v1 p ON p.id=d.project_id WHERE d.kind='merge' AND p.cwd=?1 AND json_extract(d.data,'$.state')='merged' AND json_extract(d.data,'$.head')=?2)",
+                    params![path, head],
+                    |r| r.get(0),
+                )?)
+            })
+            .await?)
     }
     async fn save_worktree(&self, record: &ManagedWorktree) -> Result<()> {
         let record = record.clone();
