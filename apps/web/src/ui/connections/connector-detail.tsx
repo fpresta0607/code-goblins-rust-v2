@@ -24,13 +24,13 @@ export function ConnectorDetail({ connector, onOpenWaiting }: ConnectorDetailPro
           <StateLine kind="note" text="No tools allowed" />
         ) : (
           connector.tools.map((tool) => (
-            <p key={tool} className="font-mono text-xs leading-relaxed wrap-anywhere">
+            <p key={tool} className="leading-relaxed">
               {tool}
             </p>
           ))
         )}
       </ListGroup>
-      <ListGroup label="Approvals">{connector.calls.length === 0 ? <StateLine kind="note" text="No calls yet" /> : connector.calls.map(callLine)}</ListGroup>
+      <ListGroup label="Tool calls">{connector.calls.length === 0 ? <StateLine kind="note" text="No calls yet" /> : connector.calls.map(callLine)}</ListGroup>
     </div>
   );
 }

@@ -171,7 +171,12 @@ export function formatDuration(durationMs: number): string {
 }
 
 export function toWords(identifier: string): string {
-  const words = identifier.replace(/[_-]+/g, " ").trim();
+  const words = identifier
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[\s_.-]+/)
+    .filter(Boolean)
+    .map((word) => (word.length > 1 && word === word.toUpperCase() && /[A-Z]/.test(word) ? word : word.toLowerCase()))
+    .join(" ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

@@ -326,8 +326,9 @@ async function assertToolsContent(page, label) {
   assert.equal(await terminal.getByRole("group", { name: "Terminal: starting", exact: true }).getByRole("button", { disabled: true }).count(), 2, `${label}: nothing starts twice`);
   const connections = page.locator(CONNECTIONS_SECTION);
   const open = connections.getByRole("group", { name: "Connections: row open", exact: true });
-  await assertShown(open, ["Remote server", "Asks first", "Needs sign-in", "list_pull_requests", "Approvals", "Atlas, just now", "denied", "Registry and sign-in not reported yet"], label);
-  await assertNamed(open, "img", ["waiting", "running", "ran", "unknown"], label);
+  await assertShown(open, ["Needs you to sign in", "Runs on a remote server", "Asks you before each call", "List pull requests", "Tool calls", "Atlas, just now", "denied", "outcome unknown", "3 tools, 1 waiting", "Adding connectors and signing in are not reported yet"], label);
+  await assertNamed(open, "img", ["waiting", "working", "done"], label);
+  assert.equal(await open.getByText(/^[a-z]+_[a-z_]+$/).count(), 0, `${label}: no tool is shown as its identifier`);
   await assertShown(connections.getByRole("group", { name: "Connections: nothing yet", exact: true }), ["No tools allowed", "No calls yet"], label);
   await assertShown(connections.getByRole("group", { name: "Connections: no connectors", exact: true }), ["No connectors yet"], label);
 }

@@ -279,10 +279,26 @@ for (const [durationMs, expected] of DURATION_CASES) {
   });
 }
 
-test("toWords turns an identifier into a sentence-case phrase", () => {
-  assert.equal(toWords("search_issues"), "Search issues");
-  assert.equal(toWords("browser-tools"), "Browser tools");
-});
+const WORDS: readonly (readonly [string, string])[] = [
+  ["search_issues", "Search issues"],
+  ["browser-tools", "Browser tools"],
+  ["browser_take_screenshot", "Browser take screenshot"],
+  ["searchIssues", "Search issues"],
+  ["listPullRequests", "List pull requests"],
+  ["get_PR_status", "Get PR status"],
+  ["files.read", "Files read"],
+  ["Search_Issues", "Search issues"],
+  ["__private__", "Private"],
+  ["v2_list", "V2 list"],
+  ["execute", "Execute"],
+  ["", ""],
+];
+
+for (const [identifier, words] of WORDS) {
+  test(`toWords reads ${JSON.stringify(identifier)} as ${JSON.stringify(words)}`, () => {
+    assert.equal(toWords(identifier), words);
+  });
+}
 
 const RUNNING: StreamTurn = { ...TURN, state: "running" };
 
