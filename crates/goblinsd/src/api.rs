@@ -293,6 +293,7 @@ async fn delete_speech(
     State(c): State<Control>,
     Path((id, entry)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Deleting dictation history").await?;
     c.app.projects.get(&id).await?;
     c.app.speech.delete(id, entry).await?;
     Ok(Json(json!({"deleted":true})))
@@ -355,6 +356,7 @@ async fn install_agent(
     Path(id): Path<String>,
     Json(request): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Installing an agent").await?;
     let agents = c.app.agents.clone();
     // The install runs to its end even when the request is abandoned, so a
     // closed window cannot leave it half done.
@@ -368,6 +370,7 @@ async fn update_agent(
     Path(id): Path<String>,
     Json(request): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Updating an agent").await?;
     let agents = c.app.agents.clone();
     let status =
         tokio::spawn(async move { agents.update(&id, &request.operation_id).await }).await??;
@@ -395,6 +398,7 @@ async fn sign_in_agent(
     Path(id): Path<String>,
     Json(request): Json<SignInAgent>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Signing an agent in").await?;
     if request.account_id.is_some() {
         return Err(goblins_core::agents::AgentError::Unsupported(
             "an agent is signed in as one account in this build, so account_id is not accepted"
@@ -537,7 +541,7 @@ async fn start_ceo(
         .first_turn(
             &existing.chat_id,
             TurnRequest {
-                id: "ceo-startup-v1".into(),
+                id: goblins_core::ceo_wake::CEO_STARTUP_TURN_ID.into(),
                 text: CEO_STARTUP_PROMPT.into(),
             },
         )
@@ -652,6 +656,11 @@ async fn issue_worker_enrollment(
     State(control): State<Control>,
     Json(request): Json<WorkerEnrollment>,
 ) -> ApiResult<Json<EnrollmentTicket>> {
+    control
+        .app
+        .away
+        .owners_step("Enrolling a worker machine")
+        .await?;
     Ok(Json(
         control.sessions.workers.issue_enrollment(request).await?,
     ))
@@ -674,6 +683,7 @@ async fn mobile_pairing(
     State(c): State<Control>,
     Json(request): Json<goblins_core::mobile::PairRequest>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
         .mobile_origin
@@ -690,6 +700,7 @@ async fn mobile_ceo_pairing(
     State(c): State<Control>,
     Json(request): Json<goblins_core::mobile::PairRequest>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
         .mobile_origin
@@ -930,6 +941,10 @@ async fn clear_repository_index(
     State(c): State<Control>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Clearing a repository index")
+        .await?;
     c.app.projects.clear_repository_index(&id).await?;
     Ok(Json(json!({"cleared":true})))
 }
@@ -983,6 +998,7 @@ async fn remove_worktree(
     State(c): State<Control>,
     Path((id, worktree)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Removing a worktree").await?;
     Ok(Json(
         json!({"worktree":c.app.projects.remove_worktree(&id,&worktree).await?}),
     ))
@@ -1388,6 +1404,10 @@ async fn cancel_task(State(c): State<Control>, Path(id): Path<String>) -> ApiRes
     Ok(Json(json!({"task":c.app.tasks.cancel(&id).await?})))
 }
 async fn cleanup_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Cleaning up a task's worktree")
+        .await?;
     Ok(Json(json!({"task":c.app.tasks.cleanup(&id).await?})))
 }
 async fn cancel_gate(

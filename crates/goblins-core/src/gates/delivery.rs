@@ -73,6 +73,9 @@ impl GateService {
         validate_id(&request.operation_id)?;
         bounded_text(&request.branch, 256, false)?;
         bounded_text(&request.message, 64 * 1024, false)?;
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let project = self.projects.get(project_id).await?;
         ensure!(
             !is_default_branch(&project.cwd, &request.branch).await?,
@@ -227,6 +230,9 @@ impl GateService {
             !request.auto,
             "Goblins does not arm auto-merge for future unverified commits; request a merge of the verified HEAD with auto=false"
         );
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let _guard = self.shipping.lock().await;
         if let Some((old, data)) = self
@@ -239,9 +245,6 @@ impl GateService {
             );
             return Ok(serde_json::from_value(data)?);
         }
-        self.store
-            .call(|db, _| crate::away::require_readable(db))
-            .await?;
         let project = self.projects.get(project_id).await?;
         let gate = self.assert_fresh(project_id, &request.gate_id).await?;
         let ship = self
@@ -397,6 +400,7 @@ impl GateService {
     async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
         self.store
             .call(move |db, _| {
+                crate::away::require_readable(db)?;
                 let token: i64 = db.query_row(
                     "SELECT token FROM ship_fence_v1 WHERE singleton=1",
                     [],
@@ -428,8 +432,18 @@ impl GateService {
         );
         Ok(self
             .store
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
+                crate::away::require_readable(&tx)?;
+                crate::away::record_act(
+                    &tx,
+                    &crate::away::Act::Delivery {
+                        operation: kind.clone(),
+                        project_id: project.clone(),
+                        operation_id: id.clone(),
+                    },
+                    clock.now_ms(),
+                )?;
                 tx.execute(
                     "UPDATE ship_fence_v1 SET token=token+1 WHERE singleton=1",
                     [],

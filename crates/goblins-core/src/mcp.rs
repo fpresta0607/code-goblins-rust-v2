@@ -87,7 +87,7 @@ impl McpService {
         catalog: Arc<IntegrationService>,
         projects: Arc<ProjectService>,
     ) -> Result<Arc<Self>> {
-        store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS mcp_operations_v1(project_id TEXT NOT NULL,server_id TEXT NOT NULL,operation_id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,server_id,operation_id));")?;Ok(())}).await?;
+        store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS mcp_operations_v1(project_id TEXT NOT NULL,server_id TEXT NOT NULL,operation_id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,server_id,operation_id));")?;crate::away::create_schema(db)}).await?;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM mcp_operations_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
@@ -224,6 +224,7 @@ impl McpService {
         Ok(self
             .store
             .call(|db, _| {
+                let silenced_since = crate::away::silenced_since(db)?;
                 let mut s = db.prepare(
                     "SELECT data FROM mcp_operations_v1 ORDER BY project_id,server_id,operation_id",
                 )?;
@@ -233,7 +234,10 @@ impl McpService {
                     .collect::<std::result::Result<Vec<_>, StateError>>()?;
                 Ok(values
                     .into_iter()
-                    .filter(|s| s.record.state == "awaiting_approval")
+                    .filter(|s| {
+                        s.record.state == "awaiting_approval"
+                            && silenced_since.is_none_or(|since| s.record.created_at_ms < since)
+                    })
                     .map(|s| ApprovalRecord {
                         call: s.record,
                         arguments: redact_argument_names(s.arguments),
@@ -249,6 +253,9 @@ impl McpService {
         operation_id: &str,
         approve: bool,
     ) -> Result<McpCallRecord> {
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let mut stored = self
             .stored(project_id, server_id, operation_id)
             .await?

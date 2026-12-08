@@ -68,7 +68,7 @@ impl ChatService {
                 UPDATE harness_schema SET version=2;")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
-            Ok(())
+            crate::away::create_schema(connection)
         }).await?;
         Ok(Arc::new(Self {
             sessions,
@@ -649,10 +649,44 @@ impl ChatService {
     /// beside the original turn; stale requests from stopped turns cannot
     /// become approvals for a different invocation.
     pub async fn permissions(&self) -> Result<Vec<super::PermissionCard>> {
+        let (silenced_since, waiting) = self.waiting_permissions().await?;
+        Ok(waiting
+            .into_iter()
+            .map(|(card, _)| card)
+            .filter(|card| silenced_since.is_none_or(|since| card.request.created_at_ms < since))
+            .collect())
+    }
+
+    pub async fn hold_permissions(&self) -> Result<Vec<crate::away::HeldPermission>> {
+        let (silenced_since, waiting) = self.waiting_permissions().await?;
+        tokio::task::spawn_blocking(move || {
+            let mut held = Vec::new();
+            for (card, directory) in waiting {
+                if silenced_since.is_none() {
+                    super::permission::release(&directory, &card.request.id)?;
+                    continue;
+                }
+                super::permission::hold(&directory, &card.request.id)?;
+                held.push(crate::away::HeldPermission {
+                    chat_id: card.chat_id,
+                    request_id: card.request.id,
+                    title: card.request.title,
+                    created_at_ms: card.request.created_at_ms,
+                });
+            }
+            Ok(held)
+        })
+        .await
+        .map_err(|error| HarnessError::Other(error.into()))?
+    }
+
+    async fn running_permission_turns(&self) -> Result<Vec<(String, StoredTurn)>> {
         let turns: Vec<(String, StoredTurn)> = self.store.call(|db, _| {
             let mut stmt = db.prepare(
                 "SELECT t.chat_id,t.stored FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                 WHERE json_extract(t.stored,'$.record.state')='running'
+                 WHERE t.rowid IN (SELECT rowid FROM harness_turns
+                     WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled'))
+                 AND json_extract(t.stored,'$.record.state')='running'
                  AND json_extract(c.stored,'$.spec.kind')='acp'
                  AND json_extract(c.stored,'$.spec.options.sandbox.mode')='project_write'
                  AND COALESCE(json_extract(c.stored,'$.spec.options.restricted_review'),0)=0
@@ -665,24 +699,37 @@ impl ChatService {
                 .map(|(chat, stored)| Ok((chat, serde_json::from_str(&stored)?)))
                 .collect()
         }).await?;
-        tokio::task::spawn_blocking(move || {
-            let mut cards = Vec::new();
+        Ok(turns
+            .into_iter()
+            .filter(|(_, turn)| turn.cancel_operation.is_none() && !turn.interactive)
+            .collect())
+    }
+
+    async fn waiting_permissions(
+        &self,
+    ) -> Result<(Option<i64>, Vec<(super::PermissionCard, PathBuf)>)> {
+        let silenced_since = self
+            .store
+            .call(|db, _| crate::away::silenced_since(db))
+            .await?;
+        let turns = self.running_permission_turns().await?;
+        let waiting = tokio::task::spawn_blocking(move || {
+            let mut waiting = Vec::new();
             for (chat_id, turn) in turns {
-                if turn.cancel_operation.is_some() || turn.interactive {
-                    continue;
-                }
                 for request in super::permission::pending(&turn.directory, &turn.record.id)? {
-                    cards.push(super::PermissionCard {
+                    let card = super::PermissionCard {
                         chat_id: chat_id.clone(),
                         request,
-                    });
+                    };
+                    waiting.push((card, turn.directory.clone()));
                 }
             }
-            cards.sort_by_key(|card| card.request.created_at_ms);
-            Ok(cards)
+            waiting.sort_by_key(|(card, _)| card.request.created_at_ms);
+            Ok::<_, HarnessError>(waiting)
         })
         .await
-        .map_err(|error| HarnessError::Other(error.into()))?
+        .map_err(|error| HarnessError::Other(error.into()))??;
+        Ok((silenced_since, waiting))
     }
 
     pub async fn decide_permission(
@@ -692,6 +739,9 @@ impl ChatService {
         request_id: &str,
         decision: super::PermissionDecision,
     ) -> Result<super::PermissionDecision> {
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let _guard = self.operations.lock().await;
         let chat = load_chat(&self.store, chat_id)
             .await?

@@ -459,9 +459,39 @@ impl Application {
     }
 
     pub async fn tick(&self) -> Result<()> {
-        self.chats.tick().await?;
-        self.gates.tick().await?;
-        self.tasks.tick().await?;
+        let steps = [
+            (
+                "chats",
+                self.chats.tick().await.map_err(anyhow::Error::from),
+            ),
+            ("gates", self.gates.tick().await),
+            ("tasks", self.tasks.tick().await),
+            ("portfolio", self.dispatch_portfolio().await),
+            ("away", self.hold_for_away().await),
+            (
+                "ceo wake",
+                match self.portfolio.ceo().await {
+                    Ok(ceo) => self.ceo_wake.tick(&self.chats, ceo.as_ref()).await,
+                    Err(error) => Err(error.into()),
+                },
+            ),
+        ];
+        let failures = steps
+            .into_iter()
+            .filter_map(|(step, result)| result.err().map(|error| format!("{step}: {error:#}")))
+            .collect::<Vec<_>>();
+        anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
+        Ok(())
+    }
+
+    async fn hold_for_away(&self) -> Result<()> {
+        self.away.tick().await?;
+        let held = self.chats.hold_permissions().await?;
+        self.away.note_held_permissions(held).await?;
+        Ok(())
+    }
+
+    async fn dispatch_portfolio(&self) -> Result<()> {
         if let Some(dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
             let result = match dispatch.follows {
                 Some(held) => match (
@@ -495,10 +525,7 @@ impl Application {
                     .await?;
             }
         }
-        self.away.tick().await?;
-        self.ceo_wake
-            .tick(&self.chats, self.portfolio.ceo().await?.as_ref())
-            .await
+        Ok(())
     }
 
     /// Auto routing is optional and owner-managed. Resolve all stages before

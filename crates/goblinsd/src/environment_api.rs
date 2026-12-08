@@ -108,6 +108,7 @@ async fn save_key(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     let request: SaveKey = body(&bytes)?;
+    c.app.away.owners_step("Storing a provider key").await?;
     c.app
         .environment
         .save_key(&provider, &request.secret)
@@ -125,6 +126,7 @@ async fn remove_key(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(&bytes)?;
+    c.app.away.owners_step("Removing a provider key").await?;
     let signed_out = c.app.environment.remove_key(&provider).await?;
     let agents = c.app.agents.clone();
     tokio::spawn(async move { agents.probe_agents(&signed_out).await }).await??;
@@ -147,6 +149,10 @@ async fn set_variable(
     bytes: &Bytes,
 ) -> ApiResult<Json<Value>> {
     let write: VariableWrite = body(bytes)?;
+    c.app
+        .away
+        .owners_step("Setting an environment variable")
+        .await?;
     let variable = c.app.environment.set_variable(&scope, name, write).await?;
     Ok(Json(json!({"variable": variable})))
 }
@@ -158,6 +164,10 @@ async fn remove_variable(
     bytes: &Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(bytes)?;
+    c.app
+        .away
+        .owners_step("Removing an environment variable")
+        .await?;
     c.app.environment.remove_variable(&scope, name).await?;
     Ok(Json(json!({"removed": true})))
 }
@@ -211,6 +221,10 @@ async fn take_key_away(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(&bytes)?;
+    c.app
+        .away
+        .owners_step("Taking a provider key from an agent")
+        .await?;
     let agents = c.app.agents.clone();
     let taken = provider.clone();
     tokio::spawn(async move { agents.take_key_away(&taken, &agent).await }).await??;
@@ -220,6 +234,10 @@ async fn take_key_away(
 
 async fn switch_store(State(c): State<Control>, bytes: Bytes) -> ApiResult<Json<Value>> {
     let request: SwitchStore = body(&bytes)?;
+    c.app
+        .away
+        .owners_step("Moving secrets to another store")
+        .await?;
     let switched = c.app.environment.move_secrets(request.store).await?;
     Ok(Json(json!({
         "keyring": c.app.environment.keyring_state().await?,
