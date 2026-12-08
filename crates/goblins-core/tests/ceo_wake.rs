@@ -769,57 +769,43 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
 
 #[tokio::test]
 async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
-    for (is_refused, reason) in [
-        (true, "project is not registered"),
-        (
-            false,
-            "claimed task not observed; inspect before any new plan",
-        ),
-    ] {
-        let f = Fixture::started().await;
-        f.tick().await;
-        f.proposals.submit(plan()).await.unwrap();
-        let claim = f
-            .proposals
-            .advance(move |_, _| {
-                Ok(Observed {
-                    session_limit: 1,
-                    ..Observed::default()
-                })
+    let reason = "project is not registered";
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.proposals.submit(plan()).await.unwrap();
+    let claim = f
+        .proposals
+        .advance(move |_, _| {
+            Ok(Observed {
+                session_limit: 1,
+                ..Observed::default()
             })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    f.proposals
+        .dispatch_error(claim.plan_id, claim.task_id, reason.into())
+        .await
+        .unwrap();
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    for _ in 0..3 {
+        f.proposals
+            .advance(move |_, _| Ok(Observed::default()))
             .await
-            .unwrap()
             .unwrap();
-
-        if is_refused {
-            f.proposals
-                .dispatch_error(claim.plan_id, claim.task_id, reason.into())
-                .await
-                .unwrap();
-        } else {
-            f.proposals
-                .advance(move |_, _| Ok(Observed::default()))
-                .await
-                .unwrap();
-        }
         f.tick().await;
-        let wake_turn = f.dispatch_wake().await;
-        f.complete_turn(&wake_turn).await;
-        for _ in 0..3 {
-            f.proposals
-                .advance(move |_, _| Ok(Observed::default()))
-                .await
-                .unwrap();
-            f.tick().await;
-        }
-
-        let wakes = f.wakes().await;
-        assert_eq!(wakes.len(), 1);
-        let line = format!(
-            r#"- Plan plan-1 node work "work" in project source was not started: "{reason}". Nothing is retried automatically."#
-        );
-        assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
     }
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    let line = format!(
+        r#"- Plan plan-1 node work "work" in project source was not started: "{reason}". Nothing is retried automatically."#
+    );
+    assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
 }
 
 #[tokio::test]

@@ -224,7 +224,7 @@ async fn only_claimed_nodes_are_looked_up_on_each_pass() {
 }
 
 #[tokio::test]
-async fn lost_claim_is_never_redispatched_and_late_task_is_reconciled() {
+async fn a_claim_whose_task_a_stop_kept_from_being_created_is_dispatched_again_under_its_own_id() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");
     let queue = PortfolioQueue::open(StateStore::open(&db).unwrap())
@@ -242,29 +242,26 @@ async fn lost_claim_is_never_redispatched_and_late_task_is_reconciled() {
     let queue = PortfolioQueue::open(StateStore::open(&db).unwrap())
         .await
         .unwrap();
-    assert!(
-        queue
-            .advance(given(nothing_driven()))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let plans = queue.list().await.unwrap();
-    assert_eq!(plans[0].runs[0].nodes[0].phase, Phase::Uncertain);
-    assert!(
-        queue
-            .advance(given(seen(BTreeMap::from([(
-                claim.task_id,
-                TaskState::Ready
-            )]))))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        queue.list().await.unwrap()[0].runs[0].nodes[0].phase,
-        Phase::Linked
-    );
+
+    let again = queue
+        .advance(given(nothing_driven()))
+        .await
+        .unwrap()
+        .unwrap();
+    let created = queue
+        .advance(given(seen(BTreeMap::from([(
+            claim.task_id.clone(),
+            TaskState::Planning,
+        )]))))
+        .await
+        .unwrap();
+
+    assert_eq!(again.task_id, claim.task_id);
+    assert_eq!(again.task, claim.task);
+    assert!(created.is_none());
+    let node = &queue.list().await.unwrap()[0].runs[0].nodes[0];
+    assert_eq!(node.phase, Phase::Linked);
+    assert!(stalls(&db).is_empty());
 }
 
 #[tokio::test]
@@ -796,10 +793,14 @@ async fn a_plan_with_an_unresolved_node_stays_open_until_the_owner_stops_it() {
         .await
         .unwrap();
     queue.submit(single_node_plan("plan")).await.unwrap();
-    queue
+    let claim = queue
         .advance(given(nothing_driven()))
         .await
         .unwrap()
+        .unwrap();
+    queue
+        .dispatch_error(claim.plan_id, claim.task_id, "creation refused".into())
+        .await
         .unwrap();
 
     queue.advance(given(nothing_driven())).await.unwrap();
@@ -884,35 +885,32 @@ async fn a_follow_up_waits_for_ready_work_is_claimed_once_and_links_when_applied
 }
 
 #[tokio::test]
-async fn a_claimed_follow_up_that_was_not_applied_is_uncertain_and_never_claimed_again() {
+async fn a_claimed_follow_up_not_yet_applied_is_dispatched_again_under_its_claim() {
     let dir = tempfile::tempdir().unwrap();
     let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
         .await
         .unwrap();
     queue.submit(follow_up_plan()).await.unwrap();
-    queue
+    let claim = queue
         .advance(given(held(TaskState::Ready, None)))
         .await
         .unwrap()
         .unwrap();
 
-    let first = queue
+    let again = queue
         .advance(given(held(TaskState::Ready, None)))
         .await
+        .unwrap()
         .unwrap();
-    let second = queue
-        .advance(given(held(TaskState::Ready, None)))
+    let applied = queue
+        .advance(given(held(TaskState::Implementing, Some(&claim.task_id))))
         .await
         .unwrap();
 
-    assert!(first.is_none() && second.is_none());
-    let node = only_node(&queue).await;
-    assert_eq!(node.phase, Phase::Uncertain);
-    assert!(
-        node.reason
-            .unwrap()
-            .contains("claimed follow-up not observed")
-    );
+    assert_eq!(again.task_id, claim.task_id);
+    assert_eq!(again.follows.as_deref(), Some("held"));
+    assert!(applied.is_none());
+    assert_eq!(only_node(&queue).await.phase, Phase::Linked);
 }
 
 #[tokio::test]

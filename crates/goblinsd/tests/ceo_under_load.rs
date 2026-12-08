@@ -992,3 +992,41 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
     );
     assert!(watch.session_waits > 0 && watch.task_waits > 0 && watch.node_waits > 0);
 }
+
+#[tokio::test]
+async fn an_approved_step_claimed_just_before_a_stop_still_runs() {
+    let _serial = SERIAL.lock().await;
+    let f = Fixture::new(MACHINE_SESSIONS as u32).await;
+    f.approved_plan(
+        "approved",
+        1,
+        json!([{"id":"work","task":task("alpha", "Approved work", "Change the fixture.")}]),
+    )
+    .await;
+    let claimed_before_the_stop = f
+        .application
+        .portfolio_queue
+        .advance(f.application.tasks.observer().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+
+    f.settle(|_| true).await;
+
+    let task = f
+        .application
+        .tasks
+        .get(&claimed_before_the_stop.task_id)
+        .await
+        .unwrap();
+    assert_eq!(task.state, TaskState::Ready);
+    let plan = &f.application.portfolio_queue.list().await.unwrap()[0];
+    assert_eq!(plan.runs[0].nodes[0].phase, Phase::Linked);
+    let launches = f.launches.take();
+    assert!(
+        launches
+            .iter()
+            .filter(|launch| launch.turn_id.starts_with(WAKE_ID_PREFIX))
+            .all(|launch| !launch.text.contains("was not started"))
+    );
+}

@@ -1,5 +1,5 @@
 //! Owner-authorized portfolio DAGs over the existing TaskService. A claim is
-//! durable before dispatch; an unobserved claim is never automatically replayed.
+//! durable before dispatch, and its task is created under the claim's own ID.
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
     projects::validate_id,
@@ -779,11 +779,12 @@ impl PortfolioQueue {
                 let active_count = tasks.values().filter(|state| active(**state)).count();
                 let mut candidates = Vec::new();
                 let mut stalls = Vec::new();
+                let mut claimed_but_not_created = None;
                 for (pi, plan) in plans.iter_mut().enumerate() {
                     let record = &mut plan.record;
                     // Keep the entire run history reconcilable across restarts.
-                    for run in &mut record.runs {
-                        for node in &mut run.nodes {
+                    for (ri, run) in record.runs.iter_mut().enumerate() {
+                        for (ni, node) in run.nodes.iter_mut().enumerate() {
                             if matches!(
                                 node.phase,
                                 Phase::Dispatching | Phase::Linked | Phase::Uncertain
@@ -799,14 +800,16 @@ impl PortfolioQueue {
                                     node.phase = Phase::Linked;
                                     node.task_state = Some(*state);
                                     node.reason = None;
+                                } else if node.phase == Phase::Dispatching {
+                                    claimed_but_not_created.get_or_insert((pi, ri, ni));
                                 } else if node.phase != Phase::Uncertain {
                                     node.phase = Phase::Uncertain;
                                     node.task_state = None;
                                     node.reason = Some(
                                         if node.follows.is_some() {
-                                            "claimed follow-up not observed; inspect the task before proposing it again"
+                                            "applied follow-up no longer observed; inspect the task before proposing it again"
                                         } else {
-                                            "claimed task not observed; inspect before any new plan"
+                                            "linked task no longer observed; inspect before any new plan"
                                         }
                                         .into(),
                                     );
@@ -911,12 +914,17 @@ impl PortfolioQueue {
                         .then(a.5.cmp(&b.5))
                         .then(a.6.cmp(&b.6))
                 });
-                let dispatch = candidates.first().map(|candidate| {
-                    let plan = &mut plans[candidate.0];
-                    let node = &mut plan.record.runs.last_mut().unwrap().nodes[candidate.1];
+                let claim = claimed_but_not_created.or_else(|| {
+                    candidates
+                        .first()
+                        .map(|candidate| (candidate.0, plans[candidate.0].record.runs.len() - 1, candidate.1))
+                });
+                let dispatch = claim.map(|(pi, ri, ni)| {
+                    let plan = &mut plans[pi];
+                    let node = &mut plan.record.runs[ri].nodes[ni];
                     node.phase = Phase::Dispatching;
                     node.reason = None;
-                    let mut task = plan.spec.nodes[candidate.1].task.clone();
+                    let mut task = plan.spec.nodes[ni].task.clone();
                     task["id"] = Value::String(node.task_id.clone());
                     Dispatch {
                         plan_id: plan.spec.id.clone(),
