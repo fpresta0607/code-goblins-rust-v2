@@ -1,7 +1,7 @@
 //! CLI clients of the same authenticated API used by Home. These commands do
 //! not open a second controller, edit its database, or launch provider agents.
 
-use crate::{call, operation, safe_id, show};
+use crate::{call, call_within, operation, safe_id, show};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use goblins_core::{
@@ -164,6 +164,41 @@ pub enum CatalogCommand {
         #[arg(long)]
         file: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    /// List installed agents with their state and the agents the registry offers.
+    List,
+    /// Show the models, modes and effort levels an installed agent reported.
+    Models { id: String },
+    /// Install the version the ACP registry offers into its own folder.
+    /// Reuse operation-id after an uncertain response.
+    Install {
+        id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Sign the agent in with a method it advertises. Without --method the
+    /// only one is used, or the choices are listed.
+    SignIn {
+        id: String,
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Install the version the registry now offers beside the running one and
+    /// probe it. It takes over unless its probe fails; the running version is kept.
+    Update {
+        id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Ask the installed agent what it is: initialize and a session setup, no prompt.
+    Probe { id: String },
+    /// Show one agent's state and every version installed for it.
+    Status { id: String },
 }
 
 #[derive(Subcommand)]
@@ -446,6 +481,46 @@ pub async fn catalog(state: &Path, command: CatalogCommand) -> Result<()> {
                 Some(typed_json::<RouteRequest>(&file)?),
             )
             .await?
+        }
+    };
+    show(value)
+}
+
+/// An install waits for a package or an archive, so it outlasts an ordinary call.
+const AGENT_STEP: Duration = Duration::from_secs(15 * 60);
+
+pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
+    let value = match command {
+        AgentCommand::List => call(state, "GET", "/v2/agents", None).await?,
+        AgentCommand::Models { id } => {
+            let path = format!("/v2/agents/{}/models", safe_id(&id)?);
+            call(state, "GET", &path, None).await?
+        }
+        AgentCommand::Install { id, operation_id } => {
+            let path = format!("/v2/agents/{}/install", safe_id(&id)?);
+            let body = json!({"operation_id": operation(operation_id)});
+            call_within(state, "POST", &path, Some(body), AGENT_STEP).await?
+        }
+        AgentCommand::SignIn {
+            id,
+            method,
+            operation_id,
+        } => {
+            let path = format!("/v2/agents/{}/sign-in", safe_id(&id)?);
+            let body = json!({"operation_id": operation(operation_id), "method_id": method});
+            call(state, "POST", &path, Some(body)).await?
+        }
+        AgentCommand::Update { id, operation_id } => {
+            let path = format!("/v2/agents/{}/update", safe_id(&id)?);
+            let body = json!({"operation_id": operation(operation_id)});
+            call_within(state, "POST", &path, Some(body), AGENT_STEP).await?
+        }
+        AgentCommand::Probe { id } => {
+            let path = format!("/v2/agents/{}/probe", safe_id(&id)?);
+            call(state, "POST", &path, None).await?
+        }
+        AgentCommand::Status { id } => {
+            call(state, "GET", &format!("/v2/agents/{}", safe_id(&id)?), None).await?
         }
     };
     show(value)

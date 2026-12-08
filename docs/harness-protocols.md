@@ -83,13 +83,96 @@ conversations on their original driver.
 
 Agents are data.
 `crates/goblins-core/agents/registry-seed.json` holds the starter set as unchanged entries of the public ACP registry manifest, and a fetched registry document is read by the same parser.
-One function turns an entry into a catalog profile, so a new agent needs new data and no engine code.
-A binary listed for this platform is named by its program and found on PATH; otherwise the profile runs the `npx` or `uvx` package the manifest names, with its arguments.
-An entry whose distribution sets environment variables is refused for now, because a harness profile cannot carry them.
-A new catalog is seeded with these profiles; an existing catalog is not changed.
-Seeding installs nothing and starts nothing.
-An agent whose command does not resolve is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
-A routing decision that cannot select an ACP profile marks it so and does not look for its program, because a PATH miss scans every directory.
+One function turns an installed entry into a catalog profile, so a new agent needs new data and no engine code.
+An agent is installed from the registry into its own folder, `agents/<id>/<version>/` under the private state directory, by `POST /v2/agents/{id}/install` or `goblinsd agent install <id>`.
+The entry comes from the live registry, or from the starter set when the registry cannot be fetched, and the install record says which.
+A binary listed for this platform is downloaded over HTTPS, checked against the registry's SHA-256 when one is published, and unpacked with the system `tar` or `unzip`.
+Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts`, and the installed package must report the registry's version.
+An agent published only for `uvx` is refused with that reason, because this build cannot install one yet.
+The catalog profile names the absolute program inside the folder and carries the distribution's arguments; its variables travel in an environment profile named `<id>-env`.
+A distribution variable whose name looks like a credential is refused, as it is for any environment profile.
+The install record is written before anything is fetched and says `installed` only when the files are in place, and the profile joins the catalog, new or existing, after that.
+An install that fails, runs past ten minutes or is cut off by a restart is recorded as failed with the reason and repeated only when the owner asks again.
+Asking again for an installed version fetches nothing.
+The request carries an `operation_id`, one per press of the owner's button.
+Repeating an operation ID returns what that request did, its error included, and does nothing a second time.
+An operation that a restart cut off is answered as uncertain, and a new operation ID is the owner's decision to try again.
+An operation ID that already describes another request is refused.
+A new catalog lists no ACP agent as runnable; the starter set is offered for install.
+An ACP program is never looked up on PATH: a profile without an absolute program is not eligible and says so.
+An agent whose program is missing is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
+A routing decision that cannot select an ACP profile marks it so and does not touch its program.
+
+An installed agent is probed before it gets work: after an install, and on demand with `POST /v2/agents/{id}/probe` or `goblinsd agent probe <id>`.
+A probe starts the installed program, sends `initialize` and sets a session up; it never sends a prompt, so it uses no provider allowance.
+Each step is given fifteen seconds, and the agent runs as a short-lived child of the controller, not as a Herdr session.
+The engine keeps, per agent and version, what the agent reported: the protocol version, its name and version, its capabilities, its sign-in methods and, when the session setup returned them, its model, mode and effort options.
+A sign-in method is kept with its ID, name, type and arguments; a variable it sets is kept by name only.
+An agent is `installed` until its first probe, then `ready`, `needs_sign_in` or `failed` with the reason.
+`ready` is only ever the result of a probe that passed: `initialize` answered with ACP version 1 and the session was created.
+`needs_sign_in` means the agent refused the session with the protocol's authentication-required error, and the reason is the agent's own words.
+`failed` covers an agent that exited, did not answer in time, or returned another error.
+Routing gives work to an installed registry agent only while it is `ready`; any other state blocks the profile with the reason, even when a request names it.
+A ready installed agent is chosen automatically like any other profile, by rank and then by ID, and an owner lane can name it without having to approve it first.
+Its program is an absolute path, so a routing decision looks at one file and scans nothing.
+A hand-added ACP profile is still run only when a request names it or an owner lane approves it, and is not looked for otherwise.
+A conversation on an installed agent mounts that version's folder read-only into a contained turn, because the sandbox otherwise mounts a program as one file.
+A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
+The auth profile kinds and their declared readiness are unchanged for every other profile.
+
+Sign-in uses the methods the agent advertises: `POST /v2/agents/{id}/sign-in` with an `operation_id` and a `method_id`, or `goblinsd agent sign-in <id> --method <method>`.
+Without a method the agent's only one is used; when it advertises several, the reply lists them and nothing is started.
+For a method of type `agent` the engine calls `authenticate`, waits up to 110 seconds, and then sets a session up, so the agent is `ready` only if that session was created.
+For a method of type `terminal` the engine queues the agent's own program as a Herdr terminal session, with the installed arguments followed by the method's, and returns the session ID for a terminal tile.
+The method's variables are set over the distribution's by `env` in front of the program, because a Herdr session starts a command line.
+They are therefore part of that session's stored command, while the agent's own records keep them by name only.
+The engine does not read, store or log what the owner types into that terminal.
+When the terminal ends, the controller probes the agent once and its state is whatever it then reports.
+The probe and the sign-in advertise `clientCapabilities.auth.terminal`, because the terminal method is implemented; a turn advertises nothing new.
+A sign-in is keyed by its operation ID like an install, and a repeat starts no second terminal.
+One login terminal per agent can be open at a time.
+An `account_id` is refused, because this build signs an agent in as one account.
+
+An installed agent moves to the version the registry offers with `POST /v2/agents/{id}/update` and an `operation_id`, or `goblinsd agent update <id>`.
+The newer version is installed into its own folder beside the running one and given the same probe there, while the catalog still runs the current version.
+It takes over when its probe passed, and also when the only thing it refused was a session for want of sign-in: that is the account's to fix, not a fault of the version, so the agent then shows `needs_sign_in` and the owner's sign-in works on the version that runs.
+It takes over only when no turn of the agent is queued, running or being cancelled; until then the agent's `pending_update` names it, and the controller switches at its next look once the agent is quiet.
+A conversation created before the switch keeps the program it was created with, so its turns stay on the older version.
+A version that cannot be fetched or fails its probe never takes over: the agent keeps running what it ran, and the update record says `rolled_back` with the reason in plain words.
+The version that ran before is named `previous_version`, and no version folder is removed.
+The agent's `update` record keeps the last update's version, the version it came from, its outcome, `switched`, `waiting_for_turn` or `rolled_back`, and the reason when it did not take over.
+An update is keyed by its operation ID like an install, and a repeat installs nothing again.
+When the registry offers the version that runs, an update does nothing.
+
+One read serves the first-run screen and Settings: `GET /v2/agents`, or `goblinsd agent list`.
+It lists every installed agent with its state, its version, the version the registry offers now, whether those differ, its reason, an open login terminal, the version before its last update, a version waiting to take over, the last update's record and what it reported.
+It also lists every registry agent that is not installed, with whether this build can install it and why not when it cannot.
+Both lists keep the registry's own order, so the first starter agent is shown first.
+The registry is fetched at most every fifteen minutes; when it cannot be fetched the starter set is listed and the reply says so.
+`GET /v2/agents/{id}/models`, or `goblinsd agent models <id>`, returns the models, modes and effort levels the running version reported at session setup, by config option category.
+It carries no price or context size, because an agent does not report them.
+`GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
+A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
+Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it.
+The older registry listing at `GET /v2/acp/registry` is still sorted by name.
+
+A failure is told in plain words.
+When a probe, a sign-in or a turn fails for a reason the agent or its provider states, the engine journals one typed failure: a category, the agent's own words, and the time to try again when one is stated.
+The categories are `not_signed_in`, `usage_limit`, `not_installed`, `crashed`, `timed_out`, `no_answer`, `install_failed` and `other`.
+The words are cut to one line of at most 480 characters, and text that looks like a credential is replaced before anything is stored.
+The protocol's authentication-required error means `not_signed_in`; every other category is read from words providers commonly use, never from which agent it is.
+A retry time is kept only when it is stated and can be placed: a number of seconds or a timestamp the error carries, an RFC 3339 time, a wait such as "in 2 hours 5 minutes", or seconds since 1970 written out.
+A clock time without a date or a zone is left in the provider's words and is not guessed.
+For a turn the journal event is `agent_failure`, the turn record carries the same failure, and the turn's error is one sentence built from it.
+An error the agent gives in reply to the prompt makes the turn `failed`; a reply that never arrives leaves it `uncertain` as before, with a `crashed` or `timed_out` failure beside it.
+A turn that ends normally with the agent having said and done nothing after the prompt stays `completed` and carries a `no_answer` failure.
+An adapter can end a turn that way when its provider refused the request, and the engine then has no reason to show beyond that.
+Text an agent sends before it has the prompt is not taken as the answer.
+The controller copies a turn's failure onto the agent once: `not_signed_in` makes the agent `needs_sign_in`, and `usage_limit` or `not_installed` makes it `failed`, unless a probe has passed since.
+Other categories are journaled on the agent and leave its state alone.
+An agent failed for a usage limit is probed once when the stated time has passed; with no stated time it stays failed until the owner probes it.
+`GET /v2/agents/{id}` returns the agent's latest journal entries under `events`, where a failure is the kind `agent.failure` with its `source`, `probe` or `turn`.
+The turn wrapper still discards an adapter's standard error, so a crash during a turn is described by its exit status only.
 
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises

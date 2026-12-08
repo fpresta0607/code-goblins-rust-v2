@@ -92,6 +92,18 @@ fn public_literal(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// A variable an environment profile may set in the clear: a usable name that
+/// does not look like a credential, and a bounded public value.
+pub(super) fn environment_literal(name: &str, value: &str) -> Result<()> {
+    variable(name)?;
+    if secret_name(name) {
+        return Err(IntegrationError::Invalid(
+            "sensitive environment names require credential references".into(),
+        ));
+    }
+    public_literal(value)
+}
+
 pub(super) fn arguments(values: &[ArgumentTemplate]) -> Result<()> {
     if values.len() > 256 {
         return Err(IntegrationError::Invalid(
@@ -322,14 +334,7 @@ pub fn validate_catalog_document(document: &mut CatalogDocument) -> Result<()> {
         }
         for (name, source) in &value.set {
             match source {
-                EnvironmentValue::Literal { value } => {
-                    if secret_name(name) {
-                        return Err(IntegrationError::Invalid(
-                            "sensitive environment names require credential references".into(),
-                        ));
-                    }
-                    public_literal(value)?;
-                }
+                EnvironmentValue::Literal { value } => environment_literal(name, value)?,
                 EnvironmentValue::Secret { reference } => credential(reference)?,
             }
         }

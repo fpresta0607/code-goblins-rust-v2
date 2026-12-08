@@ -6,8 +6,8 @@
 
 mod agents;
 pub use agents::{
-    AgentBinary, AgentDistribution, AgentManifest, AgentPackage, harness_profile, host_platform,
-    parse_registry, seeded_agents,
+    AgentBinary, AgentDistribution, AgentManifest, AgentPackage, DistributionChoice,
+    agent_environment_id, harness_profile, host_platform, parse_registry, seeded_agents,
 };
 pub mod ssh;
 mod types;
@@ -33,6 +33,7 @@ const MODULE_VERSION: u32 = 1;
 pub struct IntegrationService {
     store: StateStore,
     runtime: RwLock<RuntimeSupport>,
+    agents: RwLock<BTreeMap<String, AgentReadiness>>,
 }
 
 impl IntegrationService {
@@ -66,7 +67,36 @@ impl IntegrationService {
         Ok(Arc::new(Self {
             store,
             runtime: RwLock::new(RuntimeSupport::default()),
+            agents: RwLock::new(BTreeMap::new()),
         }))
+    }
+
+    /// What the agent service's probes established, by profile ID. Like the
+    /// runtime support this is server wiring: no request can declare an agent
+    /// ready.
+    pub fn set_agent_readiness(&self, agents: BTreeMap<String, AgentReadiness>) {
+        *self
+            .agents
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = agents;
+    }
+
+    fn snapshot(&self, revision: u64, document: CatalogDocument) -> CatalogSnapshot {
+        CatalogSnapshot {
+            schema_version: MODULE_VERSION,
+            revision,
+            document,
+            runtime: self
+                .runtime
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+            agents: self
+                .agents
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+        }
     }
 
     /// Registration is trusted server wiring. There is deliberately no runtime
@@ -95,16 +125,7 @@ impl IntegrationService {
                 Ok((revision, document))
             })
             .await?;
-        Ok(CatalogSnapshot {
-            schema_version: MODULE_VERSION,
-            revision,
-            document,
-            runtime: self
-                .runtime
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-        })
+        Ok(self.snapshot(revision, document))
     }
 
     /// The exported representation is the same reference-only public catalog.
@@ -137,16 +158,48 @@ impl IntegrationService {
             return Err(IntegrationError::Conflict);
         }
         // Return this mutation's exact document/revision, not a later writer's.
-        Ok(CatalogSnapshot {
-            schema_version: MODULE_VERSION,
-            revision: expected_revision + 1,
-            document,
-            runtime: self
-                .runtime
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone(),
-        })
+        Ok(self.snapshot(expected_revision + 1, document))
+    }
+
+    /// Put an installed agent's profile in the catalog, new or existing. What
+    /// the owner set on an earlier profile of the same ID is kept; the program,
+    /// its arguments and its distribution variables come from the install.
+    pub async fn merge_agent(
+        &self,
+        profile: HarnessProfile,
+        environment: Option<EnvironmentProfile>,
+    ) -> Result<CatalogSnapshot> {
+        let environment_id = agent_environment_id(&profile.id);
+        // Another writer can replace the catalog between the read and the
+        // write. The merge is recomputed from the newer document, a few times.
+        for _ in 0..5 {
+            let snapshot = self.catalog().await?;
+            let mut document = snapshot.document;
+            let mut merged = profile.clone();
+            if let Some(index) = document.harnesses.iter().position(|h| h.id == merged.id) {
+                let previous = document.harnesses.remove(index);
+                if previous.protocol != HarnessProtocol::Acp {
+                    return Err(IntegrationError::Invalid(format!(
+                        "catalog profile {} is not an ACP agent and cannot be replaced by one",
+                        merged.id
+                    )));
+                }
+                merged.enabled = previous.enabled;
+                merged.rank = previous.rank;
+                merged.project_roots = previous.project_roots;
+                merged.auth_profile_id = previous.auth_profile_id;
+                merged.mcp_server_ids = previous.mcp_server_ids;
+                merged.browser_profile_id = previous.browser_profile_id;
+            }
+            document.harnesses.push(merged);
+            document.environments.retain(|e| e.id != environment_id);
+            document.environments.extend(environment.clone());
+            match self.replace(snapshot.revision, document).await {
+                Err(IntegrationError::Conflict) => continue,
+                result => return result,
+            }
+        }
+        Err(IntegrationError::Conflict)
     }
 
     pub async fn route(&self, request: &RouteRequest) -> Result<RouteDecision> {
@@ -174,7 +227,8 @@ impl IntegrationService {
 
 /// No provider flags, keys, bypass modes, detected logins or installed claims
 /// are invented. Filesystem inspection and registered transports decide use.
-/// ACP agents come from the embedded registry data, never from code here.
+/// An ACP agent joins a catalog when it is installed from the registry, so no
+/// agent is listed here as runnable before its files exist.
 pub fn seeded_catalog() -> Result<CatalogDocument> {
     let mut document = CatalogDocument::default();
     document.environments.push(EnvironmentProfile {
@@ -270,9 +324,5 @@ pub fn seeded_catalog() -> Result<CatalogDocument> {
         mcp_server_ids: Vec::new(),
         browser_profile_id: None,
     });
-    let platform = host_platform();
-    for agent in seeded_agents()? {
-        document.harnesses.push(harness_profile(&agent, &platform)?);
-    }
     Ok(document)
 }

@@ -1,0 +1,290 @@
+//! Signing an agent in through a method it advertises over ACP.
+//!
+//! An `agent` method is the agent's own flow: the engine calls `authenticate`
+//! and then sets a session up to see whether it worked. A `terminal` method is
+//! the agent's own login program: the engine starts it as a Herdr session with
+//! the method's arguments and variables and hands back the session, so the
+//! owner types into Herdr's terminal and the engine never reads what is typed.
+
+use super::{
+    AgentError, AgentService, AgentState, AgentStatus, InstallRecord, Result, SignInKind,
+    SignInMethod, safe_id,
+};
+use crate::{
+    controller::executable_path,
+    resources::ResourceRequest,
+    session::{SessionError, SessionStartRequest},
+    state::now_ms,
+};
+use agent_client_protocol::v1::schema::AuthMethodTerminal;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::Path};
+use uuid::Uuid;
+
+const MAX_LOGIN_ARGUMENTS: usize = 64;
+const MAX_VALUE: usize = 8 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInOutcome {
+    /// The agent's own method succeeded and a session was then created.
+    SignedIn,
+    /// The agent's login program was queued as a Herdr terminal session.
+    TerminalStarted,
+    /// No method was named and the agent advertises several. Nothing was started.
+    ChooseMethod,
+    /// The method ran and the agent is still not ready. Its state says why.
+    NotSignedIn,
+}
+
+/// A login terminal the owner has not finished with yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSignIn {
+    pub session_id: String,
+    pub method_id: String,
+    pub started_at_ms: i64,
+}
+
+/// What one sign-in request did, with the agent as it is now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignIn {
+    pub agent: AgentStatus,
+    pub outcome: SignInOutcome,
+    pub method_id: Option<String>,
+    /// The Herdr session a terminal method runs in.
+    pub session_id: Option<String>,
+    /// Every sign-in method the agent advertises.
+    pub methods: Vec<SignInMethod>,
+}
+
+/// The command line of an agent's own login: its configured program and
+/// arguments, then the method's arguments, with the method's variables set
+/// over the distribution's. A Herdr session starts a command line, so the
+/// variables are set by `env` in front of the program.
+fn login_command(
+    record: &InstallRecord,
+    program: &Path,
+    method: &AuthMethodTerminal,
+    cwd: &Path,
+) -> Result<Vec<String>> {
+    let mut environment: BTreeMap<String, String> = record.environment.clone();
+    environment.extend(method.env.iter().map(|(n, v)| (n.clone(), v.clone())));
+    for (name, value) in &environment {
+        let usable = !name.is_empty()
+            && name.len() <= 128
+            && !name.as_bytes()[0].is_ascii_digit()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && !["GOBLINS_", "HC_", "HERDR_"]
+                .iter()
+                .any(|reserved| name.starts_with(reserved))
+            && value.len() <= MAX_VALUE
+            && !value.contains('\0');
+        if !usable {
+            return Err(AgentError::Invalid(format!(
+                "the sign-in method sets a variable the engine will not pass on: {}",
+                name.chars().take(64).collect::<String>()
+            )));
+        }
+    }
+    if method.args.len() > MAX_LOGIN_ARGUMENTS
+        || method
+            .args
+            .iter()
+            .any(|argument| argument.len() > MAX_VALUE || argument.contains('\0'))
+    {
+        return Err(AgentError::Invalid(
+            "the sign-in method's arguments exceed their bounds".into(),
+        ));
+    }
+    let mut command = Vec::new();
+    if !environment.is_empty() {
+        let env = executable_path(Path::new("env"), cwd)?;
+        command.push(env.to_string_lossy().into_owned());
+        command.extend(
+            environment
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+    }
+    command.push(program.to_string_lossy().into_owned());
+    command.extend(record.arguments.iter().cloned());
+    command.extend(method.args.iter().cloned());
+    Ok(command)
+}
+
+impl AgentService {
+    /// Sign an agent in with one of the methods it advertises. Without a
+    /// method the only one is used, or the choices are returned when there are
+    /// several. The operation ID is the owner's one request: repeating it
+    /// returns what that request did and starts nothing again.
+    pub async fn sign_in(
+        &self,
+        agent_id: &str,
+        operation_id: &str,
+        method_id: Option<&str>,
+    ) -> Result<SignIn> {
+        safe_id(agent_id)?;
+        let _guard = self.mutations.lock().await;
+        let request = json!({"method_id": method_id});
+        let done = match self
+            .begin(operation_id, agent_id, "sign_in", request)
+            .await?
+        {
+            Some(recorded) => recorded?,
+            None => {
+                let result = self.sign_in_locked(agent_id, method_id).await;
+                self.finish(operation_id, result.as_ref().map(Value::clone))
+                    .await?;
+                result?
+            }
+        };
+        let (agent, record) = self.active(agent_id).await?;
+        let text = |name: &str| done[name].as_str().map(str::to_owned);
+        Ok(SignIn {
+            agent,
+            outcome: serde_json::from_value(done["outcome"].clone())?,
+            method_id: text("method_id"),
+            session_id: text("session_id"),
+            methods: record
+                .report
+                .map(|report| report.sign_in_methods)
+                .unwrap_or_default(),
+        })
+    }
+
+    async fn sign_in_locked(&self, agent_id: &str, method_id: Option<&str>) -> Result<Value> {
+        let (mut status, mut record) = self.active(agent_id).await?;
+        if record.report.is_none() {
+            // Its methods are not known until it has answered a probe.
+            let found = self.negotiate(&record, None).await?;
+            self.apply(status, record, found).await?;
+            (status, record) = self.active(agent_id).await?;
+        }
+        let methods = record
+            .report
+            .as_ref()
+            .map(|report| report.sign_in_methods.clone())
+            .unwrap_or_default();
+        let method = match method_id {
+            Some(id) => methods
+                .iter()
+                .find(|method| method.id == id)
+                .ok_or_else(|| {
+                    AgentError::Invalid(format!(
+                        "{agent_id} does not advertise that sign-in method"
+                    ))
+                })?,
+            None => match methods.as_slice() {
+                [only] => only,
+                [] => {
+                    return Err(AgentError::Conflict(format!(
+                        "{agent_id} advertises no sign-in method"
+                    )));
+                }
+                _ => return Ok(json!({"outcome": SignInOutcome::ChooseMethod})),
+            },
+        };
+        match method.kind {
+            SignInKind::Agent => {
+                let limit = self.config.sign_in_timeout;
+                let found = self.negotiate(&record, Some((&method.id, limit))).await?;
+                let status = self.apply(status, record, found).await?;
+                let outcome = if status.state == AgentState::Ready {
+                    SignInOutcome::SignedIn
+                } else {
+                    SignInOutcome::NotSignedIn
+                };
+                Ok(json!({"outcome": outcome, "method_id": method.id}))
+            }
+            SignInKind::Terminal => self.start_login(status, record, &method.id).await,
+        }
+    }
+
+    /// Queue the agent's own login program as a Herdr terminal session.
+    async fn start_login(
+        &self,
+        status: AgentStatus,
+        record: InstallRecord,
+        method_id: &str,
+    ) -> Result<Value> {
+        if let Some(pending) = &status.sign_in {
+            return Err(AgentError::Conflict(format!(
+                "a login terminal is already open for this agent: session {}",
+                pending.session_id
+            )));
+        }
+        // The method's arguments and the values it sets are read from the
+        // agent now. The agent's own records keep a variable by name only.
+        let mut found = self.negotiate(&record, None).await?;
+        let method = std::mem::take(&mut found.terminal_methods)
+            .into_iter()
+            .find(|method| &*method.id.0 == method_id);
+        let program = record.program.clone();
+        let agent_id = record.agent_id.clone();
+        let launch = record.clone();
+        let mut status = self.apply(status, record, found).await?;
+        let (Some(method), Some(program)) = (method, program) else {
+            return Err(AgentError::Conflict(
+                "the agent no longer offers this terminal sign-in".into(),
+            ));
+        };
+        let cwd = self.directory.join(&agent_id).join("probe");
+        let session_id = format!("agent-sign-in-{}", Uuid::new_v4());
+        self.sessions
+            .start(SessionStartRequest {
+                id: session_id.clone(),
+                argv: login_command(&launch, &program, &method, &cwd)?,
+                cwd,
+                resources: ResourceRequest {
+                    memory_bytes: 256 * 1024 * 1024,
+                    cpu_slots: 1,
+                    disk_bytes: 0,
+                    max_processes: 64,
+                    ..ResourceRequest::default()
+                },
+                priority: 0,
+            })
+            .await?;
+        status.sign_in = Some(PendingSignIn {
+            session_id: session_id.clone(),
+            method_id: method_id.to_owned(),
+            started_at_ms: now_ms(),
+        });
+        status.updated_at_ms = now_ms();
+        self.save_status(&status).await?;
+        Ok(json!({
+            "outcome": SignInOutcome::TerminalStarted,
+            "method_id": method_id,
+            "session_id": session_id
+        }))
+    }
+
+    /// Once an agent's login terminal has ended, the agent is probed again,
+    /// so its state is what it now reports.
+    pub(super) async fn finish_logins(&self) -> Result<()> {
+        for waiting in self.statuses().await? {
+            let Some(pending) = &waiting.sign_in else {
+                continue;
+            };
+            let ended = match self.sessions.status(&pending.session_id).await {
+                Ok(session) => {
+                    matches!(session.launch_state.as_str(), "finished" | "cancelled")
+                        && !session.reservation_held
+                }
+                Err(SessionError::NotFound(_)) => true,
+                Err(error) => return Err(error.into()),
+            };
+            if !ended {
+                continue;
+            }
+            let (mut status, record) = self.active(&waiting.id).await?;
+            status.sign_in = None;
+            let found = self.negotiate(&record, None).await?;
+            self.apply(status, record, found).await?;
+        }
+        Ok(())
+    }
+}

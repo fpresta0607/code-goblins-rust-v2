@@ -97,6 +97,21 @@ The import replaces the catalog only if its revision still matches. Another edit
 
 Each harness profile selects its executable, protocol, allowed project roots, environment/auth profiles, declared capabilities, optional MCP server IDs, browser profile, and routing rank. Native structured profiles use `json_lines` with empty argument templates. ACP profiles use `acp` with the exact trusted adapter executable and arguments; terminal profiles may also configure custom arguments. In Connections, discover registry entries, configure the installed adapter explicitly, then run ACP connection Doctor to identify local blockers. A configuration-eligible result is not an authenticated provider call. Effective capabilities come from the installed Goblins runtime, so a catalog cannot enable an unimplemented driver merely by declaring one.
 
+An ACP agent from the registry needs no catalog edit: `goblins agent install <id>` installs the version the registry offers and adds its profile.
+Each version goes into `agents/<id>/<version>/` under the state directory, and the profile names the absolute program in that folder.
+An agent published as an `npx` package needs npm on PATH to install; one published as a binary needs `tar` or `unzip`.
+`goblins agent status <id>` shows the agent's state and every version an install was started for.
+A newly installed agent is probed, and it gets work only while its last probe passed; its readiness is never declared by hand.
+`goblins agent probe <id>` asks the installed agent what it is again, without sending a prompt.
+`goblins agent sign-in <id> --method <method>` signs the agent in through a method it advertises.
+A terminal method opens the agent's own login as a session you attach to like any other, and the agent is probed again when that session ends.
+`goblins agent update <id>` installs the version the registry now offers beside the running one and probes it there.
+It takes over once no turn of the agent is running; a version that cannot be fetched or fails its probe never takes over, and the agent keeps the version it ran with the reason recorded.
+A newer version that refuses a session for want of sign-in still takes over, and the agent then shows that it needs a sign-in.
+`goblins agent list` shows every installed agent with its state, its version and the version the registry offers, and the agents that can be installed.
+`goblins agent models <id>` shows the models, modes and effort levels an installed agent reported.
+`goblins setup` reports each dependency as found or missing with its version, whether a CEO is assigned and how many projects are registered.
+
 For example, save the following as `route.json`:
 
 ```json

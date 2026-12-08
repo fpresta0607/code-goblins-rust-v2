@@ -1,13 +1,14 @@
 //! ACP agents as data, in the shape of the public agent registry manifest.
 //! The embedded starter set and a fetched registry document are read by one
-//! parser, and an entry becomes a catalog profile through one function, so a
-//! new agent needs new data and no new code. Nothing here installs or runs it.
+//! parser, and an installed entry becomes a catalog profile through one
+//! function, so a new agent needs new data and no new code. Nothing here
+//! installs or runs it.
 
 use super::{types::*, validate};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 const SEED_DOCUMENT: &str = include_str!("../../agents/registry-seed.json");
@@ -21,7 +22,24 @@ pub struct AgentManifest {
     pub version: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub distribution: AgentDistribution,
+}
+
+impl AgentManifest {
+    /// The registry's icon, passed on only as a credential-free HTTPS address
+    /// and never as inline content.
+    pub fn icon_url(&self) -> Option<String> {
+        let icon = self.icon.as_deref()?;
+        let url = url::Url::parse(icon).ok()?;
+        (url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && icon.len() <= 2048)
+            .then(|| url.to_string())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -31,6 +49,14 @@ pub struct AgentDistribution {
     pub binary: BTreeMap<String, AgentBinary>,
     pub npx: Option<AgentPackage>,
     pub uvx: Option<AgentPackage>,
+}
+
+/// The one distribution of an entry that this platform would use.
+#[derive(Debug, Clone, Copy)]
+pub enum DistributionChoice<'a> {
+    Binary(&'a AgentBinary),
+    Npx(&'a AgentPackage),
+    Uvx(&'a AgentPackage),
 }
 
 impl AgentDistribution {
@@ -44,15 +70,29 @@ impl AgentDistribution {
         .flatten()
         .collect()
     }
+
+    /// A binary built for the platform is preferred, because it needs no
+    /// package runner; otherwise the package the manifest names.
+    pub fn choose(&self, platform: &str) -> Option<DistributionChoice<'_>> {
+        self.binary
+            .get(platform)
+            .map(DistributionChoice::Binary)
+            .or(self.npx.as_ref().map(DistributionChoice::Npx))
+            .or(self.uvx.as_ref().map(DistributionChoice::Uvx))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentBinary {
+    #[serde(default)]
+    pub archive: Option<String>,
     pub cmd: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,53 +142,69 @@ pub fn host_platform() -> String {
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
-/// The one way a registry agent becomes a catalog profile. A binary for the
-/// platform is named by its program, resolved on PATH when routed; otherwise
-/// the package runner the manifest names is used with its exact package.
-pub fn harness_profile(agent: &AgentManifest, platform: &str) -> Result<HarnessProfile> {
-    validate::id(&agent.id)?;
+/// The catalog ID of the environment profile that carries an agent's
+/// distribution variables.
+pub fn agent_environment_id(agent_id: &str) -> String {
+    format!("{agent_id}-env")
+}
+
+/// The one way an installed registry agent becomes a catalog profile. Its
+/// program is the absolute path inside the agent's own install folder, never a
+/// name looked up on PATH, and the variables its distribution sets travel in
+/// an environment profile of their own.
+pub fn harness_profile(
+    agent_id: &str,
+    label: &str,
+    program: &Path,
+    arguments: &[String],
+    environment: &BTreeMap<String, String>,
+) -> Result<(HarnessProfile, Option<EnvironmentProfile>)> {
+    validate::id(agent_id)?;
     let invalid =
-        |reason: String| IntegrationError::Invalid(format!("ACP agent {}: {reason}", agent.id));
-    let distribution = &agent.distribution;
-    let (program, package, arguments, env) = if let Some(binary) = distribution.binary.get(platform)
-    {
-        let program = binary.cmd.rsplit(['/', '\\']).next().unwrap_or_default();
-        validate::executable(Path::new(program))
-            .map_err(|_| invalid("its binary names no program".into()))?;
-        (program, None, &binary.args, &binary.env)
-    } else {
-        let (runner, target) = match (&distribution.npx, &distribution.uvx) {
-            (Some(target), _) => ("npx", target),
-            (None, Some(target)) => ("uvx", target),
-            (None, None) => return Err(invalid(format!("has no distribution for {platform}"))),
-        };
-        // The package follows the runner on its command line, so it must not
-        // be readable as one of the runner's own options.
-        let name = &target.package;
-        if name.is_empty()
-            || name.len() > 256
-            || name.starts_with('-')
-            || name.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(invalid(format!("its {runner} package name is not usable")));
-        }
-        (runner, Some(name), &target.args, &target.env)
-    };
-    if !env.is_empty() {
-        return Err(invalid(
-            "its distribution sets environment variables, which a harness profile cannot carry yet"
-                .into(),
-        ));
+        |reason: &str| IntegrationError::Invalid(format!("ACP agent {agent_id}: {reason}"));
+    if !program.is_absolute() {
+        return Err(invalid("its program is not an absolute installed path"));
     }
-    Ok(HarnessProfile {
-        id: agent.id.clone(),
-        label: agent.name.clone(),
+    validate::executable(program)?;
+    let environment = if environment.is_empty() {
+        None
+    } else {
+        let id = agent_environment_id(agent_id);
+        validate::id(&id).map_err(|_| invalid("its ID is too long to carry an environment"))?;
+        for (name, value) in environment {
+            validate::environment_literal(name, value)
+                .map_err(|error| invalid(&format!("its distribution variable {name}: {error}")))?;
+        }
+        Some(EnvironmentProfile {
+            id,
+            label: format!("{label} distribution variables"),
+            enabled: true,
+            backend: EnvironmentBackend::LocalHerdr,
+            mode: EnvironmentMode::InheritCore,
+            inherit: Vec::new(),
+            set: environment
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.clone(),
+                        EnvironmentValue::Literal {
+                            value: value.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            unset: Vec::new(),
+            project_roots: Vec::new(),
+        })
+    };
+    let profile = HarnessProfile {
+        id: agent_id.to_owned(),
+        label: label.to_owned(),
         vendor: HarnessVendor::Custom,
         enabled: true,
-        executable: PathBuf::from(program),
-        arguments: package
-            .into_iter()
-            .chain(arguments)
+        executable: program.to_owned(),
+        arguments: arguments
+            .iter()
             .map(|value| ArgumentTemplate::Literal {
                 value: value.clone(),
             })
@@ -164,9 +220,10 @@ pub fn harness_profile(agent: &AgentManifest, platform: &str) -> Result<HarnessP
         ]),
         rank: 0,
         project_roots: Vec::new(),
-        environment_id: None,
+        environment_id: environment.as_ref().map(|profile| profile.id.clone()),
         auth_profile_id: None,
         mcp_server_ids: Vec::new(),
         browser_profile_id: None,
-    })
+    };
+    Ok((profile, environment))
 }
