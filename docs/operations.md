@@ -258,7 +258,10 @@ goblins session events local-shell
 
 Home's terminal tile attaches through Herdr's framed byte protocol. Closing a tile detaches the viewer. It does not kill the session. Terminal text is never substituted for a structured assistant transcript.
 
-`workflow submit --id checks --file examples/workflow.json` runs a dependency graph of sessions and explicit approvals. Use `workflow --help` for status, cancellation, and node approval. This is the generic command graph; `task` adds the development-specific policy and verification loop over the same session queue.
+`workflow submit --id checks --file examples/workflow.json` stores a dependency graph of sessions and explicit approvals.
+The controller no longer advances workflow graphs, so a stored graph does not start or continue its nodes, and every workflow reply carries `"scheduler": "stopped"`.
+Use `task` or a portfolio plan to run work; they are the single orchestration path.
+`workflow --help` still lists status, cancellation, and node approval for graphs that are already stored.
 
 ## Linux resource limits and filesystem isolation
 

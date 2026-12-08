@@ -99,6 +99,7 @@ struct Fixture {
     service: Arc<SessionService>,
     application: Arc<Application>,
     app: Router,
+    control: Control,
 }
 
 impl Fixture {
@@ -189,7 +190,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let app = router(Control {
+        let control = Control {
             app: application.clone(),
             sessions: service.clone(),
             workflows: WorkflowService::open(service.clone()).await.unwrap(),
@@ -201,12 +202,13 @@ impl Fixture {
             },
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
-        });
+        };
         Self {
             root,
             service,
             application,
-            app,
+            app: router(control.clone()),
+            control,
         }
     }
 
@@ -217,8 +219,9 @@ impl Fixture {
             service,
             application,
             app,
+            control,
         } = self;
-        drop((app, application, service));
+        drop((app, control, application, service));
         Self::open(root).await
     }
 
@@ -756,4 +759,23 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
     let settled = f.call("GET", "/v2/portfolio/ceo", None).await.1["wake"].clone();
     assert_eq!(settled["pending_id"], Value::Null);
     assert_eq!(settled["last_error"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_controller_pass_does_not_advance_a_stored_workflow_graph() {
+    let f = Fixture::new().await;
+    let graph = json!({"id":"legacy-graph","spec":{"title":"Legacy graph","nodes":[
+        {"id":"command","action":{"type":"session","cwd":f.root.path().join("project"),"argv":["/bin/echo","legacy"],"resources":{"memory_bytes":1024*1024,"disk_bytes":0}}}
+    ]}});
+    let submitted = f.ok("POST", "/v2/workflows", graph).await;
+
+    for _ in 0..3 {
+        goblinsd::control::tick(&f.control).await;
+    }
+
+    let (_, stored) = f.call("GET", "/v2/workflows/legacy-graph", None).await;
+    assert_eq!(stored["workflow"], submitted["workflow"]);
+    assert!(f.service.list().await.unwrap().is_empty());
+    assert_eq!(submitted["scheduler"], "stopped");
+    assert_eq!(stored["scheduler"], "stopped");
 }

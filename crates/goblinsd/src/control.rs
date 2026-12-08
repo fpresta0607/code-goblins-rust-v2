@@ -179,8 +179,14 @@ struct WorkflowSubmit {
     spec: WorkflowSpec,
 }
 
+/// Every workflow reply says that the controller no longer advances stored
+/// graphs, so a recorded state is not mistaken for progress.
+const WORKFLOW_SCHEDULER: &str = "stopped";
+
 async fn workflows(State(control): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"workflows":control.workflows.list().await?})))
+    Ok(Json(
+        json!({"workflows":control.workflows.list().await?,"scheduler":WORKFLOW_SCHEDULER}),
+    ))
 }
 
 async fn workflow(
@@ -188,7 +194,7 @@ async fn workflow(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"workflow":control.workflows.status(&id).await?}),
+        json!({"workflow":control.workflows.status(&id).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -198,7 +204,9 @@ async fn submit_workflow(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"workflow":control.workflows.submit(&request.id,request.spec).await?})),
+        Json(
+            json!({"workflow":control.workflows.submit(&request.id,request.spec).await?,"scheduler":WORKFLOW_SCHEDULER}),
+        ),
     ))
 }
 
@@ -207,7 +215,7 @@ async fn cancel_workflow(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"workflow":control.workflows.cancel(&id).await?}),
+        json!({"workflow":control.workflows.cancel(&id).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -216,7 +224,7 @@ async fn approve_workflow(
     Path((id, node)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"workflow":control.workflows.approve(&id,&node).await?}),
+        json!({"workflow":control.workflows.approve(&id,&node).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -469,6 +477,18 @@ async fn static_file(
     response
 }
 
+/// One pass of the controller's periodic work. A failing step is reported and
+/// the later steps still run. Workflow graphs are not advanced here: tasks and
+/// portfolio plans are the single orchestration path.
+pub async fn tick(control: &Control) {
+    if let Err(error) = control.sessions.tick().await {
+        eprintln!("admission: {error:#}");
+    }
+    if let Err(error) = control.app.tick().await {
+        eprintln!("application: {error:#}");
+    }
+}
+
 pub async fn serve(
     sessions: Arc<SessionService>,
     address: SocketAddr,
@@ -547,29 +567,21 @@ pub async fn serve(
         json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
     );
     let control = Control {
-        app: app.clone(),
+        app,
         sessions: sessions.clone(),
-        workflows: workflows.clone(),
+        workflows,
         connection,
         stopping: stopping.clone(),
         ui_dist,
     };
     let scheduler = {
-        let sessions = sessions.clone();
+        let control = control.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                if let Err(error) = workflows.tick().await {
-                    eprintln!("workflow: {error:#}");
-                }
-                if let Err(error) = sessions.tick().await {
-                    eprintln!("admission: {error:#}");
-                }
-                if let Err(error) = app.tick().await {
-                    eprintln!("application: {error:#}");
-                }
+                tick(&control).await;
             }
         })
     };
