@@ -88,7 +88,7 @@ export function QuestionCard({
         )}
       </div>
       <CardFoot>
-        <CardPager index={position} total={total} onChange={onPositionChange} />
+        {total > 1 && <CardPager index={position} total={total} onChange={onPositionChange} />}
         <span className="flex-1" />
         <IconButton icon="close" label="Dismiss" disabled={isBusy} onClick={onDismiss} />
         <Keycap icon="send" disabled={isBusy || !canSendAnswer(selectedId, otherText)} onClick={onSend}>
