@@ -189,6 +189,18 @@ pub struct ProposalSummary {
     pub status: ProposalStatus,
 }
 
+/// A node that is not dispatched yet, with why it waits.
+#[derive(Clone, Debug, Serialize)]
+pub struct WaitingNode {
+    pub plan_id: String,
+    pub node_id: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
+    pub reason: Option<String>,
+}
+
 pub struct PortfolioQueue(StateStore);
 
 fn invalid(message: &str) -> StateError {
@@ -344,6 +356,16 @@ fn save(db: &Connection, plan: &StoredPlan) -> Result<()> {
     Ok(())
 }
 
+/// A node that will not start by itself is recorded for the CEO wake. The
+/// caller owns the transaction that also saves the node's new phase.
+fn record_stall(db: &Connection, now: i64, plan_id: &str, node: &NodeRecord) -> Result<()> {
+    db.execute(
+        "INSERT INTO portfolio_stalls_v1(plan_id,node_id,project_id,title,reason,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![plan_id, node.id, node.project_id, node.title, node.reason, now],
+    )?;
+    Ok(())
+}
+
 /// The one admission path for a plan, shared by a direct owner submission and
 /// an approved proposal. The caller owns the transaction.
 fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> {
@@ -414,7 +436,8 @@ impl PortfolioQueue {
         store.call(|db, _| {
             db.execute_batch("CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
                 CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
-                CREATE TABLE IF NOT EXISTS portfolio_proposal_resolutions_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,proposal_id TEXT NOT NULL UNIQUE REFERENCES portfolio_proposals_v1(id),decision TEXT NOT NULL CHECK(decision IN ('approved','declined')),note TEXT,resolved_at_ms INTEGER NOT NULL);")?;
+                CREATE TABLE IF NOT EXISTS portfolio_proposal_resolutions_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,proposal_id TEXT NOT NULL UNIQUE REFERENCES portfolio_proposals_v1(id),decision TEXT NOT NULL CHECK(decision IN ('approved','declined')),note TEXT,resolved_at_ms INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS portfolio_stalls_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL,node_id TEXT NOT NULL,project_id TEXT NOT NULL,title TEXT NOT NULL,reason TEXT NOT NULL,created_at_ms INTEGER NOT NULL);")?;
             Ok(())
         }).await?;
         Ok(Self(store))
@@ -604,6 +627,31 @@ impl PortfolioQueue {
             .await
     }
 
+    /// Every node the scheduler has not claimed, with the reason it last recorded.
+    pub async fn waiting(&self) -> Result<Vec<WaitingNode>> {
+        self.0
+            .call(|db, _| {
+                let mut waiting = Vec::new();
+                for plan in all(db)? {
+                    let record = plan.record;
+                    for node in record.runs.into_iter().flat_map(|run| run.nodes) {
+                        if node.phase == Phase::Pending {
+                            waiting.push(WaitingNode {
+                                plan_id: record.id.clone(),
+                                node_id: node.id,
+                                project_id: node.project_id,
+                                title: node.title,
+                                follows: node.follows,
+                                reason: node.reason,
+                            });
+                        }
+                    }
+                }
+                Ok(waiting)
+            })
+            .await
+    }
+
     /// Stops future dispatch and recurrence only. Already claimed or linked
     /// tasks are retained and must be cancelled through their own owner.
     pub async fn stop(&self, id: String) -> Result<PlanRecord> {
@@ -639,6 +687,7 @@ impl PortfolioQueue {
                 let mut plans = all(&tx)?;
                 let active_count = tasks.values().filter(|state| active(**state)).count();
                 let mut candidates = Vec::new();
+                let mut stalls = Vec::new();
                 for (pi, plan) in plans.iter_mut().enumerate() {
                     let record = &mut plan.record;
                     // Keep the entire run history reconcilable across restarts.
@@ -670,6 +719,7 @@ impl PortfolioQueue {
                                         }
                                         .into(),
                                     );
+                                    stalls.push((record.id.clone(), node.clone()));
                                 }
                             }
                         }
@@ -719,10 +769,12 @@ impl PortfolioQueue {
                             node.reason = Some(
                                 "reserved task identifier already exists; refusing dispatch".into(),
                             );
+                            stalls.push((record.id.clone(), node.clone()));
                         } else if held == Some(None) {
                             node.phase = Phase::Stopped;
                             node.reason =
                                 Some("the task to follow up does not exist; refusing dispatch".into());
+                            stalls.push((record.id.clone(), node.clone()));
                         } else if record.stopped {
                             node.phase = Phase::Stopped;
                             node.reason = Some("plan stopped or deadline reached".into());
@@ -773,6 +825,9 @@ impl PortfolioQueue {
                 for plan in &plans {
                     save(&tx, plan)?;
                 }
+                for (plan_id, node) in &stalls {
+                    record_stall(&tx, now, plan_id, node)?;
+                }
                 tx.commit()?;
                 Ok(dispatch)
             })
@@ -788,7 +843,7 @@ impl PortfolioQueue {
         error: String,
     ) -> Result<()> {
         self.0
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let mut plan =
                     load(&tx, &plan_id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
@@ -802,6 +857,7 @@ impl PortfolioQueue {
                 if node.phase == Phase::Dispatching {
                     node.phase = Phase::Uncertain;
                     node.reason = Some(error.chars().take(512).collect());
+                    record_stall(&tx, clock.now_ms(), &plan_id, node)?;
                 }
                 save(&tx, &plan)?;
                 tx.commit()?;

@@ -14,7 +14,7 @@ use goblins_core::{
     mcp::McpService,
     orchestration::Orchestration,
     portfolio::{CeoBinding, Portfolio},
-    portfolio_queue::{NodeSpec, PlanSpec, PortfolioQueue, ProposalDecision},
+    portfolio_queue::{NodeSpec, Observed, PlanSpec, PortfolioQueue, ProposalDecision},
     projects::{ProjectService, RegisterProject},
     questions::{Answer, QuestionInbox},
     resources::{ResourcePolicy, ResourceRequest},
@@ -74,6 +74,8 @@ struct Fixture {
     proposals: PortfolioQueue,
     questions: QuestionInbox,
     wake: CeoWake,
+    // Held so a stage's bridge can resolve the task it belongs to.
+    _tasks: Arc<TaskService>,
 }
 
 impl Fixture {
@@ -131,9 +133,9 @@ impl Fixture {
         let gates = GateService::open(sessions.clone(), projects.clone())
             .await
             .unwrap();
-        // Opened for their schema only: the task table, and the observation
-        // triggers that record each committed task state.
-        TaskService::open(
+        // Task records are written directly; the service provides the task
+        // table, and the observation triggers record each committed state.
+        let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
             gates,
@@ -176,6 +178,7 @@ impl Fixture {
             proposals,
             questions,
             wake,
+            _tasks: tasks,
         }
     }
 
@@ -700,6 +703,91 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
         assert_eq!(wakes.len(), 1);
         assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
     }
+}
+
+#[tokio::test]
+async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
+    for (is_refused, reason) in [
+        (true, "project is not registered"),
+        (
+            false,
+            "claimed task not observed; inspect before any new plan",
+        ),
+    ] {
+        // Arrange: the scheduler claimed a node of an admitted plan.
+        let f = Fixture::started().await;
+        f.tick().await;
+        f.proposals.submit(plan()).await.unwrap();
+        let claim = f
+            .proposals
+            .advance(Observed::default())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Act: creating the task is refused, or the claimed task never appears.
+        if is_refused {
+            f.proposals
+                .dispatch_error(claim.plan_id, claim.task_id, reason.into())
+                .await
+                .unwrap();
+        } else {
+            f.proposals.advance(Observed::default()).await.unwrap();
+        }
+        f.tick().await;
+        let wake_turn = f.dispatch_wake().await;
+        f.complete_turn(&wake_turn).await;
+        for _ in 0..3 {
+            f.proposals.advance(Observed::default()).await.unwrap();
+            f.tick().await;
+        }
+
+        // Assert
+        let wakes = f.wakes().await;
+        assert_eq!(wakes.len(), 1);
+        let line = format!(
+            r#"- Plan plan-1 node work "work" in project source was not started: "{reason}". Nothing is retried automatically."#
+        );
+        assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
+    }
+}
+
+#[tokio::test]
+async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
+    // Arrange: a goblin implementing a task, and a question it already had answered.
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("task-1", "implementing");
+    let goblin = BridgeScope {
+        chat_id: "worker-task-1".into(),
+        project_id: "worktree-task-1".into(),
+        ..f.ceo_scope()
+    };
+    let ask = |id: &str| json!({"id":id,"prompt":"Which schema?","choices":["v1","v2"]});
+    f.tool(&goblin, "goblins_ask_owner", ask("answered")).await;
+    f.answer_question().await;
+
+    // Act
+    f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
+    f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    // Assert
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    let asked = r#"- The goblin on task task-1 "Title of task-1" in project source asked the owner a question. It waits in the owner's inbox and the answer goes to that goblin."#;
+    assert_eq!(
+        wakes[0].lines().filter(|l| *l == asked).count(),
+        1,
+        "{}",
+        wakes[0]
+    );
 }
 
 #[tokio::test]

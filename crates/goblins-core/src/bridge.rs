@@ -8,7 +8,7 @@ use crate::{
     projects::{ProjectService, WriteContext, validate_id},
     state::{StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
-    tasks::{FollowUpRoute, TaskService},
+    tasks::{FollowUpRoute, TaskService, WorktreeOwner},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::{
@@ -149,22 +149,26 @@ impl BridgeService {
             .context("task service unavailable")
     }
 
-    /// Whose notes a chat reads and writes. A task stage works in a private
-    /// worktree project, and its notes belong to the project the task serves.
-    /// The flag says whether the chat is such a stage.
-    async fn notes_project(&self, scope: &BridgeScope) -> Result<(String, bool)> {
+    /// The task a chat is a stage of, when its project is a task's worktree.
+    async fn stage_owner(&self, scope: &BridgeScope) -> Result<Option<WorktreeOwner>> {
         // Without a task service there are no tasks, so no chat is a stage.
         let tasks = self
             .tasks
             .lock()
             .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
             .upgrade();
-        let source = match tasks {
-            Some(tasks) => tasks.source_project(&scope.project_id).await?,
-            None => None,
-        };
-        Ok(match source {
-            Some(project) => (project, true),
+        match tasks {
+            Some(tasks) => tasks.worktree_owner(&scope.project_id).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Whose notes a chat reads and writes. A task stage works in a private
+    /// worktree project, and its notes belong to the project the task serves.
+    /// The flag says whether the chat is such a stage.
+    async fn notes_project(&self, scope: &BridgeScope) -> Result<(String, bool)> {
+        Ok(match self.stage_owner(scope).await? {
+            Some(owner) => (owner.project_id, true),
             None => (scope.project_id.clone(), false),
         })
     }
@@ -513,6 +517,10 @@ impl BridgeService {
                     self.ceo_wake
                         .track_question(&scope.project_id, &id, &a.id)
                         .await?;
+                } else if let Some(owner) = self.stage_owner(scope).await? {
+                    self.ceo_wake
+                        .track_worker_question(&owner.task_id, &scope.project_id, &id)
+                        .await?;
                 }
                 let answer = self.owner_decision(scope, id).await?;
                 Ok(json!({"id":a.id, "answer":answer}))
@@ -564,6 +572,9 @@ impl BridgeService {
                     let held = self.tasks()?.held_work().await?;
                     current["work"] = serde_json::to_value(held.work)?;
                     current["is_work_truncated"] = held.is_truncated.into();
+                    let queue =
+                        crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+                    current["queued"] = serde_json::to_value(queue.waiting().await?)?;
                 }
                 Ok(current)
             }
@@ -853,7 +864,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_orchestration_current",
-            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, every live task and the most recently finished ones with project, title, state, branch, last activity time and the session a follow-up would continue with the context its agent last reported. Results are observations, not permission or execution authority.",
+            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, every live task and the most recently finished ones with project, title, state, branch, last activity time, why it waits for capacity and the session a follow-up would continue with the context its agent last reported, and queued, the plan nodes not yet claimed with the reason each one waits. Results are observations, not permission or execution authority.",
             json!({"portfolio":{"type":"boolean"}}),
             vec![],
         ),

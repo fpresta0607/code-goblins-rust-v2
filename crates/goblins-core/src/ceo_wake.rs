@@ -62,6 +62,8 @@ struct Cursor {
     observation_seq: i64,
     message_seq: i64,
     resolution_seq: i64,
+    stall_seq: i64,
+    worker_question_seq: i64,
 }
 
 struct TaskChange {
@@ -78,12 +80,28 @@ struct ProposalAnswer {
     note: Option<String>,
 }
 
+struct Stall {
+    plan_id: String,
+    node_id: String,
+    title: String,
+    project_id: String,
+    reason: String,
+}
+
+struct WorkerQuestion {
+    task_id: String,
+    title: String,
+    project_id: String,
+}
+
 #[derive(Default)]
 struct Changes {
     tasks: Vec<TaskChange>,
     unread_messages: Vec<(String, i64)>,
     answered_questions: Vec<String>,
     proposals: Vec<ProposalAnswer>,
+    stalls: Vec<Stall>,
+    worker_questions: Vec<WorkerQuestion>,
 }
 
 pub struct CeoWake(StateStore);
@@ -103,7 +121,14 @@ impl CeoWake {
                         project_id TEXT NOT NULL, question_id TEXT NOT NULL,
                         request_id TEXT NOT NULL,
                         is_settled INTEGER NOT NULL DEFAULT 0 CHECK(is_settled IN (0,1)),
-                        PRIMARY KEY(project_id,question_id));",
+                        PRIMARY KEY(project_id,question_id));
+                    CREATE TABLE IF NOT EXISTS ceo_wake_cursors_v1(
+                        source TEXT PRIMARY KEY CHECK(source IN ('stall','worker_question')),
+                        seq INTEGER NOT NULL);
+                    CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                        UNIQUE(project_id,question_id));",
                 )?;
                 Ok(())
             })
@@ -147,6 +172,31 @@ impl CeoWake {
                 db.execute(
                     "UPDATE ceo_wake_questions_v1 SET is_settled=1 WHERE project_id=?1 AND question_id=?2",
                     params![key.0, key.1],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Record a question a task's goblin put to the owner, so the CEO learns
+    /// that the task waits for a person. `project_id` is where the question
+    /// is stored, the stage's own worktree project.
+    pub(crate) async fn track_worker_question(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        question_id: &str,
+    ) -> StateResult<()> {
+        let row = (
+            task_id.to_owned(),
+            project_id.to_owned(),
+            question_id.to_owned(),
+        );
+        self.0
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id) VALUES(?1,?2,?3)",
+                    params![row.0, row.1, row.2],
                 )?;
                 Ok(())
             })
@@ -254,6 +304,12 @@ fn start_cursor(db: &Connection) -> StateResult<()> {
             (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1))",
         [],
     )?;
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_cursors_v1(source,seq) VALUES
+            ('stall',(SELECT COALESCE(MAX(seq),0) FROM portfolio_stalls_v1)),
+            ('worker_question',(SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1))",
+        [],
+    )?;
     Ok(())
 }
 
@@ -278,9 +334,13 @@ fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<
     let tx = db.transaction()?;
     let (from, to) = tx.query_row(
         "SELECT observation_seq,message_seq,resolution_seq,
+            (SELECT seq FROM ceo_wake_cursors_v1 WHERE source='stall'),
+            (SELECT seq FROM ceo_wake_cursors_v1 WHERE source='worker_question'),
             (SELECT COALESCE(MAX(seq),0) FROM orchestration_events_v1),
             (SELECT COALESCE(MAX(seq),0) FROM task_messages_v1),
-            (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1)
+            (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1),
+            (SELECT COALESCE(MAX(seq),0) FROM portfolio_stalls_v1),
+            (SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1)
          FROM ceo_wake_v1 WHERE singleton=1",
         [],
         |row| {
@@ -289,11 +349,15 @@ fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<
                     observation_seq: row.get(0)?,
                     message_seq: row.get(1)?,
                     resolution_seq: row.get(2)?,
+                    stall_seq: row.get(3)?,
+                    worker_question_seq: row.get(4)?,
                 },
                 Cursor {
-                    observation_seq: row.get(3)?,
-                    message_seq: row.get(4)?,
-                    resolution_seq: row.get(5)?,
+                    observation_seq: row.get(5)?,
+                    message_seq: row.get(6)?,
+                    resolution_seq: row.get(7)?,
+                    stall_seq: row.get(8)?,
+                    worker_question_seq: row.get(9)?,
                 },
             ))
         },
@@ -319,6 +383,15 @@ fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<
             wake.as_ref().map(serde_json::to_string).transpose()?
         ],
     )?;
+    for (source, seq) in [
+        ("stall", to.stall_seq),
+        ("worker_question", to.worker_question_seq),
+    ] {
+        tx.execute(
+            "UPDATE ceo_wake_cursors_v1 SET seq=?2 WHERE source=?1",
+            params![source, seq],
+        )?;
+    }
     tx.commit()?;
     Ok(wake)
 }
@@ -329,6 +402,8 @@ impl Changes {
             && self.unread_messages.is_empty()
             && self.answered_questions.is_empty()
             && self.proposals.is_empty()
+            && self.stalls.is_empty()
+            && self.worker_questions.is_empty()
     }
 }
 
@@ -407,11 +482,53 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             },
         )?
         .collect::<rusqlite::Result<_>>()?;
+    let stalls = db
+        .prepare(
+            "SELECT s.plan_id,s.node_id,s.title,s.project_id,s.reason FROM portfolio_stalls_v1 s
+             WHERE s.seq>?1 AND s.seq<=?2
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=s.project_id)
+             ORDER BY s.seq",
+        )?
+        .query_map(params![from.stall_seq, to.stall_seq], |row| {
+            Ok(Stall {
+                plan_id: row.get(0)?,
+                node_id: row.get(1)?,
+                title: row.get(2)?,
+                project_id: row.get(3)?,
+                reason: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    // A question the owner already answered no longer holds its task.
+    let worker_questions = db
+        .prepare(
+            "SELECT w.task_id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id')
+             FROM ceo_wake_worker_questions_v1 w
+             JOIN autonomous_tasks_v1 t ON t.id=w.task_id
+             JOIN owner_questions q ON q.project_id=w.project_id AND q.id=w.question_id
+             WHERE w.seq>?1 AND w.seq<=?2 AND q.answer IS NULL
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a
+                              WHERE a.project_id=json_extract(t.stored,'$.record.project_id'))
+             ORDER BY w.seq",
+        )?
+        .query_map(
+            params![from.worker_question_seq, to.worker_question_seq],
+            |row| {
+                Ok(WorkerQuestion {
+                    task_id: row.get(0)?,
+                    title: row.get(1)?,
+                    project_id: row.get(2)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(Changes {
         tasks,
         unread_messages,
         answered_questions,
         proposals,
+        stalls,
+        worker_questions,
     })
 }
 
@@ -495,6 +612,48 @@ fn compose(changes: &Changes, from: &Cursor) -> StateResult<String> {
         );
         tools.push(
             "goblins_orchestration_current with portfolio=true for the tasks of an approved plan as the controller admits them."
+                .to_owned(),
+        );
+    }
+    if !changes.stalls.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .stalls
+                .iter()
+                .map(|stall| {
+                    format!(
+                        "Plan {} node {} {} in project {} was not started: {}. Nothing is retried automatically.",
+                        stall.plan_id,
+                        stall.node_id,
+                        quoted(&stall.title),
+                        stall.project_id,
+                        quoted(&stall.reason)
+                    )
+                })
+                .collect(),
+        );
+    }
+    if !changes.worker_questions.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .worker_questions
+                .iter()
+                .map(|question| {
+                    format!(
+                        "The goblin on task {} {} in project {} asked the owner a question. It waits in the owner's inbox and the answer goes to that goblin.",
+                        question.task_id,
+                        quoted(&question.title),
+                        question.project_id
+                    )
+                })
+                .collect(),
+        );
+    }
+    if !changes.stalls.is_empty() || !changes.worker_questions.is_empty() {
+        tools.push(
+            "goblins_orchestration_current with portfolio=true for the work that runs, waits or holds a session."
                 .to_owned(),
         );
     }

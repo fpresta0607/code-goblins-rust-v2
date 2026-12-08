@@ -862,6 +862,39 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
 }
 
 #[tokio::test]
+async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
+    // Arrange: two approved plans that each allow one active task.
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    for plan_id in ["plan-a", "plan-b"] {
+        let proposal = f.propose(plan_id).await;
+        f.ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    }
+
+    // Act
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    let (status, current) = f
+        .ceo_tool("goblins_orchestration_current", json!({"portfolio":true}))
+        .await;
+
+    // Assert
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current["work"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        current["queued"],
+        json!([{"plan_id":"plan-b","node_id":"work","project_id":"project",
+            "title":"Build the fixture feature","reason":"portfolio active-task limit reached"}])
+    );
+}
+
+#[tokio::test]
 async fn the_controller_pass_does_not_advance_a_stored_workflow_graph() {
     let f = Fixture::new().await;
     let graph = json!({"id":"legacy-graph","spec":{"title":"Legacy graph","nodes":[

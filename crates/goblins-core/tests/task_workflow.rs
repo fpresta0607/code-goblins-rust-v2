@@ -12,7 +12,7 @@ use goblins_core::{
     portfolio_queue::PortfolioQueue,
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
-    session::SessionService,
+    session::{SessionService, SessionStartRequest},
     tasks::{
         CleanupState, CreateTask, FollowUp, FollowUpRoute, RepairBudget, ResumeTask, ReviewVerdict,
         TaskRecord, TaskService, TaskState, TaskStepKind,
@@ -1691,6 +1691,50 @@ async fn task_creation_from_an_up_to_date_checkout_has_no_note() {
     let task = fixture.tasks.create(fixture.request()).await.unwrap();
 
     assert!(task.last_error.is_none());
+}
+
+#[tokio::test]
+async fn a_task_waiting_for_capacity_says_why_until_it_is_admitted() {
+    // Arrange: other sessions hold both concurrency slots.
+    let fixture = Fixture::new().await;
+    for id in ["busy-1", "busy-2"] {
+        fixture
+            .sessions
+            .start(SessionStartRequest {
+                id: id.into(),
+                cwd: fixture.source.clone(),
+                argv: vec!["/bin/true".into()],
+                resources: resources(),
+                priority: 0,
+            })
+            .await
+            .unwrap();
+    }
+    fixture.tick().await;
+    fixture.start().await;
+
+    // Act
+    for _ in 0..4 {
+        fixture.tick().await;
+    }
+    let waiting = fixture.active().await;
+    let listed = fixture.tasks.held_work().await.unwrap();
+    let busy = fixture.sessions.status("busy-1").await.unwrap();
+    fixture.finish_session(busy.address.as_deref().unwrap(), 0);
+    let admitted = fixture.wait_running(TaskStepKind::Plan).await;
+
+    // Assert
+    assert_eq!(waiting.state, TaskState::Planning);
+    let reason = waiting.waiting_reason.unwrap();
+    assert!(
+        reason.contains("Waiting for a running job to release a concurrency slot"),
+        "{reason}"
+    );
+    assert_eq!(
+        serde_json::to_value(&listed.work[0]).unwrap()["waiting_reason"],
+        reason.as_str()
+    );
+    assert_eq!(admitted.waiting_reason, None);
 }
 
 async fn agent_tool(

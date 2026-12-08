@@ -189,6 +189,11 @@ pub enum FollowUpRoute {
     },
 }
 
+pub(crate) struct WorktreeOwner {
+    pub task_id: String,
+    pub project_id: String,
+}
+
 /// What the CEO reads to choose between held work and a new session.
 #[derive(Debug, Clone, Serialize)]
 pub struct HeldWork {
@@ -199,6 +204,8 @@ pub struct HeldWork {
     /// The branch checked out in the task's worktree. None while it is detached.
     pub branch: Option<String>,
     pub last_activity_at_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
     pub session: Option<HeldSession>,
 }
 
@@ -341,6 +348,9 @@ pub struct TaskRecord {
     pub review: Option<TaskReview>,
     pub cleanup: CleanupState,
     pub last_error: Option<String>,
+    /// Why the current stage's session has not started, as admission last said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
     /// Follow-up instructions applied to this task, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<String>,
@@ -551,6 +561,7 @@ impl TaskService {
             review: None,
             cleanup: CleanupState::Retained,
             last_error: remote_note,
+            waiting_reason: None,
             follow_ups: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
@@ -601,6 +612,7 @@ impl TaskService {
                 continue;
             }
             let before = serde_json::to_string(&task.record)?;
+            task.record.waiting_reason = None;
             let result = if task.cancel_requested {
                 self.cancel_inner(&mut task).await
             } else {
@@ -643,6 +655,7 @@ impl TaskService {
         );
         task.cancel_requested = true;
         task.record.state = TaskState::Cancelling;
+        task.record.waiting_reason = None;
         self.save(&task, "task.cancel_requested").await?;
         if let Err(error) = self.cancel_inner(&mut task).await {
             task.record.state = TaskState::Uncertain;
@@ -782,18 +795,26 @@ impl TaskService {
         self.get(id).await
     }
 
-    /// The registered project a task worktree belongs to, if `worktree_project_id`
-    /// names a task's worktree. A stage keeps its notes with that project.
-    pub(crate) async fn source_project(&self, worktree_project_id: &str) -> Result<Option<String>> {
+    /// The task whose worktree is registered as `worktree_project_id`, with
+    /// the project that task serves. A stage keeps its notes with that project.
+    pub(crate) async fn worktree_owner(
+        &self,
+        worktree_project_id: &str,
+    ) -> Result<Option<WorktreeOwner>> {
         let worktree_project_id = worktree_project_id.to_owned();
         Ok(self
             .store
             .call(move |db, _| {
                 Ok(db
                     .query_row(
-                        "SELECT json_extract(stored,'$.record.project_id') FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.worktree_project_id')=?1",
+                        "SELECT id,json_extract(stored,'$.record.project_id') FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.worktree_project_id')=?1",
                         [worktree_project_id],
-                        |row| row.get(0),
+                        |row| {
+                            Ok(WorktreeOwner {
+                                task_id: row.get(0)?,
+                                project_id: row.get(1)?,
+                            })
+                        },
                     )
                     .optional()?)
             })
@@ -1092,6 +1113,7 @@ impl TaskService {
                 state: record.state,
                 branch,
                 last_activity_at_ms: record.updated_at_ms,
+                waiting_reason: record.waiting_reason,
                 session,
             });
         }
@@ -1144,7 +1166,10 @@ impl TaskService {
                 let result = self.chats.turn(&chat.id, turn).await?;
                 task.record.steps[index].state = turn_state(result.state);
                 match result.state {
-                    TurnState::Queued | TurnState::Running | TurnState::Cancelling => {}
+                    TurnState::Queued => {
+                        task.record.waiting_reason = self.queue_reason(&result.session_id).await?
+                    }
+                    TurnState::Running | TurnState::Cancelling => {}
                     TurnState::Uncertain => {
                         task.record.state = TaskState::Uncertain;
                         task.record.last_error=Some("agent turn outcome is uncertain; it will not be repeated or followed by another stage".into());
@@ -1208,7 +1233,10 @@ impl TaskService {
                     _ => TaskStepState::Failed,
                 };
                 match gate.status.as_str() {
-                    "dispatching" | "queued" | "running" => {}
+                    "dispatching" | "queued" => {
+                        task.record.waiting_reason = self.queue_reason(&gate.session_id).await?
+                    }
+                    "running" => {}
                     "passed" => {
                         if self
                             .gates
@@ -1254,6 +1282,27 @@ impl TaskService {
             }
         }
         Ok(())
+    }
+
+    /// Why a stage's session has not started, as admission last recorded it.
+    async fn queue_reason(&self, session_id: &str) -> Result<Option<String>> {
+        match self.sessions.status(session_id).await {
+            Ok(session)
+                if session.launch_state == "queued" && !session.queue_reasons.is_empty() =>
+            {
+                Ok(Some(
+                    session
+                        .queue_reasons
+                        .iter()
+                        .map(|reason| reason.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ))
+            }
+            // The stage's own service starts its session on a later tick.
+            Ok(_) | Err(SessionError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn add_chat(

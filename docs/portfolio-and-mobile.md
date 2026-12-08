@@ -70,7 +70,7 @@ A CEO message does not wake a worker, and provider-supported delivery into a run
 ## CEO wakes
 
 The controller wakes the assigned CEO by queueing one message in its conversation, through the same durable queue Home and the phone use.
-A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, and when the owner approves or declines a proposal.
+A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, when the owner approves or declines a proposal, when a plan node could not be started, and when a goblin asks the owner a question.
 The message says what changed and which tool holds the detail.
 It is a controller report, not an owner instruction, and it grants no permission.
 At most one wake is outstanding, so changes that happen while a wake is queued or its turn is running arrive together in the next one.
@@ -80,8 +80,19 @@ A wake never starts a conversation, and changes are not kept for a CEO that is u
 The cursor starts at the first controller tick after this feature is installed, so earlier history is not reported.
 The owner can edit, cancel or send next a queued wake like any other queued message, and a cancelled wake is not sent again.
 `GET /v2/portfolio/ceo` reports the owed wake and the reason when the queue refused it; the refused wake is retried every tick.
-A plan node whose task could not be created is shown in the plan and does not wake the CEO.
+A plan node is reported as not started, with its recorded reason, when its task or follow-up could not be created, when a claimed task or follow-up was not observed afterwards, and when its reserved identifier or the task it follows up is refused.
+Such a node is never retried; the CEO proposes corrected work under a new request ID or asks the owner.
+A node stopped by the owner or by a plan deadline is not reported.
+A question a task's goblin asks the owner directly is reported once, while it is unanswered, so the CEO knows that the task waits for a person; the answer still goes to that goblin.
 Fixture tests cover these rules; no live agent has received a wake.
+
+## Work that waits
+
+Nothing that waits is silent: each layer records why, in a field the owner and the CEO can read.
+A plan node that is not claimed yet carries `reason` in `GET /v2/portfolio/plans`, such as its schedule, its dependencies, the task it follows up or the plan's active-task limit.
+A session that admission has not started carries `queue_reasons` in `GET /v2/sessions`, such as the concurrency limit or the memory budget.
+A task whose current stage waits for such a session copies those messages into `waiting_reason`, shown in `GET /v2/tasks` and cleared when the session starts.
+With `portfolio=true`, `goblins_orchestration_current` gives the CEO the same facts: `waiting_reason` on each entry of `work`, and `queued`, the unclaimed plan nodes with their reasons.
 
 ## Optional phone gateway
 
