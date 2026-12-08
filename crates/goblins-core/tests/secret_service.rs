@@ -125,8 +125,9 @@ fn same(value: &SecretValue, expected: &str) -> bool {
 #[test]
 fn the_secret_service_backend_works_against_an_isolated_keyring() {
     if let Some(missing) = TOOLS.iter().find(|tool| !Path::new(tool).exists()) {
-        eprintln!("skipped: {missing} is not installed");
-        return;
+        panic!(
+            "{missing} is not installed; this test needs the dbus-daemon, gnome-keyring and libsecret-tools packages"
+        );
     }
     let root = tempfile::tempdir().unwrap();
     for folder in ["home", "data", "runtime"] {
