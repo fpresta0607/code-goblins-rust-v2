@@ -1,6 +1,10 @@
 # Desktop and mobile lifecycle release contract
 
-Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, explicit local launch/reconnect, restart UI and quit without stopping the engine. Its native packages and exact dependency lock require qualification; the remaining lifecycle and platform gates below are still open.
+Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, restart UI and quit.
+At launch it reaches the running engine or starts it without a menu choice, on every platform.
+The window shows one line per step, then Home, or the reason and the one action to take.
+On Windows it builds and hosts the engine inside WSL2, as described under [Windows: what the shell does today](#windows-what-the-shell-does-today).
+Its native packages and exact dependency lock require qualification; the remaining lifecycle and platform gates below are still open.
 
 ## Ownership and install
 
@@ -9,6 +13,29 @@ Tauri is the intended thin native shell. Goblins Rust remains the single control
 Deliver a signed, versioned platform package with one native entry point, built UI, compatible runtime artifacts, third-party notices, uninstall and recovery instructions. Linux packages need an explicit supported distribution/architecture/glibc matrix; Mac supports standalone use with qualified native capabilities or a managed Linux VM for Linux-only isolation; Windows provisions or reconnects to an explicitly approved WSL2 distribution. A mobile client pairs to the existing host; it does not install the Linux engine on the phone. Do not claim an installer for a platform that has not passed its clean-install tests.
 
 Install into a managed versioned application directory and keep private state, project worktrees, credentials and retained results separate. Keep the executable paths referenced by running wrappers/bridges available until their owners settle. Detect existing V1 and V2 installations and offer an explicit migration/import; do not replace either automatically. Dependency checks cover Herdr version/protocol, provider binaries, git, gh when requested, isolation capabilities, disk space, native/guest path mapping and network access. Install or update a third-party dependency only through a disclosed, verified, user-approved mechanism. Existing compatible installs should be reused.
+
+### Windows: what the shell does today
+
+The shell hosts the engine inside the owner's WSL 2 Ubuntu.
+It reads `wsl.exe --status` and `wsl.exe --list --verbose` and reports one of six states: WSL not installed, no readable answer, Ubuntu on WSL 1, no Ubuntu, Ubuntu stopped, or ready.
+It uses the default distribution when that is a WSL 2 Ubuntu, and otherwise the first WSL 2 Ubuntu listed.
+Inside Ubuntu it checks for Git, Python 3, Bubblewrap, Node.js with npx, and OpenSSL, and names what is missing.
+It installs the engine from the signed archive in the installer's `runtime/engine` folder into `~/.local/share/code-goblins-v2`, with the install and select steps of `scripts/install-development.py`.
+A version folder is never overwritten, and a new version is installed only while no engine is running.
+When an updated engine exits before it answers, the shell selects the previous version again with the installer's rollback and says so.
+Herdr Core 0.1.23 is unpacked to `herdr-core/0.1.23` in the same folder after its archive matches the pinned SHA-256.
+The controller is started from the Linux home directory, never from a mounted Windows drive.
+Its state is in `~/.local/state/goblins-v2` and its output goes to the private `desktop-engine.log` there.
+The shell opens Home only after the controller answers on the Windows side of the forwarded loopback address, and says so when WSL does not forward it.
+The controller's instance token stays inside Ubuntu.
+The engine's own client authenticates there with the private connection record, and only the address and the counts of running and queued jobs reach Windows.
+The Windows side therefore confirms that a Goblins controller answers at that address, not which instance it is.
+Closing the window or quitting leaves the engine running while it has a running or queued job.
+With no job, the shell stops an engine that was started from its own install folder, so that WSL can release its memory.
+It stops that engine with SIGTERM, never signals a Herdr-owned terminal, and never stops an engine started any other way.
+The shell does not enable WSL, install Ubuntu or install missing Ubuntu packages; it shows the exact step to take.
+Not yet built or tested: the NSIS installer with the engine archive inside it, code signing, a machine without WSL, a stopped distribution, unlocking the Linux keyring, and update checks.
+The hand-run live checks are the ignored `live_` tests in `apps/desktop/src-tauri/src/engine_windows.rs`.
 
 ## First run and ongoing onboarding
 
@@ -38,7 +65,7 @@ Expose platform-appropriate application menu items, keyboard shortcuts and acces
 | Help & setup | Reopen onboarding, connection diagnostics, usage guide, keyboard shortcuts, troubleshooting and redacted support export. |
 | Restart UI | Restore workspace layout, drafts, tiles, selected conversations and scoped views; do not start another agent. |
 | Restart controller | Confirm current active/queued work and compatible runtime ownership. Preserve Herdr jobs when the qualified environment supports it; otherwise offer a safe drain or decline. Fence scheduling and reconcile uncertain operations. Reconnect to the new controller instance before showing success. |
-| Close window / Quit app | Close the client, normally leaving the authorized backend running; clearly disclose any platform where that is not possible. Closing a mobile client is never a task cancellation. |
+| Close window / Quit app | Close the client, normally leaving the authorized backend running; clearly disclose any platform where that is not possible. On Windows the shell stops an engine it installed when that engine has no running or queued job, and leaves it running otherwise. Closing a mobile client is never a task cancellation. |
 | Stop engine | Separate explicit action with current running/queued counts, safe drain or supported cancellation options and confirmation. Do not stop shared Herdr sessions, unrelated workers or another user's process. |
 | Start engine | Reconnect if already running; launch only the owned instance otherwise. Surface diagnostics on failure, never launch repeatedly after an ambiguous response. |
 | Check for updates | Fetch signed release metadata, show channel, versions, compatibility, notes, and download/apply choice. |
@@ -61,3 +88,13 @@ This is an implementation and acceptance contract, not evidence that the native 
 ## Current source-pass evidence
 
 The React Help & setup dialog reads the existing connection, project, declared account readiness and job counts; it links into registration and Connections. It does not invoke a host restart or update. Original art files remain byte-identical to `8a11f5d`; 2D CSS motion replaces the optional Blender-sheet importer. Six changed TS/TSX modules transpiled without syntax diagnostics, PostCSS parsed the stylesheet, the browser test script parsed, five dependency-free client/delivery unit tests passed, and `git diff --check` passed. Added desktop/first-run mobile Help browser cases are not executed here: the pinned web dependencies and Chromium test environment are unavailable. A new native or Linux binary was not built.
+
+Windows shell, December 8, 2026, on Windows 11 with WSL 2.6.3 in NAT mode and Ubuntu 24.04.
+The shell's unit tests pass on Windows, including the reading of recorded `wsl.exe` output for every detection state.
+The outputs for a missing WSL, no distribution, WSL 1 and a translated list are Microsoft's published wording, not recordings, because that machine has WSL 2 and Ubuntu.
+The live checks ran against the real Ubuntu in scratch folders, with an engine built earlier on that machine, packed and signed with a throwaway key, and a local copy of Herdr Core.
+They showed detection, the tool check, a signed install and select, refusal of a Herdr archive that does not match the pinned SHA-256, start, and an answer on `127.0.0.1` from Windows.
+A first start with the install took 3.4 seconds, and later starts took 1.5 to 2.3 seconds from launch of the shell to the answer.
+They also showed that the engine survives the exit of the process that started it, that exit leaves an engine with one running job alone and stops an idle one, that a stale record left by a killed engine does not block the next start, and that an update whose engine exits at once is rolled back.
+The debug build of the shell opened its window on that machine and showed each step and a failure block.
+Not shown by this: the Try again link was not clicked, and no installer bundle, signed build, machine without WSL, stopped distribution or published Herdr Core archive was used.
