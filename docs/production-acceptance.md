@@ -39,7 +39,7 @@ SQLite WAL is the authoritative durable state store, and Git owns source identit
 Herdr Core owns persistent terminals and process lifecycle.
 Linux is the core platform.
 Windows runs the Linux build through WSL2.
-macOS is a supported platform; its sandbox policy is an open decision.
+macOS is a supported platform.
 ACP is the way every agent is driven, Claude Code and Codex included, through the official SDK and the adapters in the agent registry.
 One protocol then carries everything the stream shows: message and thought chunks, tool calls with their content and diffs, terminal output, plans, helper sessions, slash commands, modes and models, usage and cost, compaction, and permission requests.
 The MCP servers in the Goblins catalog are handed to each agent when its session is created, so a connector set up once works for every agent.
@@ -75,7 +75,8 @@ Git and the project's host are the only layer an owner's machines share: branche
 Running a task on a paired worker, and keeping two controllers in step, are after 2.0.
 Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the installer prepares.
-Reviewers, and agents run through ACP, run inside a Bubblewrap file sandbox that is read-only or limited to the project.
+Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
+On Windows the engine uses the owner's existing Ubuntu distribution in WSL2, and the installer sets one up when none exists.
 Browser control in 2.0 is a connector like any other: Playwright MCP by default, headless with an isolated profile and shown in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
 Neither needs a browser extension, and neither is treated as a security boundary.
 Control of the owner's whole desktop is after 2.0.
@@ -85,6 +86,10 @@ A stage that loops until its checks pass is run by the engine, never by the agen
 Every turn leaves one record on the machine: agent, model, first and last event, tokens by kind, cost from a dated price list, tool calls and errors, why it stopped and what the checks said.
 A turn with no event past its limit is marked stalled, and nothing is exported from the machine unless the owner turns export on.
 The agent registry is the one list from which every agent is installed and updated, Claude Code and Codex included.
+Installers and update manifests are published as GitHub Releases and linked from the SIQstack page.
+The owner holds the update signing key, and it is exposed only to a protected release step.
+Windows builds are signed with V1's signing setup under a V2 identity, and Mac builds are signed and notarised under SIQstack's Apple Developer account.
+The owner places signing and notarisation credentials in the protected release environment himself; no agent reads or handles them.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
