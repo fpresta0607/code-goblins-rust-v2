@@ -167,6 +167,12 @@ An agent's version is given work only after it passes, and an update that fails 
 Settings lists, per agent and account, the models, modes and effort levels the agent itself reported; routing never names a model the agent did not offer, and price and context size come from the cached public catalog with its date shown.
 Sign-in uses the methods the agent advertises: the engine calls the agent's own sign-in or opens its login command in a terminal tile, and an account is marked signed out when a session is refused for want of sign-in.
 A connector is added from the MCP registry format through an allowlist; a remote connector signs in on its own OAuth page, and its token is kept in the system keychain.
+The owner's rules and skills are kept once and shared by every agent: a project's `AGENTS.md` and skills folder travel with its repository, and his own global rules and skills live in one Goblins folder that is linked into the place each agent reads, with that place recorded as data per agent.
+A goblin's role and the owner's global rules reach an agent through the protocol's system prompt where the agent accepts one, and nothing agent-specific is written for it.
+Sessions start lean: a goblin's agent loads only the rules, skills and connectors Goblins hands it, never the owner's personal hooks and connectors, and a skill or a CEO procedure costs one line until it is used.
+Every agent compacts its own context; Goblins tells each agent it understands compaction, shows how full a session is and when it compacted in the same way for every agent, and offers "Compact now" only through a command the agent itself advertises.
+When work moves to another agent it carries a short handoff and the project's notes, so nothing depends on one agent's private memory.
+On a new machine a project's rules and skills arrive with its repository, and the owner's global ones with his Goblins folder.
 More than one account of the same provider can be signed in on one machine, each with its own isolated sign-in, and routing moves to the next account when one reaches its limit.
 Settings groups accounts under their provider and shows for each the email or key name it reports, its plan or per-use billing, what it has used against its limit and when that resets.
 A Usage tile shows this month's spend and use in one place: each plan against its limit, each per-use key in money with its cap, and GitHub Actions minutes and cost by repository, as V1 did.
