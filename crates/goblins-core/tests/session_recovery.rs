@@ -261,6 +261,45 @@ async fn durable_launch_survives_controller_restart_without_another_terminal() {
 }
 
 #[tokio::test]
+async fn a_launch_cut_off_by_a_stop_is_uncertain_after_restart_and_never_run_again() {
+    let fixture = Fixture::new(json!({}));
+    let service = fixture.service().await;
+    service.start(fixture.request("one")).await.unwrap();
+    service.tick().await.unwrap();
+    drop(service);
+    let database = rusqlite::Connection::open(fixture.state_dir.join("state.sqlite3")).unwrap();
+    database
+        .execute(
+            "UPDATE sessions SET data=json_set(data,'$.record.launch_state','launching','$.record.address',NULL,'$.record.terminal',NULL) WHERE id='one'",
+            [],
+        )
+        .unwrap();
+    let mut runtime = fixture.runtime();
+    runtime["terminals"] = json!([]);
+    fs::write(
+        fixture.root.path().join("runtime.json"),
+        serde_json::to_vec(&runtime).unwrap(),
+    )
+    .unwrap();
+
+    let reopened = fixture.service().await;
+    reopened.tick().await.unwrap();
+    reopened.tick().await.unwrap();
+
+    let recovered = reopened.status("one").await.unwrap();
+    assert_eq!(recovered.launch_state, "uncertain");
+    assert!(recovered.reservation_held);
+    assert!(
+        recovered
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("0 matching terminals")
+    );
+    assert_eq!(fixture.requests("terminal.run").len(), 1);
+}
+
+#[tokio::test]
 async fn lost_launch_reply_is_reconciled_by_labels_without_releasing_its_budget() {
     let fixture = Fixture::new(json!({"lose_reply":"terminal.run"}));
     let service = fixture.service().await;

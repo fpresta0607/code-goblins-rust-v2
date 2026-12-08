@@ -253,7 +253,12 @@ impl SessionService {
             }
             if let Err(error) = self.reconcile(&mut value).await {
                 let message = error.to_string();
-                if value.record.last_error.as_deref() != Some(&message) {
+                if value.record.last_error.as_deref() != Some(&message)
+                    || value.record.launch_state == "launching"
+                {
+                    if value.record.launch_state == "launching" {
+                        value.record.launch_state = "uncertain".into();
+                    }
                     value.record.last_error = Some(message);
                     value.record.updated_at_ms = now_ms();
                     store::save(&self.store, &value, "session.reconciliation_needed").await?;
