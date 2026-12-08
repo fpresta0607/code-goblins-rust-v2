@@ -1,6 +1,7 @@
 use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper};
 use crate::{
     controller::{executable_path, private_dir, write_json},
+    environment::{Delivery, EnvironmentService},
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
     state::{StateStore, now_ms},
 };
@@ -8,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -45,6 +46,7 @@ pub struct ChatService {
     store: StateStore,
     directory: PathBuf,
     wrapper: PathBuf,
+    environment: OnceLock<Arc<EnvironmentService>>,
     operations: Mutex<()>,
 }
 
@@ -72,8 +74,19 @@ impl ChatService {
             store,
             directory,
             wrapper,
+            environment: OnceLock::new(),
             operations: Mutex::new(()),
         }))
+    }
+
+    pub fn wrapper_program(&self) -> &Path {
+        &self.wrapper
+    }
+
+    pub fn attach_environment(&self, environment: Arc<EnvironmentService>) -> Result<()> {
+        self.environment.set(environment).map_err(|_| {
+            HarnessError::Conflict("the chat service already has its environment".into())
+        })
     }
 
     pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
@@ -144,6 +157,7 @@ impl ChatService {
             resume_id: None,
             pi_session_file: directory.join("pi-state/session.jsonl"),
             environment: request.environment.clone(),
+            delivered: Delivery::default(),
             options: request.options.clone(),
         };
         wrapper::validate_descriptor(&validation)?;
@@ -294,6 +308,14 @@ impl ChatService {
         if !turns.is_empty() && resume_id.is_none() {
             return Err(HarnessError::Conflict("the previous turn has no confirmed provider session; create a new chat instead of guessing".into()));
         }
+        let delivered = match (chat.spec.kind, self.environment.get()) {
+            (HarnessKind::Acp, Some(environment)) => {
+                environment
+                    .session_delivery(&chat.spec.executable, &chat.spec.cwd)
+                    .await?
+            }
+            _ => Delivery::default(),
+        };
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
@@ -312,6 +334,7 @@ impl ChatService {
                 .join(&chat.instance_id)
                 .join("pi-state/session.jsonl"),
             environment: chat.spec.environment.clone(),
+            delivered,
             options: chat.spec.options.clone(),
         };
         wrapper::validate_descriptor(&descriptor)?;
@@ -450,6 +473,7 @@ impl ChatService {
                 .join(&chat.instance_id)
                 .join("pi-state/session.jsonl"),
             environment: chat.spec.environment.clone(),
+            delivered: Delivery::default(),
             options: chat.spec.options.clone(),
         };
         wrapper::validate_descriptor(&descriptor)?;

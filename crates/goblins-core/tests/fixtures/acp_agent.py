@@ -37,7 +37,11 @@ if mode.startswith('agent-'):
     def note(name, value):
         with (state / name).open('a') as log:
             log.write(json.dumps(value) + '\n')
-    note('launches.jsonl', {'argv': sys.argv[1:], 'hint': os.environ.get('FAKE_LOGIN_HINT')})
+    key = os.environ.get('OPENROUTER_API_KEY', '')
+    note('launches.jsonl', {'argv': sys.argv[1:], 'hint': os.environ.get('FAKE_LOGIN_HINT'), 'key': key,
+                            'variable': os.environ.get('FIXTURE_VARIABLE'),
+                            'token': os.environ.get('REGISTRY_TOKEN'),
+                            'engine': os.environ.get('CARGO_MANIFEST_DIR')})
     if '--login' in sys.argv:
         # The terminal sign-in method: the agent's own interactive login.
         (state / 'signed-in').write_text('terminal')
@@ -77,6 +81,8 @@ if mode.startswith('agent-'):
         elif method == 'session/new':
             if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
                 fail(request, -32000, 'Authentication required', 'Run the fixture login first')
+            elif mode == 'agent-key' and not key.startswith('sk-or-good'):
+                fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':
@@ -84,6 +90,9 @@ if mode.startswith('agent-'):
             if limit.exists():
                 fail(request, -32603, 'Internal error', limit.read_text())
             else:
+                if mode == 'agent-key':
+                    update('probe-session', 'my key is ' + key + ' and my token is '
+                           + os.environ.get('REGISTRY_TOKEN', 'none'))
                 reply(request, stopReason='end_turn')
         else:
             fail(request, -32601, 'Method not found')

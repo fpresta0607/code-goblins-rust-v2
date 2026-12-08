@@ -6,6 +6,7 @@
 
 mod failures;
 mod install;
+mod keys;
 mod overview;
 mod probe;
 mod routing;
@@ -14,12 +15,15 @@ mod update;
 
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
+    environment::EnvironmentService,
     harness::{ChatCreateRequest, ChatService, TurnRecord, TurnRequest, run_wrapper},
     integrations::{
         Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
         IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
     },
+    projects::ProjectService,
     resources::ResourcePolicy,
+    secrets::{Keyring, SecretStore, StoreChoice},
     session::SessionService,
 };
 use serde_json::{Value, json};
@@ -48,6 +52,25 @@ fn script(source: &str) -> String {
 /// A fresh owner request: each press of a button carries its own ID.
 fn operation() -> String {
     format!("op-{}", uuid::Uuid::new_v4())
+}
+
+fn files_containing(root: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_dir() {
+            found.extend(files_containing(&path, needle));
+        } else if kind.is_file()
+            && fs::read(&path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+        {
+            found.push(path.canonicalize().unwrap());
+        }
+    }
+    found
 }
 
 /// The drivers the daemon registers, as far as an ACP agent needs them.
@@ -98,6 +121,8 @@ struct Fixture {
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
+    projects: Arc<ProjectService>,
+    environment: Arc<EnvironmentService>,
     service: Arc<AgentService>,
 }
 
@@ -107,6 +132,13 @@ impl Fixture {
     }
 
     async fn with(configure: impl FnOnce(&mut AgentConfig)) -> Self {
+        Self::build(configure, None).await
+    }
+
+    async fn build(
+        configure: impl FnOnce(&mut AgentConfig),
+        keyring: Option<Arc<dyn Keyring>>,
+    ) -> Self {
         let root = TempDir::new().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
@@ -149,15 +181,40 @@ impl Fixture {
         let chats = ChatService::open(sessions.clone(), tools.join("npm"))
             .await
             .unwrap();
-        let service = AgentService::open(sessions.clone(), chats.clone(), catalog.clone(), config)
+        let projects = ProjectService::open(sessions.store.clone(), sessions.state_dir.clone())
             .await
             .unwrap();
+        let environment = EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(SecretStore::new(match keyring {
+                Some(keyring) => StoreChoice::Supplied(keyring),
+                None => StoreChoice::File {
+                    directory: root.path().join("secrets"),
+                },
+            })),
+            projects.clone(),
+            &sessions.state_dir,
+        )
+        .await
+        .unwrap();
+        chats.attach_environment(environment.clone()).unwrap();
+        let service = AgentService::open(
+            sessions.clone(),
+            chats.clone(),
+            catalog.clone(),
+            environment.clone(),
+            config,
+        )
+        .await
+        .unwrap();
         Self {
             root,
             fetch,
             sessions,
             chats,
             catalog,
+            projects,
+            environment,
             service,
         }
     }
@@ -247,6 +304,7 @@ impl Fixture {
             self.sessions.clone(),
             self.chats.clone(),
             catalog.clone(),
+            self.environment.clone(),
             AgentConfig::default(),
         )
         .await

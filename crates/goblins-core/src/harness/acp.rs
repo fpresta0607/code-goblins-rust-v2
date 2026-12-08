@@ -34,7 +34,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,7 +64,7 @@ pub(super) async fn run(
         &[],
         directory,
     )?;
-    let mut command = Command::new(&launch.executable);
+    let mut command = crate::child_process::async_command(&launch.executable);
     command
         .args(launch.args)
         .current_dir(&descriptor.cwd)
@@ -72,7 +72,12 @@ pub(super) async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    journal.secrets = super::environment(&mut command, &descriptor.environment)?;
+    crate::child_process::inherit(command.as_std_mut(), &descriptor.environment.inherit);
+    let mut secrets = super::overlay(&mut command, &descriptor.environment)?;
+    let owner = descriptor.delivered.resolve().await?;
+    owner.apply(command.as_std_mut());
+    secrets.extend(owner.secret_values());
+    journal.secrets = secrets;
     journal.emit("started", None, json!({"kind": descriptor.kind}))?;
     journal.session_id = None;
     let output = Arc::new(Mutex::new(AcpOutput {
@@ -171,7 +176,7 @@ pub(super) async fn run(
     }
     .map(|(mut failure, answered)| {
         for secret in &output.journal.secrets {
-            failure.message = failure.message.replace(secret, "[redacted]");
+            failure.message = secret.scrub(&failure.message);
         }
         (failure, answered)
     });
@@ -539,7 +544,7 @@ fn open_permission(
     let safe_text = |value: &str| -> String {
         let mut value = value.to_owned();
         for secret in &journal.secrets {
-            value = value.replace(secret, "[redacted]");
+            value = secret.scrub(&value);
         }
         value
             .chars()
@@ -1313,7 +1318,7 @@ mod tests {
     fn permission_fixture(directory: &Path) -> (Mutex<AcpOutput>, RequestPermissionRequest) {
         let mut journal = Journal::new(directory, "turn").unwrap();
         journal.session_id = Some("session".into());
-        journal.secrets = vec!["private-test-token".into()];
+        journal.secrets = vec![crate::secrets::SecretValue::new("private-test-token".into()).unwrap()];
         let request = serde_json::from_value(json!({
             "sessionId":"session",
             "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute"},
@@ -1516,7 +1521,7 @@ mod tests {
     fn update_fixture(directory: &Path) -> AcpOutput {
         let mut journal = Journal::new(directory, "turn").unwrap();
         journal.session_id = Some("session".into());
-        journal.secrets = vec!["private-test-token".into()];
+        journal.secrets = vec![crate::secrets::SecretValue::new("private-test-token".into()).unwrap()];
         AcpOutput {
             journal,
             final_text: None,

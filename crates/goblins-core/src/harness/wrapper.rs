@@ -1,10 +1,9 @@
 use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, types::*};
-use crate::{controller, state::now_ms};
+use crate::{child_process, controller, secrets::SecretValue, state::now_ms};
 use anyhow::Context;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{IsTerminal, Read, Write},
     path::Path,
@@ -448,15 +447,15 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     args
 }
 
-fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<String>> {
+fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretValue>> {
     if plan.mode == EnvironmentMode::Allowlist {
-        let selected: BTreeMap<_, _> = plan
-            .inherit
-            .iter()
-            .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
-            .collect();
-        command.env_clear().envs(selected);
+        command.env_clear();
+        child_process::inherit(command.as_std_mut(), &plan.inherit);
     }
+    overlay(command, plan)
+}
+
+fn overlay(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretValue>> {
     for key in &plan.unset {
         command.env_remove(key);
     }
@@ -466,13 +465,9 @@ fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<Str
         let bytes = read_private_bytes(path, 32 * 1024)?;
         let value = String::from_utf8(bytes)
             .map_err(|_| HarnessError::Invalid("secret file must be UTF-8".into()))?;
-        let value = value.trim_end_matches(['\r', '\n']).to_owned();
-        if value.is_empty() || value.contains('\0') {
-            return Err(HarnessError::Invalid(
-                "secret file is empty or contains NUL".into(),
-            ));
-        }
-        command.env(key, &value);
+        let value = SecretValue::new(value.trim_end_matches(['\r', '\n']).to_owned())
+            .map_err(|_| HarnessError::Invalid("secret file is empty or contains NUL".into()))?;
+        child_process::set_secret(command.as_std_mut(), key, &value);
         secrets.push(value);
     }
     for (key, source) in &plan.secret_environment {
@@ -481,12 +476,10 @@ fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<Str
                 "selected secret variable is unavailable in the execution environment".into(),
             )
         })?;
-        if value.is_empty() || value.len() > 32 * 1024 || value.contains('\0') {
-            return Err(HarnessError::Invalid(
-                "selected secret variable is empty or exceeds its bound".into(),
-            ));
-        }
-        command.env(key, &value);
+        let value = SecretValue::new(value).map_err(|_| {
+            HarnessError::Invalid("selected secret variable is empty or exceeds its bound".into())
+        })?;
+        child_process::set_secret(command.as_std_mut(), key, &value);
         secrets.push(value);
     }
     // The provider is not the Herdr terminal. It must not act on the parent's
@@ -748,7 +741,7 @@ struct Journal {
     turn_id: String,
     seq: u64,
     bytes: usize,
-    secrets: Vec<String>,
+    secrets: Vec<SecretValue>,
     session_id: Option<String>,
     last_message: Option<String>,
 }
@@ -826,7 +819,7 @@ impl Journal {
     fn emit(&mut self, kind: &str, text: Option<String>, mut data: Value) -> Result<()> {
         let text = text.map(|mut text| {
             for secret in &self.secrets {
-                text = text.replace(secret, "[redacted]");
+                text = secret.scrub(&text);
             }
             text
         });
@@ -870,31 +863,16 @@ impl Journal {
     }
 }
 
-fn redact_data(value: &mut Value, secrets: &[String]) {
-    match value {
-        Value::String(text) => {
-            for secret in secrets {
-                *text = text.replace(secret, "[redacted]");
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                redact_data(value, secrets);
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                redact_data(value, secrets);
-            }
-        }
-        _ => {}
+fn redact_data(value: &mut Value, secrets: &[SecretValue]) {
+    for secret in secrets {
+        secret.scrub_json(value);
     }
 }
 
 pub(super) fn read_private<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
     Ok(serde_json::from_slice(&read_private_bytes(path, limit)?)?)
 }
-pub(super) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

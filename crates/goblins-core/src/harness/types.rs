@@ -19,6 +19,8 @@ pub enum HarnessError {
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
+    Environment(#[from] crate::environment::EnvironmentError),
+    #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 impl From<std::io::Error> for HarnessError {
@@ -392,6 +394,8 @@ pub(super) struct LaunchDescriptor {
     pub resume_id: Option<String>,
     pub pi_session_file: PathBuf,
     pub environment: ChildEnvironment,
+    #[serde(default)]
+    pub delivered: crate::environment::Delivery,
     pub options: HarnessOptions,
 }
 

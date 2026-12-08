@@ -13,12 +13,15 @@
 
 mod failure;
 mod install;
+mod keys;
+mod login;
 mod observe;
 mod overview;
 mod probe;
 mod sign_in;
 mod update;
 pub use failure::{AgentFailure, FailureCategory};
+pub use login::{LOGIN_COMMAND, login_command};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use observe::AgentEvent;
@@ -34,6 +37,7 @@ pub use update::{PendingUpdate, UpdateOutcome, UpdateRecord};
 
 use crate::{
     controller::private_dir,
+    environment::{EnvironmentError, EnvironmentService},
     harness::{ChatService, HarnessError},
     integrations::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
@@ -93,6 +97,8 @@ pub enum AgentError {
     Harness(#[from] HarnessError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -239,6 +245,7 @@ pub struct AgentService {
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
+    environment: Arc<EnvironmentService>,
     directory: PathBuf,
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
@@ -284,6 +291,7 @@ impl AgentService {
         sessions: Arc<SessionService>,
         chats: Arc<ChatService>,
         catalog: Arc<IntegrationService>,
+        environment: Arc<EnvironmentService>,
         config: AgentConfig,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
@@ -327,6 +335,7 @@ impl AgentService {
             sessions,
             chats,
             catalog,
+            environment,
             directory,
             config,
             mutations: Mutex::new(()),
@@ -429,6 +438,15 @@ impl AgentService {
         record: &InstallRecord,
         authenticate: Option<(&str, Duration)>,
     ) -> Result<probe::Negotiation> {
+        self.negotiate_with(record, authenticate, None).await
+    }
+
+    async fn negotiate_with(
+        &self,
+        record: &InstallRecord,
+        authenticate: Option<(&str, Duration)>,
+        candidate_key: Option<&str>,
+    ) -> Result<probe::Negotiation> {
         let Some(program) = record
             .program
             .as_ref()
@@ -441,11 +459,16 @@ impl AgentService {
         };
         let cwd = self.directory.join(&record.agent_id).join("probe");
         private_dir(&cwd)?;
+        let owner = self
+            .environment
+            .agent_environment(&record.agent_id, candidate_key)
+            .await?;
         Ok(probe::negotiate(
             &probe::Launch {
                 program,
                 arguments: &record.arguments,
                 environment: &record.environment,
+                owner: &owner,
                 cwd: &cwd,
             },
             self.config.probe_timeout,

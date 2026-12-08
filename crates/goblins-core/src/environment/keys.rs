@@ -1,0 +1,130 @@
+use super::{EnvironmentError, EnvironmentService, Provider, Result, agent_id};
+use crate::secrets::{SecretAddress, SecretValue};
+use rusqlite::params;
+use serde_json::json;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyStatus {
+    pub provider: Provider,
+    pub is_set: bool,
+    pub updated_at_ms: Option<i64>,
+    pub agent_ids: Vec<String>,
+}
+
+impl EnvironmentService {
+    pub async fn keys(&self) -> Result<Vec<KeyStatus>> {
+        let mut keys = Vec::new();
+        for provider in &self.providers {
+            keys.push(self.key_status(provider).await?);
+        }
+        Ok(keys)
+    }
+
+    pub async fn key(&self, provider: &str) -> Result<KeyStatus> {
+        let provider = self.provider(provider)?;
+        self.key_status(provider).await
+    }
+
+    async fn key_status(&self, provider: &Provider) -> Result<KeyStatus> {
+        let stored = self
+            .secrets
+            .find(&SecretAddress::provider(&provider.id))
+            .await?;
+        Ok(KeyStatus {
+            provider: provider.clone(),
+            is_set: stored.is_some(),
+            updated_at_ms: stored.and_then(|stored| stored.modified_ms),
+            agent_ids: self.signed_in_by(&provider.id).await?,
+        })
+    }
+
+    pub async fn save_key(&self, provider: &str, secret: &SecretValue) -> Result<()> {
+        let provider = self.provider(provider)?.id.clone();
+        if !secret.is_single_word() {
+            return Err(EnvironmentError::Invalid(
+                "a key is one line with no spaces".into(),
+            ));
+        }
+        let _writing = self.writes.lock().await;
+        self.writable().await?;
+        self.secrets
+            .write(&SecretAddress::provider(&provider), secret)
+            .await?;
+        self.journal("key.saved", provider, json!({})).await
+    }
+
+    pub async fn remove_key(&self, provider: &str) -> Result<Vec<String>> {
+        let provider = self.provider(provider)?.id.clone();
+        let _writing = self.writes.lock().await;
+        self.writable().await?;
+        let removed = self
+            .secrets
+            .delete(&SecretAddress::provider(&provider))
+            .await?;
+        let owned = provider.clone();
+        let agents: Vec<String> = self
+            .store
+            .call(move |connection, _| {
+                let tx = connection.transaction()?;
+                let agents = tx
+                    .prepare("SELECT agent_id FROM provider_key_agents WHERE provider=?1 ORDER BY agent_id")?
+                    .query_map([&owned], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<String>, _>>()?;
+                tx.execute("DELETE FROM provider_key_agents WHERE provider=?1", [&owned])?;
+                tx.commit()?;
+                Ok(agents)
+            })
+            .await?;
+        self.journal(
+            "key.removed",
+            provider,
+            json!({"was_set": removed, "agent_ids": agents}),
+        )
+        .await?;
+        Ok(agents)
+    }
+
+    pub async fn signed_in_by(&self, provider: &str) -> Result<Vec<String>> {
+        let provider = provider.to_owned();
+        Ok(self
+            .store
+            .call(move |connection, _| {
+                Ok(connection
+                    .prepare("SELECT agent_id FROM provider_key_agents WHERE provider=?1 ORDER BY agent_id")?
+                    .query_map([provider], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<String>, _>>()?)
+            })
+            .await?)
+    }
+
+    pub(super) async fn providers_signing_in(&self, agent: &str) -> Result<Vec<String>> {
+        let agent = agent.to_owned();
+        Ok(self
+            .store
+            .call(move |connection, _| {
+                Ok(connection
+                    .prepare("SELECT provider FROM provider_key_agents WHERE agent_id=?1 ORDER BY provider")?
+                    .query_map([agent], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<String>, _>>()?)
+            })
+            .await?)
+    }
+
+    pub async fn record_sign_in(&self, provider: &str, agent: &str) -> Result<()> {
+        let provider = self.provider(provider)?.id.clone();
+        agent_id(agent)?;
+        let owned = (provider.clone(), agent.to_owned());
+        self.store
+            .call(move |connection, clock| {
+                connection.execute(
+                    "INSERT INTO provider_key_agents(provider,agent_id,signed_in_at_ms) VALUES(?1,?2,?3)
+                     ON CONFLICT(provider,agent_id) DO UPDATE SET signed_in_at_ms=excluded.signed_in_at_ms",
+                    params![owned.0, owned.1, clock.now_ms()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        self.journal("key.signed_in", provider, json!({"agent_id": agent}))
+            .await
+    }
+}

@@ -28,7 +28,7 @@ fn label(value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn variable(value: &str) -> Result<()> {
+pub fn variable(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 128
         || !(value.as_bytes()[0].is_ascii_alphabetic() || value.starts_with('_'))
@@ -46,7 +46,7 @@ pub(super) fn variable(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn secret_name(value: &str) -> bool {
+pub fn secret_name(value: &str) -> bool {
     value.to_ascii_uppercase().split('_').any(|part| {
         matches!(
             part,
@@ -94,7 +94,7 @@ fn public_literal(value: &str) -> Result<()> {
 
 /// A variable an environment profile may set in the clear: a usable name that
 /// does not look like a credential, and a bounded public value.
-pub(super) fn environment_literal(name: &str, value: &str) -> Result<()> {
+pub fn environment_literal(name: &str, value: &str) -> Result<()> {
     variable(name)?;
     if secret_name(name) {
         return Err(IntegrationError::Invalid(
