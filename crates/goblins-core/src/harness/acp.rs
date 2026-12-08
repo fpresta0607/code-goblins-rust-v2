@@ -679,6 +679,7 @@ fn unhandled(journal: &mut Journal, update: &Value, parsed: bool) -> Result<()> 
 }
 
 fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
+    const MESSAGE: &[(&str, &str)] = &[("messageId", "message_id")];
     let journal = &mut output.journal;
     let mut budget = Budget::new();
     let (kind, mut data): (&str, Value) = match update["sessionUpdate"].as_str() {
@@ -693,13 +694,13 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                     output.final_text = None;
                 }
             }
-            return chunk(journal, update, "text_delta", "message_content", &[]);
+            return chunk(journal, update, "text_delta", "message_content", MESSAGE);
         }
         Some("agent_thought_chunk") => {
-            return chunk(journal, update, "thought_delta", "thought_content", &[]);
+            return chunk(journal, update, "thought_delta", "thought_content", MESSAGE);
         }
         Some("user_message_chunk") => {
-            return chunk(journal, update, "user_delta", "user_content", &[]);
+            return chunk(journal, update, "user_delta", "user_content", MESSAGE);
         }
         Some("compaction_summary_chunk") => {
             return chunk(
@@ -716,7 +717,7 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                 update,
                 "session_message_delta",
                 "session_message_content",
-                &[("messageId", "message_id")],
+                MESSAGE,
             );
         }
         Some(tag @ ("tool_call" | "tool_call_update")) => {
@@ -1493,14 +1494,20 @@ mod tests {
         for wire in [
             json!({"sessionUpdate":"agent_message_chunk","content":text("draft")}),
             json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Run"}),
-            json!({"sessionUpdate":"agent_thought_chunk","content":text("thinking")}),
-            json!({"sessionUpdate":"user_message_chunk","content":text("echo")}),
-            json!({"sessionUpdate":"agent_message_chunk","content":text("final")}),
+            json!({"sessionUpdate":"agent_thought_chunk","content":text("thinking"),"messageId":"m1"}),
+            json!({"sessionUpdate":"user_message_chunk","content":text("echo"),"messageId":"m2"}),
+            json!({"sessionUpdate":"agent_message_chunk","content":text("final"),"messageId":"m3"}),
         ] {
             record_update(&mut output, &update("session", wire)).unwrap();
         }
         assert_eq!(output.final_text.as_deref(), Some("final"));
-        let kinds: Vec<_> = journal_rows(root.path())
+        let rows = journal_rows(root.path());
+        assert_eq!(rows[0]["data"], json!({}));
+        // A reported message identity lets a reader tell one message from the next.
+        for (row, id) in [(2, "m1"), (3, "m2"), (4, "m3")] {
+            assert_eq!(rows[row]["data"], json!({"message_id": id}));
+        }
+        let kinds: Vec<_> = rows
             .iter()
             .map(|row| row["kind"].as_str().unwrap().to_owned())
             .collect();

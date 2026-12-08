@@ -127,6 +127,7 @@ The event journal records a bounded ACP capability summary and one typed event f
 | `session_message_chunk` | `session_message_delta`, or `session_message_content` |
 | any other kind | `unhandled_update` naming the kind |
 
+A streamed chunk carries its `message_id` when the agent reports one, so a reader can tell one message from the next.
 Tool content keeps text and diffs within a per-event budget, and an event that had to cut anything is marked `truncated`.
 A terminal or a helper session is recorded by its identifier, because ACP v1 embeds them by reference.
 An image, an audio clip or a binary resource is recorded by its type and encoded size, not its bytes.
