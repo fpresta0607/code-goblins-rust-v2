@@ -69,6 +69,8 @@ A worker listed as running belongs to that session; if the session has ended, re
 4. Wire the web contract to real routes: accounts, keys and environment in the keychain, usage and spend, updates, storage.
 5. Shared rules and skills, lean sessions and the compaction capability (acceptance document, section B).
 6. Checking tiers wired into tasks, the loop stage, and connectors as native tools through the broker.
+   With it, the checking design the owner approved on December 8: the engine's built-in rule kinds with rules kept in the project's repository, and the Quests tile's stage map with one block per check (`DESIGN.md`, Layout; acceptance document, section G).
+   Items G10 to G14 in the acceptance document are the part he placed after 2.0.
 7. macOS: the built-in sandbox mirroring Bubblewrap, a launch service and a real run in CI.
 8. Release: stable channel, signed and notarised installers on GitHub Releases, one-press updates, the installer for Ubuntu's missing tools.
 9. README with final screenshots, the update note, the website page, then publication on the owner's explicit approval.

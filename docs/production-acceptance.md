@@ -322,6 +322,13 @@ The classifier, JEV or the built-in rules, can raise a tier and can never lower 
 
 Reviewers and testers report and never repair; the author repairs inside the budget and a spent budget stops the task at the Command Center.
 A skipped or neutral check counts as not run, and every pass names the evidence it rests on.
+A check is data: the engine runs it and keeps its receipt, so a check is the same for every agent, and no agent's word stands in for one.
+The engine has built-in rule kinds that need no tool: text that may not appear, a count that may only go down, and a list of files that may not change without a decision.
+A project's rules are kept in its repository, so they travel with Git to every machine and every agent, and a playbook's rules can be checks and not only instructions.
+Any quest may lower a rule's count; only the owner raises a count, removes a rule or adds an exception, and every such change is recorded.
+The Quests tile shows each quest as its stage map with one block per check, lists a stage's checks with who ran each and on which commit, opens a check to its evidence, and lists the project's rules with their count now and before.
+The CEO reads check results and rule counts from the same records the owner sees, never from the screen.
+Nothing for verification is installed with Goblins: a verifier a project needs belongs to that project.
 A playbook carries the graph, the roles, the skills, the connectors and the contract template for each tier; policy carries the tier rules, risk paths, size limits, repair budgets and the model for each role.
 Classification applies to every task a goblin runs, including helper goblins and repairs, not only to what the CEO dispatches.
 Two tasks ride one merge train, one is made to fail, the train splits, the passing task lands and the failing task returns to its worker.
@@ -407,6 +414,11 @@ Delivery:
 - G03 Affected-project check selection and local CI runner.
 - G07 Shared local project services with resource accounting.
 - G08 Crawler and website reconstruction workflow.
+- G10 Verifier tools such as a model checker, installed for a project on demand through the registry.
+- G11 Structural lint rules through an embedded rule engine.
+- G12 A project's feature map and a driver for it, built by a playbook.
+- G13 State charts of a project's own product, with a failing path shown.
+- G14 Rules proposed by the CEO from review findings.
 
 Mobile and updates:
 - H01 Full mobile chat, terminal and browser interaction.
