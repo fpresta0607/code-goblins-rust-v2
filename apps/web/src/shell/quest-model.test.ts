@@ -1,0 +1,259 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { GATE_FAILED, GATE_PASSED, GATE_RUNNING, QUEST_CHECKS } from "../gallery/quest-fixtures.ts";
+import type { GateReceipt, QuestChecks } from "../settings-api.ts";
+import type { Loadable } from "../ui/loadable.ts";
+import type { QuestStageView } from "../ui/quests/quest-types.ts";
+import type { Project, TaskRecord } from "../workspace-api";
+import type { CrewSources } from "./crew-model.ts";
+import { questDetail, questList, questProjects } from "./quest-model.ts";
+
+type Step = TaskRecord["steps"][number];
+
+const task = (id: string, parts: Partial<TaskRecord> = {}): TaskRecord => ({
+  id,
+  project_id: "atlas",
+  title: id,
+  state: "reviewing",
+  worktree: null,
+  worktree_project_id: `task-${id}`,
+  steps: [],
+  repairs_used: 0,
+  repairs_by_signature: {},
+  freshness_restarts: 0,
+  cleanup: "retained",
+  created_at_ms: 0,
+  updated_at_ms: 0,
+  ...parts,
+});
+
+const LOGIN_STEPS: readonly Step[] = [
+  { id: "plan", kind: "plan", state: "completed", chat_id: "planner-chat" },
+  { id: "build", kind: "implement", state: "completed", chat_id: "pip-chat" },
+  { id: "review", kind: "review", state: "running", chat_id: "moss-chat" },
+  { id: "test", kind: "verify", state: "running", gate_id: "verify-1" },
+];
+const LOGIN = task("Login timeout fix", { steps: [...LOGIN_STEPS] });
+
+const ready = <Data>(data: Data): Loadable<Data> => ({ status: "ready", data });
+const UNAVAILABLE = { status: "unavailable" } as const;
+const LOADING = { status: "loading" } as const;
+const FAILED = { status: "error", message: "The controller did not answer" } as const;
+const LIVE = { isFresh: true, waitingChatIds: [] };
+
+const detail = (checks: Loadable<QuestChecks>, receipts: Loadable<readonly GateReceipt[]> = LOADING, quest = LOGIN, sources = LIVE) => questDetail(quest, checks, receipts, sources);
+const ids = (rows: readonly (readonly QuestStageView[])[]) => rows.map((row) => row.map((stage) => stage.id));
+const stageOf = (rows: readonly (readonly QuestStageView[])[], id: string) => rows.flat().find((stage) => stage.id === id);
+
+test("stages that run together sit side by side in the order the quest runs them", () => {
+  assert.deepEqual(ids(detail(ready(QUEST_CHECKS)).rows), [["plan"], ["build"], ["review", "test"]]);
+});
+
+test("each stage carries its goblin, its name and its state as the engine reports them", () => {
+  const stages = detail(ready(QUEST_CHECKS)).rows.flat();
+  assert.deepEqual(
+    stages.map(({ name, persona, state }) => [name, persona, state]),
+    [
+      ["Plan", "planner", "done"],
+      ["Build", "builder", "done"],
+      ["Review", "reviewer", "working"],
+      ["Test", "tester", "working"],
+    ],
+  );
+});
+
+test("a failed check shows its result, who ran it, its commit and the evidence the engine holds", () => {
+  assert.deepEqual(stageOf(detail(ready(QUEST_CHECKS)).rows, "test")?.checks, {
+    status: "ready",
+    data: [
+      {
+        id: "acceptance-tests",
+        name: "Acceptance tests",
+        result: "failed",
+        resultText: "1 of 4 failed",
+        ranBy: "Engine",
+        commit: "4f2a91c",
+        evidence: {
+          command: "npm run test:browser",
+          output: ["login keeps the session after 30 minutes", "expected the dashboard, found the sign-in page"],
+          findings: ["The refresh timer starts after the token has expired"],
+          facts: [{ label: "Receipt", value: "receipt-acceptance-tests" }],
+        },
+      },
+      { id: "product-test", name: "Product test", result: "not_run", resultText: "not run", ranBy: "Tester", commit: null, evidence: null },
+    ],
+  });
+});
+
+test("a check a goblin ran is named for that goblin's role, and a passed check reads as passed", () => {
+  const review = stageOf(detail(ready(QUEST_CHECKS)).rows, "review")?.checks;
+  assert.equal(review?.status, "ready");
+  if (review?.status !== "ready") return;
+  assert.deepEqual(
+    review.data.map(({ ranBy, resultText, result }) => [ranBy, resultText, result]),
+    [
+      ["Reviewer", "approved", "passed"],
+      ["Reviewer", "not run", "not_run"],
+    ],
+  );
+  const types = stageOf(detail(ready(QUEST_CHECKS)).rows, "build")?.checks;
+  assert.ok(types?.status === "ready" && types.data[0].resultText === "passed" && types.data[0].evidence?.output.length === 0);
+});
+
+test("a stage the report gives no checks, or leaves out, has no checks", () => {
+  const [plan] = QUEST_CHECKS.stages;
+  const rows = detail(ready({ ...QUEST_CHECKS, stages: [{ ...plan, checks: [] }] })).rows;
+  assert.deepEqual(stageOf(rows, "plan")?.checks, { status: "ready", data: [] });
+  assert.deepEqual(stageOf(rows, "build")?.checks, { status: "ready", data: [] });
+  assert.deepEqual(ids(rows), [["plan"], ["build"], ["review"], ["test"]]);
+});
+
+test("the tier names how the quest is checked, and is absent until the engine reports it", () => {
+  assert.equal(detail(ready(QUEST_CHECKS)).tier, "Standard checking");
+  assert.equal(detail(ready({ ...QUEST_CHECKS, tier: "critical" })).tier, "Critical checking");
+  assert.equal(detail(UNAVAILABLE).tier, null);
+});
+
+test("while the engine does not report checks, a stage says so and a gate it ran is still its check", () => {
+  const rows = detail(UNAVAILABLE, ready([GATE_PASSED])).rows;
+  assert.deepEqual(ids(rows), [["plan"], ["build"], ["review"], ["test"]]);
+  assert.deepEqual(stageOf(rows, "plan")?.checks, UNAVAILABLE);
+  assert.deepEqual(stageOf(rows, "test")?.checks, {
+    status: "ready",
+    data: [
+      {
+        id: "verify-1",
+        name: "Project checks",
+        result: "passed",
+        resultText: "passed",
+        ranBy: "Engine",
+        commit: "4f2a91c",
+        evidence: {
+          command: "cargo test",
+          output: [],
+          findings: [],
+          facts: [
+            { label: "Receipt", value: "verify-1" },
+            { label: "Tree", value: "sha256:9c1e44b2d07a" },
+            { label: "Environment", value: "local-default-v1" },
+          ],
+        },
+      },
+    ],
+  });
+});
+
+test("a gate that failed keeps its error as evidence", () => {
+  const quest = task("Checkout retry", { steps: [{ id: "test", kind: "verify", state: "failed", gate_id: "verify-2" }] });
+  assert.deepEqual(stageOf(detail(UNAVAILABLE, ready([GATE_FAILED]), quest).rows, "test")?.checks, {
+    status: "ready",
+    data: [
+      {
+        id: "verify-2",
+        name: "Project checks",
+        result: "failed",
+        resultText: "failed",
+        ranBy: "Engine",
+        commit: "9b1d3e7",
+        evidence: {
+          command: "cargo test checkout",
+          output: ["test checkout::retry_twice failed"],
+          findings: [],
+          facts: [
+            { label: "Receipt", value: "verify-2" },
+            { label: "Environment", value: "local-default-v1" },
+          ],
+        },
+      },
+    ],
+  });
+});
+
+test("a gate still running has not run its check", () => {
+  const quest = task("Export speed", { steps: [{ id: "test", kind: "verify", state: "running", gate_id: "verify-3" }] });
+  assert.deepEqual(stageOf(detail(UNAVAILABLE, ready([GATE_RUNNING]), quest).rows, "test")?.checks, {
+    status: "ready",
+    data: [{ id: "verify-3", name: "Project checks", result: "not_run", resultText: "not run", ranBy: "Engine", commit: null, evidence: null }],
+  });
+});
+
+const PENDING_CASES: readonly { name: string; checks: Loadable<QuestChecks>; receipts: Loadable<readonly GateReceipt[]>; plan: unknown; test: unknown }[] = [
+  { name: "checks on their way", checks: LOADING, receipts: LOADING, plan: LOADING, test: LOADING },
+  { name: "checks that could not be read", checks: FAILED, receipts: LOADING, plan: FAILED, test: FAILED },
+  { name: "receipts on their way", checks: UNAVAILABLE, receipts: LOADING, plan: UNAVAILABLE, test: LOADING },
+  { name: "receipts that could not be read", checks: UNAVAILABLE, receipts: FAILED, plan: UNAVAILABLE, test: FAILED },
+  { name: "a receipt the last read did not include", checks: UNAVAILABLE, receipts: ready([]), plan: UNAVAILABLE, test: LOADING },
+];
+
+for (const { name, checks, receipts, plan, test: verify } of PENDING_CASES) {
+  test(`with ${name}, a stage shows that and no invented check`, () => {
+    const rows = detail(checks, receipts).rows;
+    assert.deepEqual(stageOf(rows, "plan")?.checks, plan);
+    assert.deepEqual(stageOf(rows, "test")?.checks, verify);
+  });
+}
+
+test("stale data never looks busy, and a goblin waiting on a card waits", () => {
+  assert.deepEqual(
+    detail(UNAVAILABLE, LOADING, LOGIN, { isFresh: false, waitingChatIds: [] }).rows.flat().map((stage) => stage.state),
+    ["idle", "idle", "idle", "idle"],
+  );
+  assert.equal(stageOf(detail(UNAVAILABLE, LOADING, LOGIN, { isFresh: true, waitingChatIds: ["moss-chat"] }).rows, "review")?.state, "waiting");
+});
+
+const STEP_STATE_CASES: readonly (readonly [string, string])[] = [
+  ["pending", "idle"],
+  ["queued", "idle"],
+  ["running", "working"],
+  ["completed", "done"],
+  ["failed", "failed"],
+  ["uncertain", "waiting"],
+  ["cancelled", "idle"],
+  ["paused", "idle"],
+];
+
+for (const [state, expected] of STEP_STATE_CASES) {
+  test(`a ${state} stage shows as ${expected}`, () => {
+    const quest = task("one stage", { steps: [{ id: "build", kind: "implement", state }] });
+    assert.equal(detail(UNAVAILABLE, LOADING, quest).rows[0][0].state, expected);
+  });
+}
+
+test("a stage of a kind this build does not know keeps the engine's word and the neutral goblin", () => {
+  const quest = task("Ship it", { steps: [{ id: "deploy", kind: "deploy", state: "pending" }] });
+  const [[stage]] = detail(UNAVAILABLE, LOADING, quest).rows;
+  assert.deepEqual([stage.name, stage.persona], ["deploy", "general"]);
+});
+
+test("a quest with no stages yet has an empty map", () => {
+  assert.deepEqual(detail(UNAVAILABLE, LOADING, task("Queued", { steps: [] })).rows, []);
+});
+
+const ATLAS: Project = { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 };
+const sources = (tasks: readonly TaskRecord[]): CrewSources => ({ chats: [], tasks, projects: [ATLAS], ceo: null, waitingChatIds: [], isFresh: true, nowMs: 0 });
+
+test("the quest list has one row per quest in play, newest first", () => {
+  const quests = questList(
+    sources([
+      task("old", { created_at_ms: 1 }),
+      task("new", { created_at_ms: 9, state: "implementing" }),
+      task("gone", { created_at_ms: 5, state: "cancelled" }),
+      task("cleaned", { created_at_ms: 6, cleanup: "removed" }),
+    ]),
+  );
+  assert.deepEqual(
+    quests.map(({ task: quest, member }) => [quest.id, member.title, member.repository, member.questId]),
+    [
+      ["new", "new", "Atlas", "new"],
+      ["old", "old", "Atlas", "old"],
+    ],
+  );
+});
+
+test("rules are read for each project a quest belongs to, once, by its name", () => {
+  const quests = [task("a"), task("b", { project_id: "studio" }), task("c")];
+  assert.deepEqual(questProjects(quests, [ATLAS]), [
+    { id: "atlas", name: "Atlas" },
+    { id: "studio", name: "studio" },
+  ]);
+});

@@ -1,0 +1,49 @@
+import type { ReactNode } from "react";
+import type { ProjectRule } from "../../settings-api";
+import type { CheckResult } from "../check-result";
+import type { GoblinState } from "../goblin-art";
+import type { Loadable } from "../loadable";
+
+export type CheckEvidence = {
+  command: string | null;
+  output: readonly string[];
+  findings: readonly string[];
+  facts: readonly { label: string; value: string }[];
+};
+
+export type QuestCheckView = {
+  id: string;
+  name: string;
+  result: CheckResult;
+  resultText: string;
+  ranBy: string;
+  commit: string | null;
+  evidence: CheckEvidence | null;
+};
+
+export type QuestStageView = {
+  id: string;
+  name: string;
+  persona: string;
+  state: GoblinState;
+  checks: Loadable<readonly QuestCheckView[]>;
+};
+
+export type QuestDetailView = {
+  title: string;
+  tier: string | null;
+  rows: readonly (readonly QuestStageView[])[];
+};
+
+export type QuestRowView = {
+  id: string;
+  persona: string;
+  state: GoblinState;
+  title: string;
+  detail: ReactNode;
+};
+
+export type ProjectRules = {
+  projectName: string;
+  rules: readonly ProjectRule[];
+};
