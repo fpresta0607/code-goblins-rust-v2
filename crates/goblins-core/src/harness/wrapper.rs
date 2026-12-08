@@ -702,7 +702,10 @@ impl Parser {
                 "result" => {
                     self.failed = v.get("is_error").and_then(Value::as_bool).unwrap_or(true) || v.get("subtype").and_then(Value::as_str) != Some("success");
                     self.completed = !self.failed;
-                    j.text(if self.failed {"error"} else {"message"}, v.get("result"))?;
+                    // A successful result repeats the final assistant message already journaled.
+                    if self.failed || v.get("result").and_then(Value::as_str) != j.last_message.as_deref() {
+                        j.text(if self.failed {"error"} else {"message"}, v.get("result"))?;
+                    }
                     j.usage(v.get("usage"))?;
                     if let Some(denials) = v.get("permission_denials").and_then(Value::as_array) && !denials.is_empty() { j.emit("permission_denied", Some("The provider declined one or more tool permissions.".into()), json!({"count":denials.len()}))?; }
                 },
@@ -747,6 +750,7 @@ struct Journal {
     bytes: usize,
     secrets: Vec<String>,
     session_id: Option<String>,
+    last_message: Option<String>,
 }
 impl Journal {
     fn new(directory: &Path, turn_id: &str) -> Result<Self> {
@@ -757,6 +761,7 @@ impl Journal {
             bytes: 0,
             secrets: Vec::new(),
             session_id: None,
+            last_message: None,
         })
     }
     fn text(&mut self, kind: &str, value: Option<&Value>) -> Result<()> {
@@ -774,6 +779,7 @@ impl Journal {
                 .collect::<Vec<_>>()
                 .join("\n");
             if !text.is_empty() {
+                self.last_message = Some(text.clone());
                 self.emit("message", Some(text), json!({}))?;
             }
             for b in blocks

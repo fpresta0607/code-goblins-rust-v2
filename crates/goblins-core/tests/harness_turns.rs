@@ -126,6 +126,26 @@ async fn claude_streams_private_stdin_and_preserves_session_id() {
 }
 
 #[tokio::test]
+async fn claude_final_result_does_not_repeat_the_last_assistant_message() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "claude_code",
+        json!({"events":[{"type":"system","subtype":"init","session_id":"claude-session"},{"type":"assistant","message":{"content":[{"type":"text","text":"Working"},{"type":"tool_use","id":"tool-1","name":"Read"}]}},{"type":"assistant","message":{"content":[{"type":"text","text":"Done"}]}},{"type":"result","subtype":"success","is_error":false,"session_id":"claude-session","result":"Done","usage":{"input_tokens":10}}]}),
+    );
+
+    assert_eq!(run_wrapper(&path).await.unwrap(), 0);
+
+    let messages: Vec<String> = events(&path)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["kind"] == "message")
+        .map(|event| event["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(messages, ["Working", "Done"]);
+}
+
+#[tokio::test]
 async fn codex_resume_is_explicit_and_zero_exit_without_result_is_uncertain() {
     let root = tempfile::tempdir().unwrap();
     let path = descriptor(
