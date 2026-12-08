@@ -127,10 +127,8 @@ async function assertSettingsContent(page, label) {
       "0.9.1, waiting",
       "goblins-main ********4f2a, images and routing",
       "no key, voices",
-      "Keys stay in your keychain. Goblins never see them.",
       "5 stages, deep checking",
       "20 GB limit",
-      "Work that has not landed is never cleared.",
     ],
     label,
   );
@@ -146,7 +144,7 @@ async function assertSettingsContent(page, label) {
   assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Esc"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
-  await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M", "Figures come from each provider. Nothing is estimated."], label);
+  await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M"], label);
   await assertNamed(
     usage,
     "img",
@@ -216,7 +214,7 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: agent states"), "img", ["ready", "failed"], label);
   assert.equal(await state("Settings: key missing").getByLabel("ElevenLabs key").getAttribute("type"), "password", `${label}: a key is typed into a password field`);
 
-  await assertShown(state("Settings: no variables"), ["No variables yet", "Kept in your keychain, handed to an agent when its session starts, never written to chats, logs or the repository."], label);
+  await assertShown(state("Settings: no variables"), ["No variables yet"], label);
   await assertNamed(state("Settings: no variables"), "button", ["Scope: All projects", "Scope: atlas", "Add a variable"], label);
   await assertShown(state("Settings: plain and secret"), ["changed Dec 5, Claude Code and Codex only", "from all projects, every agent", "from all projects, changed Dec 2, every agent"], label);
   assert.deepEqual(

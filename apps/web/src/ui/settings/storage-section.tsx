@@ -2,7 +2,6 @@ import { Icon } from "../../Icon";
 import type { StorageReport } from "../../settings-api";
 import { AccountLine } from "../cards/account-line";
 import { CardFoot } from "../cards/card-foot";
-import { FactList } from "../cards/fact-list";
 import { formatSize } from "../figure-format";
 import { IconButton } from "../icon-button";
 import { ListGroup } from "../list-group";
@@ -44,7 +43,6 @@ export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry 
                   <IconButton icon="plus" label="Raise limit" disabled={higher === null} onClick={higher === null ? undefined : () => onSetLimit(higher)} />
                 </span>
               </AccountLine>
-              <FactList facts={[{ icon: "shield", text: "Work that has not landed is never cleared." }]} />
               <CardFoot>
                 <span className="flex-1" />
                 <TextButton disabled={regenerable === 0} onClick={onClear}>
