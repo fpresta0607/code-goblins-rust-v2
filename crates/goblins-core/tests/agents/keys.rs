@@ -307,6 +307,32 @@ async fn the_owner_can_take_a_key_away_from_one_agent_and_it_stays_away() {
 }
 
 #[tokio::test]
+async fn a_key_taken_away_stays_away_after_the_key_is_removed_and_saved_again() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    fixture.save_key(GOOD_KEY).await;
+    fixture
+        .service
+        .take_key_away("openrouter", "fixture-agent")
+        .await
+        .unwrap();
+
+    fixture.environment.remove_key("openrouter").await.unwrap();
+    fixture.save_key(GOOD_KEY).await;
+    let reprobed = fixture.service.probe("fixture-agent").await.unwrap();
+
+    assert_eq!(reprobed.state, AgentState::NeedsSignIn);
+    assert_eq!(
+        fixture
+            .environment
+            .refused_agents("openrouter")
+            .await
+            .unwrap(),
+        ["fixture-agent"]
+    );
+    assert_eq!(fixture.last_launch()["key"], "");
+}
+
+#[tokio::test]
 async fn a_key_already_stored_signs_in_an_agent_when_it_is_installed() {
     let fixture = Fixture::new().await;
     fixture

@@ -71,7 +71,6 @@ impl EnvironmentService {
                     .query_map([&owned], |row| row.get(0))?
                     .collect::<std::result::Result<Vec<String>, _>>()?;
                 tx.execute("DELETE FROM provider_key_agents WHERE provider=?1", [&owned])?;
-                tx.execute("DELETE FROM provider_key_refusals WHERE provider=?1", [&owned])?;
                 tx.commit()?;
                 Ok(agents)
             })
