@@ -162,16 +162,20 @@ function describe(step) {
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
 }
 
-function hasNoLoadingLine(mark) {
-  return ![...document.querySelectorAll(`[data-feature="${mark}"] [role="status"]`)].some((line) => line.textContent.trim() === "Loading");
+function hasLoaded() {
+  return ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^(?:Loading|Opening|Checking|Looking)\b/.test(line.textContent.trim()));
+}
+
+function hasLoadedImages() {
+  return [...document.images].every((image) => image.complete);
 }
 
 async function settle(page) {
   await page.evaluate(async () => {
     await document.fonts.ready;
-    await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await page.waitForFunction(hasLoadedImages);
 }
 
 export function hasPassed(report) {
@@ -205,7 +209,7 @@ export async function driveFeature(browser, id, { theme, width, out }) {
     }
     activity = `waiting for the mark ${feature.mark}`;
     await page.locator(`[data-feature="${feature.mark}"]`).first().waitFor();
-    if (feature.state !== null) await page.waitForFunction(hasNoLoadingLine, feature.mark);
+    if (feature.state !== null) await page.waitForFunction(hasLoaded);
     report.reached = true;
     activity = "running the design checks";
     await page.mouse.move(0, 0);
