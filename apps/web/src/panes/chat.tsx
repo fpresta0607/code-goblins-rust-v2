@@ -3,6 +3,7 @@ import { VisualMessage } from "./visual-message";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
 import { useTurnObservation } from "../use-turn-observation";
+import { readProviderConfig } from "../provider-config";
 import { Icon } from "../Icon";
 import { ActivityPips, MetadataLine, QuietStatus, QuestWelcome } from "../design-system/primitives";
 import { ProviderIdentity, ProviderMark } from "../design-system/provider-mark";
@@ -43,6 +44,8 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
   const plan = latest("agent_plan");
   const context = latest("context_usage");
   const capability = latest("acp_capabilities");
+  const reportedConfig = readProviderConfig(latest("acp_config_options"));
+  const reportedModel = reportedConfig.find(option=>option.category==="model");
   const confirmedConfig = latest("configuration");
   const confirmedModel = typeof confirmedConfig?.model === "string" ? confirmedConfig.model.slice(0,128) : undefined;
   const confirmedEffort = typeof confirmedConfig?.effort === "string" ? confirmedConfig.effort.slice(0,128) : undefined;
@@ -67,7 +70,7 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
       <div className="assistant-message">
         <div className="message-author">
           <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
-          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<ProviderIdentity name={agent} label={agent}/>,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
+          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<ProviderIdentity name={agent} label={agent}/>,reportedModel?.selected_name,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
         </div>
         {entries.length > 0 && (
           <details className="tool-activity" open={turn.state === "running"}>
@@ -87,7 +90,13 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         {capability && (
           <details className="tool-activity">
             <summary>ACP connection · v1</summary>
-            {(confirmedModel || confirmedEffort) && <p><MetadataLine items={["Confirmed for this turn",confirmedModel,confirmedEffort]}/></p>}
+            {reportedConfig.length ? <div className="provider-config-summary">
+              {reportedConfig.map(option=><details key={option.category}>
+                <summary><MetadataLine items={[({model:"Model",mode:"Mode",thought_level:"Effort"})[option.category],option.selected_name]}/></summary>
+                <small className="muted">{option.truncated?"Partial provider-reported options":"Provider-reported options"} · read only</small>
+                <ul>{option.choices.map(choice=><li key={choice.value}>{choice.name}{choice.value===option.selected?" · Selected":""}</li>)}</ul>
+              </details>)}
+            </div> : (confirmedModel || confirmedEffort) && <p><MetadataLine items={["Confirmed at setup",confirmedModel,confirmedEffort]}/></p>}
             <p>Session loading: {capability.load_session === true ? "Advertised" : "Not advertised"}.</p>
             <p>Permission callbacks: {capability.permission_policy === "owner_once" ? "Single-use owner decision in Command Center" : "Cancelled"}. Direct filesystem and terminal callbacks: disabled.</p>
             {capability.permission_policy === "owner_once" && <button type="button" onClick={() => open("command-center")}>Open Command Center</button>}

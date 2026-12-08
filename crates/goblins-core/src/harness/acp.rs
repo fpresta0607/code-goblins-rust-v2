@@ -228,7 +228,7 @@ async fn exchange(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
-            let (session, options) = tokio::time::timeout(SETUP_TIMEOUT, async {
+            let (session, mut options) = tokio::time::timeout(SETUP_TIMEOUT, async {
                 let init = connection
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
@@ -290,7 +290,7 @@ async fn exchange(
                     .map_err(|_| Error::internal_error())?;
             }
             if model.is_some() || effort.is_some() {
-                tokio::time::timeout(
+                options = tokio::time::timeout(
                     SETUP_TIMEOUT,
                     configure(&connection, &session, options, model.as_deref(), effort),
                 )
@@ -306,6 +306,21 @@ async fn exchange(
                         json!({"model": model, "effort": effort}),
                     )
                     .map_err(|_| Error::internal_error())?;
+            }
+            // Publish only the final provider-reported configuration returned
+            // by session/new, session/load or the confirmed setup operation.
+            // This is an observation, never a new configuration command.
+            {
+                let reported =
+                    serde_json::to_value(&options).map_err(|_| Error::internal_error())?;
+                if let Some(options) = reported.as_array() {
+                    output
+                        .lock()
+                        .map_err(|_| Error::internal_error())?
+                        .journal
+                        .emit("acp_config_options", None, config_snapshot(options, "setup"))
+                        .map_err(|_| Error::internal_error())?;
+                }
             }
             prompt_attempted.store(true, Ordering::Release);
             prompt_active.store(true, Ordering::Release);
@@ -511,7 +526,7 @@ async fn configure(
     mut options: Vec<SessionConfigOption>,
     model: Option<&str>,
     effort: Option<&str>,
-) -> std::result::Result<(), Error> {
+) -> std::result::Result<Vec<SessionConfigOption>, Error> {
     use SessionConfigOptionCategory::{Model, ThoughtLevel};
     let wanted = [(Model, model), (ThoughtLevel, effort)];
     for (category, value) in &wanted {
@@ -540,7 +555,7 @@ async fn configure(
             return Err(Error::invalid_params());
         }
     }
-    Ok(())
+    Ok(options)
 }
 
 fn selection<'a>(
@@ -608,6 +623,15 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                     .emit("agent_plan", None, plan_snapshot(entries))?;
             }
         }
+        Some("config_option_update") => {
+            if let Some(options) = update.get("configOptions").and_then(Value::as_array) {
+                output.journal.emit(
+                    "acp_config_options",
+                    None,
+                    config_snapshot(options, "update"),
+                )?;
+            }
+        }
         Some("usage_update") => {
             if let Some(usage) = context_usage(update) {
                 output.journal.emit("context_usage", None, usage)?;
@@ -616,6 +640,71 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+// Only report bounded, known, read-only model/mode/effort selections.
+// Arbitrary option categories, descriptions, auth data, booleans and metadata
+// are not part of the public projection. The journal redacts known secrets.
+fn config_text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| {
+        !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
+    })
+}
+
+fn config_snapshot(options: &[Value], source: &str) -> Value {
+    const MAX_CHOICES: usize = 24;
+    let mut projected = Vec::new();
+    for category in ["model", "mode", "thought_level"] {
+        let mut matches = options.iter().filter(|option| {
+            option["category"] == category && option["type"] == "select"
+        });
+        let Some(option) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            // An ambiguous category is not a known effective setting.
+            continue;
+        }
+        let Some(selected) = config_text(&option["currentValue"]) else {
+            continue;
+        };
+        let mut choices = Vec::new();
+        let mut selected_name = selected;
+        let mut truncated = false;
+        if let Some(entries) = option.get("options").and_then(Value::as_array) {
+            truncated |= entries.len() > 64;
+            for entry in entries.iter().take(64) {
+                let group = entry.get("options").and_then(Value::as_array);
+                let rows = group.map_or(std::slice::from_ref(entry), |rows| rows.as_slice());
+                truncated |= rows.len() > 64;
+                for row in rows.iter().take(64) {
+                    let Some(value) = config_text(&row["value"]) else {
+                        truncated = true;
+                        continue;
+                    };
+                    let name = config_text(&row["name"]).unwrap_or(value);
+                    if value == selected {
+                        selected_name = name;
+                    }
+                    if choices.len() >= MAX_CHOICES {
+                        truncated = true;
+                        continue;
+                    }
+                    if !choices.iter().any(|choice: &Value| choice["value"] == value) {
+                        choices.push(json!({"value": value, "name": name}));
+                    }
+                }
+            }
+        }
+        projected.push(json!({
+            "category": category,
+            "selected": selected,
+            "selected_name": selected_name,
+            "choices": choices,
+            "truncated": truncated,
+        }));
+    }
+    json!({"version": 1, "source": source, "options": projected})
 }
 
 // Only publish the known capability fields needed to explain the current
@@ -808,6 +897,36 @@ mod tests {
             plan_snapshot(&[json!({"content":"x","status":"unknown"})])["entries"],
             json!([])
         );
+    }
+
+    #[test]
+    fn provider_config_projection_is_bounded_and_read_only() {
+        let options = json!([
+            {"id":"models","category":"model","type":"select","currentValue":"m2",
+             "options":[{"group":"models","options":[{"value":"m1","name":"First"},{"value":"m2","name":"Second","_meta":"private"}]}],
+             "description":"private"},
+            {"category":"mode","type":"select","currentValue":"ask",
+             "options":[{"value":"ask","name":"Ask"}]},
+            {"category":"auth","type":"select","currentValue":"private"},
+            {"category":"thought_level","type":"boolean","currentValue":true}
+        ]);
+        let snapshot = config_snapshot(options.as_array().unwrap(), "setup");
+        assert_eq!(snapshot["version"], 1);
+        assert_eq!(snapshot["options"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["options"][0]["selected"], "m2");
+        assert_eq!(snapshot["options"][0]["selected_name"], "Second");
+        assert_eq!(snapshot["options"][0]["choices"].as_array().unwrap().len(), 2);
+        assert!(!snapshot.to_string().contains("private"));
+        let many = (0..40)
+            .map(|i| json!({"value": i.to_string(), "name": format!("Model {i}")}))
+            .collect::<Vec<_>>();
+        let snapshot = config_snapshot(
+            &[json!({"category":"model","type":"select","currentValue":"39","options":many})],
+            "update",
+        );
+        assert_eq!(snapshot["options"][0]["choices"].as_array().unwrap().len(), 24);
+        assert_eq!(snapshot["options"][0]["selected_name"], "Model 39");
+        assert_eq!(snapshot["options"][0]["truncated"], true);
     }
 
     #[test]

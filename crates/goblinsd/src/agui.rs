@@ -154,6 +154,7 @@ impl Projection {
                 "context_usage" => Some("contextUsage"),
                 "acp_capabilities" => Some("acpCapabilities"),
                 "configuration" => Some("configuration"),
+                "acp_config_options" => Some("acpConfigOptions"),
                 _ => None,
             };
             if let Some(key) = key {
@@ -446,6 +447,22 @@ mod tests {
         let mut replay = fixture();
         replay.apply(&rows).unwrap();
         assert_eq!(replay.state_snapshot(TurnState::Running).unwrap(), latest);
+    }
+
+    #[test]
+    fn provider_config_replaces_previous_snapshot() {
+        let mut first = row(1, "acp_config_options", "");
+        first.data = json!({"version":1,"source":"setup","options":[{"category":"model","selected":"one"}]});
+        let mut next = row(2, "acp_config_options", "");
+        next.data = json!({"version":1,"source":"update","options":[{"category":"model","selected":"two"}]});
+        let mut p = fixture();
+        p.apply(&[first, next]).unwrap();
+        let snapshot = p.state_snapshot(TurnState::Running).unwrap();
+        assert_eq!(snapshot["snapshot"]["telemetry"]["acpConfigOptions"]["seq"], 2);
+        assert_eq!(
+            snapshot["snapshot"]["telemetry"]["acpConfigOptions"]["data"]["options"][0]["selected"],
+            "two"
+        );
     }
 
     #[test]
