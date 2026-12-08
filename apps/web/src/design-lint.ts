@@ -29,7 +29,7 @@ const LINE_RULES: readonly LineRule[] = [
   { rule: "no-separator", message: "No dot or bullet separators between metadata", test: (line) => SEPARATOR_PATTERN.test(line) },
   { rule: "no-hex-color", message: "Colors come only from tokens", test: (line) => HEX_COLOR_PATTERN.test(line) },
   { rule: "no-arbitrary-value", message: "No Tailwind arbitrary values: add a token instead", test: (line) => ARBITRARY_VALUE_PATTERN.test(line) },
-  { rule: "no-em-dash", message: "No em dash: use a plain hyphen", test: (line) => line.includes("—") },
+  { rule: "no-em-dash", message: "No em dash: use a plain hyphen", test: (line) => line.includes("\u2014") },
   {
     rule: "min-font-size",
     message: `No text smaller than ${MIN_FONT_SIZE}px`,
