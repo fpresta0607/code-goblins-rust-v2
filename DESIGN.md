@@ -24,18 +24,18 @@ The structure is a modern agent app, in the family of Claude and Cursor: quiet, 
 The character is retro arcade, and it is carried by exactly four elements.
 Everything else stays plain so those four stand out.
 
-1. **Goblin portraits.** The original 3D goblins, animated as 2D frame strips.
+1. **Goblin portraits.** The original 2D goblin crew, brought to life with small stepped movements.
 2. **Pixel headings.** Pixelify Sans on the wordmark and large headings, with the brand gradient (mint, sky, lavender).
 3. **Keycap buttons.** A hard bottom edge on the primary action. One per view.
 4. **The dialogue frame.** Stepped corners on the decision card, and nowhere else.
 
-The default theme is light and colorful.
-A dark theme ships with it through the same tokens.
+The default theme is night: deep indigo with mint and lavender light.
+A light theme ships with it through the same tokens.
 
 ## Layout
 
 - **Crew sidebar.** Wordmark, New quest, the CEO pinned on top, then one plain row per goblin: portrait, name, one status word. Settings sit at the bottom. It collapses to a 56px column of faces.
-- **Home.** The CEO's greeting and one composer, centered. Nothing else is on screen until you ask for it.
+- **Home.** The CEO's greeting and one composer, centered, over a pixel night sky of moon, stars and cloud ridges. One line under the composer counts what needs you, what is working and what is queued. The sky appears on Home only, never behind a working tile.
 - **Dig in.** Clicking a goblin opens its live session as a tile to the right of the chat.
 - **Tiles.** They split right or down, resize, maximize, close, and swap by dragging the title. They snap to a grid. There is no free canvas.
 - **Tile chrome.** One thin title line: portrait, name, harness mark, close. No tab strip, no second toolbar.
@@ -69,13 +69,13 @@ Each has an automated check, and a change that fails a check is not done.
 
 All values live in `apps/web/src/styles/tokens.css` and nowhere else.
 The file has three layers: primitive (raw palette and scales), semantic (canvas, surface, text, muted, divider, focus, action, success, warning, danger) and component.
-Light values sit on `:root` and dark values on `[data-theme=dark]`.
+Night values sit on `:root` and light values on `[data-theme=light]`.
 
 - **Type.** Pixelify Sans for display, JetBrains Mono for code, and one body face chosen by the owner. Five sizes: 12, 14, 16, 20, 28, plus one hero size (40) used once, on Home.
 - **Space.** 4, 8, 12, 16, 24, 32. Section, block and inline gaps are named tokens.
 - **Shape.** Two radii, one for controls and one for surfaces. Stepped corners belong to the dialogue frame.
-- **Brand gradient.** Mint to sky to lavender at 105 degrees, used on pixel headings only. Dark uses V1's stops; light uses deeper stops of the same hues so the heading keeps its contrast.
-- **Edges.** The composer, the dialogue frame and the keycap carry the only strong outlines. Everything else separates with space or a divider.
+- **Brand gradient.** Mint to sky to lavender at 105 degrees, used on pixel headings only. Night uses V1's stops; light uses deeper stops of the same hues so the heading keeps its contrast.
+- **Edges.** The composer, the dialogue frame and the keycap carry the only strong outlines. Everything else separates with space or a divider. On Home the composer's edge is the brand gradient with a soft glow, and that is the only glow in the product.
 
 ## Goblins
 
@@ -86,10 +86,10 @@ Provider and connector logos identify services and never stand in for a goblin.
 
 A portrait has four states: still, working, waiting and done.
 A state changes only when the real runtime state changes.
-Animation is a frame strip played with CSS `steps()`.
+Animation is a small stepped movement of the unchanged portrait, played with CSS `steps()`.
 With reduced motion, every portrait is still.
 
-Art comes from V1: the role atlases, the frame strips and the Blender source that renders them.
+Art is the original V1 crew: the role atlas and the two specialist atlases.
 Record the source, license and dimensions of every asset in `apps/web/NOTICE.md`.
 
 ## Motion
@@ -113,7 +113,7 @@ Shared primitives live in `apps/web/src/ui`, and each one appears in the gallery
 A feature composes primitives; it does not restyle them.
 A new primitive needs a gallery entry and a line in this file's rules if it adds one.
 
-Not part of the design: tab-docked panes, a background illustration behind working panes, keycap tabs, status pills, the Arcade and Minimal appearance switch, and the pixel crew sheet.
+Not part of the design: tab-docked panes, a background illustration behind working panes, keycap tabs, status pills, the Arcade and Minimal appearance switch, 3D-rendered goblin loops, and the pixel crew sheet.
 
 ## How to change the UI
 

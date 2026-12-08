@@ -31,38 +31,19 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .app { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); height: 720px; background: var(--color-canvas); border: 1px solid var(--color-divider); border-radius: var(--radius-surface); overflow: hidden; }
 .app.is-collapsed { grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr); }
 
-/* Goblin portraits */
-.goblin { display: block; flex: none; width: var(--portrait-md); height: var(--portrait-md); background-repeat: no-repeat; background-size: 100% 100%; }
+/* Goblin portraits: the original atlas, three across and two down */
+.goblin { display: block; flex: none; width: var(--portrait-md); height: var(--portrait-md); background: url("../src/assets/goblin-personas.webp") 0 0 / 300% 200% no-repeat; }
 .goblin.sm { width: var(--portrait-sm); height: var(--portrait-sm); }
 .goblin.lg { width: var(--portrait-lg); height: var(--portrait-lg); }
 .goblin.hero { width: var(--portrait-hero); height: var(--portrait-hero); }
-.goblin.ceo { background-image: image-set(url("../src/assets/goblins/ceo-states-96.webp") 1x, url("../src/assets/goblins/ceo-states-192.webp") 2x); background-size: 300% 200%; }
-.goblin.ceo[data-state="idle"] { background-position: 0 0; }
-.goblin.ceo[data-state="thinking"] { background-position: 50% 0; }
-.goblin.ceo[data-state="waiting"] { background-position: 0 100%; }
-.goblin.ceo[data-state="done"] { background-position: 50% 100%; }
-.goblin.ceo[data-state="failed"] { background-position: 100% 100%; }
-.goblin.ceo[data-state="working"] { background-image: image-set(url("../src/assets/goblins/ceo-working-96.webp") 1x, url("../src/assets/goblins/ceo-working-192.webp") 2x); }
-.goblin.builder { background-image: image-set(url("../src/assets/goblins/builder-still-40.webp") 1x, url("../src/assets/goblins/builder-still-80.webp") 2x); }
-.goblin.builder[data-state="working"] { background-image: image-set(url("../src/assets/goblins/builder-working-40.webp") 1x, url("../src/assets/goblins/builder-working-80.webp") 2x); }
-.goblin.reviewer { background-image: image-set(url("../src/assets/goblins/reviewer-still-40.webp") 1x, url("../src/assets/goblins/reviewer-still-80.webp") 2x); }
-.goblin.reviewer[data-state="working"] { background-image: image-set(url("../src/assets/goblins/reviewer-working-40.webp") 1x, url("../src/assets/goblins/reviewer-working-80.webp") 2x); }
-.goblin.tester { background-image: image-set(url("../src/assets/goblins/tester-still-40.webp") 1x, url("../src/assets/goblins/tester-still-80.webp") 2x); }
-.goblin.tester[data-state="working"] { background-image: image-set(url("../src/assets/goblins/tester-working-40.webp") 1x, url("../src/assets/goblins/tester-working-80.webp") 2x); }
-.goblin[data-state="working"] { background-size: 800% 100%; animation: goblin-loop 1.6s steps(8) infinite; }
-.goblin.ceo.hero { background-image: url("../src/assets/goblins/ceo-states-192.webp"); }
-@keyframes goblin-loop { to { background-position: calc(100% * 8 / 7) 0; } }
-
-/* Pixel crew option: one sheet, four across and two down */
-html[data-art="pixel"] { --portrait-md: 48px; --portrait-hero: 192px; }
-html[data-art="pixel"] .goblin[class] { background-image: url("./pixel-crew.webp"); background-size: 400% 200%; image-rendering: pixelated; animation: none; }
-html[data-art="pixel"] .goblin[data-state="working"] { animation: goblin-bob 0.8s steps(2) infinite; }
-html[data-art="pixel"] .goblin.ceo[class] { background-position: 33.333% 0; }
-html[data-art="pixel"] .goblin.builder[class] { background-position: 66.667% 0; }
-html[data-art="pixel"] .goblin.reviewer[class] { background-position: 100% 0; }
-html[data-art="pixel"] .goblin.tester[class] { background-position: 0 100%; }
-@keyframes goblin-bob { 50% { transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .goblin[data-state="working"], html[data-art="pixel"] .goblin[data-state="working"] { animation: none; } }
+.goblin.builder { background-position: 50% 0; }
+.goblin.reviewer { background-position: 100% 0; }
+.goblin.tester { background-position: 0 100%; }
+.goblin.planner { background-position: 50% 100%; }
+.goblin.finisher { background-position: 100% 100%; }
+.goblin[data-state="working"] { animation: goblin-work 1.2s steps(1) infinite; }
+@keyframes goblin-work { 25% { transform: translateY(-2px) rotate(-3deg); } 50% { transform: none; } 75% { transform: translateY(-2px) rotate(3deg); } }
+@media (prefers-reduced-motion: reduce) { .goblin[data-state="working"] { animation: none; } }
 
 /* Crew sidebar */
 .crew { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-3); background: var(--color-sunk); border-right: 1px solid var(--color-divider); }
@@ -88,7 +69,8 @@ html[data-art="pixel"] .goblin.tester[class] { background-position: 0 100%; }
 
 /* Home */
 .stage { display: grid; place-content: center; justify-items: center; gap: var(--space-6); min-width: 0; padding: var(--space-8); }
-[data-theme="dark"] .stage { background: url("./night-scene.svg") center bottom / cover no-repeat, radial-gradient(55% 45% at 38% 50%, color-mix(in srgb, var(--jade-400) 16%, transparent), transparent 70%), radial-gradient(70% 60% at 62% 72%, color-mix(in srgb, var(--lavender-500) 34%, transparent), transparent 72%), linear-gradient(var(--color-sunk), var(--color-canvas)); }
+.stage { background: url("./night-scene.svg") center bottom / cover no-repeat, radial-gradient(55% 45% at 38% 50%, color-mix(in srgb, var(--jade-400) 16%, transparent), transparent 70%), radial-gradient(70% 60% at 62% 72%, color-mix(in srgb, var(--lavender-500) 34%, transparent), transparent 72%), linear-gradient(var(--color-sunk), var(--color-canvas)); }
+[data-theme="light"] .stage { background: none; }
 .hello { display: grid; justify-items: center; gap: var(--space-4); }
 .pixel-heading { font-size: var(--text-xl); line-height: 1.15; }
 .stage .pixel-heading { font-size: var(--text-hero); text-align: center; }

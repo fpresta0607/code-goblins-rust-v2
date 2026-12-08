@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light" data-font="plex" data-art="3d">
+<html lang="en" data-theme="night" data-font="plex">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -23,12 +23,8 @@
   <header class="review">
     <span class="review-title">Goblins shell, for approval</span>
     <span class="review-group">Theme
-      <button type="button" data-set="theme:light" aria-pressed="true">Light</button>
-      <button type="button" data-set="theme:dark" aria-pressed="false">Dark</button>
-    </span>
-    <span class="review-group">Goblins
-      <button type="button" data-set="art:3d" aria-pressed="true">3D</button>
-      <button type="button" data-set="art:pixel" aria-pressed="false">Pixel</button>
+      <button type="button" data-set="theme:night" aria-pressed="true">Night</button>
+      <button type="button" data-set="theme:light" aria-pressed="false">Light</button>
     </span>
     <span class="review-group">Body font
       <button type="button" data-set="font:plex" aria-pressed="true">IBM Plex Sans</button>
@@ -233,25 +229,21 @@ running 14 tests
       <h2 class="scene-title">Pieces</h2>
       <div class="pieces">
         <div class="piece">
-          <h3 class="piece-title">CEO states</h3>
+          <h3 class="piece-title">Crew</h3>
           <div class="states">
-            <span class="state"><span class="goblin ceo" data-state="idle" style="width:72px;height:72px"></span>ready</span>
-            <span class="state"><span class="goblin ceo" data-state="thinking" style="width:72px;height:72px"></span>thinking</span>
-            <span class="state"><span class="goblin ceo" data-state="working" style="width:72px;height:72px"></span>working</span>
-            <span class="state"><span class="goblin ceo" data-state="waiting" style="width:72px;height:72px"></span>waiting</span>
-            <span class="state"><span class="goblin ceo" data-state="done" style="width:72px;height:72px"></span>done</span>
-            <span class="state"><span class="goblin ceo" data-state="failed" style="width:72px;height:72px"></span>failed</span>
+            <span class="state"><span class="goblin ceo lg"></span>CEO</span>
+            <span class="state"><span class="goblin builder lg"></span>builder</span>
+            <span class="state"><span class="goblin reviewer lg"></span>reviewer</span>
+            <span class="state"><span class="goblin tester lg"></span>tester</span>
+            <span class="state"><span class="goblin planner lg"></span>planner</span>
+            <span class="state"><span class="goblin finisher lg"></span>finisher</span>
           </div>
         </div>
         <div class="piece">
-          <h3 class="piece-title">Crew, still and working</h3>
+          <h3 class="piece-title">Working</h3>
           <div class="states">
-            <span class="state"><span class="goblin builder"></span>builder</span>
-            <span class="state"><span class="goblin builder" data-state="working"></span>working</span>
-            <span class="state"><span class="goblin reviewer"></span>reviewer</span>
-            <span class="state"><span class="goblin reviewer" data-state="working"></span>working</span>
-            <span class="state"><span class="goblin tester"></span>tester</span>
-            <span class="state"><span class="goblin tester" data-state="working"></span>working</span>
+            <span class="state"><span class="goblin builder lg" data-state="working"></span>working</span>
+            <span class="state"><span class="goblin tester lg" data-state="working"></span>working</span>
           </div>
         </div>
         <div class="piece">
@@ -298,7 +290,7 @@ running 14 tests
       button.addEventListener("click", () => apply(...button.dataset.set.split(":")));
     }
     const params = new URLSearchParams(location.search);
-    for (const key of ["theme", "font", "art"]) {
+    for (const key of ["theme", "font"]) {
       if (params.has(key)) apply(key, params.get(key));
     }
   </script>

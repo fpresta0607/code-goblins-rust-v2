@@ -49,48 +49,7 @@
   --dur-fast: 120ms;
   --dur-base: 180ms;
 
-  /* Semantic: light theme */
-  color-scheme: light;
-  --color-canvas: var(--cream-50);
-  --color-sunk: var(--cream-100);
-  --color-surface: var(--white);
-  --color-text: var(--indigo-900);
-  --color-muted: var(--indigo-500);
-  --color-edge: var(--indigo-900);
-  --color-divider: color-mix(in srgb, var(--indigo-900) 14%, transparent);
-  --color-tint: color-mix(in srgb, var(--lavender-500) 12%, transparent);
-  --color-focus: var(--sky-500);
-  --color-action: var(--jade-400);
-  --color-action-edge: var(--indigo-900);
-  --color-on-action: var(--indigo-900);
-  --color-working: var(--jade-700);
-  --color-waiting: var(--gold-700);
-  --color-danger: var(--coral-700);
-  --color-added: color-mix(in srgb, var(--jade-400) 18%, transparent);
-  --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
-  --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
-
-  /* Semantic: gaps */
-  --gap-inline: var(--space-2);
-  --gap-block: var(--space-4);
-  --gap-section: var(--space-8);
-
-  /* Component */
-  --sidebar-width: 232px;
-  --sidebar-collapsed: 56px;
-  --tile-title-height: 40px;
-  --tile-min-width: 280px;
-  --portrait-sm: 24px;
-  --portrait-md: 40px;
-  --portrait-lg: 96px;
-  --portrait-hero: 144px;
-  --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
-  --composer-hero-glow: none;
-  --keycap-edge: 4px;
-  --frame-step: 4px;
-}
-
-[data-theme="dark"] {
+  /* Semantic: night theme (default) */
   color-scheme: dark;
   --color-canvas: var(--night-950);
   --color-sunk: var(--night-975);
@@ -112,4 +71,45 @@
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
   --composer-hero-edge: var(--gradient-brand);
   --composer-hero-glow: 0 0 40px color-mix(in srgb, var(--jade-300) 18%, transparent), 0 0 96px color-mix(in srgb, var(--lavender-500) 30%, transparent);
+
+  /* Semantic: gaps */
+  --gap-inline: var(--space-2);
+  --gap-block: var(--space-4);
+  --gap-section: var(--space-8);
+
+  /* Component */
+  --sidebar-width: 232px;
+  --sidebar-collapsed: 56px;
+  --tile-title-height: 40px;
+  --tile-min-width: 280px;
+  --portrait-sm: 24px;
+  --portrait-md: 48px;
+  --portrait-lg: 96px;
+  --portrait-hero: 144px;
+  --keycap-edge: 4px;
+  --frame-step: 4px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --color-canvas: var(--cream-50);
+  --color-sunk: var(--cream-100);
+  --color-surface: var(--white);
+  --color-text: var(--indigo-900);
+  --color-muted: var(--indigo-500);
+  --color-edge: var(--indigo-900);
+  --color-divider: color-mix(in srgb, var(--indigo-900) 14%, transparent);
+  --color-tint: color-mix(in srgb, var(--lavender-500) 12%, transparent);
+  --color-focus: var(--sky-500);
+  --color-action: var(--jade-400);
+  --color-action-edge: var(--indigo-900);
+  --color-on-action: var(--indigo-900);
+  --color-working: var(--jade-700);
+  --color-waiting: var(--gold-700);
+  --color-danger: var(--coral-700);
+  --color-added: color-mix(in srgb, var(--jade-400) 18%, transparent);
+  --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
+  --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
+  --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
+  --composer-hero-glow: none;
 }
