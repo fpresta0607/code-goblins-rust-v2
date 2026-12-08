@@ -3,8 +3,9 @@
 use super::{
     Journal, LaunchDescriptor, MAX_EVENT_LINE, MAX_JOURNAL, Result, TurnReceipt, TurnState,
 };
+use crate::agents::{AgentFailure, FailureCategory, TurnFailureReport, from_agent_error};
 use crate::harness::{
-    ChatUsage, SandboxMode, USAGE_FILE,
+    ChatUsage, FAILURE_FILE, SandboxMode, USAGE_FILE,
     permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
@@ -78,6 +79,9 @@ pub(super) async fn run(
         directory: directory.to_owned(),
     }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
+    let trouble = Arc::new(Mutex::new(None));
+    let mut unstarted = None;
+    let mut exit = None;
     let result = match command.spawn() {
         Ok(mut child) => {
             let transport = ByteStreams::new(
@@ -99,50 +103,107 @@ pub(super) async fn run(
                 transport,
                 output.clone(),
                 prompt_attempted.clone(),
+                trouble.clone(),
             )
             .await;
             // The prompt reply is authoritative. A conforming adapter exits
             // when stdin closes. Bound the wait if an adapter ignores EOF.
-            if tokio::time::timeout(CANCEL_GRACE, child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
+            match tokio::time::timeout(CANCEL_GRACE, child.wait()).await {
+                Ok(status) => exit = status.ok(),
+                Err(_) => {
+                    let _ = child.kill().await;
+                }
             }
             result
         }
-        Err(_) => Err(Error::internal_error()),
-    };
-    let (state, error) = match result {
-        Ok(StopReason::EndTurn) => (TurnState::Completed, None),
-        Ok(StopReason::Cancelled) => (
-            TurnState::Cancelled,
-            Some("ACP adapter confirmed cancellation."),
-        ),
-        Ok(StopReason::Refusal) => (
-            TurnState::Failed,
-            Some("ACP adapter refused to complete the turn."),
-        ),
-        Ok(_) => (
-            TurnState::Failed,
-            Some("ACP adapter ended the turn before completing it."),
-        ),
-        Err(_) if prompt_attempted.load(Ordering::Acquire) => (
-            TurnState::Uncertain,
-            Some(
-                "ACP transport ended without an authoritative prompt reply. Inspect partial work before continuing.",
-            ),
-        ),
-        Err(_) => (
-            TurnState::Failed,
-            Some(
-                "Could not initialize, load, or configure the ACP session. Check the adapter, account, and supported session options.",
-            ),
-        ),
+        Err(error) => {
+            unstarted = Some(error.kind());
+            Err(Error::internal_error())
+        }
     };
     let mut output = output
         .lock()
         .map_err(|_| anyhow::anyhow!("ACP event journal unavailable"))?;
+    let trouble = trouble.lock().ok().and_then(|mut trouble| trouble.take());
+    // Why the turn stopped, when the agent, its provider or the wait for it
+    // says so, and whether the agent itself answered with that reason.
+    let explained = match (&result, unstarted, trouble) {
+        (Ok(_), _, _) => None,
+        (Err(_), Some(std::io::ErrorKind::NotFound), _) => Some((
+            AgentFailure::new(
+                FailureCategory::NotInstalled,
+                "the agent's program was not found where it was installed",
+            ),
+            true,
+        )),
+        (Err(_), Some(kind), _) => Some((
+            AgentFailure::new(
+                FailureCategory::Crashed,
+                &format!("the agent could not be started: {kind}"),
+            ),
+            true,
+        )),
+        (Err(_), None, Some(Trouble::TimedOut)) => Some((
+            AgentFailure::new(
+                FailureCategory::TimedOut,
+                "the agent did not answer within the time it was given",
+            ),
+            false,
+        )),
+        (Err(_), None, Some(Trouble::Agent(error))) if connection_ended(&error) => Some((
+            AgentFailure::new(
+                FailureCategory::Crashed,
+                &match exit.and_then(|status| status.code()) {
+                    Some(code) => format!("the agent exited with status {code}"),
+                    None => "the agent's connection ended".into(),
+                },
+            ),
+            false,
+        )),
+        (Err(_), None, Some(Trouble::Agent(error))) => Some((
+            from_agent_error(i32::from(error.code), &error.message, error.data.as_ref()),
+            true,
+        )),
+        (Err(_), None, None) => None,
+    }
+    .map(|(mut failure, answered)| {
+        for secret in &output.journal.secrets {
+            failure.message = failure.message.replace(secret, "[redacted]");
+        }
+        (failure, answered)
+    });
+    let answered = explained.as_ref().is_some_and(|(_, answered)| *answered);
+    let (state, error) = match result {
+        Ok(StopReason::EndTurn) => (TurnState::Completed, None),
+        Ok(StopReason::Cancelled) => (
+            TurnState::Cancelled,
+            Some("ACP adapter confirmed cancellation.".to_owned()),
+        ),
+        Ok(StopReason::Refusal) => (
+            TurnState::Failed,
+            Some("ACP adapter refused to complete the turn.".to_owned()),
+        ),
+        Ok(_) => (
+            TurnState::Failed,
+            Some("ACP adapter ended the turn before completing it.".to_owned()),
+        ),
+        // An error the agent gave in reply to the prompt is an outcome. A
+        // reply that never came is not, and the turn stays uncertain.
+        Err(_) if prompt_attempted.load(Ordering::Acquire) && !answered => (
+            TurnState::Uncertain,
+            Some(
+                "ACP transport ended without an authoritative prompt reply. Inspect partial work before continuing."
+                    .to_owned(),
+            ),
+        ),
+        Err(_) => (
+            TurnState::Failed,
+            Some(match &explained {
+                Some((failure, _)) => failure.sentence(),
+                None => "Could not initialize, load, or configure the ACP session. Check the adapter, account, and supported session options.".to_owned(),
+            }),
+        ),
+    };
     if state == TurnState::Completed
         && let Some(text) = output
             .final_text
@@ -152,6 +213,26 @@ pub(super) async fn run(
         output.journal.emit("message", Some(text), json!({}))?;
     }
     let journal = &mut output.journal;
+    if let Some((failure, _)) = explained {
+        // One typed event, and the same record beside the journal for the
+        // controller to put on the turn.
+        journal.emit(
+            "agent_failure",
+            None,
+            json!({
+                "category": failure.category,
+                "message": failure.message,
+                "retry_at_ms": failure.retry_at_ms
+            }),
+        )?;
+        crate::controller::write_json(
+            &directory.join(FAILURE_FILE),
+            &TurnFailureReport {
+                turn_id: descriptor.turn_id.clone(),
+                failure,
+            },
+        )?;
+    }
     let receipt = TurnReceipt {
         version: 1,
         turn_id: descriptor.turn_id.clone(),
@@ -161,11 +242,48 @@ pub(super) async fn run(
             .clone()
             .or_else(|| descriptor.resume_id.clone()),
         exit_code: None,
-        error: error.map(str::to_owned),
+        error,
     };
     journal.finish(&receipt)?;
     crate::controller::write_json(&directory.join("result.json"), &receipt)?;
     Ok(if state == TurnState::Completed { 0 } else { 1 })
+}
+
+/// What stopped an exchange, as far as the agent or the wait for it explains.
+enum Trouble {
+    /// The error a request to the agent ended with.
+    Agent(Error),
+    TimedOut,
+}
+
+fn heard(trouble: &Mutex<Option<Trouble>>, error: Error) -> Error {
+    if let Ok(mut trouble) = trouble.lock() {
+        *trouble = Some(Trouble::Agent(error.clone()));
+    }
+    error
+}
+
+fn waited(trouble: &Mutex<Option<Trouble>>) -> Error {
+    if let Ok(mut trouble) = trouble.lock() {
+        *trouble = Some(Trouble::TimedOut);
+    }
+    Error::internal_error()
+}
+
+/// The SDK made this error itself because the agent's connection ended; the
+/// agent did not send it. The pinned SDK marks those, and words the rest.
+fn connection_ended(error: &Error) -> bool {
+    agent_client_protocol::is_connection_terminated(error)
+        || agent_client_protocol::is_incoming_transport_closed(error)
+        || (i32::from(error.code) == -32603
+            && error
+                .data
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|data| {
+                    data.contains("never received")
+                        || data.contains("failed to send outgoing request")
+                }))
 }
 
 async fn exchange(
@@ -174,6 +292,7 @@ async fn exchange(
     transport: impl agent_client_protocol::ConnectTo<Client>,
     output: Arc<Mutex<AcpOutput>>,
     prompt_attempted: Arc<AtomicBool>,
+    trouble: Arc<Mutex<Option<Trouble>>>,
 ) -> std::result::Result<StopReason, Error> {
     let messages = output.clone();
     let permissions = output.clone();
@@ -237,7 +356,8 @@ async fn exchange(
                 let init = connection
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
-                    .await?;
+                    .await
+                    .map_err(|error| heard(&trouble, error))?;
                 if init.protocol_version != ProtocolVersion::V1 {
                     return Err(Error::invalid_params());
                 }
@@ -261,13 +381,15 @@ async fn exchange(
                     let response = connection
                         .send_request(LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers))
                         .block_task()
-                        .await?;
+                        .await
+                        .map_err(|error| heard(&trouble, error))?;
                     Ok((id, response.config_options.unwrap_or_default()))
                 } else {
                     let response = connection
                         .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
                         .block_task()
-                        .await?;
+                        .await
+                        .map_err(|error| heard(&trouble, error))?;
                     Ok((
                         response.session_id,
                         response.config_options.unwrap_or_default(),
@@ -275,7 +397,7 @@ async fn exchange(
                 }
             })
             .await
-            .map_err(|_| Error::internal_error())??;
+            .map_err(|_| waited(&trouble))??;
             if session.0.is_empty() || session.0.len() > 256 || session.0.contains('\0') {
                 return Err(Error::invalid_params());
             }
@@ -297,10 +419,17 @@ async fn exchange(
             if model.is_some() || effort.is_some() {
                 options = tokio::time::timeout(
                     SETUP_TIMEOUT,
-                    configure(&connection, &session, options, model.as_deref(), effort),
+                    configure(
+                        &connection,
+                        &session,
+                        options,
+                        model.as_deref(),
+                        effort,
+                        &trouble,
+                    ),
                 )
                 .await
-                .map_err(|_| Error::internal_error())??;
+                .map_err(|_| waited(&trouble))??;
                 output
                     .lock()
                     .map_err(|_| Error::internal_error())?
@@ -343,14 +472,15 @@ async fn exchange(
             let response = match tokio::time::timeout(prompt_timeout, &mut prompt).await {
                 Ok(response) => {
                     prompt_active.store(false, Ordering::Release);
-                    response?
+                    response.map_err(|error| heard(&trouble, error))?
                 }
                 Err(_) => {
                     prompt_active.store(false, Ordering::Release);
                     connection.send_notification(CancelNotification::new(session))?;
                     tokio::time::timeout(CANCEL_GRACE, &mut prompt)
                         .await
-                        .map_err(|_| Error::internal_error())??
+                        .map_err(|_| waited(&trouble))?
+                        .map_err(|error| heard(&trouble, error))?
                 }
             };
             Ok(response.stop_reason)
@@ -535,6 +665,7 @@ async fn configure(
     mut options: Vec<SessionConfigOption>,
     model: Option<&str>,
     effort: Option<&str>,
+    trouble: &Mutex<Option<Trouble>>,
 ) -> std::result::Result<Vec<SessionConfigOption>, Error> {
     use SessionConfigOptionCategory::{Model, ThoughtLevel};
     let wanted = [(Model, model), (ThoughtLevel, effort)];
@@ -550,7 +681,8 @@ async fn configure(
                     *value,
                 ))
                 .block_task()
-                .await?
+                .await
+                .map_err(|error| heard(trouble, error))?
                 .config_options;
         }
     }

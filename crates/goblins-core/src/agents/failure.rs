@@ -158,7 +158,11 @@ fn rfc3339(text: &str) -> Option<i64> {
     }
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
     let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
     {
         return None;
     }
@@ -177,7 +181,11 @@ fn rfc3339(text: &str) -> Option<i64> {
         0
     } else if is(index, b"+-") && is(index + 3, b":") {
         let minutes = number(index + 1, index + 3)? * 60 + number(index + 4, index + 6)?;
-        if bytes[index] == b'-' { -minutes } else { minutes }
+        if bytes[index] == b'-' {
+            -minutes
+        } else {
+            minutes
+        }
     } else {
         // A time with no zone cannot be placed.
         return None;
@@ -419,7 +427,11 @@ mod tests {
             failure.retry_at_ms,
             Some(failure.at_ms + 2 * HOUR + 5 * 60_000)
         );
-        for words in ["Rate limit exceeded", "429 Too Many Requests", "quota exhausted"] {
+        for words in [
+            "Rate limit exceeded",
+            "429 Too Many Requests",
+            "quota exhausted",
+        ] {
             assert_eq!(
                 from_agent(-32603, words, None).category,
                 FailureCategory::UsageLimit,
@@ -432,18 +444,42 @@ mod tests {
     fn a_retry_time_is_read_from_the_forms_a_provider_states_it_in() {
         let reset = 1_798_859_045_000; // 2027-01-02T03:04:05Z
         for (words, data, expected) in [
-            ("Try again in 2 hours 5 minutes.", None, NOW + 2 * HOUR + 300_000),
+            (
+                "Try again in 2 hours 5 minutes.",
+                None,
+                NOW + 2 * HOUR + 300_000,
+            ),
             ("limit resets in 3h 20m", None, NOW + 3 * HOUR + 1_200_000),
             ("retry in 45 seconds", None, NOW + 45_000),
             ("Your limit will reset at 2027-01-02T03:04:05Z", None, reset),
             ("resets 2027-01-02T05:04:05.250+02:00", None, reset + 250),
             ("Claude usage limit reached|1798859045", None, reset),
-            ("limit", Some(serde_json::json!({"retryAfter": 90})), NOW + 90_000),
-            ("limit", Some(serde_json::json!({"retry_after_ms": 1500})), NOW + 1_500),
-            ("limit", Some(serde_json::json!({"resets_at": 1_798_859_045})), reset),
-            ("limit", Some(serde_json::json!({"resetsAt": "2027-01-02T03:04:05Z"})), reset),
+            (
+                "limit",
+                Some(serde_json::json!({"retryAfter": 90})),
+                NOW + 90_000,
+            ),
+            (
+                "limit",
+                Some(serde_json::json!({"retry_after_ms": 1500})),
+                NOW + 1_500,
+            ),
+            (
+                "limit",
+                Some(serde_json::json!({"resets_at": 1_798_859_045})),
+                reset,
+            ),
+            (
+                "limit",
+                Some(serde_json::json!({"resetsAt": "2027-01-02T03:04:05Z"})),
+                reset,
+            ),
         ] {
-            assert_eq!(retry_at(words, data.as_ref(), NOW), Some(expected), "{words} {data:?}");
+            assert_eq!(
+                retry_at(words, data.as_ref(), NOW),
+                Some(expected),
+                "{words} {data:?}"
+            );
         }
     }
 
@@ -458,7 +494,11 @@ mod tests {
             ("limit", Some(serde_json::json!({"retryAfter": -5}))),
             ("limit", Some(serde_json::json!({"retryAfter": "soon"}))),
         ] {
-            assert_eq!(retry_at(words, data.as_ref(), NOW), None, "{words} {data:?}");
+            assert_eq!(
+                retry_at(words, data.as_ref(), NOW),
+                None,
+                "{words} {data:?}"
+            );
         }
         let other = from_agent(-32602, "Model not found", None);
         assert_eq!(other.category, FailureCategory::Other);

@@ -16,6 +16,7 @@ mod install;
 mod probe;
 mod sign_in;
 pub use failure::{AgentFailure, FailureCategory};
+pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,

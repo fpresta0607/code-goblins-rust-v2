@@ -307,8 +307,21 @@ pub struct TurnRecord {
     pub provider_session_id: Option<String>,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
+    /// Why the turn failed, when the agent or its provider said why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::agents::AgentFailure>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+/// A finished turn that failed for a stated reason, with the program it ran.
+#[derive(Debug, Clone)]
+pub struct TurnFailure {
+    pub chat_id: String,
+    pub turn_id: String,
+    pub executable: PathBuf,
+    pub failure: crate::agents::AgentFailure,
+    pub finished_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

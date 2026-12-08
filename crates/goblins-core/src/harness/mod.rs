@@ -25,6 +25,8 @@ pub(crate) const MAX_EVENT_LINE: usize = 1024 * 1024;
 pub(crate) const MAX_JOURNAL: usize = 32 * 1024 * 1024;
 /// Written by the wrapper beside a turn's journal, read by the controller.
 pub(crate) const USAGE_FILE: &str = "usage.json";
+/// Written by the ACP wrapper when a turn failed for a reason it can state.
+pub(crate) const FAILURE_FILE: &str = "failure.json";
 
 fn validate_id(value: &str) -> Result<()> {
     if value.is_empty()
