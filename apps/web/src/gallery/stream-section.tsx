@@ -8,13 +8,13 @@ import { HelperRow } from "../ui/stream/helper-row";
 import { Picture } from "../ui/stream/picture";
 import { PlanCard } from "../ui/stream/plan-card";
 import { Receipt } from "../ui/stream/receipt";
-import { WorkingGoblin } from "../ui/stream/working-goblin";
 import { WorkingLine } from "../ui/stream/working-line";
 import { ShellBlock } from "../ui/stream/shell-block";
 import { StatGroup } from "../ui/stream/stat-group";
 import { UserMessage } from "../ui/stream/user-message";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
+import { GoblinActivitiesFixture } from "./goblin-activities-fixture";
 import { GallerySection } from "./gallery-section";
 import { PageSample } from "./page-sample";
 
@@ -82,17 +82,25 @@ export function StreamSection() {
         </div>
       </GalleryGroup>
 
-      <GalleryGroup title="Working goblin">
+      <GalleryGroup title="Working line">
         <div className="grid gap-1">
           <WorkingLine phase={{ kind: "working", word: "Brewing" }} />
+          <WorkingLine phase={{ kind: "working", word: "Reading" }} activity="reading" />
+          <WorkingLine phase={{ kind: "working", word: "Running" }} activity="running" />
+          <WorkingLine phase={{ kind: "working", word: "Searching" }} activity="searching" />
+          <WorkingLine phase={{ kind: "working", word: "Waiting" }} activity="waiting" />
           <WorkingLine phase={{ kind: "compacting" }} />
           <WorkingLine phase={{ kind: "retrying", attempt: 2, limit: 5, reason: "rate limited" }} />
           <WorkingLine phase={{ kind: "stopping" }} />
-          <div className="flex items-center gap-4">
-            <WorkingGoblin isLarge label="Working" />
-            <WorkingGoblin isLarge isStill label="Still" />
-          </div>
         </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Working goblin: eight activities, large and small">
+        <GoblinActivitiesFixture />
+      </GalleryGroup>
+
+      <GalleryGroup title="Working goblin: the still of each activity">
+        <GoblinActivitiesFixture isStill />
       </GalleryGroup>
 
       <GalleryGroup title="Plan">
