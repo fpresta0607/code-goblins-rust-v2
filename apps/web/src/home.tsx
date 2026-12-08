@@ -3,7 +3,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type RefObject,
 } from "react";
 import {
@@ -20,6 +19,7 @@ import { APPEARANCE_KEY, PixelGoblin, readAppearance, type Appearance } from "./
 import { projectForChat, roleForChat, sessionActivity } from "./session-identity";
 import { CrewPane } from "./panes/crew";
 import { bytes } from "./client";
+import { usePhone } from "./use-phone";
 import type { Project } from "./workspace-api";
 import {
   defaultLayout,
@@ -93,17 +93,6 @@ function tabs(model: Model) {
     if (node instanceof TabNode) result.push(node);
   });
   return result;
-}
-const PHONE_QUERY = "(max-width: 760px)";
-function subscribePhone(notify: () => void) {
-  const query = matchMedia(PHONE_QUERY);
-  query.addEventListener("change", notify);
-  return () => query.removeEventListener("change", notify);
-}
-// A store subscription re-reads the width after subscribing, so a resize
-// between the first render and the listener is not missed.
-function usePhone() {
-  return useSyncExternalStore(subscribePhone, () => matchMedia(PHONE_QUERY).matches);
 }
 
 export function Home() {
