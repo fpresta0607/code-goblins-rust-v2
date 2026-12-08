@@ -47,10 +47,12 @@ for (const source of GOOD_SAMPLES) {
   });
 }
 
-test("lintSource allows rounded-full only in the radio file", () => {
+test("lintSource allows rounded-full only in the radio file and the portrait frame", () => {
   const source = 'export const a = <span className="rounded-full" />;';
   assert.deepEqual(rulesFor(source, "src/ui/radio-option.tsx"), []);
+  assert.deepEqual(rulesFor(source, "src/ui/goblin.tsx"), []);
   assert.deepEqual(rulesFor(source, "src/ui/keycap.tsx"), ["no-pill"]);
+  assert.deepEqual(rulesFor(source, "src/ui/stage-node.tsx"), ["no-pill"]);
 });
 
 const TEACHING_SENTENCE = 'export const text = "Each goblin is one agent at work. Open one to watch its session.";';
