@@ -32,6 +32,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
       manifest: ${{ steps.tag.outputs.manifest }}
+      msi_version: ${{ steps.tag.outputs.msi_version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -77,6 +78,7 @@ jobs:
             echo "version=$version"
             echo "prerelease=$prerelease"
             echo "manifest=$manifest"
+            echo "msi_version=${version/-/.}"
           } >> "$GITHUB_OUTPUT"
       - name: Require every v2.0 gate to be closed for a stable tag
         if: steps.tag.outputs.prerelease == 'false'
@@ -341,16 +343,7 @@ jobs:
           set -euo pipefail
           mkdir windows-program
           cp apps/desktop/src-tauri/target/release/goblins-desktop.exe windows-program/
-          python - windows-program/goblins-desktop.exe <<'PY'
-          import sys
-          from pathlib import Path
-          path = Path(sys.argv[1])
-          data = path.read_bytes()
-          unknown = b"__TAURI_BUNDLE_TYPE_VAR_UNK"
-          if data.count(unknown) != 1:
-              sys.exit(f"expected one bundle type marker in {path.name}, found {data.count(unknown)}")
-          path.write_bytes(data.replace(unknown, b"__TAURI_BUNDLE_TYPE_VAR_MSI"))
-          PY
+          python scripts/mark-msi-program.py windows-program/goblins-desktop.exe
           echo "program_sha256=$(sha256sum windows-program/goblins-desktop.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Keep the unsigned program for signing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -535,15 +528,17 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   windows-check:
-    name: Check the unsigned Windows installer holds only what it may
+    name: Check the unsigned Windows installer holds exactly the expected content
     needs: [gate, engine, engine-sign, windows-sign-program, windows-bundle, windows-expectations]
-    permissions: {}
-    uses: ./.github/workflows/check-windows-installer.yml
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-windows-installer-content.yml
     with:
+      ref: ${{ needs.gate.outputs.commit }}
       artifact: windows-installer-unsigned
       file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
       sha256: ${{ needs.windows-bundle.outputs.installer_sha256 }}
-      signed: false
+      msi-version: ${{ needs.gate.outputs.msi_version }}
       program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
       archive: ${{ needs.engine.outputs.archive }}
       archive-sha256: ${{ needs.engine.outputs.archive_sha256 }}
@@ -568,15 +563,17 @@ jobs:
       signed-artifact: windows-installer
 
   windows-verify:
-    name: Check the signed Windows installer holds only what it may
+    name: Check the signed Windows installer still holds exactly the expected content
     needs: [gate, engine, engine-sign, windows-sign-program, windows-expectations, windows-sign-installer]
-    permissions: {}
-    uses: ./.github/workflows/check-windows-installer.yml
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-windows-installer-content.yml
     with:
+      ref: ${{ needs.gate.outputs.commit }}
       artifact: windows-installer
       file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
       sha256: ${{ needs.windows-sign-installer.outputs.sha256 }}
-      signed: true
+      msi-version: ${{ needs.gate.outputs.msi_version }}
       program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
       archive: ${{ needs.engine.outputs.archive }}
       archive-sha256: ${{ needs.engine.outputs.archive_sha256 }}
@@ -587,6 +584,38 @@ jobs:
       manifest-script-sha256: ${{ needs.windows-expectations.outputs.manifest_script_sha256 }}
       release-key-sha256: ${{ needs.windows-expectations.outputs.release_key_sha256 }}
       herdr-sha256: ${{ needs.windows-expectations.outputs.herdr_sha256 }}
+
+  windows-verify-signature:
+    name: Check the signed Windows installer carries the publisher's timestamped signature
+    needs: [gate, windows-verify]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions: {}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: installer
+      - name: Check the installer is the inspected one and the publisher signed it with a timestamp
+        env:
+          INSTALLER_SHA256: ${{ needs.windows-verify.outputs.sha256 }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+        run: |
+          if ($env:INSTALLER_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'The inspected installer hash is malformed.' }
+          if (-not $env:SIGNING_PUBLISHER) { throw 'The repository variable SIGNING_PUBLISHER is missing.' }
+          $name = "Code-Goblins_$($env:VERSION)_x64.msi"
+          $files = @(Get-ChildItem -LiteralPath installer -Recurse -File)
+          if ($files.Count -ne 1 -or $files[0].Name -cne $name) { throw "The artifact must hold only $name." }
+          $actual = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $env:INSTALLER_SHA256) { throw "$name has SHA-256 $actual, not the inspected $env:INSTALLER_SHA256." }
+          $signature = Get-AuthenticodeSignature -FilePath $files[0].FullName
+          if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) { throw "$name is not validly signed with a timestamp: $($signature.Status)." }
+          $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ($publisher -cne $env:SIGNING_PUBLISHER) { throw "$name is signed by '$publisher', not '$env:SIGNING_PUBLISHER'." }
 
   macos-build:
     name: Build the macOS app
@@ -852,7 +881,7 @@ jobs:
 
   update-sign:
     name: Sign the update bundles with minisign
-    needs: [gate, linux, windows-sign-installer, windows-verify, macos-sign]
+    needs: [gate, linux, windows-sign-installer, windows-verify, windows-verify-signature, macos-sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
