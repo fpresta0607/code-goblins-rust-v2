@@ -1,3 +1,67 @@
+# Current handoff: December 8, 2026
+
+This section is the place to start for anyone, human or agent, who picks this work up.
+The sections below it are older checkpoints and are kept for history.
+
+## Where things are
+
+The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 53 gates for v2.0 and the architecture decisions the owner approved.
+The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
+V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
+
+## Merged and verified on the integration branch
+
+- Two-machine delivery safety, playbooks with rules that lead every stage, and the checking tier library (not yet wired into task creation).
+- The ACP client journals every session update as a typed event, keeps usage per chat, and seeds agents from registry data; a ratchet test blocks new branches on a specific agent.
+- The CEO loop: approve or decline a proposal, one coalesced wake for the assigned CEO, and the older workflow scheduler stopped.
+- The application shell on live data as the default page, with the old workspace at `#legacy`.
+- Settings, Usage and Help as components with a typed contract in `apps/web/src/settings-api.ts`; most of its routes are proposed and not served yet.
+- The Windows desktop shell: compiles on Windows, sets up and starts the engine inside WSL2 and was proven on the owner's machine in scratch folders.
+- A lean development build profile, and a test that catches lock file entries dropped by npm on Windows.
+
+## Work in flight when this was written
+
+Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged and unpushed.
+To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
+
+- `worktree-agent-aab51f2e4aa64f90d`: agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
+- `worktree-agent-a41ba0ecaed7733f0`: the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
+- `worktree-agent-a87cde3d4753edd84`: the working goblin redrawn as frame animation with a loop per activity.
+- `worktree-agent-adfe8aa662ce6be06`: shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
+- The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; it must not be pushed or deployed without the owner's go-ahead.
+
+## Remaining work, in order
+
+1. Merge the work in flight.
+2. Away mode in the engine, ported from V1's AFK contract (rules are in the acceptance document, section A).
+3. Remove the older per-agent drivers so ACP is the only driver, then qualify each starter agent live.
+4. Wire the web contract to real routes: accounts, keys and environment in the keychain, usage and spend, updates, storage.
+5. Shared rules and skills, lean sessions and the compaction capability (acceptance document, section B).
+6. Checking tiers wired into tasks, the loop stage, and connectors as native tools through the broker.
+7. macOS: the built-in sandbox mirroring Bubblewrap, a launch service and a real run in CI.
+8. Release: stable channel, signed and notarised installers on GitHub Releases, one-press updates, the installer for Ubuntu's missing tools.
+9. README with final screenshots, the update note, the website page, then publication on the owner's explicit approval.
+
+## How to work here without losing time
+
+- The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
+- Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
+- A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
+- A new worktree starts from `main`, far behind this branch; fast-forward it to the integration tip first.
+- Run at most two engine build workers at once; disk is short and each build folder costs several gigabytes.
+- Never add a web dependency from Windows without checking `npm ci` on Linux; `apps/web/src/lockfile.test.ts` names what went missing.
+- Pushing cancels the long desktop build in CI, so batch pushes.
+- Agents in WSL: Claude Code is signed in and passed a live run over ACP through `~/.local/share/goblins-v2/agents/claude-acp/0.115.1`; Codex is signed in but its plan limit lasts until December 11.
+- Start any agent in WSL from the Linux home, never from a `/mnt/c` folder.
+
+## Waiting on the owner
+
+- Signing and notarisation credentials go into the protected release environment by his hand, at release time.
+- The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
+- A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
+- Raising the WSL memory limit from 12 GB was proposed and not approved.
+
 # Current source checkpoint: release primitives
 
 Extends `078e111` with ACP v1 single-session qualification, signed development archive installation and rollback selection, automatic private quota snapshot ingestion, six portable V2 skills and remote writer fencing primitives. See [release-checkpoint](release-checkpoint.md). 23 Python and eight dependency-free web tests passed. New Rust tests are authored, not compiled here. All production release gates and exact-history publication remain open.
