@@ -83,7 +83,9 @@ A worker listed as running belongs to that session; if the session has ended, re
   The same round makes `sha256sum --check` strict, compares the publisher after signing, and re-checks the pinned minisign release and its key format.
   Running the scripts suite in WSL from a Windows worktree needs `GIT_DIR` and `GIT_WORK_TREE` set, because Linux git cannot follow the worktree's `.git` path.
   Windows now ships an MSI and not an NSIS installer, because the NSIS uninstaller is generated and signed inside the bundler; the MSI installs per machine with an administrator prompt, a pre-release tag must be numeric such as `v2.0.0-1`, and each run asks for five approvals.
-  `DESIGN.md` describes the installer as one window with a block meter that prepares the Linux subsystem, so the move to an MSI waits for the owner's decision, and the development build still targets NSIS.
+  On December 8 the owner chose the MSI on my recommendation, for long-term maintenance; `DESIGN.md` now says the app installs from each platform's own signed package and that the first launch prepares what the machine lacks.
+  The worker is moving the development build from NSIS to the same format.
+  The app's first launch does not yet prepare WSL itself: it checks WSL and Ubuntu and names the command to run, so running the WSL install with administrator rights, showing each step and surviving the restart is product work still to build.
   The workflow cannot enforce its own rules against someone who can push a changed workflow under a version tag: the boundary is the `release` environment (owner as required reviewer, administrator bypass off, deployments from `v*` tags only) and a tag ruleset on `v*`.
   Agents on this machine act through the owner's own GitHub token, which can push tags and approve deployments; no agent pushes a version tag or approves a release deployment, and a separate identity without those rights is the owner's to set up.
   Not resolved: the `.p12` password is a process argument to `security import`, and the Linux build's `apt` packages and Node binary are pinned by version and not by hash.
@@ -167,7 +169,7 @@ On December 8 the owner added a verification standard, to be built into that wor
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
 - A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
-- A Mac for the clean install check, his or a friend's.
+- A Mac for the clean install check; on December 8 he said he can run it on his own Mac.
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.
