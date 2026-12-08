@@ -27,8 +27,12 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-function inspectGallery() {
-  const root = document.querySelector(".ui");
+const SETTINGS_SECTION = 'section[aria-labelledby="settings-heading"]';
+/** A fictional key. It must never leave the field it is typed into. */
+const TYPED_SECRET = "example-value-typed-in-the-test";
+
+function inspectGallery(rootSelector) {
+  const root = document.querySelector(rootSelector);
   const everything = [...root.querySelectorAll("*")];
   const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`;
 
@@ -40,6 +44,8 @@ function inspectGallery() {
     .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
     .filter((element) => parseFloat(getComputedStyle(element).fontSize) < 12)
     .map(describe);
+
+  const smallFields = [...root.querySelectorAll("input")].filter((input) => parseFloat(getComputedStyle(input).fontSize) < 12).map(describe);
 
   const smallPixelText = everything
     .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
@@ -68,31 +74,351 @@ function inspectGallery() {
 
   const brokenImages = [...root.querySelectorAll("img")].filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src);
 
-  return { unnamedButtons, smallText, smallPixelText, nestedBorders, clippedText, brokenImages };
+  return { unnamedButtons, smallText, smallFields, smallPixelText, nestedBorders, clippedText, brokenImages };
+}
+
+/** Elements that reach past the right edge of the root, which a phone would cut off or scroll sideways. */
+function overflowing(rootSelector) {
+  const root = document.querySelector(rootSelector);
+  const edge = root.getBoundingClientRect().right + 1;
+  return [...root.querySelectorAll("*")]
+    .filter((element) => element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().right > edge)
+    .map((element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`);
+}
+
+async function assertClean(page, rootSelector, label) {
+  const found = await page.evaluate(inspectGallery, rootSelector);
+  for (const [rule, offenders] of Object.entries(found)) {
+    assert.deepEqual(offenders, [], `${label}: ${rule}`);
+  }
+}
+
+async function assertShown(scope, texts, label) {
+  for (const text of texts) {
+    assert.ok(await scope.getByText(text, { exact: true }).first().isVisible(), `${label}: "${text}" is not shown`);
+  }
+}
+
+async function assertNamed(scope, role, names, label) {
+  for (const name of names) {
+    assert.ok(await scope.getByRole(role, { name, exact: true }).first().isVisible(), `${label}: no ${role} named "${name}"`);
+  }
+}
+
+/** The key content of every Settings, Usage and Help scene and state. */
+async function assertSettingsContent(page, label) {
+  const section = page.locator(SETTINGS_SECTION);
+  const scene = (title) => section.locator(`div:has(> h3:text-is("${title}"))`).first();
+  const state = (name) => section.getByRole("group", { name, exact: true });
+
+  const settings = scene("Settings and Help").getByRole("region", { name: "Settings", exact: true });
+  await assertNamed(settings, "heading", ["Updates", "Anthropic", "Google", "OpenAI", "OpenRouter", "Agents", "CEO", "Keys", "Environment", "Connectors", "Playbooks", "Storage"], label);
+  await assertShown(
+    settings,
+    [
+      "Goblins 2.0.0",
+      "2.0.1 is ready, faster tile resize, needs a restart",
+      "team@atlas.example",
+      "Max plan, 62% of week, resets Thursday",
+      "Max plan, limit reached until Thursday",
+      "Plus plan, 38% of week, resets Dec 18",
+      "per use, $18.40 of $50",
+      "2.1.228, plan, ready",
+      "0.9.1, waiting",
+      "goblins-main ********4f2a, images and routing",
+      "no key, voices",
+      "Keys stay in your keychain. Goblins never see them.",
+      "5 stages, deep checking",
+      "20 GB limit",
+      "Work that has not landed is never cleared.",
+    ],
+    label,
+  );
+  assert.equal(await settings.getByText("dana@atlas.example", { exact: true }).count(), 3, `${label}: one account per provider for dana`);
+  assert.equal(await settings.getByRole("button", { name: "Add an account" }).count(), 4, `${label}: each provider can add an account`);
+  await assertNamed(settings, "button", ["Update all", "Update Goblins", "Sign in Gemini CLI", "Replace OpenRouter key", "Remove OpenRouter key", "Add key for ElevenLabs", "Lower limit", "Raise limit", "Clear now"], label);
+  await assertNamed(settings, "img", ["limit reached", "signed in"], label);
+  await assertNamed(settings, "checkbox", ["Auto update agents and connectors, when idle"], label);
+
+  const help = scene("Settings and Help").getByRole("region", { name: "Help", exact: true });
+  await assertNamed(help, "textbox", ["Ask the CEO"], label);
+  await assertShown(help, ["Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Ask first or Away", "Send", "Stop a goblin"], label);
+  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Shift", "Tab", "Enter", "Esc"], `${label}: the keys worth knowing`);
+
+  const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
+  await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M", "Figures come from each provider. Nothing is estimated."], label);
+  await assertNamed(
+    usage,
+    "img",
+    [
+      "Plans: dana 62% of week, team until Thursday, dana until Dec 18",
+      "Per use: goblins-main $18.40 of $50",
+      "GitHub Actions: atlas 412 min, $3.30, shop-api 338 min, $2.70",
+      "Context 84% full",
+      "Context 91% full",
+    ],
+    label,
+  );
+  const context = scene("Usage").getByRole("region", { name: "Login tests", exact: true });
+  await assertShown(context, ["84%", "843K of 1M", "90%", "compacts at"], label);
+  await assertNamed(context, "img", ["What fills the context of Login tests: Messages 772K, Tools 47K, System 11K, Skills 10K, Memory 3K, Free 157K"], label);
+  await assertNamed(context, "button", ["Compact now"], label);
+
+  await assertShown(state("Settings: empty"), ["up to date, checked 2 hours ago", "No accounts yet", "No agents installed", "No CEO yet", "No keys needed yet", "No variables yet", "No connectors yet", "No playbooks yet"], label);
+  assert.equal(await state("Settings: loading").getByRole("status").count(), 1, `${label}: one loading line for the whole list`);
+  assert.equal(await state("Settings: error").getByRole("alert").count(), 1, `${label}: one error line for the whole list`);
+  await assertNamed(state("Settings: error"), "button", ["Retry"], label);
+  await assertShown(
+    state("Settings: not served yet"),
+    ["Updates are not reported yet", "Accounts are not reported yet", "Agents are not reported yet", "Keys are not reported yet", "Variables are not reported yet", "Storage is not reported yet", "Design work"],
+    label,
+  );
+  assert.equal(await state("Settings: not served yet").getByText("keychain").count(), 0, `${label}: no keychain claim while keys are not served`);
+  await assertNamed(state("Settings: storage"), "img", ["Disk use: Worktrees 8.1 GB, Build caches 6.4 GB, Package stores 3.9 GB, Agents 1.2 GB, Logs 310 MB, History 2.2 GB"], label);
+  await assertShown(state("Settings: storage"), ["11 GB can be rebuilt"], label);
+
+  await assertShown(state("Settings: nothing pending"), ["Goblins 2.0.0", "up to date, checked 2 hours ago"], label);
+  assert.equal(await state("Settings: nothing pending").locator("[data-keycap]").count(), 0, `${label}: no keycap with nothing pending`);
+  assert.equal(await state("Settings: one update").locator("[data-keycap]").count(), 1, `${label}: the one update carries the keycap`);
+  await assertNamed(state("Settings: one update"), "button", ["Update Goblins"], label);
+  await assertNamed(state("Settings: several updates"), "button", ["Update Goblins", "Update Codex", "Update GitHub", "Update all"], label);
+  assert.deepEqual(
+    await state("Settings: several updates").locator("span.font-semibold").allTextContents(),
+    ["Goblins 2.0.0", "Codex 0.147.0", "GitHub 1.3.2"],
+    `${label}: the app first, then agents, then the rest`,
+  );
+  await assertShown(state("Settings: updates in flight"), ["installing 0.148.0", "0.1.24 waits for a quiet moment", "132.0 rolled back, its check opened no page in 30 seconds"], label);
+  await assertNamed(state("Settings: updates in flight"), "img", ["installing", "waiting", "rolled back"], label);
+  await assertNamed(state("Settings: updates in flight"), "button", ["Retry Chromium"], label);
+  const notices = scene("Update notice").getByRole("status");
+  assert.deepEqual(await notices.locator("span.font-semibold").allTextContents(), ["Goblins 2.0.1", "3 updates ready"], `${label}: update notices`);
+  await assertShown(scene("Update notice"), ["faster tile resize", "Goblins, Codex, and GitHub"], label);
+  await assertNamed(scene("Update notice"), "button", ["Update", "Open"], label);
+
+  assert.equal(await state("Settings: one account").getByText("dana@atlas.example").count(), 1, `${label}: one account`);
+  await assertNamed(state("Settings: several accounts"), "button", ["Sign in dana@atlas.example"], label);
+  await assertNamed(state("Settings: plan at its limit"), "img", ["limit reached"], label);
+  await assertShown(state("Settings: models"), ["Opus 5.5", "$5 in, $25 out", "200K", "Default, Plan, Accept edits", "Low, Medium, High", "Per million tokens, models.dev, Dec 1"], label);
+  await assertNamed(state("Settings: update available"), "button", ["Update Codex", "Sign in Gemini CLI"], label);
+  await assertShown(state("Settings: agent registry"), ["Quill", "1.2.0"], label);
+  await assertNamed(state("Settings: agent registry"), "button", ["Install Quill"], label);
+  await assertShown(state("Settings: agent states"), ["0.4.1, checking", "1.2.0, per use, failed, no reply to its probe"], label);
+  await assertNamed(state("Settings: agent states"), "img", ["ready", "checking", "failed"], label);
+  assert.equal(await state("Settings: key missing").getByLabel("ElevenLabs key").getAttribute("type"), "password", `${label}: a key is typed into a password field`);
+
+  await assertShown(state("Settings: no variables"), ["No variables yet", "Kept in your keychain, handed to an agent when its session starts, never written to chats, logs or the repository."], label);
+  await assertNamed(state("Settings: no variables"), "button", ["Scope: All projects", "Scope: atlas", "Add a variable"], label);
+  await assertShown(state("Settings: plain and secret"), ["changed Dec 5, Claude Code and Codex only", "from all projects, every agent", "from all projects, changed Dec 2, every agent"], label);
+  assert.deepEqual(
+    (await state("Settings: plain and secret").locator("span.font-semibold").allTextContents()).map((text) => text.replace("​", "")),
+    ["DATABASE_URL=********", "LOG_LEVEL=debug", "NODE_ENV=development", "REGISTRY_TOKEN=********", "Add a variable"],
+    `${label}: a secret shows a fixed mask and a plain variable its value`,
+  );
+  assert.equal(await state("Settings: plain and secret").getByRole("button", { name: /^Remove / }).count(), 2, `${label}: only a project's own variables can be removed from it`);
+  await assertShown(state("Settings: quest waiting"), ["PAYMENTS_TOKEN", "Checkout review is waiting"], label);
+  await assertNamed(state("Settings: quest waiting"), "button", ["Add PAYMENTS_TOKEN"], label);
+  await assertShown(state("Settings: save failed"), ["Not saved: the keychain is locked"], label);
+  assert.equal(await state("Settings: save failed").getByLabel("Value").getAttribute("type"), "password", `${label}: a secret is changed in a password field`);
+
+  await assertShown(state("Usage: empty"), ["Nothing used yet", "No goblins at work"], label);
+  assert.equal(await state("Usage: loading").getByRole("status").count(), 2, `${label}: usage loading`);
+  assert.equal(await state("Usage: error").getByRole("alert").count(), 2, `${label}: usage error`);
+  await assertShown(state("Usage: not served yet"), ["Usage is not reported yet", "Context is not reported yet"], label);
+  await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "Minutes and cost: no documented source"], label);
+  assert.equal(await state("Usage: no documented source").getByText(/\$/).count(), 0, `${label}: no money figure without a source`);
+  await assertShown(state("Usage: context open"), ["912K of 1M", "compacts at"], label);
+  await assertNamed(state("Goblin tile: context gauge"), "button", ["Context 91% full"], label);
+}
+
+/** What the rows do when pressed, and that a typed secret stays in its field. */
+async function assertSettingsBehavior(page, consoleLines) {
+  const section = page.locator(SETTINGS_SECTION);
+  const state = (name) => section.getByRole("group", { name, exact: true });
+
+  const one = state("Settings: one account");
+  await one.getByRole("button", { name: /dana@atlas\.example/ }).click();
+  await one.getByText("Per million tokens, models.dev, Dec 1").waitFor();
+  await one.getByRole("button", { name: /dana@atlas\.example/ }).click();
+  assert.equal(await one.getByText("Opus 5.5").count(), 0, "an open account closes on a second press");
+
+  const agents = state("Settings: update available");
+  assert.equal(await agents.getByRole("button", { name: "Install Quill" }).count(), 0, "the registry stays closed until asked for");
+  await agents.getByRole("button", { name: /Add an agent/ }).click();
+  await agents.getByRole("button", { name: "Install Lantern" }).waitFor();
+
+  const pending = state("Settings: several updates");
+  const autoUpdate = pending.getByRole("checkbox", { name: /Auto update/ });
+  assert.equal(await autoUpdate.getAttribute("aria-checked"), "false");
+  await autoUpdate.click();
+  assert.equal(await autoUpdate.getAttribute("aria-checked"), "true");
+
+  const variables = state("Settings: plain and secret");
+  await variables.getByRole("button", { name: "Scope: All projects" }).click();
+  await variables.getByText("LOG_LEVEL=​info").waitFor();
+  assert.equal(await variables.getByText("from all projects").count(), 0, "nothing is inherited in the scope for all projects");
+  await variables.getByRole("button", { name: "Remove LOG_LEVEL" }).click();
+  await variables.getByRole("button", { name: "Remove LOG_LEVEL" }).filter({ hasText: "Remove" }).waitFor();
+  await variables.getByRole("button", { name: "Scope: atlas" }).click();
+  await variables.getByText("LOG_LEVEL=​debug").waitFor();
+
+  const storage = state("Settings: storage");
+  await storage.getByRole("button", { name: "Raise limit" }).click();
+  await storage.getByText("50 GB limit").waitFor();
+
+  const empty = state("Settings: no variables");
+  await empty.getByRole("button", { name: "Add a variable" }).click();
+  const value = empty.getByLabel("Value");
+  assert.equal(await value.getAttribute("type"), "text");
+  await empty.getByLabel("Name").fill("API_KEY");
+  assert.equal(await value.getAttribute("type"), "password", "a sensitive name is typed as a secret");
+  assert.equal(await empty.getByRole("checkbox", { name: /Secret/ }).count(), 0, "a sensitive name cannot be saved as plain");
+  await empty.getByText("Saved as a secret").waitFor();
+  await empty.getByLabel("Name").fill("DATABASE_URL");
+  assert.equal(await value.getAttribute("type"), "text");
+  await value.fill(`postgres://user:${TYPED_SECRET}@db.example/app`);
+  assert.equal(await value.getAttribute("type"), "password", "an address with credentials is typed as a secret");
+  await empty.getByLabel("Name").fill("2FAST");
+  await empty.getByRole("button", { name: "Save" }).click();
+  await empty.getByText("Use letters, digits and underscores").waitFor();
+
+  const failed = state("Settings: save failed");
+  await failed.getByLabel("Value").fill(TYPED_SECRET);
+  await failed.getByRole("button", { name: "Save" }).click();
+  await failed.getByText("Not saved: the keychain is locked").waitFor();
+  assert.equal(await failed.getByLabel("Value").inputValue(), TYPED_SECRET, "a failed save keeps what was typed for another try");
+
+  const keys = state("Settings: key missing");
+  const field = keys.getByLabel("ElevenLabs key");
+  await field.fill(TYPED_SECRET);
+  const leaks = await page.evaluate((secret) => {
+    const found = [];
+    if (document.body.innerText.includes(secret)) found.push("visible text");
+    if (document.documentElement.outerHTML.includes(secret)) found.push("markup");
+    return found;
+  }, TYPED_SECRET);
+  assert.deepEqual(leaks, [], "a typed secret is echoed nowhere outside its field");
+  await field.press("Enter");
+  await field.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate((secret) => document.documentElement.outerHTML.includes(secret), TYPED_SECRET), false, "a saved secret leaves nothing behind");
+  assert.deepEqual(consoleLines.filter((line) => line.includes(TYPED_SECRET)), [], "a typed secret is never logged");
+
+  await keys.getByRole("button", { name: "Remove OpenRouter key" }).click();
+  await keys.getByRole("button", { name: "Remove OpenRouter key" }).filter({ hasText: "Remove" }).waitFor();
+}
+
+/** What the engine serves today. Every other path is one it does not have: 404 to a read, 405 to a write. */
+const SERVED_TODAY = {
+  "/v2/playbooks": { playbooks: [{ id: "bug-fix", title: "Bug fix", when_to_use: "", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }] }] },
+  "/v2/catalog": {
+    schema_version: 1,
+    revision: 1,
+    document: { harnesses: [], auth_profiles: [], environments: [], browsers: [], mcp_servers: [{ id: "github", label: "GitHub", enabled: true, transport: { kind: "http", url: "https://mcp.example" }, allowed_tools: ["search_issues"] }] },
+  },
+  "/v2/portfolio/ceo": { ceo: { project_id: "atlas", chat_id: "ceo-1" } },
+  "/v2/chats/ceo-1": { chat: { id: "ceo-1", kind: "claude_code", model: "Opus 5.5", cwd: "/code/atlas", turns: [] } },
+  "/v2/projects": { projects: [{ id: "atlas", name: "atlas", cwd: "/code/atlas", created_at_ms: 1 }] },
+  "/v2/acp/registry": { agents: [{ id: "lantern", name: "Lantern", version: "0.4.1", description: "", distributions: ["npx"] }] },
+};
+
+/** The live tiles against an engine that serves only what it serves today: no figure is invented for the rest. */
+async function assertLiveTiles(page) {
+  const asked = [];
+  await page.route("**/v2/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    asked.push({ path, token: request.headers()["x-goblins-token"] });
+    const body = SERVED_TODAY[path];
+    if (body && request.method() === "GET") await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    else await route.fulfill({ status: request.method() === "GET" ? 404 : 405, body: "" });
+  });
+  const section = page.locator(SETTINGS_SECTION);
+  const settings = section.getByRole("group", { name: "Settings: live", exact: true });
+  await settings.getByRole("button", { name: "Ask the engine" }).click();
+  await settings.getByText("Bug fix", { exact: true }).waitFor();
+  await assertShown(
+    settings,
+    [
+      "Updates are not reported yet",
+      "Accounts are not reported yet",
+      "Agents are not reported yet",
+      "Keys are not reported yet",
+      "Variables are not reported yet",
+      "Storage is not reported yet",
+      "claude code",
+      "Opus 5.5",
+      "GitHub",
+      "1 tool",
+      "1 stage, standard checking",
+    ],
+    "live",
+  );
+  assert.equal(await settings.getByText(/[$%]|\d GB/).count(), 0, "live: no figure without a source");
+  await settings.getByRole("button", { name: /Add an agent/ }).click();
+  await settings.getByText("Lantern", { exact: true }).waitFor();
+  assert.equal(await settings.getByRole("button", { name: /Install/ }).count(), 0, "live: installing is not offered while installed agents are unknown");
+
+  const usage = section.getByRole("group", { name: "Usage: live", exact: true });
+  await assertShown(usage, ["Usage is not reported yet", "Context is not reported yet"], "live");
+  assert.equal(await usage.getByText(/[$%]/).count(), 0, "live: no usage figure without a source");
+
+  const paths = asked.map((request) => request.path);
+  for (const path of ["/v2/updates", "/v2/accounts", "/v2/agents", "/v2/keys", "/v2/environment", "/v2/storage", "/v2/usage", "/v2/usage/contexts", "/v2/playbooks", "/v2/catalog"]) {
+    assert.ok(paths.includes(path), `live: ${path} was not asked`);
+  }
+  assert.ok(asked.every((request) => request.token === "gallery"), "live: every request carries the token");
+  await assertClean(page, SETTINGS_SECTION, "live");
+  await page.unroute("**/v2/**");
 }
 
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.GOBLINS_TEST_CHROMIUM });
-  const page = await browser.newPage({ viewport: { width: 1320, height: 1000 } });
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
-  });
-  await page.goto(`http://127.0.0.1:${server.address().port}/#gallery`);
-  await page.getByRole("heading", { name: "Gallery" }).waitFor();
-  for (const theme of ["Night", "Light"]) {
-    await page.getByRole("button", { name: theme }).click();
+  const consoleLines = [];
+  const open = async (viewport) => {
+    const page = await browser.newPage({ viewport, timezoneId: "UTC" });
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+      consoleLines.push(message.text());
+      // A request the engine does not serve is logged by the browser itself, and is the state under test.
+      if (message.type() === "error" && !message.location().url.includes("/v2/")) errors.push(message.text());
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/#gallery`);
+    await page.getByRole("heading", { name: "Gallery" }).waitFor();
+    return page;
+  };
+  const chooseTheme = async (page, theme) => {
+    await page.getByRole("button", { name: theme, exact: true }).click();
     await page.evaluate(() => document.fonts.ready);
     await page.waitForLoadState("networkidle");
-    const found = await page.evaluate(inspectGallery);
-    for (const [rule, offenders] of Object.entries(found)) {
-      assert.deepEqual(offenders, [], `${theme}: ${rule}`);
-    }
+  };
+
+  const page = await open({ width: 1320, height: 1000 });
+  for (const theme of ["Night", "Light"]) {
+    await chooseTheme(page, theme);
+    await assertClean(page, ".ui", theme);
+    await assertSettingsContent(page, theme);
   }
+  await assertSettingsBehavior(page, consoleLines);
+  await assertClean(page, SETTINGS_SECTION, "after pressing");
+  await assertLiveTiles(page);
+  await page.close();
+
+  const phone = await open({ width: 390, height: 844 });
+  for (const theme of ["Night", "Light"]) {
+    await chooseTheme(phone, theme);
+    const label = `${theme} at phone width`;
+    const width = await phone.locator(SETTINGS_SECTION).evaluate((section) => section.getBoundingClientRect().width);
+    assert.ok(width <= 390, `${label}: the settings scenes are ${width}px wide`);
+    assert.deepEqual(await phone.evaluate(overflowing, SETTINGS_SECTION), [], `${label}: nothing reaches past the edge`);
+    await assertClean(phone, SETTINGS_SECTION, label);
+    await assertSettingsContent(phone, label);
+  }
+  await phone.close();
+
   assert.deepEqual(errors, []);
   console.log("Passed gallery button names, text sizes, border depth, clipped text and images in both themes");
+  console.log("Passed settings, usage and help content, behavior, secrecy and live empty states in both themes at desktop and phone width");
 } finally {
   await browser?.close();
   server.close();
