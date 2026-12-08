@@ -352,6 +352,11 @@ When it detects a newer version the owner gets one notice that names what change
 An update never interrupts a running turn: it installs beside the current version, passes its check, switches at a quiet moment, and the previous version stays until the new one has worked.
 A failed update rolls back by itself and says why.
 Agent and connector updates can be set to apply by themselves when idle; an update to the app always asks.
+An agent can have three things to update: the adapter the registry lists, the program that adapter drives when it is installed separately, and that program's own packages and model lists.
+The checker shows each with its installed and offered version, and never reports an agent as current because only its adapter is.
+Goblins installs a starter agent's program into its own versioned folder beside the adapter, so either can be updated, probed and rolled back alone; a program the owner installed himself is shown with its version and updated through that program's own update command, recorded as data per agent.
+After any of the three changes the same probe runs, and a session that the agent refuses for want of sign-in is reported as needing sign-in, not as a failed update.
+Shared skills keep working across an agent update without being copied or reinstalled.
 
 ## After 2.0
 
