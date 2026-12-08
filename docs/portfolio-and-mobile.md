@@ -14,6 +14,13 @@ goblinsd portfolio stop three-project-docs
 
 The assigned writable CEO conversation may call `goblins_propose_graph` with `{ "id": "stable-request-id", "plan": { ... } }` using the same plan structure. The controller checks the current owner-bound chat and persists an immutable proposal. A proposal has no launch, credential or approval authority. Home lists proposals, loads their full JSON for review, and requires separate owner authorization to start a plan. Other chats and read-only review cannot submit proposals. The owner may edit before submitting.
 
+The owner answers a stored proposal once, with the controller token.
+`POST /v2/portfolio/proposals/{id}/approve` admits exactly the stored plan through the same checks as a direct submission, in the transaction that records the approval.
+`POST /v2/portfolio/proposals/{id}/decline` takes `{"note": "..."}` with an optional note of at most 512 bytes, records the decline and admits nothing.
+Repeating an identical answer returns the recorded outcome, and a proposal answered one way cannot be answered the other way.
+The proposal listing shows `pending`, `approved` or `declined`, and the CEO reads the same state by repeating its identical proposal call.
+An approval is refused while a different plan already uses the proposed plan ID, so decline a proposal the owner edited and submitted directly.
+
 A playbook is a saved graph for one kind of work.
 The assigned CEO lists them with `goblins_playbooks` and proposes one with `goblins_propose_playbook` and `{ "id": "stable-request-id", "playbook_id": "design-work", "project_id": "...", "objective": "..." }`.
 The controller fills in the project and the objective and stores the result exactly like a `goblins_propose_graph` proposal, so the same owner review applies and nothing is launched.

@@ -1,5 +1,7 @@
 use goblins_core::{
-    portfolio_queue::{NodeSpec, Phase, PlanSpec, PortfolioQueue, Repeat},
+    portfolio_queue::{
+        NodeSpec, Phase, PlanSpec, PortfolioQueue, ProposalDecision, ProposalStatus, Repeat,
+    },
     state::{Clock, StateStore},
     tasks::TaskState,
 };
@@ -204,4 +206,233 @@ async fn ceo_proposal_is_immutable_and_does_not_authorize_dispatch() {
     assert_eq!(saved, proposal);
     restarted.submit(saved.spec).await.unwrap();
     assert!(restarted.advance(BTreeMap::new()).await.unwrap().is_some());
+}
+
+async fn proposed(dir: &tempfile::TempDir) -> PortfolioQueue {
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    queue
+        .propose("proposal".into(), "ceo".into(), spec())
+        .await
+        .unwrap();
+    queue
+}
+
+fn decline(note: Option<&str>) -> ProposalDecision {
+    ProposalDecision::Decline {
+        note: note.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn approving_a_proposal_submits_exactly_the_stored_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = proposed(&dir).await;
+
+    let outcome = queue
+        .resolve("proposal".into(), ProposalDecision::Approve)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        outcome.proposal.status,
+        ProposalStatus::Approved { .. }
+    ));
+    assert_eq!(outcome.proposal.spec, spec());
+    let plans = queue.list().await.unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].id, "three-projects");
+    assert_eq!(
+        outcome.plan.unwrap().runs[0].nodes[0].task_id,
+        plans[0].runs[0].nodes[0].task_id
+    );
+    let dispatch = queue.advance(BTreeMap::new()).await.unwrap().unwrap();
+    assert_eq!(dispatch.task["project_id"], "alpha");
+}
+
+#[tokio::test]
+async fn declining_a_proposal_records_the_note_and_submits_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = proposed(&dir).await;
+
+    let outcome = queue
+        .resolve("proposal".into(), decline(Some("Too broad for one plan")))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        &outcome.proposal.status,
+        ProposalStatus::Declined { note: Some(note), .. } if note == "Too broad for one plan"
+    ));
+    assert!(outcome.plan.is_none());
+    assert!(queue.list().await.unwrap().is_empty());
+    assert!(queue.advance(BTreeMap::new()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn resolving_an_unknown_proposal_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = proposed(&dir).await;
+
+    for decision in [ProposalDecision::Approve, decline(None)] {
+        let error = queue.resolve("missing".into(), decision).await.unwrap_err();
+
+        assert!(error.to_string().contains("unknown portfolio proposal"));
+    }
+    assert!(queue.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn repeating_an_identical_resolution_returns_the_recorded_outcome() {
+    for decision in [
+        ProposalDecision::Approve,
+        decline(None),
+        decline(Some("Not now")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = proposed(&dir).await;
+        let first = queue
+            .resolve("proposal".into(), decision.clone())
+            .await
+            .unwrap();
+
+        let repeated = queue.resolve("proposal".into(), decision).await.unwrap();
+
+        assert_eq!(repeated.proposal, first.proposal);
+        assert_eq!(
+            repeated
+                .plan
+                .map(|plan| plan.runs[0].nodes[0].task_id.clone()),
+            first.plan.map(|plan| plan.runs[0].nodes[0].task_id.clone())
+        );
+        assert!(queue.list().await.unwrap().len() <= 1);
+    }
+}
+
+#[tokio::test]
+async fn a_resolved_proposal_cannot_be_resolved_another_way() {
+    for (first, second, expected) in [
+        (decline(None), ProposalDecision::Approve, "already declined"),
+        (ProposalDecision::Approve, decline(None), "already approved"),
+        (
+            decline(Some("Not now")),
+            decline(Some("Never")),
+            "different note",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = proposed(&dir).await;
+        let recorded = queue.resolve("proposal".into(), first).await.unwrap();
+        let plans_before = queue.list().await.unwrap().len();
+
+        let error = queue.resolve("proposal".into(), second).await.unwrap_err();
+
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(
+            queue.proposal("proposal".into()).await.unwrap(),
+            recorded.proposal
+        );
+        assert_eq!(queue.list().await.unwrap().len(), plans_before);
+    }
+}
+
+#[tokio::test]
+async fn proposal_listing_shows_the_resolution_state_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open(dir.path().join("db")).unwrap();
+    let queue = PortfolioQueue::open(store.clone()).await.unwrap();
+    for id in ["waiting", "accepted", "refused"] {
+        let mut plan = spec();
+        plan.id = format!("plan-{id}");
+        queue.propose(id.into(), "ceo".into(), plan).await.unwrap();
+    }
+    queue
+        .resolve("accepted".into(), ProposalDecision::Approve)
+        .await
+        .unwrap();
+    queue
+        .resolve("refused".into(), decline(Some("Not now")))
+        .await
+        .unwrap();
+    drop(queue);
+
+    let listing = PortfolioQueue::open(store)
+        .await
+        .unwrap()
+        .proposals()
+        .await
+        .unwrap();
+
+    let state =
+        |id: &str| serde_json::to_value(listing.iter().find(|p| p.id == id).unwrap()).unwrap();
+    assert_eq!(state("waiting")["state"], "pending");
+    assert_eq!(state("accepted")["state"], "approved");
+    assert_eq!(state("refused")["state"], "declined");
+    assert_eq!(state("refused")["note"], "Not now");
+}
+
+#[tokio::test]
+async fn approval_applies_submit_validation_and_leaves_a_refused_proposal_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let queue = PortfolioQueue::open(
+        StateStore::open_with_clock(dir.path().join("db"), clock.clone()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut expiring = spec();
+    expiring.id = "expiring-plan".into();
+    expiring.deadline_ms = Some(2_000);
+    queue
+        .propose("expiring".into(), "ceo".into(), expiring)
+        .await
+        .unwrap();
+    let mut edited = spec();
+    edited.max_active = 2;
+    queue.submit(edited).await.unwrap();
+    queue
+        .propose("taken".into(), "ceo".into(), spec())
+        .await
+        .unwrap();
+    clock.0.store(2_000, Ordering::SeqCst);
+
+    let expired = queue
+        .resolve("expiring".into(), ProposalDecision::Approve)
+        .await
+        .unwrap_err();
+    let conflicting = queue
+        .resolve("taken".into(), ProposalDecision::Approve)
+        .await
+        .unwrap_err();
+
+    assert!(expired.to_string().contains("deadline has already passed"));
+    assert!(conflicting.to_string().contains("different work"));
+    for id in ["expiring", "taken"] {
+        assert_eq!(
+            queue.proposal(id.into()).await.unwrap().status,
+            ProposalStatus::Pending
+        );
+    }
+    assert_eq!(queue.list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_decline_note_must_be_short_nonblank_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = proposed(&dir).await;
+    let oversized = "n".repeat(513);
+
+    for note in ["", "   ", "nul\0byte", oversized.as_str()] {
+        let error = queue
+            .resolve("proposal".into(), decline(Some(note)))
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("decline note"), "{error}");
+    }
+    assert_eq!(
+        queue.proposal("proposal".into()).await.unwrap().status,
+        ProposalStatus::Pending
+    );
 }

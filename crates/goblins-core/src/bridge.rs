@@ -4,6 +4,7 @@
 use crate::{
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
+    portfolio_queue::ProposalStatus,
     projects::{ProjectService, WriteContext, validate_id},
     state::{StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
@@ -311,7 +312,17 @@ impl BridgeService {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
         let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
-        Ok(json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false}))
+        Ok(match proposal.status {
+            ProposalStatus::Pending => {
+                json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false})
+            }
+            ProposalStatus::Approved { .. } => {
+                json!({"proposal_id":proposal.id,"status":"approved","plan_id":proposal.spec.id})
+            }
+            ProposalStatus::Declined { note, .. } => {
+                json!({"proposal_id":proposal.id,"status":"declined","owner_note":note})
+            }
+        })
     }
 
     pub async fn call(&self, scope: &BridgeScope, call: AgentToolCall) -> Result<Value> {
@@ -663,7 +674,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_graph",
-            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner reviews and explicitly authorizes the plan in Home.",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
             json!({"id":string(),"plan":{"type":"object"}}),
             vec!["id", "plan"],
         ),
@@ -675,7 +686,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_playbook",
-            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner reviews and explicitly authorizes the plan in Home. The id names the proposal and the plan; keep it stable. Say which playbook you chose and why.",
+            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Say which playbook you chose and why.",
             json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string()}),
             vec!["id", "playbook_id", "project_id", "objective"],
         ),

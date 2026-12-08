@@ -26,6 +26,7 @@ use goblins_core::{
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
+    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
     projects::{RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
@@ -64,6 +65,14 @@ pub fn routes() -> Router<Control> {
         .route("/v2/portfolio/ceo/start", post(start_ceo))
         .route("/v2/portfolio/proposals", get(portfolio_proposals))
         .route("/v2/portfolio/proposals/{id}", get(portfolio_proposal))
+        .route(
+            "/v2/portfolio/proposals/{id}/approve",
+            post(approve_portfolio_proposal),
+        )
+        .route(
+            "/v2/portfolio/proposals/{id}/decline",
+            post(decline_portfolio_proposal),
+        )
         .route(
             "/v2/portfolio/plans",
             get(portfolio_plans).post(submit_portfolio_plan),
@@ -392,32 +401,69 @@ async fn portfolio_proposal(
         json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
     ))
 }
+async fn approve_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
+    if proposal.status == ProposalStatus::Pending {
+        validate_task_templates(&c, &proposal.spec).await?;
+    }
+    Ok(Json(serde_json::to_value(
+        c.app
+            .portfolio_queue
+            .resolve(id, ProposalDecision::Approve)
+            .await?,
+    )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclineProposal {
+    #[serde(default)]
+    note: Option<String>,
+}
+async fn decline_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<DeclineProposal>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app
+            .portfolio_queue
+            .resolve(id, ProposalDecision::Decline { note: r.note })
+            .await?,
+    )?))
+}
 async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
 }
-async fn submit_portfolio_plan(
-    State(c): State<Control>,
-    Json(spec): Json<goblins_core::portfolio_queue::PlanSpec>,
-) -> ApiResult<Json<Value>> {
+/// The typed checks every plan passes before admission, whether the owner
+/// submits it directly or approves a stored proposal.
+async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result<()> {
     for node in &spec.nodes {
-        if !node.task.is_object() || node.task.get("id").is_some() {
-            return Err(anyhow::anyhow!("portfolio tasks must omit id").into());
-        }
+        ensure!(
+            node.task.is_object() && node.task.get("id").is_none(),
+            "portfolio tasks must omit id"
+        );
         let mut template = node.task.clone();
         template["id"] = json!("portfolio-validation");
         let task: TaskRequest =
             serde_json::from_value(template).context("invalid portfolio task template")?;
         c.app.projects.get(&task.project_id).await?;
-        if task.title.trim().is_empty()
-            || task.instruction.trim().is_empty()
-            || task.gate.argv.is_empty()
-        {
-            return Err(anyhow::anyhow!(
-                "task requires a title, instruction, and verification command"
-            )
-            .into());
-        }
+        ensure!(
+            !task.title.trim().is_empty()
+                && !task.instruction.trim().is_empty()
+                && !task.gate.argv.is_empty(),
+            "task requires a title, instruction, and verification command"
+        );
     }
+    Ok(())
+}
+async fn submit_portfolio_plan(
+    State(c): State<Control>,
+    Json(spec): Json<PlanSpec>,
+) -> ApiResult<Json<Value>> {
+    validate_task_templates(&c, &spec).await?;
     Ok(Json(
         json!({"plan": c.app.portfolio_queue.submit(spec).await?}),
     ))
