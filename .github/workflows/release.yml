@@ -1,0 +1,727 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+  TAURI_CLI: '@tauri-apps/cli@2.13.0'
+
+jobs:
+  gate:
+    name: Check the version tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the version tag and the commit it names
+        id: tag
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            echo "::error::Run this workflow from a version tag: under 'Use workflow from' choose the tag, not a branch."
+            exit 1
+          fi
+          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "$RELEASE_TAG" =~ $pattern ]]; then
+            echo "::error::The tag must be a version such as v2.0.0 or v2.0.0-rc.1."
+            exit 1
+          fi
+          commit="$(git rev-parse HEAD)"
+          if [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$commit" ]]; then
+            echo "::error::The tag no longer names the commit this run started from; run the workflow again from the tag."
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          app_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' apps/desktop/src-tauri/tauri.conf.json)"
+          if [[ "$app_version" != "$version" ]]; then
+            echo "::error::The tag is $RELEASE_TAG but apps/desktop/src-tauri/tauri.conf.json gives version $app_version; tag a commit whose app version is $version."
+            exit 1
+          fi
+          if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
+          {
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+      - name: Require a stable tag to be on main with every v2.0 gate closed
+        if: steps.tag.outputs.prerelease == 'false'
+        env:
+          COMMIT: ${{ steps.tag.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main; then
+            echo "::error::$RELEASE_TAG names a commit that main does not hold; a stable tag must be on main."
+            exit 1
+          fi
+          if ! python3 scripts/production-preflight.py --require-complete; then
+            echo "::error::A v2.0 gate is open or lacks evidence (report above), so no stable release is built."
+            exit 1
+          fi
+
+  engine:
+    name: Build and check the Linux engine and Home
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Run every source check and package the engine archive from the tagged commit
+        run: sh scripts/package-dev.sh "$RUNNER_TEMP/engine"
+      - name: Keep the engine archive for the installers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  engine-sign:
+    name: Sign the engine archive the Windows installer carries
+    needs: [gate, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Require the engine signing key
+        env:
+          ENGINE_SIGNING_KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+        run: |
+          missing=()
+          for name in ENGINE_SIGNING_KEY ENGINE_SIGNING_PUBLIC_KEY; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment is missing ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release-manifest.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine
+      - name: Sign the engine manifest and verify it with the engine public key
+        env:
+          ENGINE_SIGNING_KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          archive="$(find "$RUNNER_TEMP/engine" -maxdepth 1 -name 'code-goblins-v2-dev-*.tar.gz' -type f -print)"
+          test -f "$archive"
+          signed="$RUNNER_TEMP/engine-signature"
+          mkdir "$signed"
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          (umask 077 && printf '%s\n' "$ENGINE_SIGNING_KEY" > "$private/engine.pem")
+          printf '%s\n' "$ENGINE_SIGNING_PUBLIC_KEY" > "$signed/release-key.pem"
+          python3 scripts/release-manifest.py sign --archive "$archive" --commit "$COMMIT" --platform linux-x86_64 \
+            --key "$private/engine.pem" --manifest "$signed/manifest.json" --signature "$signed/manifest.sig"
+          python3 scripts/release-manifest.py verify --archive "$archive" --commit "$COMMIT" --platform linux-x86_64 \
+            --key "$signed/release-key.pem" --manifest "$signed/manifest.json" --signature "$signed/manifest.sig"
+      - name: Keep the engine signature for the Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-signature
+          path: ${{ runner.temp }}/engine-signature/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Build the Linux package
+    needs: [gate, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Linux webview build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine
+      - name: Carry the engine and Home from the engine archive into the package
+        run: |
+          set -euo pipefail
+          archive="$(find "$RUNNER_TEMP/engine" -maxdepth 1 -name 'code-goblins-v2-dev-*.tar.gz' -type f -print)"
+          test -f "$archive"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/engine"
+          unpacked="${archive%.tar.gz}"
+          runtime=apps/desktop/src-tauri/runtime
+          mkdir -p "$runtime/web"
+          cp "$unpacked/bin/goblinsd" "$runtime/goblinsd"
+          cp -R "$unpacked/web/." "$runtime/web/"
+          cp LICENSE "$runtime/LICENSE"
+          cp apps/web/NOTICE.md "$runtime/NOTICE.md"
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt "$runtime/"
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+      - name: Native icons
+        working-directory: apps/desktop
+        run: npx --yes "$TAURI_CLI" icon ../web/src/assets/goblin-app.png
+      - name: Build the Debian package
+        working-directory: apps/desktop
+        run: npx --yes "$TAURI_CLI" build --ci --bundles deb -- --locked
+      - name: Name the package for the release
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -type f -print)"
+          test -f "$package"
+          mkdir release
+          cp "$package" "release/Code-Goblins_${VERSION}_amd64.deb"
+      - name: Keep the Linux package for update signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-installer
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-build:
+    name: Build the Windows program
+    needs: gate
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Prepare what the program embeds and the icons the installer uses
+        run: |
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          mkdir -p apps/desktop/src-tauri/runtime
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cd apps/desktop
+          npx --yes "$TAURI_CLI" icon ../web/src/assets/goblin-app.png
+      - name: Build the Windows program without an installer
+        working-directory: apps/desktop
+        run: npx --yes "$TAURI_CLI" build --ci --no-bundle -- --locked
+      - name: Gather the program, its icons and the pinned Herdr Core the installer carries
+        run: |
+          set -euo pipefail
+          mkdir windows-program
+          cp apps/desktop/src-tauri/target/release/goblins-desktop.exe windows-program/
+          cp -R apps/desktop/src-tauri/icons windows-program/icons
+          curl --fail --silent --show-error --location --max-time 60 \
+            https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz \
+            -o windows-program/herdr-core-linux-x86_64.tar.gz
+          (cd windows-program && printf '%s\n' 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  herdr-core-linux-x86_64.tar.gz' | sha256sum --check)
+      - name: Keep the program for the signing job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-program
+          path: windows-program/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-sign:
+    name: Make and sign the Windows installer
+    needs: [gate, engine, engine-sign, windows-build]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require the Windows signing identity
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+        run: |
+          missing=()
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID SIGNING_ENDPOINT SIGNING_ACCOUNT SIGNING_PROFILE SIGNING_PUBLISHER; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment is missing ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-program
+          path: windows-program
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: engine
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-signature
+          path: engine
+      - name: Place the program, its icons and the signed engine the installer carries
+        run: |
+          set -euo pipefail
+          tauri=apps/desktop/src-tauri
+          mkdir -p "$tauri/target/release" "$tauri/runtime/engine"
+          cp windows-program/goblins-desktop.exe "$tauri/target/release/"
+          cp -R windows-program/icons "$tauri/icons"
+          cp LICENSE "$tauri/runtime/LICENSE"
+          cp engine/code-goblins-v2-dev-*.tar.gz engine/manifest.json engine/manifest.sig engine/release-key.pem \
+            windows-program/herdr-core-linux-x86_64.tar.gz scripts/install-development.py scripts/release-manifest.py \
+            "$tauri/runtime/engine/"
+      - name: Install the pinned Rust, Tauri CLI and Azure Artifact Signing module before signing in
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+          npm install --prefix tauri-cli --ignore-scripts --no-audit --no-fund "$TAURI_CLI"
+          pwsh -NoProfile -NonInteractive -Command 'Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Force -Repository PSGallery'
+      - name: Sign in to Azure through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Make the installer, signing the program, the NSIS plugins, the uninstaller and the installer
+        working-directory: apps/desktop
+        env:
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+          SIGNING_FAILURES: ${{ runner.temp }}/windows-signing-failures.txt
+        run: node ../../tauri-cli/node_modules/@tauri-apps/cli/tauri.js bundle --ci --bundles nsis --config src-tauri/tauri.release.windows.conf.json
+      - name: Fail when any file did not sign
+        shell: pwsh
+        env:
+          SIGNING_FAILURES: ${{ runner.temp }}/windows-signing-failures.txt
+        run: |
+          if (Test-Path -LiteralPath $env:SIGNING_FAILURES) {
+            Get-Content -LiteralPath $env:SIGNING_FAILURES | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+      - name: Check the installer carries a valid timestamped signature from the publisher and name it for the release
+        shell: pwsh
+        env:
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath apps/desktop/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected one NSIS installer, found $($installers.Count)." }
+          $signature = Get-AuthenticodeSignature -FilePath $installers[0].FullName
+          if ($signature.Status -ne 'Valid') { throw "The installer is not validly signed: $($signature.Status) $($signature.StatusMessage)" }
+          $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ($publisher -ne $env:SIGNING_PUBLISHER) { throw "The installer is signed by '$publisher', not '$env:SIGNING_PUBLISHER'." }
+          if (-not $signature.TimeStamperCertificate) { throw 'The installer signature carries no timestamp.' }
+          New-Item -ItemType Directory -Path release | Out-Null
+          Copy-Item -LiteralPath $installers[0].FullName -Destination "release/Code-Goblins_$($env:VERSION)_x64-setup.exe"
+      - name: Keep the signed installer for update signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-installer
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-build:
+    name: Build the macOS app
+    needs: [gate, engine]
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine
+      - name: Build the macOS engine and carry it and Home into the app
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p goblinsd
+          archive="$(find "$RUNNER_TEMP/engine" -maxdepth 1 -name 'code-goblins-v2-dev-*.tar.gz' -type f -print)"
+          test -f "$archive"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/engine"
+          unpacked="${archive%.tar.gz}"
+          runtime=apps/desktop/src-tauri/runtime
+          mkdir -p "$runtime/web"
+          cp target/release/goblinsd "$runtime/goblinsd"
+          "$runtime/goblinsd" --version
+          cp -R "$unpacked/web/." "$runtime/web/"
+          cp LICENSE "$runtime/LICENSE"
+          cp apps/web/NOTICE.md "$runtime/NOTICE.md"
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt "$runtime/"
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+      - name: Native icons
+        working-directory: apps/desktop
+        run: npx --yes "$TAURI_CLI" icon ../web/src/assets/goblin-app.png
+      - name: Build the app without signing it
+        working-directory: apps/desktop
+        run: npx --yes "$TAURI_CLI" build --ci --bundles app --no-sign -- --locked
+      - name: Pack the app with its permissions for the signing job
+        run: tar -C apps/desktop/src-tauri/target/release/bundle/macos -cf "$RUNNER_TEMP/macos-app.tar" "Code Goblins.app"
+      - name: Keep the unsigned app for the signing job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-app
+          path: ${{ runner.temp }}/macos-app.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-sign:
+    name: Sign, notarise and staple the macOS app and disk image
+    needs: [gate, macos-build]
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Require the Apple signing identity and notarisation key
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          missing=()
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_SIGNING_IDENTITY; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment is missing ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-app
+          path: ${{ runner.temp }}/macos
+      - name: Unpack the app
+        run: tar -C "$RUNNER_TEMP/macos" -xf "$RUNNER_TEMP/macos/macos-app.tar"
+      - name: Import the Developer ID certificate into a temporary keychain
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          certificate="$(mktemp)"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security import "$certificate" -k "$keychain" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          read -r -a existing <<< "$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          if ! security find-identity -v -p codesigning "$keychain" | grep -Fq "\"$APPLE_SIGNING_IDENTITY\""; then
+            echo "::error::The certificate in APPLE_CERTIFICATE does not hold the identity named in APPLE_SIGNING_IDENTITY."
+            exit 1
+          fi
+      - name: Sign the engine and the app with the hardened runtime and a secure timestamp
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/macos/Code Goblins.app"
+          engine="$app/Contents/Resources/runtime/goblinsd"
+          xattr -cr "$app"
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$engine"
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          for code in "$engine" "$app"; do
+            details="$(codesign --display --verbose=2 "$code" 2>&1)"
+            if ! grep -Fxq "Authority=$APPLE_SIGNING_IDENTITY" <<< "$details"; then
+              echo "::error::$code is not signed by $APPLE_SIGNING_IDENTITY."
+              exit 1
+            fi
+            if ! grep -q '^Timestamp=' <<< "$details"; then
+              echo "::error::$code carries no secure timestamp."
+              exit 1
+            fi
+            if ! grep -Fq '(runtime)' <<< "$details"; then
+              echo "::error::$code is not signed with the hardened runtime."
+              exit 1
+            fi
+          done
+      - name: Notarise and staple the app and the disk image, and pack the app as the update bundle
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          printf '%s\n' "$APPLE_API_KEY" > "$private/notary.p8"
+          notary=(--key "$private/notary.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          answer() {
+            python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$private/notarisation.json" "$1" 2>/dev/null || true
+          }
+          notarise() {
+            xcrun notarytool submit "$1" "${notary[@]}" --wait --timeout 1h --output-format json > "$private/notarisation.json" || true
+            status="$(answer status)"
+            if [[ "$status" != Accepted ]]; then
+              id="$(answer id)"
+              if [[ -n "$id" ]]; then xcrun notarytool log "$id" "${notary[@]}" || true; fi
+              echo "::error::Apple did not accept $(basename "$1") for notarisation (status: ${status:-no answer})."
+              exit 1
+            fi
+          }
+          gatekeeper() {
+            target="$1"
+            shift
+            if ! verdict="$(spctl --assess --verbose=4 "$@" "$target" 2>&1)"; then
+              echo "$verdict"
+              echo "::error::Gatekeeper rejects $(basename "$target")."
+              exit 1
+            fi
+            echo "$verdict"
+            if ! grep -Fq 'source=Notarized Developer ID' <<< "$verdict"; then
+              echo "::error::Gatekeeper does not see $(basename "$target") as notarised Developer ID code."
+              exit 1
+            fi
+          }
+          work="$RUNNER_TEMP/macos"
+          app="$work/Code Goblins.app"
+          release="$RUNNER_TEMP/macos-release"
+          mkdir "$release"
+          ditto -c -k --keepParent "$app" "$private/app.zip"
+          notarise "$private/app.zip"
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          gatekeeper "$app" --type execute
+          COPYFILE_DISABLE=1 tar -C "$work" -czf "$release/Code-Goblins_${VERSION}_aarch64.app.tar.gz" "Code Goblins.app"
+          mkdir "$private/disk"
+          ditto "$app" "$private/disk/Code Goblins.app"
+          ln -s /Applications "$private/disk/Applications"
+          disk="$release/Code-Goblins_${VERSION}_aarch64.dmg"
+          hdiutil create -volname "Code Goblins" -srcfolder "$private/disk" -format UDZO "$disk"
+          codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$disk"
+          notarise "$disk"
+          xcrun stapler staple "$disk"
+          xcrun stapler validate "$disk"
+          gatekeeper "$disk" --type open --context context:primary-signature
+      - name: Remove the temporary keychain
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN:-}" ]]; then security delete-keychain "$KEYCHAIN"; fi
+      - name: Keep the signed disk image and update bundle for update signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-release
+          path: ${{ runner.temp }}/macos-release/
+          if-no-files-found: error
+          retention-days: 7
+
+  update-sign:
+    name: Sign the update bundles and write the update manifest
+    needs: [gate, linux, windows-sign, macos-sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Require the update signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          missing=()
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBLIC_KEY; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment is missing ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/update-manifest.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-installer
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-release
+          path: release
+      - name: Install the pinned Tauri signer before the key is in reach
+        run: npm install --prefix "$RUNNER_TEMP/tauri-cli" --ignore-scripts --no-audit --no-fund "$TAURI_CLI"
+      - name: Sign each update bundle, bound to its file name and this version
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s failglob
+          for bundle in release/*_amd64.deb release/*_x64-setup.exe release/*_aarch64.app.tar.gz; do
+            node "$RUNNER_TEMP/tauri-cli/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$VERSION" "$bundle"
+          done
+      - name: Verify every update signature with the update public key, then write the manifest and checksums
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update-manifest.py --folder release --version "$VERSION" --tag "$RELEASE_TAG" \
+            --repository "$GITHUB_REPOSITORY" --public-key "$TAURI_UPDATER_PUBLIC_KEY"
+          (cd release && sha256sum -- * > SHA256SUMS)
+      - name: Keep the signed release files for the draft
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Create the draft release for the owner to publish
+    needs: [gate, update-sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release
+      - name: Check every file against its checksum
+        working-directory: release
+        run: sha256sum --check SHA256SUMS
+      - name: Write the release notes
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          COMMIT: ${{ needs.gate.outputs.commit }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Code Goblins $VERSION, built from commit \`$COMMIT\`."
+            echo
+            if [[ "$PRERELEASE" == true ]]; then
+              echo "This is a pre-release. Its update manifest is \`preview.json\`, so the stable update channel, which reads \`latest.json\` from the latest release, never offers it."
+              echo
+            fi
+            echo "- Windows (x64, runs the engine inside WSL2): the installer, the program, its uninstaller and the NSIS plugins are Authenticode-signed with a timestamp."
+            echo "- macOS (Apple silicon): the disk image and the app are signed with Developer ID, notarised and stapled."
+            echo "- Linux (x86_64): a Debian package."
+            echo "- Every update bundle has a \`.sig\` that verifies with the Code Goblins update public key."
+            echo
+            echo "SHA-256 of every file:"
+            echo
+            echo '```'
+            cat release/SHA256SUMS
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+      - name: Create the draft release, never published here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--draft --verify-tag --title "Code Goblins $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
