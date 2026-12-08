@@ -80,7 +80,7 @@ test("a quest row is named for the quest and carries its latest goblin, role, re
   });
   const crew = buildCrew(sources({ tasks: [quest], chats: [chat("planner"), chat("pip", { kind: "claude_code", turns: [turn("running")] })] }));
   assert.deepEqual(crew, [
-    { id: "quest:Login tests", chatId: "pip", persona: "builder", state: "working", title: "Login tests", roleName: "Builder", repository: "Atlas", harness: "claude_code" },
+    { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "builder", state: "working", title: "Login tests", roleName: "Builder", repository: "Atlas", harness: "claude_code" },
   ]);
 });
 
@@ -110,6 +110,7 @@ test("a goblin outside a quest stays while it is live or recent, then leaves", (
 test("a goblin outside a quest is named for its conversation and its repository only on an exact match", () => {
   const stray = chat("stray", { title: null, cwd: "/elsewhere", turns: [turn("running")] });
   const [member] = buildCrew(sources({ chats: [stray] }));
+  assert.equal(member.questId, null);
   assert.equal(member.title, "Untitled");
   assert.equal(member.repository, null);
   assert.equal(member.roleName, "Goblin");

@@ -6,6 +6,7 @@ import { launcherResults, SUGGESTION_COUNT } from "./launcher-search.ts";
 const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => ({
   id: `goblin:${title}`,
   chatId: title,
+  questId: null,
   persona: "general",
   state: "idle",
   title,
@@ -17,7 +18,7 @@ const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => (
 
 const CREW = ["Login tests", "Checkout review", "Export speed", "Deploy script"].map((title) => member(title));
 const EVERYONE = [...CREW, member("Old cleanup", { roleName: "Builder", repository: "Atlas", harness: "codex" })];
-const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help" } as const;
+const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests" } as const;
 const titles = (query: string, isListingAll = false) => launcherResults(query, CREW, EVERYONE, isListingAll).map((result) => (result.kind === "goblin" ? result.member.title : TOOL_TITLES[result.kind]));
 
 test("with no search the launcher suggests a few goblins from active work", () => {
@@ -41,6 +42,9 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["context", ["Usage"]],
   ["help", ["Help"]],
   ["keys", ["Settings", "Help"]],
+  ["quest", ["Quests"]],
+  ["checks", ["Quests"]],
+  ["rules", ["Quests"]],
   ["zzz", []],
 ];
 

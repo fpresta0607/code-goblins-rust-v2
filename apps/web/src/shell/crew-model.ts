@@ -5,6 +5,7 @@ import type { Chat, CeoBinding, Project, TaskRecord } from "../workspace-api";
 export type CrewMember = {
   id: string;
   chatId: string | null;
+  questId: string | null;
   persona: string;
   state: GoblinState;
   title: string;
@@ -68,7 +69,11 @@ function latestGoblinStep(task: TaskRecord): TaskRecord["steps"][number] | undef
   return latest;
 }
 
-function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
+export function isQuestInPlay(task: Pick<TaskRecord, "state" | "cleanup">): boolean {
+  return task.state !== "cancelled" && task.cleanup !== "removed";
+}
+
+export function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
   const step = latestGoblinStep(task);
   const chat = sources.chats.find((candidate) => candidate.id === step?.chat_id);
   const role = step ? roleForStage(step.kind) : "neutral";
@@ -76,6 +81,7 @@ function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
   return {
     id: `quest:${task.id}`,
     chatId: chat?.id ?? null,
+    questId: task.id,
     persona: personaForRole(role),
     state: questState(task, goblinState, sources.isFresh),
     title: task.title,
@@ -90,6 +96,7 @@ function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
   return {
     id: `goblin:${chat.id}`,
     chatId: chat.id,
+    questId: null,
     persona: personaForRole(role),
     state: chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)),
     title: chat.title || "Untitled",
@@ -101,7 +108,7 @@ function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
 
 /** One row per quest still in play, then one per goblin working outside a quest. Newest first. */
 export function buildCrew(sources: CrewSources): CrewMember[] {
-  const quests = sources.tasks.filter((task) => task.state !== "cancelled" && task.cleanup !== "removed");
+  const quests = sources.tasks.filter(isQuestInPlay);
   const questChatIds = new Set(quests.flatMap((task) => task.steps.flatMap((step) => (step.chat_id ? [step.chat_id] : []))));
   const goblins = sources.chats.filter((chat) => {
     if (chat.id === sources.ceo?.chat_id || questChatIds.has(chat.id)) return false;
