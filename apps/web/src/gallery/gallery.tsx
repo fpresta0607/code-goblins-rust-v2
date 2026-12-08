@@ -12,6 +12,7 @@ import { LauncherScene } from "./launcher-scene";
 import { PlanProposalScene } from "./plan-proposal-scene";
 import { PlanReviewScene } from "./plan-review-scene";
 import { PlanSection } from "./plan-section";
+import { QuestsSection } from "./quests-section";
 import { SessionScene } from "./session-scene";
 import { SettingsSection } from "./settings-section";
 import { StreamDetailSection } from "./stream-detail-section";
@@ -67,6 +68,7 @@ export function Gallery() {
       <CardsSection />
       <TileSection />
       <PlanSection />
+      <QuestsSection />
       <GallerySection id="scenes" title="Scenes">
         <FirstLaunchScene />
         <HomeScene waitingCount={1} />

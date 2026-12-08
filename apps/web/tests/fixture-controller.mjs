@@ -20,6 +20,8 @@ const UNSERVED_ROUTES = [
   /^\/v2\/environment(\/|$)/,
   /^\/v2\/projects\/[^/]+\/environment(\/|$)/,
   /^\/v2\/chats\/[^/]+\/compact$/,
+  /^\/v2\/tasks\/[^/]+\/checks$/,
+  /^\/v2\/projects\/[^/]+\/rules$/,
 ];
 
 export function isUnservedRoute(address) {
@@ -316,6 +318,9 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     agents: null,
+    gates,
+    questChecks: new Map(),
+    rules: new Map(),
     install,
   };
   async function install(page) {
@@ -748,6 +753,10 @@ export function createFixtureController() {
           if (existing >= 0) context[existing] = entry;
           else context.push(entry);
           value = { entry };
+        } else if (parts[2] === "projects" && parts[4] === "gates" && parts.length === 6 && method === "GET") {
+          const gate = gates.find((candidate) => candidate.project_id === parts[3] && candidate.id === parts[5]);
+          assert.ok(gate, "only a gate the project ran can be read");
+          value = { gate };
         } else if (
           parts[2] === "projects" &&
           parts[4] === "gates" &&
@@ -874,6 +883,8 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/acp/registry" && method === "GET") value = { agents: fixture.registry };
         else if (url.pathname === "/v2/playbooks" && method === "GET") value = { playbooks: fixture.playbooks };
         else if (url.pathname === "/v2/updates" && method === "GET" && fixture.updates) value = fixture.updates;
+        else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
+        else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
         else if (parts[2] === "updates" && parts[5] === "apply" && method === "POST" && fixture.updates) {
           const update = fixture.updates.updates.find((u) => u.kind === parts[3] && u.id === parts[4]);
           assert.ok(update, "only a reported update can be applied");

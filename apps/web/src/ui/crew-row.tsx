@@ -10,18 +10,20 @@ type CrewRowProps = Pick<HTMLAttributes<HTMLButtonElement>, "data-feature"> & {
   title: string;
   detail: ReactNode;
   isOpen?: boolean;
+  isExpanded?: boolean;
   isLive?: boolean;
   isCollapsed?: boolean;
   onSelect?: () => void;
 };
 
-export function CrewRow({ persona, state, title, detail, isOpen = false, isLive = false, isCollapsed = false, onSelect, "data-feature": feature }: CrewRowProps) {
+export function CrewRow({ persona, state, title, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect, "data-feature": feature }: CrewRowProps) {
   return (
     <button
       type="button"
       data-feature={feature}
       onClick={onSelect}
       aria-current={isOpen ? "true" : undefined}
+      aria-expanded={isExpanded}
       aria-label={isCollapsed ? title : undefined}
       title={isCollapsed ? title : undefined}
       className={joinClasses(
