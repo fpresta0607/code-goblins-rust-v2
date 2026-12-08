@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 49 of them are required for v2.0 and 30 are deferred until after the release.
+The December 6 list had 79 gates; 50 of them are required for v2.0 and 29 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -48,6 +48,14 @@ A2UI describes the components the CEO generates, within an allowlisted Goblins c
 In 2.0 each machine runs its own controller with its own state.
 Git and the project's host are the only layer an owner's machines share: branches, pull requests and issues.
 Running a task on a paired worker, and keeping two controllers in step, are after 2.0.
+Everything runs on the owner's machine, and Goblins starts no cloud machine.
+On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the installer prepares.
+Reviewers, and agents run through ACP, run inside a Bubblewrap file sandbox that is read-only or limited to the project.
+Browser control in 2.0 is Chrome driven over its own remote protocol through an MCP server and shown in the Browser tile; it needs no browser extension.
+Control of the owner's whole desktop is after 2.0.
+Goblins never bills: each agent is charged by its provider under the account it is signed in with.
+The agent registry is the one list from which every agent is installed and updated, Claude Code and Codex included.
+Whether an agent then runs through ACP or through its native driver is decided per agent by qualification, and the owner sees one list either way.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
@@ -97,6 +105,9 @@ Preserve native session identity.
 Do not silently fall back after dispatch.
 Show that a task stalled on one harness resumes on another in the same worktree.
 No undocumented provider quota scraping or token copying.
+Settings shows each agent's installed version, whether its work is charged to a plan or per use, and one action: install, update or sign in.
+Installing or updating an agent from the registry is one press, and a newly installed agent is probed before its first quest.
+The CEO warns before a quest would spend per-use credit, and says so when a plan has hit its limit and when it resets.
 The owner sees two modes, Ask first and Away, switched with Shift Tab and shown by the outline of the composer.
 The CEO's harness and model are chosen at setup and changed in Settings; goblins are routed; the composer asks for neither a model nor a project.
 Routing is on after the V1 import without hand-editing a file: every task is classed, and its card shows the lane, the model, the effort, the fallback and the reason.
@@ -166,6 +177,8 @@ Test single-machine operation without Redis.
   A new owner reaches a working CEO without opening a terminal or editing a file.
   Accounts and provider keys are listed in Settings with their logos and what each is used for; a key is entered once, stored in the operating system's keychain, never shown again and never passed to an agent as text.
   The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
+  A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in, and on Windows the launcher unlocks the Linux keyring with the owner's Windows sign-in so nothing is asked at each start.
+  Where no keyring is available, keys are kept in an owner-only encrypted file.
   Sign-in state is checked, not declared: a login is shown as ready only after the engine has seen it work, and when a provider reports an expired or missing login the engine marks it not ready and raises a sign-in step card.
   Later launches reopen the durable assigned CEO without duplicating turns.
   Distinguish supported in-app controls from host-managed settings, and require clean-install and restart qualification.
@@ -236,6 +249,7 @@ Every task, branch and receipt records the installation that made it.
 
 - [ ] H05 Linux, macOS and Windows/WSL2 installers.
 - [ ] H06 Dependency and harness setup wizard.
+- [ ] H07 Signed update packages and verified rollback.
 - [ ] H08 State backup, recovery and safe uninstall.
 - [ ] H09 Complete V1 migration rehearsal.
 - [ ] H11 Updated README with actual final application screenshots.
@@ -251,6 +265,8 @@ The database file is owner-only wherever the controller is started.
 No unsupported native Windows or platform claim.
 Require platform-specific signing and release checks for every distributed artifact.
 Publication needs the owner's explicit approval at that time.
+The app checks for a signed update, and Settings offers it as one press: it waits for running quests or carries them across, keeps the previous version, and rolls back if the new one does not start.
+The installer and updater also check Herdr Core and Chrome, and offer the same one press when either is out of date.
 
 ## After 2.0
 
@@ -299,7 +315,6 @@ Mobile and updates:
 - H02 Mobile code review and Command Center decisions.
 - H03 Private Tailscale access and device revocation.
 - H04 Push notifications and reconnect behavior.
-- H07 Signed update packages and verified rollback.
 - H10 Live multi-machine, multi-provider and performance tests.
 
 ### Results already recorded for deferred items

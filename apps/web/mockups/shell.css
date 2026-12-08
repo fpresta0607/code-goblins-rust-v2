@@ -253,6 +253,9 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .settings .group-label { padding: 0 0 var(--space-1); }
 .settings .launcher-search { margin-bottom: var(--space-2); }
 .text-btn.is-waiting { color: var(--color-waiting); }
+.app-mark { width: var(--space-6); height: var(--space-6); margin: 0 var(--space-1); }
+.settings .row { padding: var(--space-2) 0; }
+.settings .row > svg { width: var(--icon-lg); height: var(--icon-lg); }
 .keyrow { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-md); }
 .keyrow > span { margin-left: var(--space-2); color: var(--color-muted); }
 kbd { display: inline-grid; place-items: center; min-width: var(--space-6); height: var(--space-6); padding: 0 var(--space-2); border-radius: var(--radius-control); background: var(--color-tint); font: 500 var(--text-xs)/1 var(--font-mono); }
