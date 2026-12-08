@@ -668,6 +668,45 @@ async fn run_case(name: &str, root: PathBuf) {
                 .count();
             assert_eq!(pushes, 0);
         }
+        "rejected_push_is_a_definite_failure_naming_the_branch" => {
+            let other = fixture.root.join("other clone");
+            fs::create_dir(&other).unwrap();
+            git(&other, &["init", "--quiet", "--initial-branch", BRANCH]);
+            git(&other, &["config", "user.name", "Other"]);
+            git(&other, &["config", "user.email", "other@example.invalid"]);
+            git(&other, &["config", "commit.gpgsign", "false"]);
+            fs::write(other.join("other.md"), "different history\n").unwrap();
+            git(&other, &["add", "other.md"]);
+            git(&other, &["commit", "--quiet", "-m", "Different commit"]);
+            git(
+                &other,
+                &[
+                    "push",
+                    "--quiet",
+                    fixture.remote.to_str().unwrap(),
+                    &format!("HEAD:refs/heads/{BRANCH}"),
+                ],
+            );
+
+            let request = fixture.ship_request("ship");
+            let record = fixture
+                .gates
+                .ship("project", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(record.state, "failed", "{record:?}");
+            let message = record.error.as_deref().unwrap();
+            assert!(message.contains(BRANCH), "{message}");
+            assert!(
+                message.contains("already exists on the remote with different commits"),
+                "{message}"
+            );
+            assert_eq!(fixture.gh_count("create"), 0);
+            let before = fixture.effects();
+            let retry = fixture.gates.ship("project", request).await.unwrap();
+            assert_eq!(retry.state, "failed");
+            assert_eq!(fixture.effects(), before);
+        }
         _ => panic!("unknown isolated delivery case"),
     }
 }
@@ -700,6 +739,11 @@ fn queued_merge_head_change_is_observed_without_repeating_merge() {
 #[test]
 fn lost_merge_reply_does_not_repeat_ready_or_merge() {
     isolated_case("lost_merge_reply_does_not_repeat_ready_or_merge");
+}
+
+#[test]
+fn rejected_push_is_a_definite_failure_naming_the_branch() {
+    isolated_case("rejected_push_is_a_definite_failure_naming_the_branch");
 }
 
 #[test]
