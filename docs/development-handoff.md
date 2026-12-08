@@ -23,12 +23,17 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 - Shell wiring, merged as `af7604c`: new event kinds in the stream, plan approve and decline, Settings, Usage and Help as tiles, the first run walk in three cards, and the slash menu in the CEO's composer.
   The web checks pass on the merged result; where the engine does not serve a route the tile says "not reported yet" and offers no control.
 - Agent install, merged as `39b85bb` with open review findings listed under work in flight.
+- The repository rules, merged as `558ca03`: `scripts/test_repo_rules.py` with its records in `scripts/repo-rules.json`, six checks that `scripts/check.sh` runs.
+  They are: no em dash, no unrecorded markdown file, and counts that may only go down for process creation, engine sleeps, web timers and comment lines in code.
+  A branch that adds to a count fails at merge and must remove what it added; a count that fell lowers its record; only the owner raises one.
+  Nine tests in other `scripts/test_*.py` modules error on Windows because they need POSIX calls; the suite passes on Linux, where the checks run.
 
 ## Work in flight
 
 Status as of December 8 at 15:10 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
-Nothing has been pushed to `feat/v2-integration` since `2382733`; pushes are batched because each one starts the long desktop builds, and the next is due once the repository rules branch has landed and passed.
+`feat/v2-integration` was pushed on December 8 with everything up to the repository rules merge and this section; pushes are batched because each one starts the long desktop builds.
+On `558ca03` the scripts suite passed in the Linux clone and the web checks passed on Windows; the engine checks last ran on `39b85bb`, and nothing under `crates/` changed between the two.
 
 Each of these is a local branch in its own worktree under the main checkout's `.claude/worktrees/`, unmerged unless stated, and backed up to GitHub under the `wip/` name where one is shown.
 To finish one: read its last commits, merge it into `feat/v2-integration` with `--no-ff`, run the checks below on the merged result, then push.
@@ -43,7 +48,9 @@ A worker listed as running belongs to that session; if the session has ended, re
   - The owner decided on December 8 that an update asking for a fresh sign-in keeps the working version running (acceptance document, section H); the code still switches at once and must change.
   - The engine and the web contract disagree on two replies: the engine sends an agent's icon as an https address where the contract accepts only a same-origin path, and the sign-in reply is `{agent, sign_in}` where the contract expects `{card_id}`.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
-  Running; the load test is what remains.
+  Reported with the fifty request load test green and four engine defects fixed, the largest a chat step that read every conversation on each pass.
+  Not merged: its history cost test failed about one run in four because it demanded an exact SQLite step count; it is being changed to require a small fixed bound when a thousand items of history are added, and the full suite has not passed on the branch yet.
+  Its work makes these lines of `docs/portfolio-and-mobile.md` wrong, still to be corrected: 30, 54, 56, 57 and 119.
 - `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): merged as `af7604c`.
   A second round is running on it for ten items: a code review's findings (an update that can be applied twice, a first-run CEO card that offers agents that are not ready and binds a project silently, an error lost after a partial start, a rejected reply that vanishes, a slash menu that can list nothing, merged compactions, first-run state lost on a view switch), the slash menu missing from goblin tiles, a browser test in `tests/home.browser.mjs` near line 479 that failed once, and a disclaimer line in the Usage tile that `DESIGN.md` forbids.
 - `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
@@ -55,10 +62,6 @@ A worker listed as running belongs to that session; if the session has ended, re
   It has never run and cannot be proven until the owner has placed credentials and a pre-release tag is run.
   As written it reads, from an environment named `release`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, the variables `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`, `SIGNING_PUBLISHER` and `APPLE_SIGNING_IDENTITY`, and the repository variables `TAURI_UPDATER_PUBLIC_KEY` and `ENGINE_SIGNING_PUBLIC_KEY`.
   It also needs the version in `tauri.conf.json`, still 0.1.0, set to the tag's version, and the installer does not yet prepare WSL.
-- `worktree-agent-af9aa8069d499d8f7`: `scripts/test_repo_rules.py`, six rules as checks: no em dash, no unrecorded markdown file, and counts that may only go down for process creation, engine sleeps, web timers and comments in code.
-  Built in commits `11c0a45`, `bfdaa15` and `b27be14` with its records in `scripts/repo-rules.json`, and being brought up to date with the shell wiring merge before it lands.
-  An in-flight branch that adds to one of those counts fails at merge and must remove what it added; a count that fell lowers its record.
-  Nine tests in other `scripts/test_*.py` modules error on Windows because they need POSIX calls; the suite passes on Linux, where the checks run.
 - The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
 
 ## Remaining work, in order
@@ -98,8 +101,8 @@ On December 8 the owner added a verification standard, to be built into that wor
 - Pushing: on December 8 the owner was asked whether `feat/v2-integration` may be pushed after each merge that passes its checks, and answered "Yes keep working", asking for all work to continue until a signed V2 install is available.
   Merging to `main`, a release tag and the website deploy were not part of that question and still need his word at the time.
 - The owner's rules of December 8 for every change: no comments in code, with constraints put into names, types, tests and checks; no new markdown file without his request; no timer, sleep or retry as a fix; fix the root cause.
-  `scripts/test_repo_rules.py` enforces what can be enforced once the branch `worktree-agent-af9aa8069d499d8f7` lands, and `scripts/check.sh` runs it.
-  Existing comments, about 2,160 lines of which 1,040 are Rust doc comments, are still in the tree; removing them and turning the ones that state a rule into checks is a separate pass for a quiet tree.
+  `scripts/test_repo_rules.py` enforces what can be enforced, and `scripts/check.sh` runs it.
+  Existing comments, about 2,190 lines of which some 1,040 are Rust doc comments, are still in the tree; removing them and turning the ones that state a rule into checks is a separate pass for a quiet tree.
 - A new worktree starts from `main`, far behind this branch; fast-forward it to the integration tip first.
 - Run at most two engine build workers at once; disk is short and each build folder costs several gigabytes.
 - Never add a web dependency from Windows without checking `npm ci` on Linux; `apps/web/src/lockfile.test.ts` names what went missing.
