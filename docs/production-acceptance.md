@@ -141,7 +141,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 ### B. Universal harness
 
 - [ ] B01 Production ACP driver using the official Rust SDK.
-- [ ] B02 Claude Code, Codex, Gemini CLI, and OpenCode or Pi.
+- [ ] B02 Claude Code, Codex, Gemini CLI, OpenCode and Pi.
 - [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
@@ -428,6 +428,6 @@ Inspect the [V1 load map](https://github.com/fpresta0607/code-goblins/blob/c6c34
 2. Design system: `DESIGN.md`, tokens, art, primitives, gallery and design checks.
 3. New shell: crew sidebar, CEO chat, tiles and one stream renderer.
 4. CEO loop: approve and decline, wake, worker messages.
-5. Harnesses: Codex, Gemini CLI and OpenCode qualified over ACP.
+5. Harnesses: Claude Code, Codex, Gemini CLI, OpenCode and Pi qualified over ACP.
 6. Verified delivery: review, acceptance evidence, merge trains and risk-based escalation.
 7. Remaining v2.0 gates, then installers and publication from a frozen, qualified `main`.
