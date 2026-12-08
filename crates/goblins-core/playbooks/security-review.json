@@ -1,0 +1,38 @@
+{
+  "id": "security-review",
+  "title": "Security review",
+  "when_to_use": "An audit of sign-in, payments, secrets, data handling or a release candidate, where the result is a report and no code is written.",
+  "default_tier": "critical",
+  "stages": [
+    {
+      "id": "scan",
+      "title": "Read-only scan",
+      "role": "plan",
+      "depends_on": [],
+      "task_class": "deep",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Scan the project for security problems relevant to: {objective}\n\nRead only. Cover input validation, authentication and authorization, secrets handling, dependency exposure and unsafe defaults. Record each finding with its file, the evidence and a severity. Do not change any file."
+    },
+    {
+      "id": "review",
+      "title": "Independent review of the scan",
+      "role": "review",
+      "depends_on": ["scan"],
+      "task_class": "deep",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Independently review the security scan for: {objective}\n\nConfirm or dispute each finding against the actual code, and look for what the scan missed. Report concrete findings only and do not edit anything."
+    },
+    {
+      "id": "report",
+      "title": "Write the report",
+      "role": "plan",
+      "depends_on": ["review"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Write the security report for: {objective}\n\nList the confirmed findings by severity with evidence and a recommended fix for each, and mark what was disputed or left unchecked. Do not change application code."
+    }
+  ]
+}

@@ -42,7 +42,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-dispatch",
         source: "docs/contract/dispatch.md",
-        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. The assigned CEO can propose a bounded DAG with goblins_propose_graph; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency.",
+        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency.",
     },
     Procedure {
         name: "ceo-home",

@@ -1,0 +1,80 @@
+{
+  "id": "design-work",
+  "title": "Design work",
+  "when_to_use": "A new or reworked screen, flow or component where the look and feel matter and the owner should approve a direction before the build.",
+  "default_tier": "deep",
+  "stages": [
+    {
+      "id": "research",
+      "title": "Research references",
+      "role": "plan",
+      "depends_on": [],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [
+        {
+          "id": "mobbin",
+          "is_optional": true,
+          "fallback": "use references the owner supplies or public pages"
+        }
+      ],
+      "instruction": "Project {project}. Gather real-world references for this design objective: {objective}\n\nCollect at least five references, say what makes each one work, and record the findings in the project notes. Do not change application code."
+    },
+    {
+      "id": "direction",
+      "title": "Propose a direction as pictures",
+      "role": "plan",
+      "depends_on": ["research"],
+      "task_class": "build",
+      "skills": ["frontend-design"],
+      "connectors": [],
+      "instruction": "Project {project}. From the research notes, propose two or three distinct design directions for: {objective}\n\nShow each direction as pictures the owner can compare, with a short rationale and a recommendation. The owner approves one direction before any build starts. Do not change application code."
+    },
+    {
+      "id": "build",
+      "title": "Build from tokens",
+      "role": "implement",
+      "depends_on": ["direction"],
+      "task_class": "build",
+      "skills": ["shadcn"],
+      "connectors": [
+        {
+          "id": "context7",
+          "is_optional": true,
+          "fallback": "read the installed package sources and their published documentation"
+        },
+        {
+          "id": "21st",
+          "is_optional": true,
+          "fallback": "build from the project's own components"
+        },
+        {
+          "id": "magic-patterns",
+          "is_optional": true,
+          "fallback": "build from the project's own components"
+        }
+      ],
+      "instruction": "Project {project}. Build the approved direction for: {objective}\n\nUse the project's design tokens and existing components. Add no raw colours, sizes or fonts that the tokens already cover, and support both themes."
+    },
+    {
+      "id": "critique",
+      "title": "Critique against DESIGN.md",
+      "role": "review",
+      "depends_on": ["build"],
+      "task_class": "build",
+      "skills": ["web-design-guidelines", "design-loop"],
+      "connectors": [],
+      "instruction": "Project {project}. Critique the built work for: {objective}\n\nJudge it against the project's DESIGN.md in both the light and the dark theme, on a different model than the one that built it. Report concrete findings with the file and the rule they break. Do not edit the candidate."
+    },
+    {
+      "id": "browser-test",
+      "title": "Browser test with screenshots",
+      "role": "verify",
+      "depends_on": ["critique"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Run the built work for: {objective} in a real browser. Walk the main flow in both themes and at a narrow and a wide viewport, attach screenshots as evidence, and report anything broken or inconsistent with the approved direction."
+    }
+  ]
+}

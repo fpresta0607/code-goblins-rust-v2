@@ -11,6 +11,7 @@ pub mod integrations;
 pub mod mcp;
 pub mod mobile;
 pub mod orchestration;
+pub mod playbooks;
 pub mod portfolio;
 pub mod portfolio_queue;
 pub mod projects;
@@ -29,5 +30,6 @@ pub mod workflow;
 pub mod workspace;
 
 pub mod bridge;
+pub mod checking;
 
 pub mod worker_ledger;
