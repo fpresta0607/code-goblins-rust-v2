@@ -268,6 +268,17 @@ export function loopTicks(loop: SpriteLoop): number {
   return loop.steps.reduce((total, step) => total + step.ticks, 0);
 }
 
+/** When each frame starts, as a fraction of the loop. */
+export function frameStarts(loop: SpriteLoop): number[] {
+  const total = loopTicks(loop);
+  let elapsed = 0;
+  return loop.steps.map((step) => {
+    const start = elapsed / total;
+    elapsed += step.ticks;
+    return start;
+  });
+}
+
 /** The cells that differ between two frames. */
 export function changedCells(before: SpriteFrame, after: SpriteFrame): number {
   let count = 0;

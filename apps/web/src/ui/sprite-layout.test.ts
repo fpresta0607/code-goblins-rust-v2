@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GOBLIN_ACTIVITIES, GOBLIN_LOOPS, SPRITE_SIZE, changedCells, loopTicks, stripPaths, type SpriteFrame } from "./sprite-layout.ts";
+import { GOBLIN_ACTIVITIES, GOBLIN_LOOPS, SPRITE_SIZE, changedCells, frameStarts, loopTicks, stripPaths, type SpriteFrame } from "./sprite-layout.ts";
 
 // A frame that redraws more than a quarter of the grid reads as a cut, not as a move.
 const MAX_CHANGED_CELLS = (SPRITE_SIZE * SPRITE_SIZE) / 4;
@@ -73,6 +73,13 @@ test("only done and failed play once", () => {
 test("every activity has its own still frame", () => {
   const stills = GOBLIN_ACTIVITIES.map((activity) => GOBLIN_LOOPS[activity].steps[GOBLIN_LOOPS[activity].still].frame.join("\n"));
   assert.equal(new Set(stills).size, GOBLIN_ACTIVITIES.length);
+});
+
+test("frameStarts places each frame after the ticks held before it", () => {
+  const frame = [".".repeat(SPRITE_SIZE)];
+  const loop = { steps: [2, 1, 5].map((ticks) => ({ frame, ticks })), isOnce: false, still: 0 };
+  assert.equal(loopTicks(loop), 8);
+  assert.deepEqual(frameStarts(loop), [0, 0.25, 0.375]);
 });
 
 test("changedCells counts the cells that differ", () => {
