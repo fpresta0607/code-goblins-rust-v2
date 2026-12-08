@@ -8,7 +8,9 @@ on:
       - 'crates/**'
       - 'Cargo.*'
       - 'scripts/native-desktop-smoke.sh'
+      - 'scripts/mark-msi-program.py'
       - '.github/workflows/native-desktop.yml'
+      - '.github/workflows/check-windows-installer-content.yml'
   workflow_dispatch:
 
 permissions:
@@ -190,3 +192,126 @@ jobs:
         run: |
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
+
+  windows-installer:
+    name: Windows MSI build, unsigned, for the installer content check
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.placed.outputs.version }}
+      msi_version: ${{ steps.placed.outputs.msi_version }}
+      archive: ${{ steps.placed.outputs.archive }}
+      program_sha256: ${{ steps.placed.outputs.program_sha256 }}
+      archive_sha256: ${{ steps.placed.outputs.archive_sha256 }}
+      manifest_sha256: ${{ steps.placed.outputs.manifest_sha256 }}
+      signature_sha256: ${{ steps.placed.outputs.signature_sha256 }}
+      license_sha256: ${{ steps.placed.outputs.license_sha256 }}
+      install_script_sha256: ${{ steps.placed.outputs.install_script_sha256 }}
+      manifest_script_sha256: ${{ steps.placed.outputs.manifest_script_sha256 }}
+      release_key_sha256: ${{ steps.placed.outputs.release_key_sha256 }}
+      herdr_sha256: ${{ steps.placed.outputs.herdr_sha256 }}
+      installer_sha256: ${{ steps.installer.outputs.installer_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out files with the line endings git stores, as the release bundle does
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.13.0'
+      - name: Install the locked Tauri CLI
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare what the program embeds and the icons the installer uses
+        run: |
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          mkdir -p apps/desktop/src-tauri/runtime
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cd apps/desktop
+          ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+      - name: Build the Windows program without an installer, as the release does
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri build --ci --no-bundle -- --locked
+      - name: Mark the program for MSI updates and place stand-in engine files under their release names
+        id: placed
+        run: |
+          set -euo pipefail
+          tauri=apps/desktop/src-tauri
+          program="$tauri/target/release/goblins-desktop.exe"
+          python scripts/mark-msi-program.py "$program"
+          archive="code-goblins-v2-dev-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
+          engine="$tauri/runtime/engine"
+          mkdir -p "$engine"
+          for name in "$archive" manifest.json manifest.sig release-key.pem herdr-core-linux-x86_64.tar.gz; do
+            printf 'Stand-in for %s in a pull request build; no engine is built or signed here.\n' "$name" > "$engine/$name"
+          done
+          cp scripts/install-development.py scripts/release-manifest.py "$engine/"
+          version="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$tauri/tauri.conf.json")"
+          digest() { sha256sum "$1" | cut -d ' ' -f 1; }
+          {
+            echo "version=$version"
+            echo "msi_version=${version/-/.}"
+            echo "archive=$archive"
+            echo "program_sha256=$(digest "$program")"
+            echo "archive_sha256=$(digest "$engine/$archive")"
+            echo "manifest_sha256=$(digest "$engine/manifest.json")"
+            echo "signature_sha256=$(digest "$engine/manifest.sig")"
+            echo "license_sha256=$(digest "$tauri/runtime/LICENSE")"
+            echo "install_script_sha256=$(digest "$engine/install-development.py")"
+            echo "manifest_script_sha256=$(digest "$engine/release-manifest.py")"
+            echo "release_key_sha256=$(digest "$engine/release-key.pem")"
+            echo "herdr_sha256=$(digest "$engine/herdr-core-linux-x86_64.tar.gz")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Bundle the unsigned MSI around the marked program, as the release does
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri bundle --ci --bundles msi --no-sign --no-binary-patching
+      - name: Name the MSI as the release does and hand over its SHA-256
+        id: installer
+        env:
+          VERSION: ${{ steps.placed.outputs.version }}
+        run: |
+          set -euo pipefail
+          installer="$(find apps/desktop/src-tauri/target/release/bundle/msi -maxdepth 1 -name '*.msi' -type f -print)"
+          test -f "$installer"
+          mkdir windows-installer
+          named="windows-installer/Code-Goblins_${VERSION}_x64.msi"
+          cp "$installer" "$named"
+          echo "installer_sha256=$(sha256sum "$named" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the unsigned MSI for the content check
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-installer-development
+          path: windows-installer/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-installer-content:
+    name: Check the Windows MSI holds exactly the expected content
+    needs: windows-installer
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-windows-installer-content.yml
+    with:
+      ref: ${{ github.sha }}
+      artifact: windows-installer-development
+      file: Code-Goblins_${{ needs.windows-installer.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-installer.outputs.installer_sha256 }}
+      msi-version: ${{ needs.windows-installer.outputs.msi_version }}
+      program-sha256: ${{ needs.windows-installer.outputs.program_sha256 }}
+      archive: ${{ needs.windows-installer.outputs.archive }}
+      archive-sha256: ${{ needs.windows-installer.outputs.archive_sha256 }}
+      manifest-sha256: ${{ needs.windows-installer.outputs.manifest_sha256 }}
+      signature-sha256: ${{ needs.windows-installer.outputs.signature_sha256 }}
+      license-sha256: ${{ needs.windows-installer.outputs.license_sha256 }}
+      install-script-sha256: ${{ needs.windows-installer.outputs.install_script_sha256 }}
+      manifest-script-sha256: ${{ needs.windows-installer.outputs.manifest_script_sha256 }}
+      release-key-sha256: ${{ needs.windows-installer.outputs.release_key_sha256 }}
+      herdr-sha256: ${{ needs.windows-installer.outputs.herdr_sha256 }}
