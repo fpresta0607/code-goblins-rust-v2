@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 44 of them are required for v2.0 and 35 are deferred until after the release.
+The December 6 list had 79 gates; 45 of them are required for v2.0 and 34 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -69,6 +69,7 @@ The CEO starts a task, is woken exactly once when it finishes or asks a question
 Exercise child cap, independent routing, cancellation, priority and resource starvation.
 Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
+Each goblin gets a stable generated name, shown with its quest, its repository and its harness.
 
 ### B. Universal harness
 
@@ -85,6 +86,7 @@ Preserve native session identity.
 Do not silently fall back after dispatch.
 Show that a task stalled on one harness resumes on another in the same worktree.
 No undocumented provider quota scraping or token copying.
+Harness, model and reasoning effort are chosen from the composer, before and during a conversation, and the permission mode can be stepped from the keyboard.
 
 ### C. Chat and generative UI
 
@@ -110,6 +112,8 @@ Preserve composer state on refresh and across two clients; conflicts must not lo
 Execute shell only from explicit controls under scoped resources and permissions.
 AG-UI carries text, tool calls, sub-agent activity, state and permission interrupts with stable identities, and a reconnect replays nothing twice.
 Validate A2UI schemas and keep partial or invalid output inert.
+V1 composer parity: a slash-command and skill list, `@` file mentions with search, `!` shell mode, attachments by paste, drop and picker with a long paste kept as a file, drafts that survive a reload, Up and Down history recall, Escape to stop, and an interrupt key.
+V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking folded to one line, a plan card, a picture viewer, copy and a timestamp on each message, and text zoom.
 
 - Evidence C02 | PASS | bdf1b8c3241f675b979afd1bf664718dfa6eeb6f | Windows 11 x86_64 | Node 24.13.0, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build Home, render the basic and Goblins catalogs, verify the QuestPanel font and foreground and capture it in view, then reject untrusted operations and invalid stream frames | Scripted controller and provider messages, bounded catalog rendering | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/38>
 
@@ -129,6 +133,7 @@ Test single-machine operation without Redis.
 - [ ] E02 Tiles that split, resize, maximize and swap by dragging.
 - [ ] E03 Mobbin-informed component and layout review.
 - [ ] E05 Editable Git diffs and inline review.
+- [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
 - [ ] E08 Native Command Center component annotations and agent feedback.
 - [ ] E10 Original Goblin art, light and dark themes, and reduced-motion support.
 - [ ] E11 Onboarding, alerts, settings and What's New.
@@ -145,6 +150,12 @@ The UI passes the design checks defined in `DESIGN.md`, in both themes.
 Edits must be revision-bound, invalidate verification and respect project permissions.
 Use genuine captured application screens, not generated mockups.
 Controls for unavailable backends must be disabled or explain the boundary.
+V1 Command Center parity: one card at a time with a count on its button and on the window title, a pager, number keys, and advance after each answer.
+It carries V1's card types: question, review, run request, credential, browser sign-in, update, shipped and CEO stopped.
+A review opens as a card inside the Command Center, a written answer accepts dictation and attachments, and an answer can be changed from history.
+New items raise a desktop notification.
+V1 changes parity: files listed with status letters and added and removed counts; unified, split and whole-file views; line and range comments sent to the CEO; commit history; open in the editor or the file manager; pull request, check and deploy links.
+Alerts use the dialogue frame, and What's New shows a release's changes one card at a time.
 
 ### F. Worktree safety
 
@@ -217,7 +228,6 @@ Memory:
 Development tools:
 - E04 Code editor, syntax highlighting and LSP diagnostics.
 - E06 Shared agent/human browser profiles.
-- E07 Browser tabs, screenshots, downloads and test evidence.
 - E09 Image display, editing and generated artifacts.
 
 Distributed execution:
