@@ -1,7 +1,7 @@
 //! CLI clients of the same authenticated API used by Home. These commands do
 //! not open a second controller, edit its database, or launch provider agents.
 
-use crate::{call, operation, safe_id, show};
+use crate::{call, call_within, operation, safe_id, show};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use goblins_core::{
@@ -164,6 +164,14 @@ pub enum CatalogCommand {
         #[arg(long)]
         file: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    /// Install the version the ACP registry offers into its own folder.
+    Install { id: String },
+    /// Show one agent's state and every version installed for it.
+    Status { id: String },
 }
 
 #[derive(Subcommand)]
@@ -446,6 +454,22 @@ pub async fn catalog(state: &Path, command: CatalogCommand) -> Result<()> {
                 Some(typed_json::<RouteRequest>(&file)?),
             )
             .await?
+        }
+    };
+    show(value)
+}
+
+/// An install waits for a package or an archive, so it outlasts an ordinary call.
+const AGENT_STEP: Duration = Duration::from_secs(15 * 60);
+
+pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
+    let value = match command {
+        AgentCommand::Install { id } => {
+            let path = format!("/v2/agents/{}/install", safe_id(&id)?);
+            call_within(state, "POST", &path, None, AGENT_STEP).await?
+        }
+        AgentCommand::Status { id } => {
+            call(state, "GET", &format!("/v2/agents/{}", safe_id(&id)?), None).await?
         }
     };
     show(value)

@@ -78,6 +78,11 @@ enum Command {
     Resources,
     /// List agent distributions from the official ACP registry.
     AcpRegistry,
+    /// Install agents from the ACP registry and inspect them.
+    Agent {
+        #[command(subcommand)]
+        command: commands::AgentCommand,
+    },
     /// Negotiate ACP v1 with an installed adapter on stdio and print its advertised capabilities.
     AcpProbe {
         /// Trusted local executable followed by its exact arguments.
@@ -357,6 +362,7 @@ async fn main() -> Result<()> {
         Command::Worker { command } => worker_client::run(&state_dir, command).await?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
+        Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
@@ -570,12 +576,22 @@ fn connection(state_dir: &Path) -> Result<ConnectionInfo> {
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    call_within(state_dir, method, path, body, Duration::from_secs(120)).await
+}
+
+async fn call_within(
+    state_dir: &Path,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    limit: Duration,
+) -> Result<Value> {
     let info = connection(state_dir)?;
     let origin = format!("http://{}", info.address);
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(120))
+        .timeout(limit)
         .build()?;
     let mut request = client
         .request(method.parse()?, format!("{origin}{path}"))
@@ -735,6 +751,8 @@ mod tests {
         assert!(
             Args::try_parse_from(["goblinsd", "mcp", "--bridge", "/private/bridge.json"]).is_ok()
         );
+        assert!(Args::try_parse_from(["goblinsd", "agent", "install", "codex-acp"]).is_ok());
+        assert!(Args::try_parse_from(["goblinsd", "agent", "install"]).is_err());
         assert!(
             Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
                 .is_ok()

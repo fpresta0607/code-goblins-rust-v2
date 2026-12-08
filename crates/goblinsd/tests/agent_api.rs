@@ -1,0 +1,233 @@
+//! Owner routes for agents. Herdr is an isolated protocol peer, npm and the
+//! registry are local fixtures, and the agent is the shared fake ACP agent.
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use goblins_core::{
+    agents::{AgentConfig, Fetch, FetchFuture},
+    resources::ResourcePolicy,
+    session::SessionService,
+    workflow::WorkflowService,
+};
+use goblinsd::control::{ConnectionInfo, Control, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.py");
+const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
+const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
+
+// An isolated Herdr protocol peer. It records terminals without running them.
+const PEER: &str = r#"#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+root=Path(os.environ['XDG_STATE_HOME']).parent.parent
+methods=['hello','server.status','terminal.run','terminal.get','terminal.list','terminal.read','terminal.send','terminal.keys','terminal.interrupt','terminal.kill','events.subscribe']
+for line in sys.stdin:
+    req=json.loads(line); p=req['params']; method=req['method']
+    state=json.loads((root/'runtime.json').read_text())
+    error=None
+    if method=='hello':
+        result={'generation':1,'version':'0.1.23','core':{'id':'agent-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
+    elif method=='terminal.run':
+        result={'address':'t'+str(len(state['terminals'])+1),'name':p['name'],'state':'live','argv':p['argv'],'cwd':p['cwd'],'labels':p['labels'],'pid':1000,'exit_code':None,'reason':None,'status':{'state':'idle'},'turn':0,'reported':True}
+        state['terminals'].append(result)
+    elif method=='terminal.list':
+        result={'terminals':[t for t in state['terminals'] if (p.get('all') or t['state']=='live') and all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
+    elif method in ['terminal.get','terminal.kill']:
+        result=next((t for t in state['terminals'] if t['address']==p['terminal']),None)
+        if result is None:
+            error={'code':-32000,'message':'no terminal','data':{'kind':'not_found'}}
+        elif method=='terminal.kill':
+            result.update(state='finished',pid=None,reason='killed',exit_code=None,status=None)
+    else:
+        result=None; error={'code':-32601,'message':'fixture method unavailable','data':{'kind':'not_found'}}
+    (root/'runtime.tmp').write_text(json.dumps(state)); os.replace(root/'runtime.tmp',root/'runtime.json')
+    response={'jsonrpc':'2.0','id':req['id']}
+    response['error' if error else 'result']=error or result
+    print(json.dumps(response),flush=True)
+"#;
+
+fn script(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+#[derive(Default)]
+struct LocalFetch {
+    documents: Mutex<BTreeMap<String, PathBuf>>,
+}
+
+impl Fetch for LocalFetch {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            let source = self.documents.lock().unwrap().get(url).cloned();
+            let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
+            fs::copy(source, destination)?;
+            Ok(())
+        })
+    }
+}
+
+struct Fixture {
+    root: TempDir,
+    app: Router,
+}
+
+impl Fixture {
+    async fn new(agents: Value) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::write(path("runtime.json"), br#"{"terminals":[],"sends":[]}"#).unwrap();
+        fs::create_dir(path("tools")).unwrap();
+        for (name, source) in [("hc", PEER), ("npm", FAKE_NPM)] {
+            fs::write(path("tools").join(name), script(source)).unwrap();
+            fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        fs::write(path("tools/agent.py"), script(FAKE_AGENT)).unwrap();
+        fs::write(
+            path("registry.json"),
+            json!({"version": "1.0.0", "agents": agents}).to_string(),
+        )
+        .unwrap();
+        let fetch = Arc::new(LocalFetch::default());
+        fetch
+            .documents
+            .lock()
+            .unwrap()
+            .insert(REGISTRY_URL.into(), path("registry.json"));
+        let service = SessionService::open(
+            &path("state"),
+            &path("tools/hc"),
+            "goblins-agent-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(64 * 1024 * 1024),
+                cpu_slot_budget: Some(1),
+                max_concurrent_jobs: 1,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 5_000,
+            },
+        )
+        .await
+        .unwrap();
+        let workflows = WorkflowService::open(service.clone()).await.unwrap();
+        let application = goblinsd::application::Application::open_with_agents(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            "http://127.0.0.1:32123".into(),
+            AgentConfig {
+                npm: path("tools/npm"),
+                registry_url: REGISTRY_URL.into(),
+                fetch,
+                ..AgentConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let app = router(Control {
+            app: application,
+            sessions: service,
+            workflows,
+            connection: ConnectionInfo {
+                protocol_version: 1,
+                address: "127.0.0.1:32123".parse().unwrap(),
+                instance: "test-instance-token".into(),
+                pid: 1,
+            },
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        Self { root, app }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("X-Goblins-Token", "test-instance-token")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| json!({"text":String::from_utf8_lossy(&bytes)})),
+        )
+    }
+}
+
+fn fixture_agent(mode: &str) -> Value {
+    json!({
+        "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",
+        "description": "A fixture agent",
+        "distribution": {"npx": {"package": "@fixture/fixture-agent@1.0.0", "args": [mode]}}
+    })
+}
+
+#[tokio::test]
+async fn one_request_installs_an_agent_from_the_registry_and_reports_it() {
+    let f = Fixture::new(json!([fixture_agent("agent-ready")])).await;
+
+    let (status, installed) = f
+        .call("POST", "/v2/agents/fixture-agent/install", None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    assert_eq!(installed["agent"]["id"], "fixture-agent");
+    assert_eq!(installed["agent"]["version"], "1.0.0");
+    let (status, shown) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["agent"]["version"], "1.0.0");
+    assert_eq!(shown["installs"][0]["state"], "installed");
+    let program = shown["installs"][0]["program"].as_str().unwrap();
+    let state = f.root.path().join("state").canonicalize().unwrap();
+    assert!(Path::new(program).starts_with(state.join("agents/fixture-agent/1.0.0")));
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    assert!(
+        catalog["document"]["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|profile| profile["id"] == "fixture-agent" && profile["executable"] == program)
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
+    let f = Fixture::new(json!([{
+        "id": "python-agent", "name": "Python Agent", "version": "3.0.0",
+        "distribution": {"uvx": {"package": "python-agent==3.0.0"}}
+    }]))
+    .await;
+
+    let (missing, _) = f.call("POST", "/v2/agents/nobody/install", None).await;
+    let (unsupported, body) = f
+        .call("POST", "/v2/agents/python-agent/install", None)
+        .await;
+    let (unknown, _) = f.call("GET", "/v2/agents/nobody", None).await;
+
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert_eq!(unsupported, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("uvx"));
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+}

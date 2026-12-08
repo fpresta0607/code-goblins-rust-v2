@@ -645,6 +645,16 @@ impl IntoResponse for ApiError {
                 IntegrationError::Invalid(_) | IntegrationError::Json(_) => StatusCode::BAD_REQUEST,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
+        } else if let Some(error) = self.0.downcast_ref::<goblins_core::agents::AgentError>() {
+            use goblins_core::agents::AgentError;
+            match error {
+                AgentError::Invalid(_) => StatusCode::BAD_REQUEST,
+                AgentError::NotFound(_) => StatusCode::NOT_FOUND,
+                AgentError::Conflict(_) => StatusCode::CONFLICT,
+                AgentError::Unsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                AgentError::Install(_) => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {
             use goblins_core::harness::HarnessError;
             match error {

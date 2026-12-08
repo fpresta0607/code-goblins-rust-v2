@@ -9,7 +9,7 @@ use goblins_core::{
 use rusqlite::Connection;
 use serde_json::json;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::Arc,
@@ -134,7 +134,7 @@ async fn seeds_require_prepared_provider_auth_but_never_lock_the_shell_behind_lo
     let fixture = Fixture::new().await;
     let catalog = fixture.service.catalog().await.unwrap();
     assert_eq!(catalog.revision, 1);
-    assert_eq!(catalog.document.harnesses.len(), 11);
+    assert_eq!(catalog.document.harnesses.len(), 7);
     assert!(
         catalog
             .document
@@ -180,90 +180,104 @@ const REGISTRY: &str = r#"{"version":"1.2.0","extensions":[],"agents":[
      "npx":{"package":"@example/ready@1.0.0"}}},
   {"id":"missing-agent","name":"Missing Agent","version":"2.0.0",
    "distribution":{
-     "binary":{"linux-x86_64":{"archive":"https://example.invalid/b.tgz","cmd":"./goblins-agent-that-is-not-installed"}},
      "npx":{"package":"@example/missing@2.0.0","args":["acp","--stdio"]},
      "container":{"image":"a distribution kind this build does not know"}}},
   {"id":"python-agent","name":"Python Agent","version":"3.0.0",
    "distribution":{"uvx":{"package":"python-agent==3.0.0"}}}
 ]}"#;
 
-fn registry_profile(id: &str, platform: &str) -> Result<HarnessProfile> {
-    let agents = parse_registry(REGISTRY.as_bytes()).unwrap();
+fn installed_profile(id: &str, program: &str) -> HarnessProfile {
     harness_profile(
-        agents.iter().find(|agent| agent.id == id).unwrap(),
-        platform,
+        id,
+        id,
+        Path::new(program),
+        &["--acp".to_owned()],
+        &BTreeMap::new(),
     )
-}
-
-fn command(profile: &HarnessProfile) -> Vec<String> {
-    let mut command = vec![profile.executable.to_str().unwrap().to_owned()];
-    for argument in &profile.arguments {
-        match argument {
-            ArgumentTemplate::Literal { value } => command.push(value.clone()),
-            ArgumentTemplate::ProjectDir => unreachable!("registry arguments are literal"),
-        }
-    }
-    command
+    .unwrap()
+    .0
 }
 
 #[test]
-fn a_registry_agent_becomes_an_acp_profile_through_one_function() {
-    let binary = registry_profile("ready-agent", "linux-x86_64").unwrap();
+fn an_installed_registry_agent_becomes_an_acp_profile_through_one_function() {
+    let program = Path::new("/state/agents/ready-agent/1.0.0/bin/agent");
+    let variables = BTreeMap::from([("AGENT_MODE".to_owned(), "acp".to_owned())]);
+
+    let (profile, carried) = harness_profile(
+        "ready-agent",
+        "Ready Agent",
+        program,
+        &["--acp".to_owned()],
+        &variables,
+    )
+    .unwrap();
+
     assert_eq!(
-        serde_json::to_value(&binary).unwrap(),
+        serde_json::to_value(&profile).unwrap(),
         json!({
             "id":"ready-agent","label":"Ready Agent","vendor":"custom","enabled":true,
-            "executable":"sh","arguments":[{"kind":"literal","value":"--acp"}],"protocol":"acp",
+            "executable":"/state/agents/ready-agent/1.0.0/bin/agent",
+            "arguments":[{"kind":"literal","value":"--acp"}],"protocol":"acp",
             "capabilities":["coding","review","structured_chat","streaming","resume","mcp_tools"],
-            "rank":0,"project_roots":[],"environment_id":null,"auth_profile_id":null,
+            "rank":0,"project_roots":[],"environment_id":"ready-agent-env","auth_profile_id":null,
             "mcp_server_ids":[],"browser_profile_id":null
         })
     );
-    for (id, platform, expected) in [
-        ("ready-agent", "windows-x86_64", vec!["agent.exe"]),
-        (
-            "ready-agent",
-            "darwin-aarch64",
-            vec!["npx", "@example/ready@1.0.0"],
-        ),
-        (
-            "missing-agent",
-            "darwin-aarch64",
-            vec!["npx", "@example/missing@2.0.0", "acp", "--stdio"],
-        ),
-        (
-            "python-agent",
-            "linux-x86_64",
-            vec!["uvx", "python-agent==3.0.0"],
-        ),
-    ] {
-        assert_eq!(command(&registry_profile(id, platform).unwrap()), expected);
-    }
+    let carried = carried.expect("distribution variables travel in an environment profile");
+    assert_eq!(carried.id, "ready-agent-env");
+    assert!(matches!(
+        carried.set.get("AGENT_MODE"),
+        Some(EnvironmentValue::Literal { value }) if value == "acp"
+    ));
+    let (plain, none) =
+        harness_profile("ready-agent", "Ready Agent", program, &[], &BTreeMap::new()).unwrap();
+    assert_eq!(plain.environment_id, None);
+    assert!(none.is_none());
 }
 
 #[test]
-fn an_unusable_registry_entry_is_refused_with_its_reason() {
-    let one = |distribution: serde_json::Value| {
-        let document = json!({"version":"1.0.0","agents":[
-            {"id":"agent","name":"Agent","version":"1","distribution":distribution}
-        ]});
-        let agents = parse_registry(document.to_string().as_bytes()).unwrap();
-        harness_profile(&agents[0], "linux-x86_64")
+fn the_platform_binary_is_preferred_and_a_package_is_the_fallback() {
+    let agents = parse_registry(REGISTRY.as_bytes()).unwrap();
+    let choice = |id: &str, platform: &str| {
+        let agent = agents.iter().find(|agent| agent.id == id).unwrap();
+        match agent.distribution.choose(platform) {
+            Some(DistributionChoice::Binary(binary)) => format!("binary {}", binary.cmd),
+            Some(DistributionChoice::Npx(package)) => format!("npx {}", package.package),
+            Some(DistributionChoice::Uvx(package)) => format!("uvx {}", package.package),
+            None => "none".into(),
+        }
+    };
+
+    assert_eq!(choice("ready-agent", "linux-x86_64"), "binary ./bin/sh");
+    assert_eq!(
+        choice("ready-agent", "darwin-aarch64"),
+        "npx @example/ready@1.0.0"
+    );
+    assert_eq!(
+        choice("missing-agent", "linux-x86_64"),
+        "npx @example/missing@2.0.0"
+    );
+    assert_eq!(
+        choice("python-agent", "linux-x86_64"),
+        "uvx python-agent==3.0.0"
+    );
+}
+
+#[test]
+fn an_unusable_profile_or_registry_is_refused_with_its_reason() {
+    let refused = |program: &str, variables: &[(&str, &str)]| {
+        let variables = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        harness_profile("agent", "Agent", Path::new(program), &[], &variables)
             .unwrap_err()
             .to_string()
     };
-    assert!(
-        one(json!({"binary":{"darwin-aarch64":{"cmd":"./agent"}}}))
-            .contains("no distribution for linux-x86_64")
-    );
-    assert!(one(json!({})).contains("no distribution for linux-x86_64"));
-    assert!(one(json!({"binary":{"linux-x86_64":{"cmd":"./bin/"}}})).contains("program"));
-    assert!(one(json!({"npx":{"package":"--yes"}})).contains("package"));
-    assert!(one(json!({"uvx":{"package":"two words"}})).contains("package"));
-    assert!(
-        one(json!({"npx":{"package":"agent@1","env":{"AGENT_MODE":"acp"}}}))
-            .contains("environment")
-    );
+    assert!(refused("npx", &[]).contains("absolute"));
+    assert!(refused("bin/agent", &[]).contains("absolute"));
+    assert!(refused("/opt/agent", &[("API_TOKEN", "value")]).contains("API_TOKEN"));
+    assert!(refused("/opt/agent", &[("GOBLINS_HOME", "value")]).contains("GOBLINS_HOME"));
 
     let duplicate = json!({"version":"1.0.0","agents":[
         {"id":"agent","name":"A","version":"1","distribution":{}},
@@ -275,7 +289,7 @@ fn an_unusable_registry_entry_is_refused_with_its_reason() {
 }
 
 #[tokio::test]
-async fn seeded_acp_agents_are_registry_data_and_an_unresolved_command_is_not_ready() {
+async fn starter_agents_are_offered_not_seeded_and_a_missing_program_is_not_ready() {
     let seeds = seeded_agents().unwrap();
     let ids: Vec<_> = seeds.iter().map(|agent| agent.id.as_str()).collect();
     assert_eq!(ids, ["claude-acp", "codex-acp", "gemini", "opencode"]);
@@ -286,24 +300,20 @@ async fn seeded_acp_agents_are_registry_data_and_an_unresolved_command_is_not_re
         "darwin-x86_64",
     ] {
         for agent in &seeds {
-            let profile = harness_profile(agent, platform).unwrap();
-            assert_eq!(profile.protocol, HarnessProtocol::Acp);
-            assert_eq!(profile.vendor, HarnessVendor::Custom);
+            assert!(agent.distribution.choose(platform).is_some());
         }
     }
 
     let fixture = Fixture::new().await;
     let catalog = fixture.service.catalog().await.unwrap();
-    for agent in &seeds {
-        let seeded = catalog
+    assert!(
+        catalog
             .document
             .harnesses
             .iter()
-            .find(|profile| profile.id == agent.id)
-            .expect("each seed agent is in a new catalog");
-        assert_eq!(seeded.label, agent.name);
-        assert_eq!(seeded.protocol, HarnessProtocol::Acp);
-    }
+            .all(|profile| profile.protocol != HarnessProtocol::Acp),
+        "no agent is runnable before it is installed"
+    );
 
     let mut support = native_support();
     support.harness_drivers.push(DriverSupport {
@@ -315,8 +325,8 @@ async fn seeded_acp_agents_are_registry_data_and_an_unresolved_command_is_not_re
     let snapshot = fixture
         .replace(CatalogDocument {
             harnesses: vec![
-                registry_profile("ready-agent", "linux-x86_64").unwrap(),
-                registry_profile("missing-agent", "linux-x86_64").unwrap(),
+                installed_profile("ready-agent", "/bin/sh"),
+                installed_profile("missing-agent", "/nonexistent/goblins-agent"),
             ],
             ..CatalogDocument::default()
         })
@@ -352,7 +362,7 @@ async fn seeded_acp_agents_are_registry_data_and_an_unresolved_command_is_not_re
 }
 
 #[tokio::test]
-async fn an_acp_profile_a_request_cannot_select_is_blocked_without_a_path_probe() {
+async fn an_acp_program_is_never_looked_up_on_path() {
     let fixture = Fixture::new().await;
     let mut support = native_support();
     support.harness_drivers.push(DriverSupport {
@@ -361,11 +371,14 @@ async fn an_acp_profile_a_request_cannot_select_is_blocked_without_a_path_probe(
         capabilities: BTreeSet::from([Capability::StructuredChat, Capability::Streaming]),
     });
     fixture.service.set_runtime_support(support).unwrap();
+    // `sh` is on PATH, so a lookup would find it.
+    let mut named = installed_profile("named-agent", "/bin/sh");
+    named.executable = "sh".into();
     fixture
         .replace(CatalogDocument {
             harnesses: vec![
-                registry_profile("ready-agent", "linux-x86_64").unwrap(),
-                registry_profile("missing-agent", "linux-x86_64").unwrap(),
+                installed_profile("ready-agent", "/bin/sh"),
+                named,
                 terminal("shell"),
             ],
             ..CatalogDocument::default()
@@ -378,11 +391,7 @@ async fn an_acp_profile_a_request_cannot_select_is_blocked_without_a_path_probe(
         };
         route
     };
-    for route in [
-        fixture.route(),
-        explicit("shell"),
-        explicit("missing-agent"),
-    ] {
+    for route in [fixture.route(), explicit("shell"), explicit("named-agent")] {
         let decision = fixture.service.route(&route).await.unwrap();
         let unselected = decision
             .candidates
@@ -419,9 +428,25 @@ async fn an_acp_profile_a_request_cannot_select_is_blocked_without_a_path_probe(
     );
     assert!(has_blocker(
         &selected,
-        "missing-agent",
+        "named-agent",
         RouteReasonCode::DriverUnavailable
     ));
+
+    let named = fixture
+        .service
+        .route(&explicit("named-agent"))
+        .await
+        .unwrap();
+    assert_eq!(named.selected_profile_id, None);
+    let candidate = named
+        .candidates
+        .iter()
+        .find(|candidate| candidate.profile_id == "named-agent")
+        .unwrap();
+    assert!(candidate.executable.is_none());
+    assert!(candidate.reasons.iter().any(|reason| {
+        reason.code == RouteReasonCode::ExecutableMissing && reason.message.contains("install")
+    }));
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use goblins_core::{
+    agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
     decision_model::DecisionService,
     delivery_policy::{
@@ -40,6 +41,7 @@ pub struct Application {
     pub mobile: goblins_core::mobile::MobileService,
     pub mobile_origin: std::sync::OnceLock<String>,
     pub catalog: Arc<IntegrationService>,
+    pub agents: Arc<AgentService>,
     pub ssh: goblins_core::integrations::ssh::SshConnections,
     pub workers: goblins_core::worker_ledger::WorkerLedger,
     pub chats: Arc<ChatService>,
@@ -181,6 +183,17 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
+        Self::open_with_agents(sessions, executable, origin, AgentConfig::default()).await
+    }
+
+    /// The same composition with a chosen agent source, so a test can supply
+    /// a local registry and package fixture in place of the network.
+    pub async fn open_with_agents(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+    ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
@@ -251,6 +264,13 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
+        let agents = AgentService::open(
+            sessions.store.clone(),
+            catalog.clone(),
+            &sessions.state_dir,
+            agent_config,
+        )
+        .await?;
         let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
         let gates = GateService::open(sessions.clone(), projects.clone()).await?;
         let mcp =
@@ -296,6 +316,7 @@ impl Application {
             mobile,
             mobile_origin: std::sync::OnceLock::new(),
             catalog,
+            agents,
             ssh,
             workers,
             chats,

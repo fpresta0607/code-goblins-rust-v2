@@ -54,6 +54,8 @@ pub fn routes() -> Router<Control> {
             post(delete_speech),
         )
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/agents/{id}", get(agent))
+        .route("/v2/agents/{id}/install", post(install_agent))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
@@ -294,6 +296,22 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
         json!({"agents": crate::acp_registry::discover().await?}),
     ))
 }
+
+async fn agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({
+        "agent": c.app.agents.status(&id).await?,
+        "installs": c.app.agents.installs(&id).await?
+    })))
+}
+
+async fn install_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let agents = c.app.agents.clone();
+    // The install runs to its end even when the request is abandoned, so a
+    // closed window cannot leave it half done.
+    let status = tokio::spawn(async move { agents.install(&id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"permissions":c.app.chats.permissions().await?}),

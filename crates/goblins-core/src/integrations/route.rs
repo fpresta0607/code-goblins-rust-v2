@@ -450,7 +450,11 @@ fn candidate(
             RouteSelection::Auto => !policy_profiles.contains(&profile.id),
             RouteSelection::Explicit { profile_id } => *profile_id != profile.id,
         };
-    let executable = if acp_unselected {
+    // An ACP agent runs from the absolute path its install recorded. A bare
+    // name is never looked up, so no program on PATH can stand in for one.
+    let acp_uninstalled =
+        profile.protocol == HarnessProtocol::Acp && !profile.executable.is_absolute();
+    let executable = if acp_unselected || acp_uninstalled {
         None
     } else {
         executable_path(&profile.executable, cwd)
@@ -462,6 +466,12 @@ fn candidate(
             &mut reasons,
             RouteReasonCode::DriverUnavailable,
             "ACP requires an explicit adapter profile or an owner-configured task lane",
+        );
+    } else if acp_uninstalled {
+        block(
+            &mut reasons,
+            RouteReasonCode::ExecutableMissing,
+            "this ACP agent has no installed program; install it from the registry",
         );
     } else if executable.is_none() {
         block(

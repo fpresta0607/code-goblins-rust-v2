@@ -83,13 +83,21 @@ conversations on their original driver.
 
 Agents are data.
 `crates/goblins-core/agents/registry-seed.json` holds the starter set as unchanged entries of the public ACP registry manifest, and a fetched registry document is read by the same parser.
-One function turns an entry into a catalog profile, so a new agent needs new data and no engine code.
-A binary listed for this platform is named by its program and found on PATH; otherwise the profile runs the `npx` or `uvx` package the manifest names, with its arguments.
-An entry whose distribution sets environment variables is refused for now, because a harness profile cannot carry them.
-A new catalog is seeded with these profiles; an existing catalog is not changed.
-Seeding installs nothing and starts nothing.
-An agent whose command does not resolve is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
-A routing decision that cannot select an ACP profile marks it so and does not look for its program, because a PATH miss scans every directory.
+One function turns an installed entry into a catalog profile, so a new agent needs new data and no engine code.
+An agent is installed from the registry into its own folder, `agents/<id>/<version>/` under the private state directory, by `POST /v2/agents/{id}/install` or `goblinsd agent install <id>`.
+The entry comes from the live registry, or from the starter set when the registry cannot be fetched, and the install record says which.
+A binary listed for this platform is downloaded over HTTPS, checked against the registry's SHA-256 when one is published, and unpacked with the system `tar` or `unzip`.
+Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts`, and the installed package must report the registry's version.
+An agent published only for `uvx` is refused with that reason, because this build cannot install one yet.
+The catalog profile names the absolute program inside the folder and carries the distribution's arguments; its variables travel in an environment profile named `<id>-env`.
+A distribution variable whose name looks like a credential is refused, as it is for any environment profile.
+The install record is written before anything is fetched and says `installed` only when the files are in place, and the profile joins the catalog, new or existing, after that.
+An install that fails, runs past ten minutes or is cut off by a restart is recorded as failed with the reason and repeated only when the owner asks again.
+Asking again for an installed version fetches nothing.
+A new catalog lists no ACP agent as runnable; the starter set is offered for install.
+An ACP program is never looked up on PATH: a profile without an absolute program is not eligible and says so.
+An agent whose program is missing is not eligible, the doctor report and a routing decision that selects it say why, and nothing runs in its place.
+A routing decision that cannot select an ACP profile marks it so and does not touch its program.
 
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
