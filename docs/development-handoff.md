@@ -30,8 +30,9 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 ## Work in flight
 
-Status as of December 8 at 15:10 Central, written by the session that resumed this work on another account.
+Status as of December 8 at 15:00 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
+The TLA+ models merged locally as `010b027` after that push and are not pushed yet.
 `feat/v2-integration` was pushed on December 8 with everything up to the repository rules merge and this section; pushes are batched because each one starts the long desktop builds.
 On `558ca03` the scripts suite passed in the Linux clone and the web checks passed on Windows; the engine checks last ran on `39b85bb`, and nothing under `crates/` changed between the two.
 
@@ -47,6 +48,8 @@ A worker listed as running belongs to that session; if the session has ended, re
   - Low: unpacking has no size limit and no guard against a symlink member; a manifest version named `probe` collides with the probe folder; readiness is keyed by profile id and not by the probed program; archive downloads follow redirects to any host; operation rows are written before the request is validated.
   - The owner decided on December 8 that an update asking for a fresh sign-in keeps the working version running (acceptance document, section H); the code still switches at once and must change.
   - The engine and the web contract disagree on two replies: the engine sends an agent's icon as an https address where the contract accepts only a same-origin path, and the sign-in reply is `{agent, sign_in}` where the contract expects `{card_id}`.
+  - From the TLA+ model of agent updates, each with a trace: between the catalog write and the status write of a switch the agent still reads as ready, so a new chat is routed to a version that is not signed in, for good if the engine stops there (`update.rs` `update_locked`, `switch_when_quiet`); the busy check is not atomic with the switch, because a turn can be queued under the chat service's own lock after the check; and a turn whose launch is uncertain after a stop does not block a switch (`active_executables`).
+  - Seen in the code by the modeller and not modelled: an existing chat keeps the agent version it was created with, so the long-lived CEO conversation never moves to an update; nothing returns to the previous version when a switched version then fails real work; a switch can wait forever for a quiet moment; and a first install points the catalog at the agent before its probe, with only the ready flag keeping work away.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
   Reported with the fifty request load test green and four engine defects fixed, the largest a chat step that read every conversation on each pass.
   Green on `608fa9a` after its history cost test was changed from an exact SQLite step count to a fixed bound of 64 steps across 10 and 5,000 finished items.
@@ -112,7 +115,12 @@ On December 8 the owner added a verification standard, to be built into that wor
 - Each state machine the acceptance document names (agent install, update and rollback; CEO wakes and once-only decisions; the Away switch; the merge train) becomes an explicit transition function with a test that explores every event sequence up to a bound and asserts the contract's invariants.
 - TLA+ models, for the protocols that cross a controller restart or two clients.
   On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
-  The branch `worktree-agent-a3d914e06530bbc2d` is writing models of CEO wakes with once-only decisions and of agent update with rollback, with `scripts/check-models.sh` and a CI job; it reports findings and changes no engine code.
+  `specs/tla/CeoWake.tla` and `specs/tla/AgentUpdate.tla` are merged as `010b027` with `scripts/check-models.sh` and a `models` job in `check.yml` that has not run yet.
+  Both describe the contract and pass in about a minute, 1,921,004 and 12,125 distinct states.
+  Changed to follow the code as built, they break the contract in eight ways; the variants and their traces are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\models\variants\`, which lasts only as long as that session's scratch folder.
+  The five in the CEO wake went to the CEO under load fix round: wakes lost while a successor CEO has not started, a wake duplicated after a stop, a question stored and tracked in two writes, a wake queued to a conversation that was just replaced, and an approved step left never run when the engine stops between claiming it and creating its task.
+  The three in agent updates are listed with the agent install findings.
+  A model does not check the code: after a fix, a regression test must drive the real controller through the trace.
   Lean is not installed and nothing here needs it yet.
 
 ## How to work here without losing time
