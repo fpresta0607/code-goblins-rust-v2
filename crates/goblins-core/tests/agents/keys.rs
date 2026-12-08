@@ -8,8 +8,8 @@ use goblins_core::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const GOOD_KEY: &str = "sk-or-good-recognisable-7731";
-const BAD_KEY: &str = "sk-or-bad-recognisable-7731";
+const GOOD_KEY: &str = "or-good-recognisable-7731";
+const BAD_KEY: &str = "or-bad-recognisable-7731";
 const TOKEN: &str = "registry-token-recognisable-5512";
 
 #[derive(Default)]
