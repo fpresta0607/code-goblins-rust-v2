@@ -3,7 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 50 of them are required for v2.0 and 29 are deferred until after the release.
+The December 6 list had 79 gates; 52 of them are required for v2.0 and 27 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -40,8 +40,11 @@ Herdr Core owns persistent terminals and process lifecycle.
 Linux is the core platform.
 Windows runs the Linux build through WSL2.
 macOS is a supported platform; its sandbox policy is an open decision.
-Claude Code, Codex and Pi run through their native headless drivers.
-Other agents, including Gemini CLI and OpenCode, run through the official ACP v1 SDK as catalog profiles.
+ACP is the way every agent is driven, Claude Code and Codex included, through the official SDK and the adapters in the agent registry.
+One protocol then carries everything the stream shows: message and thought chunks, tool calls with their content and diffs, terminal output, plans, helper sessions, slash commands, modes and models, usage and cost, compaction, and permission requests.
+The MCP servers in the Goblins catalog are handed to each agent when its session is created, so a connector set up once works for every agent.
+A native headless driver is kept only as a fallback for an agent whose adapter fails qualification, and the owner is told when a fallback is in use.
+Nothing provider-specific is added to the engine where the protocol already has a field for it.
 The web UI renders every agent with one stream renderer fed by AG-UI events, using the official AG-UI client and event types.
 Until the server emits tool, permission and sub-agent events over AG-UI, the turn observation journal feeds the same renderer through an adapter.
 A2UI describes the components the CEO generates, within an allowlisted Goblins catalog.
@@ -55,7 +58,6 @@ Browser control in 2.0 is Chrome driven over its own remote protocol through an 
 Control of the owner's whole desktop is after 2.0.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
 The agent registry is the one list from which every agent is installed and updated, Claude Code and Codex included.
-Whether an agent then runs through ACP or through its native driver is decided per agent by qualification, and the owner sees one list either way.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
@@ -93,6 +95,8 @@ Each goblin gets a stable generated name, shown with its quest, its repository a
 - [ ] B01 Production ACP driver using the official Rust SDK.
 - [ ] B02 Claude Code, Codex, Gemini CLI, and OpenCode or Pi.
 - [ ] B03 Native fallback for existing provider sessions.
+- [ ] B04 Isolated subscription accounts and guided login.
+- [ ] B05 Real quota monitoring and account allowance floors.
 - [ ] B06 Complete V1 smart-routing classifications.
 - [ ] B07 JEV classification, triage, evaluation and bounded spending.
 - [ ] B08 Model and reasoning-effort selection.
@@ -108,6 +112,12 @@ No undocumented provider quota scraping or token copying.
 Settings shows each agent's installed version, whether its work is charged to a plan or per use, and one action: install, update or sign in.
 Installing or updating an agent from the registry is one press, and a newly installed agent is probed before its first quest.
 The CEO warns before a quest would spend per-use credit, and says so when a plan has hit its limit and when it resets.
+The ACP client handles every session update the pinned protocol version defines; none is dropped silently, and a kind the renderer cannot draw is shown as a plain line.
+More than one account of the same provider can be signed in on one machine, each with its own isolated sign-in, and routing moves to the next account when one reaches its limit.
+Settings groups accounts under their provider and shows for each the email or key name it reports, its plan or per-use billing, what it has used against its limit and when that resets.
+A Usage tile shows this month's spend and use in one place: each plan against its limit, each per-use key in money with its cap, and GitHub Actions minutes and cost by repository, as V1 did.
+Each goblin shows how full its context is, what fills it (messages, tools, system, skills, memory) and when it will compact.
+Figures come only from what a provider or host reports through a documented interface; where none exists the tile says so and shows no estimate.
 The owner sees two modes, Ask first and Away, switched with Shift Tab and shown by the outline of the composer.
 The CEO's harness and model are chosen at setup and changed in Settings; goblins are routed; the composer asks for neither a model nor a project.
 Routing is on after the V1 import without hand-editing a file: every task is classed, and its card shows the lane, the model, the effort, the fallback and the reason.
@@ -274,8 +284,6 @@ These items are not release requirements.
 Each one moves into the list above only by an owner scope change.
 
 Harness and routing:
-- B04 Isolated subscription accounts and guided login.
-- B05 Real quota monitoring and account allowance floors.
 
 Generative UI:
 - C10 Local speech-to-text and speech history.

@@ -194,6 +194,9 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .bar { height: var(--space-3); background: var(--color-tint); }
 .bar i { display: block; height: 100%; background: var(--color-action); }
 .bar.is-before i { background: var(--color-muted); }
+.bar.is-full i { background: var(--color-waiting); }
+.bars.is-wide { width: 100%; grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto; font-size: var(--text-sm); }
+.bars > span:first-child, .bars > span:nth-child(3n + 1) { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text); }
 .shot-caption { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--color-muted); }
 
 /* A stand-in for the project's own web page, in a picture or in the Browser tile */

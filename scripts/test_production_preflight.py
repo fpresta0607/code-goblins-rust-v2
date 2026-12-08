@@ -25,7 +25,7 @@ class ProductionPreflightTests(unittest.TestCase):
 
     def test_open_contract_cannot_pass(self):
         report = MODULE.inspect(self.plan(" "))
-        self.assertEqual(len(report["open"]), 50)
+        self.assertEqual(len(report["open"]), 52)
         self.assertFalse(report["checklist_complete"])
 
     def test_gate_deferred_past_the_release_is_not_a_release_requirement(self):
