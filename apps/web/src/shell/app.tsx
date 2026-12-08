@@ -128,7 +128,8 @@ export function ShellApp() {
   };
 
   const blocker = homeBlocker(data, ceoChat !== undefined);
-  const connectionError = data.isLoaded ? data.error : "";
+  // What stands between the owner and the CEO: a lost connection first, then a wake the controller could not deliver.
+  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "");
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
   const alert = unseen && <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />;
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);

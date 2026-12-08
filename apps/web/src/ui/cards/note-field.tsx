@@ -2,17 +2,19 @@ import { IconButton } from "../icon-button";
 
 type NoteFieldProps = {
   draft: string;
+  /** What the field is for. Defaults to adding a note. */
+  label?: string;
   onDraftChange: (draft: string) => void;
   onSubmit: () => void;
   onDictate?: () => void;
 };
 
-export function NoteField({ draft, onDraftChange, onSubmit, onDictate }: NoteFieldProps) {
+export function NoteField({ draft, label = "Add a note", onDraftChange, onSubmit, onDictate }: NoteFieldProps) {
   return (
     <div className="field-frame flex items-center gap-1 rounded-control bg-sunk p-1">
       <input
-        aria-label="Add a note"
-        placeholder="Add a note"
+        aria-label={label}
+        placeholder={label}
         value={draft}
         onChange={(event) => onDraftChange(event.target.value)}
         onKeyDown={(event) => {
