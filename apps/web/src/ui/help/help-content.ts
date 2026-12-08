@@ -42,8 +42,8 @@ export const IDEAS = [
     id: "away",
     icon: "moon",
     name: "Away",
-    detail: "the mode for when you step away",
-    text: "Away is the mode for when you step away. Shift Tab switches between Away and Ask first.",
+    detail: "the mode for when you step out",
+    text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.",
     press: "Turn on",
   },
 ] as const satisfies readonly Idea[];

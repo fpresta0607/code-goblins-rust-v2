@@ -14,7 +14,7 @@ const CARDS = [
   { title: "Quests", text: "A quest is one piece of work, and it is checked before it lands.", press: "New quest" },
   { title: "Goblins", text: "Each goblin is one agent at work. Open one to watch its session.", press: "Find goblins" },
   { title: "Command Center", text: "When something needs you, it waits in the Command Center as one card.", press: "Open cards" },
-  { title: "Away", text: "Away is the mode for when you step away. Shift Tab switches between Away and Ask first.", press: "Turn on" },
+  { title: "Away", text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.", press: "Turn on" },
 ];
 
 const errors = [];
