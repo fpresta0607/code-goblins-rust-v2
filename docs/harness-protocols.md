@@ -81,6 +81,15 @@ account setup in the adapter's supported login or the catalog credential
 configuration. Goblins negotiates ACP v1 at launch and keeps existing native
 conversations on their original driver.
 
+Agents are data.
+`crates/goblins-core/agents/registry-seed.json` holds the starter set as unchanged entries of the public ACP registry manifest, and a fetched registry document is read by the same parser.
+One function turns an entry into a catalog profile, so a new agent needs new data and no engine code.
+A binary listed for this platform is named by its program and found on PATH; otherwise the profile runs the `npx` or `uvx` package the manifest names, with its arguments.
+An entry whose distribution sets environment variables is refused for now, because a harness profile cannot carry them.
+A new catalog is seeded with these profiles; an existing catalog is not changed.
+Seeding installs nothing and starts nothing.
+An agent whose command does not resolve is not eligible, the routing decision and the doctor report say why, and nothing runs in its place.
+
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
 `loadSession`. Replayed history from loading does not become output of the new
