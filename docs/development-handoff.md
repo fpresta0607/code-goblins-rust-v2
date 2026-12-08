@@ -19,6 +19,7 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 - Settings, Usage and Help as components with a typed contract in `apps/web/src/settings-api.ts`; most of its routes are proposed and not served yet.
 - The Windows desktop shell: compiles on Windows, sets up and starts the engine inside WSL2 and was proven on the owner's machine in scratch folders.
 - A lean development build profile, and a test that catches lock file entries dropped by npm on Windows.
+- The working goblin drawn as stepped frames with a loop for each activity. The live stream does not pass the activity to it yet; that is two call sites, the `working` item in `apps/web/src/stream-items.ts` and `WorkingLine` in `apps/web/src/shell/stream-block-view.tsx`, both using `goblinActivity` from `apps/web/src/ui/working-phase.ts`.
 
 ## Work in flight when this was written
 
@@ -27,7 +28,6 @@ To finish one: read its last commits, merge it into `feat/v2-integration` with `
 
 - `worktree-agent-aab51f2e4aa64f90d` (`wip/agent-install`): agent install from the registry into versioned folders, probe, protocol sign-in, plain failure reasons, routing for installed agents, setup status, update with rollback.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
-- `worktree-agent-a87cde3d4753edd84` (`wip/goblin-animation`): the working goblin redrawn as frame animation with a loop per activity.
 - `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): shell wiring: new event kinds in the stream, plan approve and decline, Settings and Usage as tiles, first run, slash menu.
 - The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
 
@@ -54,6 +54,9 @@ To finish one: read its last commits, merge it into `feat/v2-integration` with `
 - Pushing cancels the long desktop build in CI, so batch pushes.
 - Agents in WSL: Claude Code is signed in and passed a live run over ACP through `~/.local/share/goblins-v2/agents/claude-acp/0.115.1`; Codex is signed in but its plan limit lasts until December 11.
 - Start any agent in WSL from the Linux home, never from a `/mnt/c` folder.
+- Pi over ACP connects through `~/.local/share/goblins-v2/agents/pi-acp/0.0.35` but has not passed a live turn: its only provider has no balance.
+- Any run through a per-use key uses a low-cost open-weight model, on the owner's instruction of December 8. On OpenRouter that day `z-ai/glm-5.3-flash` and `qwen/qwen3.8-flash` cost about 0.10 dollars per million tokens in and 0.35 out, and `z-ai/glm-5.4` and `qwen/qwen4-max` about 1.40 in and 4.40 out. Look the price up before a run and never pick a premium model.
+- The no-mistakes program, skill and daemon are removed from the Linux side, and Goblins never uses them; deliver through the checks above.
 
 ## Waiting on the owner
 
