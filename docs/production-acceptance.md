@@ -92,6 +92,8 @@ Windows builds are signed with V1's signing setup under a V2 identity, and Mac b
 The owner places signing and notarisation credentials in the protected release environment himself; no agent reads or handles them.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
+Delivery inside Goblins goes only through its own gate, which follows V1's no-mistakes delivery policy.
+The no-mistakes program and skill stay installed for the owner's own use and are never handed to a goblin, so two gates cannot act on the same work.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
 No independent cloud spend, credentials or subscription entitlements are inferred from this plan.
 
