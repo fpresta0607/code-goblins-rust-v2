@@ -298,26 +298,10 @@ try {
   await expect(workingGoblin).toHaveAttribute("data-activity", "searching");
   await page.mouse.move(0, 0);
   await review("ceo-streaming");
-  ceoJournal.push(
-    row(ceoTurn, 6, "tool_end", null, { id: "t2" }, 2400),
-    row(ceoTurn, 7, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
-    row(ceoTurn, 8, "tool_end", null, { id: "t3" }, 5900),
-    row(ceoTurn, 9, "thought_chunk", "A kind this build does not know."),
-    row(ceoTurn, 10, "message", "Pip found the cause: the session token refreshes after it has already expired."),
-    row(ceoTurn, 11, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }),
-  );
-  ceoTurn.state = "completed";
-  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
-  await working.waitFor({ state: "hidden" });
-  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
-  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
-  await ceo.getByText("3.4s", { exact: true }).waitFor();
-  await ceo.getByText("Thought chunk").waitFor();
-  await ceo.getByText("GitHub", { exact: true }).waitFor();
-  assert.equal(posts("/queue").length, 1, "a turn is sent once");
-
   const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
   await dockField.fill("/");
+  await expect(dockField).toHaveAttribute("aria-expanded", "false");
+  ceoJournal.push(row(ceoTurn, 6, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }));
   await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);
   await expect(dockField).toHaveAttribute("aria-expanded", "true");
   await page.mouse.move(0, 0);
@@ -336,6 +320,22 @@ try {
   await dockField.fill("");
   assert.equal(posts("/queue").length, 1, "picking a command sends nothing");
   assert.equal(posts("/cancel").length, 0, "Escape on the menu stops nothing");
+  ceoJournal.push(
+    row(ceoTurn, 7, "tool_end", null, { id: "t2" }, 2400),
+    row(ceoTurn, 8, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
+    row(ceoTurn, 9, "tool_end", null, { id: "t3" }, 5900),
+    row(ceoTurn, 10, "thought_chunk", "A kind this build does not know."),
+    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired."),
+  );
+  ceoTurn.state = "completed";
+  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
+  await working.waitFor({ state: "hidden" });
+  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
+  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
+  await ceo.getByText("3.4s", { exact: true }).waitFor();
+  await ceo.getByText("Thought chunk").waitFor();
+  await ceo.getByText("GitHub", { exact: true }).waitFor();
+  assert.equal(posts("/queue").length, 1, "a turn is sent once");
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
