@@ -8,6 +8,7 @@ use crate::{
     projects::{ProjectService, WriteContext, validate_id},
     state::{StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
+    tasks::{FollowUpRoute, TaskService, WorktreeOwner},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::{
@@ -63,6 +64,12 @@ pub struct AgentToolCall {
     pub arguments: Map<String, Value>,
 }
 
+enum QuestionAsker {
+    Ceo,
+    TaskStage(String),
+    Other,
+}
+
 pub struct BridgeService {
     store: StateStore,
     projects: Arc<ProjectService>,
@@ -71,6 +78,7 @@ pub struct BridgeService {
     task_messages: TaskMessages,
     ceo_wake: crate::ceo_wake::CeoWake,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
+    tasks: std::sync::Mutex<std::sync::Weak<TaskService>>,
     root: PathBuf,
     origin: String,
     mutations: Mutex<()>,
@@ -102,6 +110,7 @@ impl BridgeService {
             task_messages,
             ceo_wake,
             orchestration: std::sync::OnceLock::new(),
+            tasks: std::sync::Mutex::new(std::sync::Weak::new()),
             store,
             projects,
             mcp,
@@ -126,6 +135,41 @@ impl BridgeService {
             "orchestration already attached"
         );
         Ok(())
+    }
+
+    pub(crate) fn attach_tasks(&self, tasks: std::sync::Weak<TaskService>) -> Result<()> {
+        *self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))? = tasks;
+        Ok(())
+    }
+
+    fn tasks(&self) -> Result<Arc<TaskService>> {
+        self.tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+            .upgrade()
+            .context("task service unavailable")
+    }
+
+    async fn stage_owner(&self, scope: &BridgeScope) -> Result<Option<WorktreeOwner>> {
+        let tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+            .upgrade();
+        match tasks {
+            Some(tasks) => tasks.worktree_owner(&scope.project_id).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn notes_project(&self, scope: &BridgeScope) -> Result<(String, bool)> {
+        Ok(match self.stage_owner(scope).await? {
+            Some(owner) => (owner.project_id, true),
+            None => (scope.project_id.clone(), false),
+        })
     }
 
     async fn observation_scope<'a>(
@@ -306,6 +350,14 @@ impl BridgeService {
         Ok(())
     }
 
+    async fn is_assigned_ceo(&self, scope: &BridgeScope) -> Result<bool> {
+        let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
+        Ok(portfolio
+            .ceo()
+            .await?
+            .is_some_and(|ceo| ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id))
+    }
+
     /// Reading an answer in a turn settles it, so no wake repeats it later.
     async fn owner_decision(
         &self,
@@ -332,10 +384,28 @@ impl BridgeService {
     ) -> Result<Value> {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+        let mut routes = Vec::new();
+        if !queue.has_proposal(id.clone()).await? {
+            for node in &plan.nodes {
+                let Some(held) = &node.follows else { continue };
+                let project_id = node.task["project_id"]
+                    .as_str()
+                    .context("a follow-up node needs its project")?;
+                let route = self.tasks()?.follow_up_route(held, project_id).await?;
+                if let FollowUpRoute::NotRouted { reason, detail } = route {
+                    return Ok(
+                        json!({"status":"not_routed","node_id":node.id,"reason":reason,"detail":detail,"dispatched":false}),
+                    );
+                }
+                let mut route = serde_json::to_value(route)?;
+                route["node_id"] = Value::String(node.id.clone());
+                routes.push(route);
+            }
+        }
         let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
         Ok(match proposal.status {
             ProposalStatus::Pending => {
-                json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false})
+                json!({"proposal_id":proposal.id,"status":"owner_review_required","dispatched":false,"routes":routes})
             }
             ProposalStatus::Approved { .. } => {
                 json!({"proposal_id":proposal.id,"status":"approved","plan_id":proposal.spec.id})
@@ -395,6 +465,37 @@ impl BridgeService {
                     crate::playbooks::instantiate(&playbook, &a.id, &a.project_id, &a.objective)?;
                 self.propose_plan(scope, &a.id, plan).await
             }
+            "goblins_propose_follow_up" => {
+                self.ensure_graph_proposer(scope).await?;
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    task_id: String,
+                    project_id: String,
+                    instruction: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let mut title =
+                    format!("Follow-up: {}", self.tasks()?.get(&a.task_id).await?.title);
+                title.truncate(title.floor_char_boundary(128));
+                let plan = crate::portfolio_queue::PlanSpec {
+                    id: a.id.clone(),
+                    title: title.clone(),
+                    max_active: crate::portfolio_queue::MAX_NODES,
+                    nodes: vec![crate::portfolio_queue::NodeSpec {
+                        id: "follow-up".into(),
+                        depends_on: Vec::new(),
+                        priority: 0,
+                        follows: Some(a.task_id),
+                        task: json!({"project_id":a.project_id,"title":title,"instruction":a.instruction}),
+                    }],
+                    not_before_ms: None,
+                    deadline_ms: None,
+                    repeat: None,
+                };
+                self.propose_plan(scope, &a.id, plan).await
+            }
             "goblins_ask_owner" => {
                 ensure!(!scope.read_only, "read-only bridge cannot create questions");
                 #[derive(Deserialize)]
@@ -407,23 +508,43 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                let (project_id, question_id, request_id) =
+                    (scope.project_id.clone(), id.clone(), a.id.clone());
+                let asker = if self.is_assigned_ceo(scope).await? {
+                    QuestionAsker::Ceo
+                } else if let Some(owner) = self.stage_owner(scope).await? {
+                    QuestionAsker::TaskStage(owner.task_id)
+                } else {
+                    QuestionAsker::Other
+                };
                 self.questions
-                    .ask(crate::questions::Question {
-                        id: id.clone(),
-                        project_id: scope.project_id.clone(),
-                        prompt: a.prompt,
-                        choices: a.choices,
-                        recommended: a.recommended,
-                    })
+                    .ask_and(
+                        crate::questions::Question {
+                            id: id.clone(),
+                            project_id: scope.project_id.clone(),
+                            prompt: a.prompt,
+                            choices: a.choices,
+                            recommended: a.recommended,
+                        },
+                        move |db| match asker {
+                            QuestionAsker::Ceo => crate::ceo_wake::track_question(
+                                db,
+                                &project_id,
+                                &question_id,
+                                &request_id,
+                            ),
+                            QuestionAsker::TaskStage(task_id) => {
+                                crate::ceo_wake::track_worker_question(
+                                    db,
+                                    &task_id,
+                                    &project_id,
+                                    &question_id,
+                                )
+                            }
+                            QuestionAsker::Other => Ok(()),
+                        },
+                    )
                     .await?;
-                let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
-                if portfolio.ceo().await?.is_some_and(|ceo| {
-                    ceo.chat_id == scope.chat_id && ceo.project_id == scope.project_id
-                }) {
-                    self.ceo_wake
-                        .track_question(&scope.project_id, &id, &a.id)
-                        .await?;
-                }
                 let answer = self.owner_decision(scope, id).await?;
                 Ok(json!({"id":a.id, "answer":answer}))
             }
@@ -434,7 +555,13 @@ impl BridgeService {
                     id: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                let mut id = scoped_question_id(&scope.chat_id, &a.id)?;
+                if self.is_assigned_ceo(scope).await? {
+                    id = self
+                        .ceo_wake
+                        .question_id(&scope.project_id, &a.id, id)
+                        .await?;
+                }
                 Ok(json!({"id":a.id,"answer":self.owner_decision(scope, id).await?}))
             }
             "goblins_task_message_send" => Ok(serde_json::to_value(
@@ -461,16 +588,30 @@ impl BridgeService {
                 struct Args {
                     #[serde(default)]
                     portfolio: bool,
+                    #[serde(default)]
+                    work_project_id: Option<String>,
                 }
                 let a: Args = serde_json::from_value(args)?;
+                ensure!(
+                    a.portfolio || a.work_project_id.is_none(),
+                    "work_project_id selects portfolio work and needs portfolio=true"
+                );
                 let project = self.observation_scope(scope, a.portfolio).await?;
                 let orchestration = self
                     .orchestration
                     .get()
                     .context("orchestration unavailable")?;
-                Ok(serde_json::to_value(
-                    orchestration.current(&self.projects, project).await?,
-                )?)
+                let mut current =
+                    serde_json::to_value(orchestration.current(&self.projects, project).await?)?;
+                if a.portfolio {
+                    let held = self.tasks()?.held_work(a.work_project_id).await?;
+                    current["work"] = serde_json::to_value(held.work)?;
+                    current["work_not_listed"] = serde_json::to_value(held.not_listed)?;
+                    let queue =
+                        crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
+                    current["queued"] = serde_json::to_value(queue.waiting().await?)?;
+                }
+                Ok(current)
             }
             "goblins_orchestration_history" => {
                 #[derive(Deserialize)]
@@ -500,9 +641,8 @@ impl BridgeService {
                     query: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                Ok(
-                    json!({"entries":self.projects.search_context(Some(&scope.project_id), &a.query).await?}),
-                )
+                let (project, _) = self.notes_project(scope).await?;
+                Ok(json!({"entries":self.projects.search_context(Some(&project), &a.query).await?}))
             }
             "goblins_repository_search" => {
                 #[derive(Deserialize)]
@@ -519,12 +659,18 @@ impl BridgeService {
             }
             "goblins_context_list" => {
                 empty(args)?;
-                Ok(json!({"entries":self.projects.context(&scope.project_id).await?}))
+                let (project, _) = self.notes_project(scope).await?;
+                Ok(json!({"entries":self.projects.context(&project).await?}))
             }
             "goblins_context_write" => {
                 ensure!(!scope.read_only, "review context is read-only");
                 let a: WriteContext = serde_json::from_value(args)?;
-                Ok(json!({"entry":self.projects.put_context(&scope.project_id,a).await?}))
+                let (project, is_stage) = self.notes_project(scope).await?;
+                ensure!(
+                    !is_stage || a.id.starts_with("agent-"),
+                    "a task stage saves project notes under an ID that begins with agent-"
+                );
+                Ok(json!({"entry":self.projects.put_context(&project,a).await?}))
             }
             "goblins_files" => {
                 #[derive(Deserialize)]
@@ -698,7 +844,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_graph",
-            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. A node with follows set to an existing task ID is a follow-up to held work instead: its task has only project_id, title and instruction, and it continues that goblin's own conversation and worktree. A follow-up that cannot be routed returns not_routed with the reason and stores nothing. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
             json!({"id":string(),"plan":{"type":"object"}}),
             vec!["id", "plan"],
         ),
@@ -713,6 +859,12 @@ fn tools() -> Vec<Tool> {
             "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Say which playbook you chose and why.",
             json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string()}),
             vec!["id", "playbook_id", "project_id", "objective"],
+        ),
+        (
+            "goblins_propose_follow_up",
+            "Assigned CEO only: propose more work for a goblin whose task is ready and has not landed. The follow-up continues that goblin's own conversation and worktree, then verification and independent review run again. It is stored for owner review exactly like goblins_propose_graph, so no job is launched. project_id is the project the request is about. The reply is not_routed with a reason when the task belongs to another project, is still running, is not ready, has landed, or its session's context is nearly full; then propose a new task, which starts a new session. Keep id stable and repeat the identical call to read the recorded decision.",
+            json!({"id":string(),"task_id":string(),"project_id":string(),"instruction":string()}),
+            vec!["id", "task_id", "project_id", "instruction"],
         ),
         (
             "goblins_ask_owner",
@@ -746,8 +898,8 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_orchestration_current",
-            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true. Results are observations, not permission or execution authority.",
-            json!({"portfolio":{"type":"boolean"}}),
+            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, the live, ready and cancelled tasks newest first with project, title, state, branch, last activity time, why it waits for capacity and the session a follow-up would continue with the context its agent last reported; work_not_listed, how many of each kind the list left out; and queued, the plan nodes not yet claimed with the reason each one waits. Pass work_project_id to list only one project's work. Results are observations, not permission or execution authority.",
+            json!({"portfolio":{"type":"boolean"},"work_project_id":{"type":"string"}}),
             vec![],
         ),
         (
@@ -758,7 +910,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_search",
-            "Search this project's shared context.",
+            "Search this project's shared context. A task stage searches the notes of the project its task serves.",
             json!({"query":string()}),
             vec!["query"],
         ),
@@ -770,13 +922,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_list",
-            "Read this project's shared context entries.",
+            "Read this project's shared context entries. A task stage reads the notes of the project its task serves, which the next session also starts from.",
             json!({}),
             vec![],
         ),
         (
             "goblins_context_write",
-            "Save project context. Updating an entry requires its current expected_updated_at_ms.",
+            "Save project context. Updating an entry requires its current expected_updated_at_ms. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-.",
             json!({"id":string(),"title":string(),"body":string(),"expected_updated_at_ms":{"type":"integer"}}),
             vec!["id", "title", "body"],
         ),
@@ -881,7 +1033,7 @@ impl ServerHandler for LocalBridge {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("goblins",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO can list saved graphs with goblins_playbooks and propose one with goblins_propose_playbook.")
+            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO can list saved graphs with goblins_playbooks and propose one with goblins_propose_playbook, and hands a follow-up to the goblin that holds ready work with goblins_propose_follow_up.")
     }
     async fn list_tools(
         &self,

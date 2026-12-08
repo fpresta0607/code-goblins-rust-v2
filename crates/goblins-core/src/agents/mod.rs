@@ -13,6 +13,8 @@
 
 mod failure;
 mod install;
+mod keys;
+mod login;
 mod observe;
 mod overview;
 mod probe;
@@ -21,6 +23,7 @@ mod update;
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
+pub use login::{LOGIN_COMMAND, login_command};
 pub use observe::AgentEvent;
 pub use overview::{
     AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,
@@ -29,11 +32,13 @@ pub use overview::{
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
+pub(crate) use probe::{agent_process, async_agent_process};
 pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
 pub use update::{PendingUpdate, UpdateOutcome, UpdateRecord};
 
 use crate::{
     controller::private_dir,
+    environment::{EnvironmentError, EnvironmentService},
     harness::{ChatService, HarnessError},
     integrations::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
@@ -46,7 +51,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicI64},
     time::{Duration, Instant},
@@ -55,6 +60,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+const AGENT_VARIABLES: &str = include_str!("../../catalog/agent-variables.json");
 pub const REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const MODULE_VERSION: i64 = 1;
@@ -93,6 +99,8 @@ pub enum AgentError {
     Harness(#[from] HarnessError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -137,6 +145,7 @@ pub struct AgentConfig {
     pub probe_timeout: Duration,
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
+    pub agent_variables: String,
 }
 
 impl Default for AgentConfig {
@@ -149,6 +158,7 @@ impl Default for AgentConfig {
             install_timeout: Duration::from_secs(600),
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
+            agent_variables: AGENT_VARIABLES.into(),
         }
     }
 }
@@ -239,6 +249,8 @@ pub struct AgentService {
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
+    environment: Arc<EnvironmentService>,
+    variables_read: BTreeMap<String, BTreeSet<String>>,
     directory: PathBuf,
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
@@ -284,6 +296,7 @@ impl AgentService {
         sessions: Arc<SessionService>,
         chats: Arc<ChatService>,
         catalog: Arc<IntegrationService>,
+        environment: Arc<EnvironmentService>,
         config: AgentConfig,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
@@ -322,11 +335,17 @@ impl AgentService {
         if version != MODULE_VERSION {
             return Err(AgentError::UnsupportedSchema(version));
         }
+        let variables_read: BTreeMap<String, BTreeSet<String>> =
+            serde_json::from_str(&config.agent_variables).map_err(|error| {
+                AgentError::Invalid(format!("the agent variable catalog: {error}"))
+            })?;
         let service = Self {
             store,
             sessions,
             chats,
             catalog,
+            environment,
+            variables_read,
             directory,
             config,
             mutations: Mutex::new(()),
@@ -405,6 +424,11 @@ impl AgentService {
     async fn probe_locked(&self, agent_id: &str) -> Result<AgentStatus> {
         let (status, record) = self.active(agent_id).await?;
         let outcome = self.negotiate(&record, None).await?;
+        if outcome.state == AgentState::NeedsSignIn
+            && let Some(signed) = self.sign_in_with_stored_keys(&status, &record).await?
+        {
+            return Ok(signed);
+        }
         self.apply(status, record, outcome).await
     }
 
@@ -429,6 +453,15 @@ impl AgentService {
         record: &InstallRecord,
         authenticate: Option<(&str, Duration)>,
     ) -> Result<probe::Negotiation> {
+        self.negotiate_with(record, authenticate, None).await
+    }
+
+    async fn negotiate_with(
+        &self,
+        record: &InstallRecord,
+        authenticate: Option<(&str, Duration)>,
+        candidate_key: Option<&str>,
+    ) -> Result<probe::Negotiation> {
         let Some(program) = record
             .program
             .as_ref()
@@ -441,11 +474,16 @@ impl AgentService {
         };
         let cwd = self.directory.join(&record.agent_id).join("probe");
         private_dir(&cwd)?;
+        let owner = self
+            .environment
+            .agent_environment(&record.agent_id, candidate_key)
+            .await?;
         Ok(probe::negotiate(
             &probe::Launch {
                 program,
                 arguments: &record.arguments,
                 environment: &record.environment,
+                owner: &owner,
                 cwd: &cwd,
             },
             self.config.probe_timeout,

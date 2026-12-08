@@ -6,6 +6,7 @@ use super::{
     AgentState,
     failure::{self, AgentFailure, FailureCategory},
 };
+use crate::{child_process, environment::ResolvedEnvironment};
 use agent_client_protocol::{
     Agent, ByteStreams, Client, Error,
     schema::ProtocolVersion,
@@ -21,17 +22,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::Duration,
 };
-use tokio::{
-    io::AsyncReadExt,
-    process::{Child, Command},
-    sync::Mutex,
-};
+use tokio::{io::AsyncReadExt, process::Child, sync::Mutex};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+pub(crate) fn agent_process(program: impl AsRef<OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear();
+    child_process::inherit(&mut command, &child_process::BASE_ENVIRONMENT);
+    command
+}
+
+pub(crate) fn async_agent_process(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    tokio::process::Command::from(agent_process(program))
+}
 
 const AUTH_REQUIRED: i32 = -32000;
 const INTERNAL_ERROR: i32 = -32603;
@@ -105,6 +114,7 @@ pub(super) struct Launch<'a> {
     pub program: &'a Path,
     pub arguments: &'a [String],
     pub environment: &'a BTreeMap<String, String>,
+    pub owner: &'a ResolvedEnvironment,
     pub cwd: &'a Path,
 }
 
@@ -359,7 +369,7 @@ pub(super) async fn negotiate(
     limit: Duration,
     authenticate: Option<(&str, Duration)>,
 ) -> Negotiation {
-    let mut command = Command::new(launch.program);
+    let mut command = async_agent_process(launch.program);
     command
         .args(launch.arguments)
         .envs(launch.environment)
@@ -367,11 +377,8 @@ pub(super) async fn negotiate(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_remove("HC_TERMINAL_ID")
-        .env_remove("HC_SOCKET")
-        .env_remove("HC_SESSION")
-        .env_remove("GOBLINS_TOKEN");
+        .kill_on_drop(true);
+    launch.owner.apply(command.as_std_mut());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -419,11 +426,24 @@ pub(super) async fn negotiate(
             }
         }
     };
-    let printed = tokio::time::timeout(EXIT_NOTICE, printed)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+    let printed = launch.owner.scrubber().scrub_edges(
+        &tokio::time::timeout(EXIT_NOTICE, printed)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default(),
+    );
+    let from_agent = |error: &Error| {
+        let mut data = error.data.clone();
+        if let Some(data) = &mut data {
+            launch.owner.scrubber().scrub_json(data);
+        }
+        failure::from_agent(
+            i32::from(error.code),
+            &launch.owner.scrubber().scrub(&error.message),
+            data.as_ref(),
+        )
+    };
     let crashed = || {
         let words = if printed.trim().is_empty() {
             match status.and_then(|status| status.code()) {
@@ -455,8 +475,7 @@ pub(super) async fn negotiate(
             )),
         ),
         (Some(Stopped::Agent(error)), _) => {
-            let failure =
-                failure::from_agent(i32::from(error.code), &error.message, error.data.as_ref());
+            let failure = from_agent(&error);
             let state = if failure.category == FailureCategory::NotSignedIn {
                 AgentState::NeedsSignIn
             } else {
@@ -464,20 +483,21 @@ pub(super) async fn negotiate(
             };
             (state, Some(failure))
         }
-        (None, Some(error)) => (
-            AgentState::NeedsSignIn,
-            Some(failure::from_agent(
-                i32::from(error.code),
-                &error.message,
-                error.data.as_ref(),
-            )),
-        ),
+        (None, Some(error)) => (AgentState::NeedsSignIn, Some(from_agent(&error))),
         (None, None) => (AgentState::Ready, None),
     };
     Negotiation {
         state,
         failure,
-        report: exchange.report,
+        report: exchange
+            .report
+            .and_then(|report| scrubbed(report, launch.owner)),
         terminal_methods: exchange.terminal_methods,
     }
+}
+
+fn scrubbed(report: AgentReport, owner: &ResolvedEnvironment) -> Option<AgentReport> {
+    let mut value = serde_json::to_value(report).ok()?;
+    owner.scrubber().scrub_json(&mut value);
+    serde_json::from_value(value).ok()
 }

@@ -1,6 +1,7 @@
 use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper};
 use crate::{
     controller::{executable_path, private_dir, write_json},
+    environment::{Delivery, EnvironmentService},
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
     state::{StateStore, now_ms},
 };
@@ -8,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -45,6 +46,7 @@ pub struct ChatService {
     store: StateStore,
     directory: PathBuf,
     wrapper: PathBuf,
+    environment: OnceLock<Arc<EnvironmentService>>,
     operations: Mutex<()>,
 }
 
@@ -65,6 +67,7 @@ impl ChatService {
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
                 UPDATE harness_schema SET version=2;")?;
             connection.execute_batch(message_queue::SCHEMA)?;
+            connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
             Ok(())
         }).await?;
         Ok(Arc::new(Self {
@@ -72,8 +75,19 @@ impl ChatService {
             store,
             directory,
             wrapper,
+            environment: OnceLock::new(),
             operations: Mutex::new(()),
         }))
+    }
+
+    pub fn wrapper_program(&self) -> &Path {
+        &self.wrapper
+    }
+
+    pub fn attach_environment(&self, environment: Arc<EnvironmentService>) -> Result<()> {
+        self.environment.set(environment).map_err(|_| {
+            HarnessError::Conflict("the chat service already has its environment".into())
+        })
     }
 
     pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
@@ -144,6 +158,7 @@ impl ChatService {
             resume_id: None,
             pi_session_file: directory.join("pi-state/session.jsonl"),
             environment: request.environment.clone(),
+            delivered: Delivery::default(),
             options: request.options.clone(),
         };
         wrapper::validate_descriptor(&validation)?;
@@ -294,6 +309,14 @@ impl ChatService {
         if !turns.is_empty() && resume_id.is_none() {
             return Err(HarnessError::Conflict("the previous turn has no confirmed provider session; create a new chat instead of guessing".into()));
         }
+        let delivered = match (chat.spec.kind, self.environment.get()) {
+            (HarnessKind::Acp, Some(environment)) => {
+                environment
+                    .session_delivery(&chat.spec.executable, &chat.spec.cwd)
+                    .await?
+            }
+            _ => Delivery::default(),
+        };
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
@@ -312,6 +335,7 @@ impl ChatService {
                 .join(&chat.instance_id)
                 .join("pi-state/session.jsonl"),
             environment: chat.spec.environment.clone(),
+            delivered,
             options: chat.spec.options.clone(),
         };
         wrapper::validate_descriptor(&descriptor)?;
@@ -450,6 +474,7 @@ impl ChatService {
                 .join(&chat.instance_id)
                 .join("pi-state/session.jsonl"),
             environment: chat.spec.environment.clone(),
+            delivered: Delivery::default(),
             options: chat.spec.options.clone(),
         };
         wrapper::validate_descriptor(&descriptor)?;
@@ -803,7 +828,7 @@ impl ChatService {
 
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.operations.lock().await;
-        for chat in all_chats(&self.store).await? {
+        for chat in open_chats(&self.store).await? {
             let mut executions = load_turns(&self.store, &chat.spec.id).await?;
             executions.extend(load_takeovers(&self.store, &chat.spec.id).await?);
             for mut turn in executions {
@@ -975,6 +1000,36 @@ async fn all_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
     Ok(store
         .call(|connection, _| {
             let mut stmt = connection.prepare("SELECT stored FROM harness_chats ORDER BY rowid")?;
+            let values = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            values
+                .into_iter()
+                .map(|v| serde_json::from_str(&v).map_err(Into::into))
+                .collect()
+        })
+        .await?)
+}
+const OPEN_EXECUTION_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS harness_open_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+CREATE INDEX IF NOT EXISTS harness_open_takeovers_v1 ON harness_takeovers(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+";
+
+async fn open_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
+    Ok(store
+        .call(|connection, _| {
+            let mut stmt = connection.prepare(
+                "SELECT stored FROM harness_chats WHERE id IN (
+                    SELECT chat_id FROM harness_turns
+                    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+                    UNION SELECT chat_id FROM harness_takeovers
+                    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+                    UNION SELECT chat_id FROM harness_message_queue_v1
+                    WHERE json_extract(stored,'$.record.state')='pending')
+                 ORDER BY rowid",
+            )?;
             let values = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;

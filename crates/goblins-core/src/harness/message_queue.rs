@@ -118,6 +118,18 @@ pub(super) fn mark_dispatched(
 
 impl ChatService {
     pub async fn enqueue(&self, chat: &str, request: TurnRequest) -> Result<QueuedMessage> {
+        self.enqueue_guarded(chat, request, |_| Ok(())).await
+    }
+
+    pub(crate) async fn enqueue_guarded<F>(
+        &self,
+        chat: &str,
+        request: TurnRequest,
+        guard: F,
+    ) -> Result<QueuedMessage>
+    where
+        F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
+    {
         validate_message(&request)?;
         let original_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
@@ -131,6 +143,14 @@ impl ChatService {
                     "queue ID already describes another message".into(),
                 ));
             }
+            self.store
+                .call(move |db, _| {
+                    let tx = db.transaction()?;
+                    guard(&tx)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
             return Ok(previous.record.clone());
         }
         let turns = load_turns(&self.store, chat).await?;
@@ -168,10 +188,13 @@ impl ChatService {
         let saved = message.clone();
         self.store
             .call(move |db, _| {
-                db.execute(
+                let tx = db.transaction()?;
+                guard(&tx)?;
+                tx.execute(
                     "INSERT INTO harness_message_queue_v1(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
                     params![chat, saved.record.id, saved.ordinal, serde_json::to_string(&saved)?],
                 )?;
+                tx.commit()?;
                 Ok(())
             })
             .await?;

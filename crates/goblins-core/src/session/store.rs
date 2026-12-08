@@ -8,10 +8,27 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 pub(super) async fn all(store: &StateStore) -> Result<Vec<StoredSession>> {
+    select(
+        store,
+        "SELECT data FROM sessions ORDER BY priority DESC,created_at_ms,id",
+    )
+    .await
+}
+
+pub(super) async fn unsettled(store: &StateStore) -> Result<Vec<StoredSession>> {
+    select(
+        store,
+        "SELECT data FROM sessions
+         WHERE json_extract(data,'$.record.reservation_held') OR json_extract(data,'$.record.launch_state')='queued'
+         ORDER BY priority DESC,created_at_ms,id",
+    )
+    .await
+}
+
+async fn select(store: &StateStore, sql: &'static str) -> Result<Vec<StoredSession>> {
     Ok(store
-        .call(|connection, _| {
-            let mut statement = connection
-                .prepare("SELECT data FROM sessions ORDER BY priority DESC,created_at_ms,id")?;
+        .call(move |connection, _| {
+            let mut statement = connection.prepare(sql)?;
             let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
             let mut values: Vec<StoredSession> = rows
                 .map(|row| Ok(serde_json::from_str(&row?)?))

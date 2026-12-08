@@ -34,7 +34,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,7 +64,7 @@ pub(super) async fn run(
         &[],
         directory,
     )?;
-    let mut command = Command::new(&launch.executable);
+    let mut command = crate::agents::async_agent_process(&launch.executable);
     command
         .args(launch.args)
         .current_dir(&descriptor.cwd)
@@ -72,7 +72,12 @@ pub(super) async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    journal.secrets = super::environment(&mut command, &descriptor.environment)?;
+    crate::child_process::inherit(command.as_std_mut(), &descriptor.environment.inherit);
+    let mut secrets = super::overlay(&mut command, &descriptor.environment)?;
+    let owner = descriptor.delivered.resolve().await?;
+    owner.apply(command.as_std_mut());
+    secrets.extend(owner.into_secret_values());
+    journal.scrubber = crate::secrets::Scrubber::new(&secrets);
     journal.emit("started", None, json!({"kind": descriptor.kind}))?;
     journal.session_id = None;
     let output = Arc::new(Mutex::new(AcpOutput {
@@ -127,6 +132,8 @@ pub(super) async fn run(
     let mut output = output
         .lock()
         .map_err(|_| anyhow::anyhow!("ACP event journal unavailable"))?;
+    output.journal.flush_streams()?;
+    let scrubber = output.journal.scrubber.clone();
     let trouble = trouble.lock().ok().and_then(|mut trouble| trouble.take());
     // Why the turn stopped, when the agent, its provider or the wait for it
     // says so, and whether the agent itself answered with that reason.
@@ -163,16 +170,24 @@ pub(super) async fn run(
             ),
             false,
         )),
-        (Err(_), None, Some(Trouble::Agent(error))) => Some((
-            from_agent_error(i32::from(error.code), &error.message, error.data.as_ref()),
-            true,
-        )),
+        (Err(_), None, Some(Trouble::Agent(error))) => {
+            let mut data = error.data.clone();
+            if let Some(data) = &mut data {
+                scrubber.scrub_json(data);
+            }
+            Some((
+                from_agent_error(
+                    i32::from(error.code),
+                    &scrubber.scrub(&error.message),
+                    data.as_ref(),
+                ),
+                true,
+            ))
+        }
         (Err(_), None, None) => None,
     }
     .map(|(mut failure, answered)| {
-        for secret in &output.journal.secrets {
-            failure.message = failure.message.replace(secret, "[redacted]");
-        }
+        failure.message = scrubber.scrub(&failure.message);
         (failure, answered)
     });
     let answered = explained.as_ref().is_some_and(|(_, answered)| *answered);
@@ -537,11 +552,9 @@ fn open_permission(
     }
     let wire = serde_json::to_value(request).ok()?;
     let safe_text = |value: &str| -> String {
-        let mut value = value.to_owned();
-        for secret in &journal.secrets {
-            value = value.replace(secret, "[redacted]");
-        }
-        value
+        journal
+            .scrubber
+            .scrub(value)
             .chars()
             .filter(|c| !c.is_control())
             .take(256)
@@ -1080,7 +1093,7 @@ fn chunk(
     let content = &update["content"];
     if content["type"] == "text" {
         return match content["text"].as_str().filter(|text| !text.is_empty()) {
-            Some(text) => journal.emit(delta, Some(text.to_owned()), data.into()),
+            Some(text) => journal.emit_delta(delta, data.into(), text),
             None => Ok(()),
         };
     }
@@ -1313,7 +1326,10 @@ mod tests {
     fn permission_fixture(directory: &Path) -> (Mutex<AcpOutput>, RequestPermissionRequest) {
         let mut journal = Journal::new(directory, "turn").unwrap();
         journal.session_id = Some("session".into());
-        journal.secrets = vec!["private-test-token".into()];
+        journal.scrubber = crate::secrets::Scrubber::new(&[crate::secrets::SecretValue::new(
+            "private-test-token".into(),
+        )
+        .unwrap()]);
         let request = serde_json::from_value(json!({
             "sessionId":"session",
             "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute"},
@@ -1516,7 +1532,10 @@ mod tests {
     fn update_fixture(directory: &Path) -> AcpOutput {
         let mut journal = Journal::new(directory, "turn").unwrap();
         journal.session_id = Some("session".into());
-        journal.secrets = vec!["private-test-token".into()];
+        journal.scrubber = crate::secrets::Scrubber::new(&[crate::secrets::SecretValue::new(
+            "private-test-token".into(),
+        )
+        .unwrap()]);
         AcpOutput {
             journal,
             final_text: None,
