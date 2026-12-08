@@ -13,6 +13,7 @@ type AccountsSectionProps = {
   models: Loadable<AgentModels>;
   openAccountId: string | null;
   failure?: string;
+  isBusy?: boolean;
   now: number;
   onOpenAccount: (accountId: string | null) => void;
   onSignIn: (agentId: string, accountId?: string) => void;
@@ -21,7 +22,7 @@ type AccountsSectionProps = {
 };
 
 /** Every account under its provider. More than one account of a provider sits in the same group. */
-export function AccountsSection({ accounts, models, openAccountId, failure, now, onOpenAccount, onSignIn, onRetry, onRetryModels }: AccountsSectionProps) {
+export function AccountsSection({ accounts, models, openAccountId, failure, isBusy = false, now, onOpenAccount, onSignIn, onRetry, onRetryModels }: AccountsSectionProps) {
   if (accounts.status !== "ready" || accounts.data.length === 0) {
     return (
       <ListGroup label="Accounts">
@@ -42,6 +43,7 @@ export function AccountsSection({ accounts, models, openAccountId, failure, now,
               isOpen={account.id === openAccountId}
               now={now}
               onToggle={() => onOpenAccount(account.id === openAccountId ? null : account.id)}
+              isBusy={isBusy}
               onSignIn={() => onSignIn(account.agent_id, account.id)}
               onRetryModels={onRetryModels}
             />

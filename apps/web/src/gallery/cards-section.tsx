@@ -85,7 +85,7 @@ export function CardsSection() {
           <div className="col-span-2">
             <SetupAgentsCard agents={ready(SETUP_AGENTS)} onAct={noop} onContinue={noop} />
           </div>
-          <SetupProjectsFixture />
+          <SetupProjectsFixture initialId="atlas" />
           <SetupCeoFixture />
         </div>
       </GalleryGroup>

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Icon } from "../../Icon";
 import type { EnvironmentScope, InstalledAgent, ProjectRef } from "../../settings-api";
 import { AccountLine } from "../cards/account-line";
-import { FactList } from "../cards/fact-list";
 import { ListGroup } from "../list-group";
 import { failureMessage, type Loadable } from "../loadable";
 import { Loaded } from "../loaded";
@@ -59,9 +58,6 @@ export function EnvironmentSection({ projects, environment, scope, agents, failu
 
   return (
     <ListGroup label="Environment">
-      {isServed && (
-        <FactList facts={[{ icon: "shield", text: "Kept in your keychain, handed to an agent when its session starts, never written to chats, logs or the repository." }]} />
-      )}
       <div role="group" aria-label="Scope" className={isServed ? "flex flex-wrap gap-1" : "hidden"}>
         <Pick lead={<Icon name="globe" />} label="Scope" value="All projects" isActive={scope.kind === "all_projects"} onClick={() => changeScope({ kind: "all_projects" })} />
         {projects.status === "ready" &&

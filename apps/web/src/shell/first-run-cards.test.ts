@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AGENT_OVERVIEW } from "../gallery/settings-fixtures.ts";
-import { folderProject, setupAgents } from "./first-run-cards.ts";
+import type { AgentOverview } from "../settings-api.ts";
+import { ceoRunners, folderProject, isCeoRunning, setupAgents } from "./first-run-cards.ts";
 
 test("the agents card lists installed agents first, then the ones on offer, each in the registry's order", () => {
   assert.deepEqual(setupAgents(AGENT_OVERVIEW), [
@@ -60,5 +61,35 @@ for (const [path, name] of FOLDERS) {
 for (const path of ["", "   ", "/", "relative/atlas"]) {
   test(`${JSON.stringify(path)} is not a folder that can be added`, () => {
     assert.equal(folderProject(path), null);
+  });
+}
+
+test("the CEO is offered only the agents the engine reports as ready", () => {
+  const overview: AgentOverview = {
+    agents: [
+      { id: "claude-acp", name: "Claude Code", version: "1", state: "ready", reason: null },
+      { id: "codex-acp", name: "Codex", version: "1", state: "needs_sign_in", reason: null },
+      { id: "pi-acp", name: "Pi", version: "1", state: "installed", reason: null },
+      { id: "quill", name: "Quill", version: "1", state: "failed", reason: { message: "no reply" } },
+      { id: "opencode", name: "OpenCode", version: "1", state: "ready", reason: null },
+    ],
+    available: [{ id: "goose", name: "Goose", version: "1", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+  };
+  assert.deepEqual(ceoRunners(overview), [
+    { id: "claude-acp", name: "Claude Code", harness: "claude-acp" },
+    { id: "opencode", name: "OpenCode", harness: "opencode" },
+  ]);
+});
+
+const turn = { id: "ceo-startup-v1", session_id: "s", state: "completed", text: "Start the workshop.", created_at_ms: 1, updated_at_ms: 1 };
+const RUNNING_CASES = [
+  { name: "no CEO recorded", ceo: null, chat: undefined, isRunning: false },
+  { name: "a CEO recorded whose conversation has not started", ceo: { project_id: "atlas", chat_id: "ceo" }, chat: { id: "ceo", turns: [] }, isRunning: false },
+  { name: "a CEO whose conversation has a turn", ceo: { project_id: "atlas", chat_id: "ceo" }, chat: { id: "ceo", turns: [turn] }, isRunning: true },
+] as const;
+
+for (const { name, ceo, chat, isRunning } of RUNNING_CASES) {
+  test(`with ${name} the CEO is ${isRunning ? "" : "not "}running`, () => {
+    assert.equal(isCeoRunning(ceo, chat), isRunning);
   });
 }

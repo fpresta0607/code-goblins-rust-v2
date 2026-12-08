@@ -16,6 +16,16 @@ const ARBITRARY_TEXT_SIZE = /text-\[(\d+(?:\.\d+)?)px\]/;
 const STRING_LITERAL = /"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g;
 const SMALL_TEXT_CLASS = /(?:^|\s)text-(?:xs|sm|md)(?=\s|$)/;
 const PIXEL_FONT_CLASS = /(?:^|\s)font-display(?=\s|$)/;
+const JSX_TEXT = />([^<>{}]+)</g;
+const COPY_SENTENCE = /(?:^|\s)[A-Z][\w'’]*(?:\s+[\w'’,-]+){3,}\.(?=\s|$)/;
+const ERROR_MESSAGE = /Error\(/;
+const FIXTURE_DIRECTORY = "src/gallery/";
+
+function copyTexts(line: string): string[] {
+  const literals = [...line.matchAll(STRING_LITERAL)].map((match) => match[1] ?? match[2] ?? match[3] ?? "");
+  const jsxTexts = [...line.matchAll(JSX_TEXT)].map((match) => match[1]);
+  return [...literals, ...jsxTexts];
+}
 
 type LineRule = { rule: string; message: string; test: (line: string, file: string) => boolean };
 
@@ -38,6 +48,11 @@ const LINE_RULES: readonly LineRule[] = [
       const arbitrary = ARBITRARY_TEXT_SIZE.exec(line);
       return [declared, arbitrary].some((match) => match !== null && Number(match[1]) < MIN_FONT_SIZE);
     },
+  },
+  {
+    rule: "no-helper-sentence",
+    message: "No helper text and no disclaimers: copy is a label or one line of state, never a sentence",
+    test: (line, file) => !file.startsWith(FIXTURE_DIRECTORY) && !ERROR_MESSAGE.test(line) && copyTexts(line).some((text) => COPY_SENTENCE.test(text.trim())),
   },
   {
     rule: "pixel-font-size",

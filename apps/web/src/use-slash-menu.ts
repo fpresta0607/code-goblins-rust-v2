@@ -5,6 +5,7 @@ import { readTurnBatch } from "./turn-observation";
 import type { ComposerSlash } from "./ui/composer";
 import { commandDraft, slashItems, slashQuery } from "./ui/slash-commands";
 import { errorMessage } from "./use-polled";
+import { useTurnObservation } from "./use-turn-observation";
 import type { Chat, ChatEvent, WorkspaceClient } from "./workspace-api";
 
 const NO_COMMANDS: readonly AgentCommand[] = [];
@@ -32,26 +33,30 @@ export function useSlashMenu(api: WorkspaceClient, chat: Chat | undefined, draft
   const query = slashQuery(draft);
   const isWanted = query !== null;
   const turns = chat ? windowTurns(chat.turns, TURN_WINDOW).visible : [];
-  const newest = turns.at(-1);
-  const turnIds = turns.map((turn) => turn.id).reverse();
-  const key = chat && newest ? `${chat.id}:${turnIds.join(",")}:${newest.state}` : "";
-  const [read, setRead] = useState<{ key: string; commands: readonly AgentCommand[]; error: string }>({ key: "", commands: NO_COMMANDS, error: "" });
+  const newest = turns.at(-1) ?? null;
+  const live = useTurnObservation(api, chat?.id ?? "", isWanted ? newest : null);
+  const liveCommands = reportedCommands(live.events);
+  const settledTurnIds = turns.slice(0, -1).map((turn) => turn.id).reverse();
+  const settledKey = chat && settledTurnIds.length > 0 ? `${chat.id}:${settledTurnIds.join(",")}` : "";
+  const isSettledReadWanted = isWanted && liveCommands === null && settledKey !== "";
+  const [settled, setSettled] = useState<{ key: string; commands: readonly AgentCommand[] | null; error: string }>({ key: "", commands: null, error: "" });
 
   useEffect(() => {
-    if (!isWanted || !chat || !key || read.key === key) return;
+    if (!isSettledReadWanted || !chat || settled.key === settledKey) return;
     const controller = new AbortController();
-    newestCommands(api, chat.id, turnIds, controller.signal).then(
+    newestCommands(api, chat.id, settledTurnIds, controller.signal).then(
       (commands) => {
-        if (!controller.signal.aborted) setRead({ key, commands: commands ?? NO_COMMANDS, error: "" });
+        if (!controller.signal.aborted) setSettled({ key: settledKey, commands, error: "" });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setRead({ key, commands: NO_COMMANDS, error: errorMessage(error) });
+        if (!controller.signal.aborted) setSettled({ key: settledKey, commands: null, error: errorMessage(error) });
       },
     );
     return () => controller.abort();
-  }, [api, isWanted, key]);
+  }, [api, isSettledReadWanted, settledKey]);
 
-  const commands = read.key === key ? read.commands : NO_COMMANDS;
+  const settledRead = settled.key === settledKey ? settled : null;
+  const commands = liveCommands ?? settledRead?.commands ?? NO_COMMANDS;
   const items = useMemo(() => (query === null ? [] : slashItems(commands, query)), [commands, query]);
-  return { items, onPick: (id) => setDraft(commandDraft(id)), error: isWanted && read.key === key ? read.error : "" };
+  return { items, onPick: (id) => setDraft(commandDraft(id)), error: isWanted ? live.error || settledRead?.error || "" : "" };
 }

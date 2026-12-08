@@ -10,15 +10,20 @@ function pool(api: WorkspaceClient) {
   return value;
 }
 
-export function useTurnObservation(api: WorkspaceClient, chatId: string, turn: ChatTurn) {
-  const key = JSON.stringify([chatId,turn.id]);
-  const stage = useRef({state:turn.state,updated_at_ms:turn.updated_at_ms});
-  stage.current = {state:turn.state,updated_at_ms:turn.updated_at_ms};
+export function useTurnObservation(api: WorkspaceClient, chatId: string, turn: ChatTurn | null) {
+  const turnId = turn?.id ?? null;
+  const key = turnId === null ? "" : JSON.stringify([chatId,turnId]);
+  const current = {state:turn?.state ?? "",updated_at_ms:turn?.updated_at_ms ?? 0};
+  const stage = useRef(current);
+  stage.current = current;
   const [observed,setObserved] = useState<{api:WorkspaceClient; key:string; snapshot:TurnSnapshot<ChatEvent>}>();
-  useEffect(() => pool(api).subscribe(key,turn.id,stage.current,
-    (after,signal) => api.turnEvents(chatId,turn.id,after,signal),
-    snapshot => setObserved({api,key,snapshot}),
-    (after,signal,publish) => api.observeTurn(chatId,turn.id,after,signal,publish)),[api,chatId,key,turn.id]);
-  useEffect(() => { pool(api).update(key,stage.current); },[api,key,turn.state,turn.updated_at_ms]);
-  return observed?.api === api && observed.key === key ? observed.snapshot : empty;
+  useEffect(() => {
+    if (turnId === null) return;
+    return pool(api).subscribe(key,turnId,stage.current,
+      (after,signal) => api.turnEvents(chatId,turnId,after,signal),
+      snapshot => setObserved({api,key,snapshot}),
+      (after,signal,publish) => api.observeTurn(chatId,turnId,after,signal,publish));
+  },[api,chatId,key,turnId]);
+  useEffect(() => { if (turnId !== null) pool(api).update(key,stage.current); },[api,key,turnId,current.state,current.updated_at_ms]);
+  return turnId !== null && observed?.api === api && observed.key === key ? observed.snapshot : empty;
 }

@@ -30,8 +30,9 @@ V1 was stopped and uninstalled on December 8 at the owner's request; its source,
 
 ## Work in flight
 
-Status as of December 8 at 15:10 Central, written by the session that resumed this work on another account.
+Status as of December 8 at 15:00 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
+The TLA+ models merged locally as `010b027` after that push and are not pushed yet.
 `feat/v2-integration` was pushed on December 8 with everything up to the repository rules merge and this section; pushes are batched because each one starts the long desktop builds.
 On `558ca03` the scripts suite passed in the Linux clone and the web checks passed on Windows; the engine checks last ran on `39b85bb`, and nothing under `crates/` changed between the two.
 
@@ -47,18 +48,71 @@ A worker listed as running belongs to that session; if the session has ended, re
   - Low: unpacking has no size limit and no guard against a symlink member; a manifest version named `probe` collides with the probe folder; readiness is keyed by profile id and not by the probed program; archive downloads follow redirects to any host; operation rows are written before the request is validated.
   - The owner decided on December 8 that an update asking for a fresh sign-in keeps the working version running (acceptance document, section H); the code still switches at once and must change.
   - The engine and the web contract disagree on two replies: the engine sends an agent's icon as an https address where the contract accepts only a same-origin path, and the sign-in reply is `{agent, sign_in}` where the contract expects `{card_id}`.
+  - From the TLA+ model of agent updates, each with a trace: between the catalog write and the status write of a switch the agent still reads as ready, so a new chat is routed to a version that is not signed in, for good if the engine stops there (`update.rs` `update_locked`, `switch_when_quiet`); the busy check is not atomic with the switch, because a turn can be queued under the chat service's own lock after the check; and a turn whose launch is uncertain after a stop does not block a switch (`active_executables`).
+  - Seen in the code by the modeller and not modelled: an existing chat keeps the agent version it was created with, so the long-lived CEO conversation never moves to an update; nothing returns to the previous version when a switched version then fails real work; a switch can wait forever for a quiet moment; and a first install points the catalog at the agent before its probe, with only the ready flag keeping work away.
 - `worktree-agent-a41ba0ecaed7733f0` (`wip/ceo-under-load`): the CEO under load: follow-ups into existing sessions, grouping, caps that count open work, tick cost, and a fifty request load test.
   Reported with the fifty request load test green and four engine defects fixed, the largest a chat step that read every conversation on each pass.
-  Not merged: its history cost test failed about one run in four because it demanded an exact SQLite step count; it is being changed to require a small fixed bound when a thousand items of history are added, and the full suite has not passed on the branch yet.
+  Merged locally as `a1387d2` (tip `ddbf189`) after a fix round that the worker reports fixed all fourteen findings, each with a regression test: the code review's eight below and the model checker's five plus a launch cut off by a stop that stayed "running".
+  A quiet pass now reads each open plan once and writes none; its cost is the same for 1 or 30 waiting tasks in a plan and grows only with open plans, bounded at 64 plans of 32 nodes, and the engine still decodes each open plan's JSON, which the step counter does not see.
+  The checks on the merged result were running when this was written.
+  The review's medium findings, now reported fixed: the cost test cannot see plan parsing and saving, which every pass does for every open plan; a follow-up whose held task can never become ready waits forever with no wake; and the list of held work is cut off at 128 live and 16 ready tasks, so a follow-up can open a new session.
+  The low ones: a session count read outside the claiming transaction, a session tick quadratic in queued sessions, a wake that may stick to a replaced CEO chat, no wake when a node is dropped at a plan deadline, and a load test that never checks each finished task is reported in exactly one wake.
   Its work makes these lines of `docs/portfolio-and-mobile.md` wrong, still to be corrected: 30, 54, 56, 57 and 119.
 - `worktree-agent-adfe8aa662ce6be06` (`wip/shell-wiring`): merged as `af7604c`.
-  A second round is running on it for ten items: a code review's findings (an update that can be applied twice, a first-run CEO card that offers agents that are not ready and binds a project silently, an error lost after a partial start, a rejected reply that vanishes, a slash menu that can list nothing, merged compactions, first-run state lost on a view switch), the slash menu missing from goblin tiles, a browser test in `tests/home.browser.mjs` near line 479 that failed once, and a disclaimer line in the Usage tile that `DESIGN.md` forbids.
+  Its second round merged as `93ec4b0`: one shared press for every engine operation (`use-operation-press.ts`), a first run that offers only ready agents and lasts until the CEO has a turn, the slash menu in goblin tiles through the one composer, a copy check in the design lint that removed four disclaimer lines, and the code review's fixes.
+  Two things it could not settle in the web app, both for the engine: the CEO setup route requires a registered `project_id`, so the first run now makes the owner choose a project for the CEO, where `DESIGN.md` says the CEO works across every project; and the shell test fixture still answers `/v2/agents` with 404 by default although the engine serves it.
+- `worktree-agent-a3d373ae295daf304`: the feature map tied to the code's types, a driver command that opens a feature by id against the fixture controller and runs the design checks, a browser test that walks the whole map, and the skill `.agents/skills/goblins-verify/SKILL.md`.
+  Running.
+- `worktree-agent-a1f44d0888f87f8e7`: the Quests tile from `DESIGN.md`: each quest as a live stage map with one block per check, the checks of a chosen stage with their evidence, and the project's rules, on typed contracts with "not reported yet" where the engine serves nothing.
+  Running; it reports the routes and fields the engine must add, which belong to step 6 of the remaining work.
+- `worktree-agent-aefd26e048cc08c73`: the five-card tour led by the CEO and the five ideas in the Help tile, with every teaching sentence in one content file that the design lint allows.
+  Running; the owner asked for it on December 8 and `DESIGN.md` has the Tour entry.
+- At 15:15 the owner interrupted the session, which stopped the keys, CEO, release and feature map workers; he then said to continue, and each was resumed from its transcript with its uncommitted edits intact.
+- The agent install fix round is running on `worktree-agent-aab51f2e4aa64f90d`, from the integration branch with the keys and CEO work merged: the owner's sign-in decision, the model's findings, the security review's findings, the two replies that disagree with the web contract, and the flaky test.
+- The engine worktree for Away mode (remaining work, step 2) was started at the same time on its own branch, porting V1's AFK contract from `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md`; its branch name is in `git worktree list` as the newest `worktree-agent-` entry.
 - `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
-  Running; it also fixes two review findings, environment values in the sign-in command line and child processes inheriting the engine's whole environment.
+  Merged locally as `31ec7b8` after its fix round (tip `61a707c`), which the worker reports fixed all nine findings below; a second security pass on that round and the checks on the merged result were running when this was written.
+  The round added: a stream scrubber that holds back any tail that could begin a secret and matches base64, URL, JSON and hex forms; `catalog/agent-variables.json`, which says which agents read which provider variable, with `POST /v2/keys/{provider}/agents/{agent}/remove`; `catalog/sensitive.json` for sensitive and refused names; a recorded store choice in `secret-store.json` with `POST /v2/secret-store` to change it; and the secret type in its own module, cleared on drop.
+  Not fixed, and the largest open item in this area: ACP sessions run inside Bubblewrap only when a chat or task asks for it, API chats default to off, and probes, logins and installs never use it. Without it an agent can read the file store with its key and every unlocked keyring item over the session bus, so a key's limit to named agents holds only inside the sandbox. The contract says agents run through ACP run inside the sandbox.
+  The second security pass found no blocker for the merge and left these, for a short third round on this branch:
+  - Medium: `remove_key` in `environment/keys.rs` deletes the refusal rows, so removing a key and saving it again offers it once more to an agent the owner had taken it from.
+  - Medium to low: `switch` in `secrets/mod.rs` copies, records, then deletes, so a crash or a failed delete leaves a secret in both stores; only items listed in SQLite are moved; and `read_record` follows symlinks and checks neither owner nor mode.
+  - Partly fixed: the older Pi and non-ACP streams still scrub each chunk alone, and a value cut across two `tool_call_update` records is not caught.
+  - Low: the refused variable names miss several that load code (`GIT_PAGER`, `GIT_EXTERNAL_DIFF`, `GLIBC_TUNABLES`, `OPENSSL_CONF`, `RUSTC_WRAPPER`, `DOTNET_STARTUP_HOOKS`, `ELECTRON_RUN_AS_NODE` and others); the sensitive name rules miss `PASSCODE`, `*_CREDS`, `*_SEED`; the scrubber's per-chunk cost and its map of streams have no cap; proxy addresses with credentials still pass to every child.
+  - The reviewer's smallest sound change for the sandbox gap: run agent sessions, probes, logins and installs under the Bubblewrap profile by default on Linux and refuse to start without it; macOS has no equivalent profile yet.
+  `acp_says_so_when_a_turn_ends_without_an_answer` failed once from a race in `harness/acp.rs` between the agent's startup message and the prompt; it belongs to the agent install fix round.
+  Built in commits `fe6dc91`, `3520c02`, `b272a6a`, `17e6d1e` and `4863c47`.
+  It adds `crates/goblins-core/src/secrets/` (Secret Service on Linux, Keychain on macOS, an AES-256-GCM file with its key beside it when no keyring exists), the routes for keys and environment, delivery through the session environment only, `child_process.rs` as the one way to start agent, login and npm children from an empty environment, a secret type that cannot be printed or serialized, and `[redacted]` in place of echoed values.
+  It also fixed the two review findings in its scope and took `Command::new` sites from 23 to 19.
+  Open on it: it is merging the current integration branch and passing the rules; its isolated keyring test skips where gnome-keyring is missing, as on CI, and must not; the macOS backend has never been compiled.
+  A security review of `4863c47` found no stored value leaving through a response, error, argument list, URL or descriptor file, and these findings, which a fix round is working on:
+  - High: `Journal::emit` scrubs each stream chunk alone, so a key an agent prints in token-sized pieces is journaled unredacted, and encoded forms are never matched.
+  - Medium: saving a key puts it in the environment of every signed-out agent and grants it for good to any that then probes ready, where the contract limits it to agents that read that provider's variable.
+  - Medium: the rule that a sensitive name must be a secret matches whole words only, so names such as `OPENAI_APIKEY` or `GITHUB_PAT` are stored plain and returned.
+  - Medium: the store is chosen once per start and any bus error means the file, so keys can silently move between the keyring and the file.
+  - Medium, macOS: Keychain user interaction is never turned off, so a locked keychain raises a dialog from the daemon.
+  - Low: the Secret Service backend deletes before it creates; a plain variable may be named `PATH` or `LD_PRELOAD`; the secret type's guard is a text count that child modules can bypass; the file store's key is not written atomically.
+  - The encrypted file protects only against the data file leaking alone: its key sits beside it, and any process running as the owner can read both, as it can read unlocked keyring items over the session bus.
+    Whether ACP sessions run in a sandbox that hides the state folder and the session bus decides if per-agent limits are real, and the worker was asked to establish that.
+  Its work makes lines 51 and 126 to 128 of `docs/harness-protocols.md` wrong, still to be corrected.
+  The agent install fix round starts from the integration branch once this is merged, because both change `agents/probe.rs`, `install.rs` and `sign_in.rs`.
 - `worktree-agent-a0b1ebf01a26b23c5`: the release workflow that turns a tag into signed installers, a signed update manifest and a draft release, in commits `0d581c5`, `9b27460` and `578efb2`.
   Not merged: a security review found that three of its four signing jobs break the rule in `docs/production-publisher.md` that a signing job runs no repository or package code.
   The Windows job runs the Tauri CLI and a PowerShell Gallery module with the signing identity live, the update job runs an npm package with the update key in reach, and the engine job runs a repository script with the engine key; pre-release tags also skip the `main` check, and no hashes pass between jobs.
-  A fix round is restructuring it so that a signing job has no checkout, installs nothing unpinned and signs only files whose hashes it was handed.
+  It was then restructured in commits `d7c7d21`, `9f6b8e1`, `2db5b70`, `6a705d2`, `fa6ccf1` and `6833060` so that a signing job has no checkout, installs nothing unpinned and signs only files whose hashes it was handed, and merged the integration branch as `be948f2`.
+  A second review confirmed the signing jobs now meet the rule and found one new high problem, which a third round is fixing: the MSI is signed with only the program inside it checked, so the unprivileged bundling job could add files or an install-time action.
+  The same round makes `sha256sum --check` strict, compares the publisher after signing, and re-checks the pinned minisign release and its key format.
+  Running the scripts suite in WSL from a Windows worktree needs `GIT_DIR` and `GIT_WORK_TREE` set, because Linux git cannot follow the worktree's `.git` path.
+  The fourth round (commits `ae6facd`, `f798d7e`, `51b4f68`, `f9035ce`) replaced the deny-list with exact equality against `apps/desktop/src-tauri/windows-installer-content.txt`, split the content check from the signature check, and added a pull request job in `native-desktop.yml` that builds an unsigned MSI and runs the content check.
+  Most of that expected content can only be recorded from a real build, so the branch was pushed as `wip/release-pipeline` and run `48165707605` of the desktop workflow was dispatched on it; it is expected to fail and list the real tables, which the worker then reviews, records and pins, with the WiX binary's hash, before a second run and a last review.
+  Windows now ships an MSI and not an NSIS installer, because the NSIS uninstaller is generated and signed inside the bundler; the MSI installs per machine with an administrator prompt, a pre-release tag must be numeric such as `v2.0.0-1`, and each run asks for five approvals.
+  On December 8 the owner chose the MSI on my recommendation, for long-term maintenance; `DESIGN.md` now says the app installs from each platform's own signed package and that the first launch prepares what the machine lacks.
+  The worker is moving the development build from NSIS to the same format.
+  The app's first launch does not yet prepare WSL itself: it checks WSL and Ubuntu and names the command to run, so running the WSL install with administrator rights, showing each step and surviving the restart is product work still to build.
+  The workflow cannot enforce its own rules against someone who can push a changed workflow under a version tag: the boundary is the `release` environment (owner as required reviewer, administrator bypass off, deployments from `v*` tags only) and a tag ruleset on `v*`.
+  Agents on this machine act through the owner's own GitHub token, which can push tags and approve deployments; no agent pushes a version tag or approves a release deployment, and a separate identity without those rights is the owner's to set up.
+  Not resolved: the `.p12` password is a process argument to `security import`, and the Linux build's `apt` packages and Node binary are pinned by version and not by hash.
+  Its work makes line 37 of `docs/desktop-lifecycle.md` and line 11 of `docs/production-publisher.md` wrong, still to be corrected.
   It has never run and cannot be proven until the owner has placed credentials and a pre-release tag is run.
   As written it reads, from an environment named `release`, the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ENGINE_SIGNING_KEY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, the variables `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`, `SIGNING_PUBLISHER` and `APPLE_SIGNING_IDENTITY`, and the repository variables `TAURI_UPDATER_PUBLIC_KEY` and `ENGINE_SIGNING_PUBLIC_KEY`.
   It also needs the version in `tauri.conf.json`, still 0.1.0, set to the tag's version, and the installer does not yet prepare WSL.
@@ -86,7 +140,12 @@ On December 8 the owner added a verification standard, to be built into that wor
 - Each state machine the acceptance document names (agent install, update and rollback; CEO wakes and once-only decisions; the Away switch; the merge train) becomes an explicit transition function with a test that explores every event sequence up to a bound and asserts the contract's invariants.
 - TLA+ models, for the protocols that cross a controller restart or two clients.
   On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
-  The branch `worktree-agent-a3d914e06530bbc2d` is writing models of CEO wakes with once-only decisions and of agent update with rollback, with `scripts/check-models.sh` and a CI job; it reports findings and changes no engine code.
+  `specs/tla/CeoWake.tla` and `specs/tla/AgentUpdate.tla` are merged as `010b027` with `scripts/check-models.sh` and a `models` job in `check.yml` that has not run yet.
+  Both describe the contract and pass in about a minute, 1,921,004 and 12,125 distinct states.
+  Changed to follow the code as built, they break the contract in eight ways; the variants and their traces are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\models\variants\`, which lasts only as long as that session's scratch folder.
+  The five in the CEO wake went to the CEO under load fix round: wakes lost while a successor CEO has not started, a wake duplicated after a stop, a question stored and tracked in two writes, a wake queued to a conversation that was just replaced, and an approved step left never run when the engine stops between claiming it and creating its task.
+  The three in agent updates are listed with the agent install findings.
+  A model does not check the code: after a fix, a regression test must drive the real controller through the trace.
   Lean is not installed and nothing here needs it yet.
 
 ## How to work here without losing time
@@ -133,7 +192,7 @@ On December 8 the owner added a verification standard, to be built into that wor
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
 - A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
-- A Mac for the clean install check, his or a friend's.
+- A Mac for the clean install check; on December 8 he said he can run it on his own Mac.
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.

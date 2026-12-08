@@ -319,6 +319,7 @@ pub fn instantiate(
                 "gate": {"argv": DEFAULT_GATE_ARGV},
                 "skills": stage.skills,
             }),
+            follows: None,
         })
         .collect();
     Ok(PlanSpec {

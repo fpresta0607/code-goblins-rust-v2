@@ -14,7 +14,7 @@ use goblins_core::{
     mcp::McpService,
     orchestration::Orchestration,
     portfolio::{CeoBinding, Portfolio},
-    portfolio_queue::{NodeSpec, PlanSpec, PortfolioQueue, ProposalDecision},
+    portfolio_queue::{NodeSpec, Observed, PlanSpec, PortfolioQueue, ProposalDecision},
     projects::{ProjectService, RegisterProject},
     questions::{Answer, QuestionInbox},
     resources::{ResourcePolicy, ResourceRequest},
@@ -74,6 +74,7 @@ struct Fixture {
     proposals: PortfolioQueue,
     questions: QuestionInbox,
     wake: CeoWake,
+    _tasks: Arc<TaskService>,
 }
 
 impl Fixture {
@@ -131,9 +132,7 @@ impl Fixture {
         let gates = GateService::open(sessions.clone(), projects.clone())
             .await
             .unwrap();
-        // Opened for their schema only: the task table, and the observation
-        // triggers that record each committed task state.
-        TaskService::open(
+        let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
             gates,
@@ -147,13 +146,30 @@ impl Fixture {
         let questions = QuestionInbox::open(store.clone()).await.unwrap();
         Orchestration::open(store.clone()).await.unwrap();
         let wake = CeoWake::open(store).await.unwrap();
-        chats
+        let fixture = Self {
+            root,
+            database: state_dir.join("state.sqlite3"),
+            sessions,
+            chats,
+            bridge,
+            portfolio,
+            proposals,
+            questions,
+            wake,
+            _tasks: tasks,
+        };
+        fixture.create_chat(CEO).await;
+        fixture
+    }
+
+    async fn create_chat(&self, id: &str) {
+        self.chats
             .create(ChatCreateRequest {
-                id: CEO.into(),
+                id: id.into(),
                 title: None,
                 kind: HarnessKind::Codex,
                 executable: "/bin/true".into(),
-                cwd: source,
+                cwd: self.root.path().join(PROJECT),
                 model: None,
                 resources: ResourceRequest {
                     memory_bytes: 1024 * 1024,
@@ -166,17 +182,25 @@ impl Fixture {
             })
             .await
             .unwrap();
-        Self {
-            root,
-            database: state_dir.join("state.sqlite3"),
-            sessions,
-            chats,
-            bridge,
-            portfolio,
-            proposals,
-            questions,
-            wake,
-        }
+    }
+
+    async fn succeed_with_started(&self, chat: &str) {
+        self.create_chat(chat).await;
+        self.portfolio
+            .succeed(self.portfolio.ceo().await.unwrap().unwrap(), chat.into())
+            .await
+            .unwrap();
+        self.chats
+            .turn(
+                chat,
+                TurnRequest {
+                    id: "start".into(),
+                    text: "Begin supervising.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        self.complete_turn_in(chat, "start").await;
     }
 
     /// An assigned CEO whose first turn has completed.
@@ -218,9 +242,13 @@ impl Fixture {
     /// Ends a CEO turn the way a finished wrapper does: a private receipt and
     /// a terminal that exited. Pending queued messages may then be dispatched.
     async fn complete_turn(&self, turn_id: &str) {
+        self.complete_turn_in(CEO, turn_id).await;
+    }
+
+    async fn complete_turn_in(&self, chat_id: &str, turn_id: &str) {
         self.chats.tick().await.unwrap();
         self.sessions.tick().await.unwrap();
-        let chat = self.chats.status(CEO).await.unwrap();
+        let chat = self.chats.status(chat_id).await.unwrap();
         let turn = chat.turns.iter().find(|turn| turn.id == turn_id).unwrap();
         let address = self
             .sessions
@@ -233,14 +261,14 @@ impl Fixture {
             .sql()
             .query_row(
                 "SELECT stored FROM harness_turns WHERE chat_id=?1 AND id=?2",
-                params![CEO, turn_id],
+                params![chat_id, turn_id],
                 |row| row.get(0),
             )
             .unwrap();
         let stored: Value = serde_json::from_str(&stored).unwrap();
         write_json(
             &PathBuf::from(stored["directory"].as_str().unwrap()).join("result.json"),
-            &json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":"provider-ceo","exit_code":0,"error":null}),
+            &json!({"version":1,"turn_id":turn_id,"state":"completed","provider_session_id":format!("provider-{chat_id}"),"exit_code":0,"error":null}),
         )
         .unwrap();
         let path = self.root.path().join("terminals.json");
@@ -252,7 +280,7 @@ impl Fixture {
         fs::write(path, terminals.to_string()).unwrap();
         self.sessions.tick().await.unwrap();
         self.chats.tick().await.unwrap();
-        let chat = self.chats.status(CEO).await.unwrap();
+        let chat = self.chats.status(chat_id).await.unwrap();
         let turn = chat.turns.iter().find(|turn| turn.id == turn_id).unwrap();
         assert_eq!(turn.state, TurnState::Completed, "{:?}", turn.error);
     }
@@ -364,6 +392,7 @@ fn plan() -> PlanSpec {
             priority: 0,
             depends_on: Vec::new(),
             task: json!({"project_id":PROJECT,"title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+            follows: None,
         }],
     }
 }
@@ -441,6 +470,46 @@ async fn a_tick_with_nothing_new_commits_no_write() {
     }
 }
 
+async fn steps_of_a_quiet_pass_after_reporting(history: usize) -> u64 {
+    let f = Fixture::started().await;
+    f.tick().await;
+    let mut sql = f.sql();
+    let tx = sql.transaction().unwrap();
+    for number in 0..history {
+        let stored = json!({"record":{
+            "project_id":PROJECT,"title":"Finished","state":"ready","updated_at_ms":1,
+            "worktree_project_id":format!("worktree-{number}"),"steps":[]}});
+        tx.execute(
+            "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+            params![format!("task-{number}"), stored.to_string()],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO ceo_wake_questions_v1(project_id,question_id,request_id,is_settled) VALUES(?1,?2,?2,1)",
+            params![PROJECT, format!("question-{number}")],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    f.tick().await;
+    let wake = f.dispatch_wake().await;
+    f.complete_turn(&wake).await;
+    f.tick().await;
+    assert_eq!(f.wake.status().await.unwrap().pending_id, None);
+
+    let before = f.sessions.store.steps();
+    f.tick().await;
+    f.sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn a_quiet_pass_does_the_same_work_behind_ten_or_a_thousand_reported_items() {
+    let short = steps_of_a_quiet_pass_after_reporting(10).await;
+    let long = steps_of_a_quiet_pass_after_reporting(1000).await;
+
+    assert_eq!(long, short, "SQLite steps of one pass");
+}
+
 #[tokio::test]
 async fn a_wake_reports_state_names_its_tools_and_claims_no_authority() {
     let f = Fixture::started().await;
@@ -467,7 +536,7 @@ async fn a_wake_reports_state_names_its_tools_and_claims_no_authority() {
 }
 
 #[tokio::test]
-async fn changes_before_a_ceo_is_assigned_and_started_are_never_reported() {
+async fn changes_before_a_ceo_is_assigned_and_started_reach_it_once_it_starts() {
     let f = Fixture::new().await;
     f.tick().await;
     f.task("unassigned", "ready");
@@ -480,15 +549,12 @@ async fn changes_before_a_ceo_is_assigned_and_started_are_never_reported() {
 
     f.tick().await;
     let after_start = f.wakes().await;
-    f.task("supervised", "ready");
-    f.tick().await;
 
     assert!(before_start.turns.is_empty() && before_start.message_queue.is_empty());
-    assert!(after_start.is_empty());
-    let wakes = f.wakes().await;
-    assert_eq!(wakes.len(), 1);
-    assert!(wakes[0].contains("Task supervised "));
-    assert!(!wakes[0].contains("unassigned") && !wakes[0].contains("unstarted"));
+    assert_eq!(after_start.len(), 1);
+    assert!(
+        after_start[0].contains("Task unassigned ") && after_start[0].contains("Task unstarted ")
+    );
 }
 
 #[tokio::test]
@@ -702,6 +768,226 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
 }
 
 #[tokio::test]
+async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
+    let reason = "project is not registered";
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.proposals.submit(plan()).await.unwrap();
+    let claim = f
+        .proposals
+        .advance(move |_, _| {
+            Ok(Observed {
+                session_limit: 1,
+                ..Observed::default()
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    f.proposals
+        .dispatch_error(claim.plan_id, claim.task_id, reason.into())
+        .await
+        .unwrap();
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    for _ in 0..3 {
+        f.proposals
+            .advance(move |_, _| Ok(Observed::default()))
+            .await
+            .unwrap();
+        f.tick().await;
+    }
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    let line = format!(
+        r#"- Plan plan-1 node work "work" in project source was not started: "{reason}". Nothing is retried automatically."#
+    );
+    assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
+}
+
+#[tokio::test]
+async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("task-1", "implementing");
+    let goblin = BridgeScope {
+        chat_id: "worker-task-1".into(),
+        project_id: "worktree-task-1".into(),
+        ..f.ceo_scope()
+    };
+    let ask = |id: &str| json!({"id":id,"prompt":"Which schema?","choices":["v1","v2"]});
+    f.tool(&goblin, "goblins_ask_owner", ask("answered")).await;
+    f.answer_question().await;
+
+    f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
+    f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    f.tool(&goblin, "goblins_ask_owner", ask("pending")).await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    let asked = r#"- The goblin on task task-1 "Title of task-1" in project source asked the owner a question. It waits in the owner's inbox and the answer goes to that goblin."#;
+    assert_eq!(
+        wakes[0].lines().filter(|l| *l == asked).count(),
+        1,
+        "{}",
+        wakes[0]
+    );
+}
+
+#[tokio::test]
+async fn a_successor_receives_the_wake_that_the_full_conversation_refused() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    for number in 0..64 {
+        f.chats
+            .enqueue(
+                CEO,
+                TurnRequest {
+                    id: format!("owner-{number}"),
+                    text: "Owner message.".into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    f.task("task-1", "ready");
+    f.tick().await;
+    let refused = f.wake.status().await.unwrap();
+    f.create_chat("ceo-2").await;
+
+    let successor = f
+        .portfolio
+        .succeed(f.portfolio.ceo().await.unwrap().unwrap(), "ceo-2".into())
+        .await
+        .unwrap();
+    f.tick().await;
+    let before_start = f.wake.status().await.unwrap();
+    let queued_before_start = f.chats.status("ceo-2").await.unwrap().message_queue.len();
+    f.chats
+        .turn(
+            "ceo-2",
+            TurnRequest {
+                id: "start".into(),
+                text: "Begin supervising.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    f.complete_turn_in("ceo-2", "start").await;
+    f.tick().await;
+
+    assert!(refused.pending_id.is_some() && !refused.is_enqueued);
+    assert_eq!(successor.chat_id, "ceo-2");
+    assert_eq!(before_start.pending_id, refused.pending_id);
+    assert!(!before_start.is_enqueued);
+    assert_eq!(queued_before_start, 0);
+    let delivered = f.wake.status().await.unwrap();
+    assert_eq!(delivered.pending_id, refused.pending_id);
+    assert!(delivered.is_enqueued);
+    assert_eq!(delivered.last_error, None);
+    let queue = f.chats.status("ceo-2").await.unwrap().message_queue;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(Some(&queue[0].id), refused.pending_id.as_ref());
+    assert!(queue[0].text.contains("Task task-1 "));
+    assert!(f.wakes().await.is_empty());
+    assert_eq!(f.chats.status(CEO).await.unwrap().turns[0].id, "start");
+}
+
+#[tokio::test]
+async fn only_the_named_current_conversation_is_succeeded_and_a_repeat_changes_nothing() {
+    let f = Fixture::new().await;
+    f.assign_ceo().await;
+    f.create_chat("ceo-2").await;
+    f.create_chat("ceo-3").await;
+    let current = f.portfolio.ceo().await.unwrap().unwrap();
+
+    let first = f
+        .portfolio
+        .succeed(current.clone(), "ceo-2".into())
+        .await
+        .unwrap();
+    let repeated = f
+        .portfolio
+        .succeed(current.clone(), "ceo-2".into())
+        .await
+        .unwrap();
+    let stale = f.portfolio.succeed(current.clone(), "ceo-3".into()).await;
+    let unknown = f.portfolio.succeed(first.clone(), "missing".into()).await;
+    let itself = f.portfolio.succeed(first.clone(), "ceo-2".into()).await;
+
+    assert_eq!(first.chat_id, "ceo-2");
+    assert_eq!(repeated, first);
+    assert!(
+        stale
+            .unwrap_err()
+            .to_string()
+            .contains("CEO assignment changed")
+    );
+    assert!(unknown.is_err() && itself.is_err());
+    assert_eq!(f.portfolio.ceo().await.unwrap(), Some(first));
+    assert_eq!(f.portfolio.predecessors().await.unwrap(), [CEO]);
+}
+
+#[tokio::test]
+async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.proposals
+        .propose("proposal-1".into(), CEO.into(), plan())
+        .await
+        .unwrap();
+    f.tool(
+        &f.ceo_scope(),
+        "goblins_ask_owner",
+        json!({"id":"pick-base","prompt":"Which base?","choices":["main","release"]}),
+    )
+    .await;
+    f.succeed_with_started("ceo-2").await;
+    let successor = BridgeScope {
+        chat_id: "ceo-2".into(),
+        ..f.ceo_scope()
+    };
+
+    f.proposals
+        .resolve("proposal-1".into(), ProposalDecision::Approve)
+        .await
+        .unwrap();
+    f.answer_question().await;
+    f.tick().await;
+    let read = f
+        .tool(
+            &successor,
+            "goblins_owner_decision",
+            json!({"id":"pick-base"}),
+        )
+        .await;
+
+    let queue = f.chats.status("ceo-2").await.unwrap().message_queue;
+    assert_eq!(queue.len(), 1);
+    assert!(
+        queue[0]
+            .text
+            .contains(r#"- The owner approved your proposal for plan plan-1 "Portfolio"."#)
+    );
+    assert!(
+        queue[0]
+            .text
+            .contains("- The owner answered your question pick-base.")
+    );
+    assert_eq!(read["answer"]["index"], 0);
+    assert!(f.wakes().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_task_that_moved_on_before_it_could_be_reported_is_not_reported() {
     let f = Fixture::started().await;
     f.tick().await;
@@ -817,4 +1103,162 @@ async fn a_refused_wake_is_visible_and_delivered_once_the_queue_accepts_it() {
     assert!(delivered.is_enqueued);
     assert_eq!(delivered.last_error, None);
     assert_eq!(f.wakes().await.len(), 1);
+}
+
+async fn succeed_with_unstarted(f: &Fixture, chat: &str) {
+    f.create_chat(chat).await;
+    f.portfolio
+        .succeed(f.portfolio.ceo().await.unwrap().unwrap(), chat.into())
+        .await
+        .unwrap();
+}
+
+async fn start(f: &Fixture, chat: &str) {
+    f.chats
+        .turn(
+            chat,
+            TurnRequest {
+                id: "start".into(),
+                text: "Begin supervising.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    f.complete_turn_in(chat, "start").await;
+}
+
+async fn wake_messages(f: &Fixture, chat: &str) -> Vec<String> {
+    f.chats
+        .status(chat)
+        .await
+        .unwrap()
+        .message_queue
+        .into_iter()
+        .filter(|message| message.id.starts_with(WAKE_ID_PREFIX))
+        .map(|message| message.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_outcome_while_a_successor_has_not_started_reaches_it_once_it_starts() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("finished-at-handover", "ready");
+    succeed_with_unstarted(&f, "ceo-2").await;
+
+    f.tick().await;
+    start(&f, "ceo-2").await;
+    f.tick().await;
+
+    let delivered = wake_messages(&f, "ceo-2").await;
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].contains("Task finished-at-handover "));
+    assert!(f.wakes().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_wake_is_queued_and_recorded_together_so_a_stop_between_them_leaves_no_copy() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("task-1", "ready");
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER stop_before_recording BEFORE UPDATE ON ceo_wake_v1
+             WHEN json_extract(NEW.pending,'$.is_enqueued')=1
+             BEGIN SELECT RAISE(ABORT,'the controller stopped'); END;",
+        )
+        .unwrap();
+
+    f.tick().await;
+    let after_the_stop = wake_messages(&f, CEO).await;
+    f.sql()
+        .execute_batch("DROP TRIGGER stop_before_recording")
+        .unwrap();
+    succeed_with_unstarted(&f, "ceo-2").await;
+    start(&f, "ceo-2").await;
+    f.tick().await;
+
+    assert!(after_the_stop.is_empty());
+    assert!(wake_messages(&f, CEO).await.is_empty() && f.wakes().await.is_empty());
+    let delivered = wake_messages(&f, "ceo-2").await;
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].contains("Task task-1 "));
+    assert!(f.wake.status().await.unwrap().is_enqueued);
+}
+
+#[tokio::test]
+async fn a_pass_that_read_the_ceo_before_a_handover_queues_nothing_to_the_replaced_conversation() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("task-1", "ready");
+    let read_before_the_handover = f.portfolio.ceo().await.unwrap();
+    succeed_with_unstarted(&f, "ceo-2").await;
+    start(&f, "ceo-2").await;
+
+    f.wake
+        .tick(&f.chats, read_before_the_handover.as_ref())
+        .await
+        .unwrap();
+    let queued_to_the_replaced = wake_messages(&f, CEO).await;
+    f.tick().await;
+
+    assert!(queued_to_the_replaced.is_empty());
+    assert!(f.wakes().await.is_empty());
+    let delivered = wake_messages(&f, "ceo-2").await;
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].contains("Task task-1 "));
+}
+
+#[tokio::test]
+async fn a_question_is_stored_and_tracked_together_so_a_stop_between_them_loses_nothing() {
+    for (is_ceo, tracked) in [
+        (false, "ceo_wake_worker_questions_v1"),
+        (true, "ceo_wake_questions_v1"),
+    ] {
+        let f = Fixture::started().await;
+        f.tick().await;
+        f.task("task-1", "implementing");
+        let asker = if is_ceo {
+            f.ceo_scope()
+        } else {
+            BridgeScope {
+                chat_id: "worker-task-1".into(),
+                project_id: "worktree-task-1".into(),
+                ..f.ceo_scope()
+            }
+        };
+        let ask = || AgentToolCall {
+            name: "goblins_ask_owner".into(),
+            arguments: json!({"id":"schema","prompt":"Which schema?","choices":["v1","v2"]})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        f.sql()
+            .execute_batch(&format!(
+                "CREATE TRIGGER stop_before_tracking BEFORE INSERT ON {tracked}
+                 BEGIN SELECT RAISE(ABORT,'the controller stopped'); END;"
+            ))
+            .unwrap();
+
+        let stopped = f.bridge.call(&asker, ask()).await;
+        let stored_after_the_stop: i64 = f
+            .sql()
+            .query_row("SELECT count(*) FROM owner_questions", [], |row| row.get(0))
+            .unwrap();
+        f.sql()
+            .execute_batch("DROP TRIGGER stop_before_tracking")
+            .unwrap();
+        f.bridge.call(&asker, ask()).await.unwrap();
+        let tracked_rows: i64 = f
+            .sql()
+            .query_row(&format!("SELECT count(*) FROM {tracked}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+
+        assert!(stopped.is_err());
+        assert_eq!(stored_after_the_stop, 0);
+        assert_eq!(tracked_rows, 1);
+    }
 }

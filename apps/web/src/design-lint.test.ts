@@ -19,6 +19,9 @@ const BAD_SAMPLES: readonly { rule: string; source: string }[] = [
   { rule: "min-font-size", source: "export const a = <p style={{ fontSize: 10 }} />;" },
   { rule: "min-font-size", source: 'export const a = <p className="text-[9px]" />;' },
   { rule: "pixel-font-size", source: 'export const a = <p className="font-display text-sm" />;' },
+  { rule: "no-helper-sentence", source: 'export const a = <FactList facts={[{ icon: "shield", text: "Figures come from each provider. Nothing is estimated." }]} />;' },
+  { rule: "no-helper-sentence", source: "export const a = <p>Work that has not landed is never cleared.</p>;" },
+  { rule: "no-helper-sentence", source: "export const a = { text: 'Keys stay in your keychain.' };" },
 ];
 
 for (const sample of BAD_SAMPLES) {
@@ -33,6 +36,9 @@ const GOOD_SAMPLES: readonly string[] = [
   'export const a = <p style={{ fontSize: 12 }} className="font-body text-xs" />;',
   "export const items = [1, 2, 3]; export const first = items[0];",
   'export const a = <p style={{ width: `${ratio}%` }} className="w-(--measure)" />;',
+  'export const a = <StateLine kind="note" text="No projects yet" />;',
+  'export const a = <TextButton>Add a folder</TextButton>;',
+  'throw new Error("The engine restarted. Reload to reconnect.");',
 ];
 
 for (const source of GOOD_SAMPLES) {
@@ -45,6 +51,10 @@ test("lintSource allows rounded-full only in the radio file", () => {
   const source = 'export const a = <span className="rounded-full" />;';
   assert.deepEqual(rulesFor(source, "src/ui/radio-option.tsx"), []);
   assert.deepEqual(rulesFor(source, "src/ui/keycap.tsx"), ["no-pill"]);
+});
+
+test("lintSource lets fixture data in the gallery hold sentences", () => {
+  assert.deepEqual(rulesFor('export const notes = [{ text: "The checkout test fails about 1 run in 12." }];', "src/gallery/card-fixtures.tsx"), []);
 });
 
 test("lintSource reports the line of a violation", () => {

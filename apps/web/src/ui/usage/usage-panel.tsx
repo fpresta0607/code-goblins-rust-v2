@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { GoblinContext, UsageReport } from "../../settings-api";
-import { FactList } from "../cards/fact-list";
 import { ListGroup } from "../list-group";
 import { LoadLine } from "../load-line";
 import type { Loadable } from "../loadable";
@@ -57,7 +56,6 @@ export function UsagePanel({ usage, contexts, failure, now, openChatId, onCompac
         </Loaded>
         {failure && <StateLine kind="error" text={failure} />}
       </ListGroup>
-      <FactList facts={[{ icon: "shield", text: "Figures come from each provider. Nothing is estimated." }]} />
     </PanelBody>
   );
 }

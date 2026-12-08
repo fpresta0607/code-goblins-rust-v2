@@ -3,7 +3,6 @@ import { Goblin } from "../ui/goblin";
 import { GoblinMeta } from "../ui/goblin-meta";
 import { Keycap } from "../ui/keycap";
 import { Tile } from "../ui/tile";
-import { TileInput } from "../ui/tile-input";
 import { ActionRow } from "../ui/stream/action-row";
 import { BarList } from "../ui/stream/bar-list";
 import { ConnectorRow } from "../ui/stream/connector-row";
@@ -29,7 +28,6 @@ const SHELL_LINES = [
 ] as const;
 
 export function SessionScene() {
-  const [tileDraft, setTileDraft] = useState("");
   const [openActions, setOpenActions] = useState<ReadonlySet<string>>(new Set(["run"]));
   const toggleAction = (id: string) =>
     setOpenActions((current) => {
@@ -68,7 +66,9 @@ export function SessionScene() {
             onNewTile={noop}
             onClose={noop}
             footer={
-              <TileInput draft={tileDraft} placeholder="Message Pip" onDraftChange={setTileDraft} onAttach={noop} onPause={noop} onSend={noop} />
+              <div className="px-4 pb-4">
+                <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" />
+              </div>
             }
           >
             <Stream isDense>

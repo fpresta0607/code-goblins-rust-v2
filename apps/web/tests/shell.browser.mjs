@@ -32,7 +32,7 @@ const openPage = async (controller) => {
   opened.on("pageerror", (error) => errors.push(error.message));
   opened.on("console", (message) => {
     if (message.type() !== "error") return;
-    if (isUnservedRoute(message.location().url)) return;
+    if (isUnservedRoute(message.location().url) || controller.failedOnPurpose.has(message.location().url)) return;
     errors.push(message.text());
   });
   await controller.install(opened);
@@ -140,10 +140,26 @@ try {
   await setupPage.getByText("Type the folder's whole path", { exact: true }).waitFor();
   assert.equal(setupPosts("/projects").length, 0, "a folder that is not a whole path is not sent");
   await folderField.fill("/projects/atlas");
+  await setupPage.getByRole("button", { name: "New tile", exact: true }).click();
+  const setupCeo = setupPage.getByRole("region", { name: "CEO", exact: true });
+  await expect(setupCeo.getByRole("textbox", { name: "Folder path", exact: true })).toHaveValue("/projects/atlas");
+  setup.projectRegisterError = "the folder could not be read";
+  await setupCeo.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  await setupCeo.getByText("the folder could not be read", { exact: true }).waitFor();
+  await setupPage.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(folderField).toHaveValue("/projects/atlas");
+  await setupPage.getByText("the folder could not be read", { exact: true }).waitFor();
+  setup.projectRegisterError = null;
   await folderField.press("Enter");
   await setupPage.getByText("/projects/atlas", { exact: true }).waitFor();
-  const [registered] = setupPosts("/projects").map((request) => request.body);
+  const registrations = setupPosts("/projects").map((request) => request.body);
+  assert.equal(registrations.length, 2, "the folder is sent again only when the owner asks again");
+  assert.equal(registrations[1].id, registrations[0].id, "a retried folder names the same project");
+  const [registered] = registrations;
   assert.deepEqual({ name: registered.name, cwd: registered.cwd }, { name: "atlas", cwd: "/projects/atlas" });
+  await expect(setupPage.getByRole("radio", { name: /^atlas/ })).toHaveAttribute("aria-checked", "false");
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await setupPage.getByRole("radio", { name: /^atlas/ }).click();
   await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
   await setupPage.mouse.move(0, 0);
   await review("first-run-projects", setupPage);
@@ -151,7 +167,7 @@ try {
 
   await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
   const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
-  await expect(runners.getByRole("radio")).toHaveText(["Claude Code", "Codex"]);
+  await expect(runners.getByRole("radio")).toHaveText(["Claude Code"]);
   await expect(runners.getByRole("radio", { checked: true })).toHaveCount(0);
   const start = setupPage.getByRole("button", { name: "Start", exact: true });
   await expect(start).toBeDisabled();
@@ -159,11 +175,17 @@ try {
   await expect(start).toBeEnabled();
   await setupPage.mouse.move(0, 0);
   await review("first-run-ceo", setupPage);
+  setup.ceoStartError = "the CEO's agent did not answer";
   await start.click();
-  await setupPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
-  await setupPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  await setupPage.getByText("Set up, not started", { exact: true }).waitFor();
+  await setupPage.getByText("the CEO's agent did not answer", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("textbox", { name: /^Tell the CEO/ })).toHaveCount(0);
+  setup.ceoStartError = null;
+  await start.click();
+  await setupCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
+  await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toHaveCount(0);
   assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-code" }]);
-  assert.equal(setupPosts("/portfolio/ceo/start").length, 1, "the CEO is started once");
+  assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
   await setupPage.close();
 
   // First open with no CEO and no chat: an honest Home, nothing invented.
@@ -181,7 +203,9 @@ try {
   await review("first-open");
 
   // The controller reports a CEO: Home offers its one composer.
-  const ceoChat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [], takeovers: [] };
+  const startupTurn = { id: "ceo-startup-v1", session_id: "api-cleanup", state: "completed", text: "Start the workshop.", created_at_ms: 1, updated_at_ms: 1 };
+  const ceoChat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [startupTurn], takeovers: [] };
+  fixture.turnEvents.set(startupTurn.id, [{ seq: 1, turn_id: startupTurn.id, kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
   chats.push(ceoChat);
   fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
   const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
@@ -233,17 +257,24 @@ try {
   await expect(updateNotice).toContainText("Faster startup");
   await page.mouse.move(0, 0);
   await review("update-notice");
-  await updateNotice.getByRole("button", { name: "Update", exact: true }).click();
+  await updateNotice.getByRole("button", { name: "Update", exact: true }).dblclick();
   await expect(updateNotice).toHaveCount(0);
   assert.equal(posts("/updates/agent/lantern/apply").length, 1, "the notice applies the one update it names, once");
+  const unreadable = "The controller returned a response this screen does not understand.";
+  fixture.updates = { app_version: "2.0.0", checked_at_ms: Date.now(), updates: [{ kind: "agent", id: "lantern", state: "half applied" }] };
+  await page.reload();
+  await page.getByRole("alert").filter({ hasText: unreadable }).waitFor();
   fixture.updates = null;
+  await page.reload();
+  await heroField.waitFor();
+  await expect(page.getByRole("alert").filter({ hasText: unreadable })).toHaveCount(0);
 
   // A streaming CEO turn that finishes.
   await heroField.fill("Fix the failing login tests on atlas.");
   await page.keyboard.press("Enter");
   await ceo.getByText("Fix the failing login tests on atlas.").waitFor();
   assert.deepEqual(posts("/chats/ceo-chat/queue").map((request) => request.body.text), ["Fix the failing login tests on atlas."]);
-  const ceoTurn = ceoChat.turns[0];
+  const ceoTurn = ceoChat.turns.at(-1);
   assert.equal(ceoTurn.state, "running");
   const working = ceo.getByRole("status").filter({ hasText: "Working" });
   await working.waitFor();
@@ -267,26 +298,10 @@ try {
   await expect(workingGoblin).toHaveAttribute("data-activity", "searching");
   await page.mouse.move(0, 0);
   await review("ceo-streaming");
-  ceoJournal.push(
-    row(ceoTurn, 6, "tool_end", null, { id: "t2" }, 2400),
-    row(ceoTurn, 7, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
-    row(ceoTurn, 8, "tool_end", null, { id: "t3" }, 5900),
-    row(ceoTurn, 9, "thought_chunk", "A kind this build does not know."),
-    row(ceoTurn, 10, "message", "Pip found the cause: the session token refreshes after it has already expired."),
-    row(ceoTurn, 11, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }),
-  );
-  ceoTurn.state = "completed";
-  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
-  await working.waitFor({ state: "hidden" });
-  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
-  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
-  await ceo.getByText("3.4s", { exact: true }).waitFor();
-  await ceo.getByText("Thought chunk").waitFor();
-  await ceo.getByText("GitHub", { exact: true }).waitFor();
-  assert.equal(posts("/queue").length, 1, "a turn is sent once");
-
   const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
   await dockField.fill("/");
+  await expect(dockField).toHaveAttribute("aria-expanded", "false");
+  ceoJournal.push(row(ceoTurn, 6, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }));
   await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);
   await expect(dockField).toHaveAttribute("aria-expanded", "true");
   await page.mouse.move(0, 0);
@@ -305,6 +320,22 @@ try {
   await dockField.fill("");
   assert.equal(posts("/queue").length, 1, "picking a command sends nothing");
   assert.equal(posts("/cancel").length, 0, "Escape on the menu stops nothing");
+  ceoJournal.push(
+    row(ceoTurn, 7, "tool_end", null, { id: "t2" }, 2400),
+    row(ceoTurn, 8, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
+    row(ceoTurn, 9, "tool_end", null, { id: "t3" }, 5900),
+    row(ceoTurn, 10, "thought_chunk", "A kind this build does not know."),
+    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired."),
+  );
+  ceoTurn.state = "completed";
+  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
+  await working.waitFor({ state: "hidden" });
+  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
+  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
+  await ceo.getByText("3.4s", { exact: true }).waitFor();
+  await ceo.getByText("Thought chunk").waitFor();
+  await ceo.getByText("GitHub", { exact: true }).waitFor();
+  assert.equal(posts("/queue").length, 1, "a turn is sent once");
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
@@ -334,6 +365,7 @@ try {
     row(pipTurn, 5, "tool_start", null, { id: "b", name: "Run cargo test login" }, 2000),
     row(pipTurn, 6, "tool_end", null, { id: "b", is_error: true }, 5400),
     row(pipTurn, 7, "message", `One test still assumed the old order.\n\n\`\`\`goblin-ui\n${metrics}\n\`\`\``),
+    row(pipTurn, 8, "available_commands", null, { commands: [{ name: "test", description: "Run the suite" }] }),
   ]);
   const pipRow = crew.getByRole("button", { name: /^Login tests/ });
   await pipRow.waitFor();
@@ -359,8 +391,13 @@ try {
   await page.mouse.move(0, 0);
   await review("tile-open");
 
+  const pipField = pipTile.getByRole("textbox", { name: "Message Builder", exact: true });
+  await pipField.fill("/");
+  await expect(pipTile.getByRole("listbox", { name: "Skills and commands", exact: true }).getByRole("option")).toHaveText([/^\/test\s*Run the suite$/]);
+  await pipField.fill("");
+
   // A message to a busy goblin queues, and the queue stays visible in its stream.
-  await pipTile.getByRole("textbox", { name: "Message Builder", exact: true }).fill("Also cover the expired case.");
+  await pipField.fill("Also cover the expired case.");
   await page.keyboard.press("Enter");
   await pipTile.getByRole("button", { name: /^Queued/ }).waitFor();
   assert.deepEqual(posts("/chats/pip-chat/queue").map((request) => request.body.text), ["Also cover the expired case."]);

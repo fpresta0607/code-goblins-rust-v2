@@ -67,6 +67,7 @@ impl ChatService {
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
                 UPDATE harness_schema SET version=2;")?;
             connection.execute_batch(message_queue::SCHEMA)?;
+            connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
             Ok(())
         }).await?;
         Ok(Arc::new(Self {
@@ -827,7 +828,7 @@ impl ChatService {
 
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.operations.lock().await;
-        for chat in all_chats(&self.store).await? {
+        for chat in open_chats(&self.store).await? {
             let mut executions = load_turns(&self.store, &chat.spec.id).await?;
             executions.extend(load_takeovers(&self.store, &chat.spec.id).await?);
             for mut turn in executions {
@@ -999,6 +1000,36 @@ async fn all_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
     Ok(store
         .call(|connection, _| {
             let mut stmt = connection.prepare("SELECT stored FROM harness_chats ORDER BY rowid")?;
+            let values = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            values
+                .into_iter()
+                .map(|v| serde_json::from_str(&v).map_err(Into::into))
+                .collect()
+        })
+        .await?)
+}
+const OPEN_EXECUTION_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS harness_open_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+CREATE INDEX IF NOT EXISTS harness_open_takeovers_v1 ON harness_takeovers(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+";
+
+async fn open_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
+    Ok(store
+        .call(|connection, _| {
+            let mut stmt = connection.prepare(
+                "SELECT stored FROM harness_chats WHERE id IN (
+                    SELECT chat_id FROM harness_turns
+                    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+                    UNION SELECT chat_id FROM harness_takeovers
+                    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+                    UNION SELECT chat_id FROM harness_message_queue_v1
+                    WHERE json_extract(stored,'$.record.state')='pending')
+                 ORDER BY rowid",
+            )?;
             let values = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;

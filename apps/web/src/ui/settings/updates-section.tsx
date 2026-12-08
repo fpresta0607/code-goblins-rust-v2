@@ -15,6 +15,7 @@ type UpdatesSectionProps = {
   updates: Loadable<UpdatesReport>;
   isAutoUpdate: Loadable<boolean>;
   failure?: string;
+  isBusy?: boolean;
   now: number;
   onApply: (update: PendingUpdate) => void;
   onApplyAll: () => void;
@@ -24,7 +25,7 @@ type UpdatesSectionProps = {
 
 /** The app and every pending update of what Goblins installed. One pending update carries the
     tile's keycap on its own row; several share one keycap that applies them all. */
-export function UpdatesSection({ updates, isAutoUpdate, failure, now, onApply, onApplyAll, onSetAutoUpdate, onRetry }: UpdatesSectionProps) {
+export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false, now, onApply, onApplyAll, onSetAutoUpdate, onRetry }: UpdatesSectionProps) {
   return (
     <ListGroup label="Updates">
       <Loaded state={updates} unavailable="Updates are not reported yet" onRetry={onRetry}>
@@ -35,7 +36,7 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, now, onApply, o
             <>
               {!hasAppUpdate && <AccountLine lead={<UpdateMark kind="app" id="goblins" />} name={`Goblins ${report.app_version}`} detail={appStatus(report, now)} />}
               {ordered.map((update) => (
-                <UpdateRow key={`${update.kind}-${update.id}`} update={update} isPrimary={ordered.length === 1} onApply={() => onApply(update)} />
+                <UpdateRow key={`${update.kind}-${update.id}`} update={update} isPrimary={ordered.length === 1} isBusy={isBusy} onApply={() => onApply(update)} />
               ))}
             </>
           );
@@ -48,7 +49,7 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, now, onApply, o
       {updates.status === "ready" && readyUpdates(updates.data.updates).length > 1 && (
         <CardFoot>
           <span className="flex-1" />
-          <Keycap icon="refresh" onClick={onApplyAll}>
+          <Keycap icon="refresh" disabled={isBusy} onClick={onApplyAll}>
             Update all
           </Keycap>
         </CardFoot>
