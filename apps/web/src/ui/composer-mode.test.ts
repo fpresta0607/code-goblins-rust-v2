@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isModeShortcut, modeAccessibleName, nextMode } from "./composer-mode.ts";
+import { isModeShortcut, MODE_STORAGE_KEY, modeAccessibleName, nextMode, persistMode, readMode } from "./composer-mode.ts";
 
 const NO_MODIFIERS = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
 
@@ -24,6 +24,23 @@ for (const [name, event] of [
     assert.equal(isModeShortcut(event), false);
   });
 }
+
+for (const [stored, expected] of [
+  [null, "ask"],
+  ["away", "away"],
+  ["ask", "ask"],
+  ["demon", "ask"],
+] as const) {
+  test(`readMode reads a stored ${JSON.stringify(stored)} as ${expected}`, () => {
+    assert.equal(readMode({ getItem: (key) => (key === MODE_STORAGE_KEY ? stored : null) }), expected);
+  });
+}
+
+test("persistMode writes the choice under the mode storage key", () => {
+  const written: Array<[string, string]> = [];
+  persistMode("away", { setItem: (key, value) => void written.push([key, value]) });
+  assert.deepEqual(written, [[MODE_STORAGE_KEY, "away"]]);
+});
 
 test("modeAccessibleName names the mode and the shortcut", () => {
   assert.equal(modeAccessibleName("ask"), "Mode: Ask first. Shift Tab switches");
