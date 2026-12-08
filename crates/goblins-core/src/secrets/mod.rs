@@ -13,8 +13,11 @@ pub use value::SecretValue;
 use crate::controller::write_json;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
     future::Future,
+    io::{ErrorKind, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -73,6 +76,18 @@ impl SecretAddress {
         Self::from_pairs([("service", SERVICE), ("scope", scope), ("variable", name)])
     }
 
+    fn recognised<'a>(attribute: impl Fn(&'static str) -> Option<&'a str>) -> Option<Self> {
+        match (
+            attribute("provider"),
+            attribute("scope"),
+            attribute("variable"),
+        ) {
+            (Some(provider), None, None) => Some(Self::provider(provider)),
+            (None, Some(scope), Some(name)) => Some(Self::variable(scope, name)),
+            _ => None,
+        }
+    }
+
     fn from_pairs<const N: usize>(pairs: [(&str, &str); N]) -> Self {
         Self(
             pairs
@@ -113,6 +128,13 @@ pub trait Keyring: Send + Sync {
         value: &'a SecretValue,
     ) -> KeyringFuture<'a, ()>;
     fn delete<'a>(&'a self, address: &'a SecretAddress) -> KeyringFuture<'a, bool>;
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Switched {
+    pub moved: usize,
+    pub left_in_previous_store: Vec<SecretAddress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,17 +171,61 @@ pub struct SecretStore {
     opened: Mutex<Option<OpenedStore>>,
 }
 
-fn read_record(record: &Path) -> Result<Option<StoreLocation>> {
-    let file = match std::fs::File::open(record) {
+fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+    {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(SecretError::Corrupt(
+            "a secret store file must be a regular file owned by this account with mode 0600",
+        ));
+    }
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_RECORD_BYTES), &mut bytes)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(SecretError::Corrupt(
+            "a secret store file is larger than its limit",
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn read_record(record: &Path) -> Result<Option<StoreLocation>> {
+    let Some(bytes) = read_owner_only(record, MAX_RECORD_BYTES)? else {
+        return Ok(None);
+    };
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|_| SecretError::Corrupt("the record of which secret store is used is unreadable"))
+}
+
+async fn remove_copies(keyring: &dyn Keyring, addresses: &[SecretAddress]) -> usize {
+    let mut left = 0;
+    for address in addresses {
+        if keyring.delete(address).await.is_err() {
+            left += 1;
+        }
+    }
+    left
+}
+
+fn not_switched(error: SecretError, copies_left: usize) -> SecretError {
+    if copies_left == 0 {
+        return error;
+    }
+    SecretError::Store(format!(
+        "the secret store was not switched ({error}), and {copies_left} copies could not be removed from the store that was not adopted"
+    ))
 }
 
 fn open(location: &StoreLocation) -> Result<OpenedStore> {
@@ -303,9 +369,13 @@ impl SecretStore {
         }
     }
 
-    pub async fn switch(&self, to: StoreKind, addresses: &[SecretAddress]) -> Result<()> {
+    pub async fn switch(&self, to: StoreKind) -> Result<Switched> {
         let StoreChoice::Recorded { fallback, .. } = &self.choice else {
             return Err(SecretError::Invalid("this secret store cannot be switched"));
+        };
+        let unchanged = Switched {
+            moved: 0,
+            left_in_previous_store: Vec::new(),
         };
         let current = self.recorded().await?;
         if current
@@ -313,7 +383,7 @@ impl SecretStore {
             .and_then(|store| store.location.as_ref())
             .is_some_and(|location| location.kind() == to)
         {
-            return Ok(());
+            return Ok(unchanged);
         }
         let target = match to {
             StoreKind::System => {
@@ -333,21 +403,40 @@ impl SecretStore {
             Some(store) => Some(store.keyring),
             None => reachable_keyring().await,
         };
+        let Some(source) = source else {
+            self.adopt(target).await?;
+            return Ok(unchanged);
+        };
+        let addresses: BTreeSet<SecretAddress> = source.addresses().await?.into_iter().collect();
         let destination = open(&target)?.keyring;
-        if let Some(source) = &source {
-            for address in addresses {
-                if let Some(value) = source.read(address).await? {
-                    destination.write(address, &value).await?;
-                }
+        let mut copied = Vec::new();
+        for address in &addresses {
+            let copy = match source.read(address).await {
+                Ok(Some(value)) => destination.write(address, &value).await,
+                Ok(None) => continue,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = copy {
+                copied.push(address.clone());
+                let copies_left = remove_copies(destination.as_ref(), &copied).await;
+                return Err(not_switched(error, copies_left));
+            }
+            copied.push(address.clone());
+        }
+        if let Err(error) = self.adopt(target).await {
+            let copies_left = remove_copies(destination.as_ref(), &copied).await;
+            return Err(not_switched(error, copies_left));
+        }
+        let mut left_in_previous_store = Vec::new();
+        for address in &copied {
+            if source.delete(address).await.is_err() {
+                left_in_previous_store.push(address.clone());
             }
         }
-        self.adopt(target).await?;
-        if let Some(source) = &source {
-            for address in addresses {
-                source.delete(address).await?;
-            }
-        }
-        Ok(())
+        Ok(Switched {
+            moved: copied.len(),
+            left_in_previous_store,
+        })
     }
 }
 
@@ -430,8 +519,31 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let record = root.path().join("secret-store.json");
         std::fs::write(&record, "not a record").unwrap();
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         assert!(matches!(read_record(&record), Err(SecretError::Corrupt(_))));
         assert_eq!(std::fs::read_to_string(&record).unwrap(), "not a record");
+    }
+
+    #[test]
+    fn a_record_others_can_change_or_a_link_to_one_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let record = root.path().join("secret-store.json");
+        let elsewhere = root.path().join("elsewhere.json");
+        write_json(&elsewhere, &StoreLocation::System).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+
+        let linked = read_record(&record);
+        std::fs::remove_file(&record).unwrap();
+        write_json(&record, &StoreLocation::System).unwrap();
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o620)).unwrap();
+        let shared = read_record(&record);
+
+        assert!(linked.is_err(), "{linked:?}");
+        assert!(matches!(shared, Err(SecretError::Corrupt(_))), "{shared:?}");
+        assert_eq!(
+            read_record(&elsewhere).unwrap(),
+            Some(StoreLocation::System)
+        );
     }
 }

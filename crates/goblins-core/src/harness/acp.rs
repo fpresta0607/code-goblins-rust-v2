@@ -824,7 +824,11 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
         return Ok(());
     }
     match SessionNotification::parse_message(notification.method(), params) {
-        Ok(parsed) => project_update(output, &serde_json::to_value(parsed.update)?),
+        Ok(parsed) => {
+            let mut update = serde_json::to_value(parsed.update)?;
+            output.journal.scrubber.scrub_json(&mut update);
+            project_update(output, &update)
+        }
         Err(_) => unhandled(&mut output.journal, &params["update"], false),
     }
 }
@@ -1076,7 +1080,19 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
     {
         data.insert("truncated".into(), true.into());
     }
-    journal.emit(kind, None, data)
+    let (stream, restore) = match kind {
+        "tool_start" | "tool_update" | "tool_end" => ("tool", "tool_update"),
+        "agent_plan" | "agent_plan_update" | "agent_plan_removed" => ("plan", "agent_plan_update"),
+        "compaction" | "subagent" | "session_message" | "session_info" | "notice" => (kind, kind),
+        _ => return journal.emit(kind, None, data),
+    };
+    let id = ["id", "plan_id", "session_id", "message_id"]
+        .iter()
+        .find_map(|name| data[*name].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let is_final = matches!(kind, "tool_end" | "agent_plan_removed");
+    journal.emit_stream(kind, format!("{stream}\u{0}{id}"), restore, is_final, data)
 }
 
 // A streamed text chunk is journaled whole in `text`, like message text. Any
@@ -1321,7 +1337,9 @@ fn context_usage(update: &Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAX_STREAMS;
     use super::*;
+    use std::collections::BTreeMap;
 
     fn permission_fixture(directory: &Path) -> (Mutex<AcpOutput>, RequestPermissionRequest) {
         let mut journal = Journal::new(directory, "turn").unwrap();
@@ -1658,6 +1676,131 @@ mod tests {
             content[6],
             json!({"type":"diff","path":"","old_text":"","new_text":""})
         );
+    }
+
+    fn tool_output(status: &str, text: &str) -> Value {
+        json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":status,
+            "content":[{"type":"content","content":{"type":"text","text":text}}]
+        })
+    }
+
+    fn tool_texts(rows: &[Value]) -> Vec<(String, Value)> {
+        rows.iter()
+            .map(|row| {
+                (
+                    row["kind"].as_str().unwrap().to_owned(),
+                    row["data"]["content"][0]["text"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_value_cut_across_two_tool_updates_never_reaches_the_journal() {
+        const KEY: &str = "private-test-token";
+        for split in 1..KEY.len() {
+            let root = tempfile::tempdir().unwrap();
+            let mut output = update_fixture(root.path());
+            let updates = [
+                json!({"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Run"}),
+                tool_output("in_progress", &format!("output: {}", &KEY[..split])),
+                tool_output("completed", &format!("{} done", &KEY[split..])),
+            ];
+
+            for wire in updates {
+                record_update(&mut output, &update("session", wire)).unwrap();
+            }
+            output.journal.flush_streams().unwrap();
+
+            let journal = std::fs::read_to_string(root.path().join("events.jsonl")).unwrap();
+            for fragment in [&KEY[..split], &KEY[split..]] {
+                assert!(
+                    fragment.len() < 4 || !journal.contains(fragment),
+                    "split at {split}: {journal}"
+                );
+            }
+            assert_eq!(
+                tool_texts(&journal_rows(root.path())),
+                [
+                    ("tool_start".to_owned(), Value::Null),
+                    ("tool_update".to_owned(), "output: ".into()),
+                    ("tool_end".to_owned(), "[redacted] done".into()),
+                ],
+                "split at {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_held_back_from_a_tool_update_is_restored_when_the_tool_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let mut output = update_fixture(root.path());
+
+        for wire in [
+            tool_output("in_progress", "read the priv"),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"completed"}),
+            json!({"sessionUpdate":"plan","entries":[{"content":"check the priv","status":"pending","priority":"medium"}]}),
+        ] {
+            record_update(&mut output, &update("session", wire)).unwrap();
+        }
+        output.journal.flush_streams().unwrap();
+
+        let rows = journal_rows(root.path());
+        assert_eq!(
+            tool_texts(&rows[..3]),
+            [
+                ("tool_update".to_owned(), "read the ".into()),
+                ("tool_update".to_owned(), "read the priv".into()),
+                ("tool_end".to_owned(), Value::Null),
+            ]
+        );
+        assert_eq!(rows[2]["data"]["id"], "tool-1");
+        assert_eq!(rows[3]["data"]["entries"][0]["content"], "check the ");
+        assert_eq!(rows[4]["kind"], "agent_plan_update");
+        assert_eq!(rows[4]["data"]["entries"][0]["content"], "check the priv");
+        assert_eq!(rows.len(), 5);
+    }
+
+    #[test]
+    fn a_turn_with_many_streams_keeps_a_bounded_number_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut output = update_fixture(root.path());
+        let text = |text: &str| json!({"type":"text","text":text});
+
+        for index in 0..MAX_STREAMS + 8 {
+            for wire in [
+                json!({"sessionUpdate":"agent_thought_chunk","content":text("note priv"),"messageId":format!("m{index}")}),
+                json!({"sessionUpdate":"tool_call","toolCallId":format!("t{index}"),"title":"Run priv"}),
+            ] {
+                record_update(&mut output, &update("session", wire)).unwrap();
+            }
+            assert!(output.journal.streams.len() <= MAX_STREAMS);
+            assert!(output.journal.snapshots.len() <= MAX_STREAMS);
+        }
+        output.journal.flush_streams().unwrap();
+
+        let mut thoughts: BTreeMap<String, String> = BTreeMap::new();
+        let mut titles: BTreeMap<String, String> = BTreeMap::new();
+        for row in journal_rows(root.path()) {
+            match row["kind"].as_str().unwrap() {
+                "thought_delta" => thoughts
+                    .entry(row["data"]["message_id"].as_str().unwrap().to_owned())
+                    .or_default()
+                    .push_str(row["text"].as_str().unwrap()),
+                "tool_start" | "tool_update" => {
+                    titles.insert(
+                        row["data"]["id"].as_str().unwrap().to_owned(),
+                        row["data"]["name"].as_str().unwrap().to_owned(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(thoughts.len(), MAX_STREAMS + 8);
+        assert!(thoughts.values().all(|thought| thought == "note priv"));
+        assert_eq!(titles.len(), MAX_STREAMS + 8);
+        assert!(titles.values().all(|title| title == "Run priv"));
     }
 
     #[test]

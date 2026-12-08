@@ -1,6 +1,6 @@
 use super::{
     Keyring, KeyringFuture, KeyringState, Result, SecretAddress, SecretError, SecretValue,
-    StoredSecret,
+    StoredSecret, read_owner_only,
 };
 use crate::{
     controller::{private_dir, write_json},
@@ -10,8 +10,8 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKe
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
-    io::{ErrorKind, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::Mutex,
 };
@@ -41,7 +41,6 @@ struct SealedEntry {
 
 pub struct EncryptedFile {
     directory: PathBuf,
-    owner_uid: u32,
     writing: Mutex<()>,
 }
 
@@ -52,39 +51,14 @@ fn unreadable(reason: &'static str) -> SecretError {
 impl EncryptedFile {
     pub fn open(directory: PathBuf) -> Result<Self> {
         private_dir(&directory).map_err(|error| SecretError::Store(error.to_string()))?;
-        let owner_uid = std::fs::metadata(&directory)?.uid();
         Ok(Self {
             directory,
-            owner_uid,
             writing: Mutex::new(()),
         })
     }
 
     fn read_private(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(self.directory.join(name))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.uid() != self.owner_uid
-            || metadata.permissions().mode() & 0o077 != 0
-        {
-            return Err(unreadable(
-                "the secret files must be regular files owned by this account with mode 0600",
-            ));
-        }
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(unreadable("the secret file is larger than its limit"));
-        }
-        Ok(Some(bytes))
+        read_owner_only(&self.directory.join(name), limit)
     }
 
     fn create_key(&self) -> Result<Zeroizing<Vec<u8>>> {
@@ -272,12 +246,23 @@ impl Keyring for EncryptedFile {
     fn delete<'a>(&'a self, address: &'a SecretAddress) -> KeyringFuture<'a, bool> {
         Box::pin(async move { self.delete_now(address) })
     }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async {
+            Ok(self
+                .load()?
+                .entries
+                .into_iter()
+                .map(|entry| entry.address)
+                .collect())
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::{os::unix::fs::PermissionsExt, path::Path};
 
     const RECOGNISABLE: &str = "sk-recognisable-file-0451";
 

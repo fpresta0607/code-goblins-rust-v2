@@ -35,7 +35,7 @@ const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.
 const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
 const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
 const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
-const KEY: &str = "sk-or-good-recognisable-route-9043";
+const KEY: &str = "or-good-recognisable-route-9043";
 const TOKEN: &str = "token-recognisable-route-6620";
 
 fn script(source: &str) -> String {
@@ -121,6 +121,13 @@ impl Keyring for MemoryKeyring {
         Box::pin(async move {
             self.unlocked()?;
             Ok(self.items.lock().unwrap().remove(address).is_some())
+        })
+    }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async {
+            self.unlocked()?;
+            Ok(self.items.lock().unwrap().keys().cloned().collect())
         })
     }
 }

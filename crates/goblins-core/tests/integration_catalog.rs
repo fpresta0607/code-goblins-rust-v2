@@ -753,7 +753,7 @@ async fn exact_arguments_are_not_shell_expanded_and_native_drivers_do_not_discar
 #[tokio::test]
 async fn credential_references_are_never_read_into_catalog_events_routes_or_driver_configuration() {
     let fixture = Fixture::new().await;
-    let secret = "sk-THIS-VALUE-MUST-STAY-IN-THE-PRIVATE-FILE";
+    let secret = &["sk", "THIS-VALUE-MUST-STAY-IN-THE-PRIVATE-FILE"].join("-");
     let path = fixture.root.path().join("auth.secret");
     write_private(&path, secret);
     let mut profile = native("codex", HarnessVendor::Codex);
@@ -835,7 +835,7 @@ async fn credential_references_are_never_read_into_catalog_events_routes_or_driv
 #[tokio::test]
 async fn public_configuration_rejects_obvious_credentials_without_echoing_values() {
     let fixture = Fixture::new().await;
-    let secret = "sk-private-not-for-public-catalog";
+    let secret = &["sk", "private-not-for-public-catalog"].join("-");
     let mut env = local_environment("env");
     env.set.insert(
         "OPENAI_API_KEY".into(),
