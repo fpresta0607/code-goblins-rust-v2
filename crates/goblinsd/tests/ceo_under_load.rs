@@ -588,8 +588,10 @@ async fn sqlite_steps_of_a_pass_behind_history(history: usize) -> u64 {
     steps
 }
 
+const STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS: u64 = 64;
+
 #[tokio::test]
-async fn a_pass_does_the_same_work_behind_ten_or_five_thousand_finished_items() {
+async fn a_pass_does_not_grow_behind_ten_or_five_thousand_finished_items() {
     let _serial = SERIAL.lock().await;
 
     let short_history = sqlite_steps_of_a_pass_behind_history(10).await;
@@ -598,7 +600,10 @@ async fn a_pass_does_the_same_work_behind_ten_or_five_thousand_finished_items() 
     println!(
         "one pass with live work: {short_history} SQLite steps behind 10 finished items, {long_history} behind 5000"
     );
-    assert_eq!(long_history, short_history);
+    assert!(
+        long_history.abs_diff(short_history) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+        "{long_history} SQLite steps behind 5000 finished items, {short_history} behind 10"
+    );
 }
 
 const MACHINE_FULL: &str =
