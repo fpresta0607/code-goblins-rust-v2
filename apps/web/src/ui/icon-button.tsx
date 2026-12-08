@@ -13,13 +13,16 @@ export function IconButton({ icon, mark, label, isSend = false, isStrong = false
   return (
     <button
       type="button"
+      data-keycap={isSend ? "" : undefined}
       {...buttonProps}
       aria-label={label}
       title={label}
       className={joinClasses(
-        "grid flex-none place-items-center rounded-control transition-colors disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none",
+        "grid flex-none place-items-center rounded-control disabled:cursor-not-allowed motion-reduce:transition-none",
         isLarge ? "size-control-lg" : "size-control-md",
-        isSend ? "bg-action text-on-action" : joinClasses("hover:bg-tint hover:text-text", isStrong ? "text-text" : "text-muted"),
+        isSend
+          ? "border-2 border-b-4 border-action-edge bg-action text-on-action transition-transform active:translate-y-press active:border-b-2 disabled:border-transparent disabled:bg-tint disabled:text-muted"
+          : joinClasses("transition-colors hover:bg-tint hover:text-text disabled:opacity-50", isStrong ? "text-text" : "text-muted"),
       )}
     >
       {icon ? <Icon name={icon} className={isLarge ? "size-icon-lg" : undefined} /> : mark}
