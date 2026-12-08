@@ -43,11 +43,12 @@ macOS is a supported platform; its sandbox policy is an open decision.
 ACP is the way every agent is driven, Claude Code and Codex included, through the official SDK and the adapters in the agent registry.
 One protocol then carries everything the stream shows: message and thought chunks, tool calls with their content and diffs, terminal output, plans, helper sessions, slash commands, modes and models, usage and cost, compaction, and permission requests.
 The MCP servers in the Goblins catalog are handed to each agent when its session is created, so a connector set up once works for every agent.
-A native headless driver is kept only as a fallback for an agent whose adapter fails qualification, and the owner is told when a fallback is in use.
+ACP is the only driver: there is no second path an agent can run on, and an agent whose adapter fails qualification is shown as not ready with the reason.
+The older per-agent drivers are removed from the engine once Claude Code and Codex pass the qualification run over ACP.
 Nothing provider-specific is added to the engine where the protocol already has a field for it.
 An agent is data, never code: its registry manifest says how to get and start it, and what it reports when a session starts says what it can do.
 The engine reads each agent's models, modes, effort levels, slash commands, sign-in methods, and image and resume support from the protocol, keeps them per installed agent and account, and routes from that record.
-No engine code outside the native fallback branches on which agent is running, and a test fails the build when such a branch is added.
+No engine code branches on which agent is running; a test fails the build when such a branch is added, and the branches left in the older drivers go when those drivers are removed.
 An agent published after this release therefore works without an engine change.
 Every integration point is an open standard pinned to a version, and Goblins owns only what the standard leaves to the host.
 
@@ -101,7 +102,9 @@ No independent cloud spend, credentials or subscription entitlements are inferre
   The CEO picks a playbook that fits the request, fills it in and proposes it as one card; it writes a new graph only when no playbook fits.
   The owner can edit a proposed graph and save it as a playbook.
   Ship playbooks for design work, a bug fix, a new feature and a security review.
-  The design playbook runs research with references, a direction the owner approves as pictures, the build from tokens, a critique on a different model against DESIGN.md in both themes, and a browser test; it names its skills and connectors, and each optional connector has a free fallback.
+  A playbook can carry rules that lead every stage's instruction, so each fresh session works under them.
+  The design playbook leads with the project's DESIGN.md and the plain-interface rules, then runs research on the live sites of real products, a direction the owner approves as pictures, the build from tokens, a critique on a different model against the rules in both themes, and a browser test.
+  Paid reference connectors such as Mobbin and 21st are optional: when one is missing the stage uses the free sources and tells the owner in one line what the connector would add.
 - [ ] A05 AFK toggle, authority boundaries and return reports.
 - [ ] A06 Scheduled asks, missed-run recovery and recurring work.
 - [ ] A07 Pause, resume, switch, steer and recover agents without losing work.
@@ -122,7 +125,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 
 - [ ] B01 Production ACP driver using the official Rust SDK.
 - [ ] B02 Claude Code, Codex, Gemini CLI, and OpenCode or Pi.
-- [ ] B03 Native fallback for existing provider sessions.
+- [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
 - [ ] B06 Complete V1 smart-routing classifications.
@@ -133,7 +136,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 
 Acceptance: for each harness in B02, negotiate capabilities for the pinned adapter and version.
 Exercise streaming, tool calls, a second turn on the same session, cancellation, a permission request answered while the UI is closed, and an invalid or ambiguous effect.
-Preserve native session identity.
+Preserve each provider's own session identity through ACP session load.
 Do not silently fall back after dispatch.
 Show that a task stalled on one harness resumes on another in the same worktree.
 No undocumented provider quota scraping or token copying.
@@ -176,7 +179,7 @@ A stage's card shows what the stage needs against the model it was routed to.
 - [ ] C08 Bash, shell and PowerShell execution with explicit authorization.
 - [ ] C09 Persistent drafts and conversation search.
 
-Acceptance: run real native and ACP turns, and verify ordered events with stable identities and reconnect deduplication.
+Acceptance: run real ACP turns, and verify ordered events with stable identities and reconnect deduplication.
 Verify atomically recorded decisions and delivery to the originating scoped agent.
 Bind user choices to explicit drafts or exact permission decisions.
 Upload with project isolation, quotas, content identity, traversal and link protections, and supported harness-specific image transport.
