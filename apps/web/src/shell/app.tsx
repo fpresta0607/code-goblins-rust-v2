@@ -4,6 +4,7 @@ import { createOperationIntents } from "../operation-intents";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import { persistMode, readMode, type ComposerMode } from "../ui/composer-mode";
 import { joinClasses } from "../ui/join-classes";
+import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient } from "../workspace-api";
@@ -11,11 +12,13 @@ import { CeoArea } from "./ceo-area";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
+import type { FirstRunState } from "./first-run-cards";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useTileArea } from "./use-tile-area";
+import { useUpdateNotice } from "./use-update-notice";
 
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
@@ -26,19 +29,21 @@ function readInstanceToken(): string {
 
 /** Why the CEO cannot be talked to yet, as the one line Home shows. */
 function homeBlocker(data: ShellData, hasConversation: boolean): HomeBlocker | null {
-  if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", hasSetup: false } : { text: "Opening the workshop", tone: "muted", hasSetup: false };
-  if (!data.ceo) return { text: "No CEO yet", tone: "muted", hasSetup: true };
-  if (!hasConversation) return { text: "The CEO's conversation is missing", tone: "danger", hasSetup: false };
+  if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", isFirstRun: false } : { text: "Opening the workshop", tone: "muted", isFirstRun: false };
+  if (!data.ceo) return { text: "No CEO yet", tone: "muted", isFirstRun: true };
+  if (!hasConversation) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
   return null;
 }
 
 /** The application shell: the crew, the CEO, and the tiles opened beside it. */
 export function ShellApp() {
-  const [api] = useState(() => createWorkspaceClient(readInstanceToken()));
+  const [token] = useState(readInstanceToken);
+  const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(createDraftStore);
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const data = useShellData(api);
   const decisions = useDecisions(api, intents);
+  const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const isPhone = usePhone();
   const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
@@ -52,6 +57,7 @@ export function ShellApp() {
   const [view, setView] = useState<"home" | "ceo" | "tile">("home");
   const [focusRevision, setFocusRevision] = useState(0);
   const [acknowledgedIds, setAcknowledgedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [firstRun, setFirstRun] = useState<FirstRunState>({ step: "agents", profileId: null });
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
@@ -99,13 +105,20 @@ export function ShellApp() {
   const ceoChat = chats.find((chat) => chat.id === ceo?.chat_id);
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
+  const newQuest = () => {
+    setView("home");
+    setFocusRevision((revision) => revision + 1);
+  };
   const shell: Shell = {
+    token,
     api,
     drafts,
     intents,
     isFresh,
     refresh: data.refresh,
     chats,
+    projects,
+    ceoChat,
     crew,
     crewSources,
     decisions,
@@ -122,15 +135,26 @@ export function ShellApp() {
     },
     isPhone,
     tiles,
+    firstRun,
+    setFirstRun,
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
     openCommandCenter: () => tiles.open({ kind: "command-center" }),
+    openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
+    showCeo: () => setView("ceo"),
+    newQuest,
   };
 
   const blocker = homeBlocker(data, ceoChat !== undefined);
-  const connectionError = data.isLoaded ? data.error : "";
+  // What stands between the owner and the CEO: a lost connection first, then a wake the controller could not deliver.
+  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
-  const alert = unseen && <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />;
+  // One alert at a time: a card that waits on the owner comes before an update.
+  const alert = unseen ? (
+    <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
+  ) : (
+    <UpdateNotice updates={updateNotice.updates} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
+  );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const ceoArea = (ceoView: "home" | "chat") => (
     <CeoArea
@@ -166,10 +190,7 @@ export function ShellApp() {
           isCeoOpen
           crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
           onToggleCollapsed={toggleSidebar}
-          onNewQuest={() => {
-            setView("home");
-            setFocusRevision((revision) => revision + 1);
-          }}
+          onNewQuest={newQuest}
           onOpenCeo={() => setView("ceo")}
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>

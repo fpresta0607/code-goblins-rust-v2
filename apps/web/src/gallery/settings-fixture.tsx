@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { SettingsPanel } from "../ui/settings/settings-panel";
 import type { SettingsActions, SettingsData, SettingsFailures, SettingsView } from "../ui/settings/settings-types";
 import { noop } from "./fixtures";
 import { environmentFor, saved } from "./settings-data";
 import { FIXTURE_NOW } from "./settings-fixtures";
 
-type SettingsFixtureProps = { data: SettingsData; failures?: SettingsFailures; openAccountId?: string; hasVariables?: boolean };
+type SettingsFixtureProps = { data: SettingsData; failures?: SettingsFailures; openAccountId?: string; hasVariables?: boolean; children?: ReactNode };
 
 /** The whole Settings panel on fixture data, with the presses that only change what is shown wired up. */
-export function SettingsFixture({ data, failures = {}, openAccountId, hasVariables = false }: SettingsFixtureProps) {
+export function SettingsFixture({ data, failures = {}, openAccountId, hasVariables = false, children }: SettingsFixtureProps) {
   const [view, setView] = useState<SettingsView>({ openAccountId: openAccountId ?? null, isRegistryOpen: false, scope: { kind: "all_projects" } });
   const [isAutoUpdate, setIsAutoUpdate] = useState(data.isAutoUpdate);
   const actions: SettingsActions = {
@@ -31,5 +31,9 @@ export function SettingsFixture({ data, failures = {}, openAccountId, hasVariabl
     onClearStorage: noop,
   };
   const environment: SettingsData["environment"] = hasVariables ? { status: "ready", data: environmentFor(view.scope) } : data.environment;
-  return <SettingsPanel data={{ ...data, isAutoUpdate, environment }} view={view} failures={failures} actions={actions} now={FIXTURE_NOW} />;
+  return (
+    <SettingsPanel data={{ ...data, isAutoUpdate, environment }} view={view} failures={failures} actions={actions} now={FIXTURE_NOW}>
+      {children}
+    </SettingsPanel>
+  );
 }

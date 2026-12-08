@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildDecisionQueue, cardPosition, formatAge, permissionChoices, questionCopy, questionDecision, questionOptionId, type DecisionSources } from "./decision-queue.ts";
+import { buildDecisionQueue, cardPosition, commandCenterCards, formatAge, permissionChoices, questionCopy, questionDecision, questionOptionId, type DecisionSources } from "./decision-queue.ts";
 import type { AcpPermission, Approval, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
 
 const NOW = 1_000_000;
@@ -47,6 +47,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   title: "Checkout hardening",
   node_count: 2,
   project_ids: ["atlas"],
+  state: "pending",
   ...parts,
 });
 const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], ...parts });
@@ -78,6 +79,8 @@ const EXCLUDED: readonly { name: string; parts: Partial<DecisionSources> }[] = [
   { name: "an expired permission request", parts: { permissions: [permission("old", { expires_at_ms: NOW })] } },
   { name: "a tool call that is no longer awaiting approval", parts: { approvals: [approval("ran", { state: "complete" })] } },
   { name: "a proposal whose plan was already submitted", parts: { proposals: [proposal("p")], submittedPlanIds: ["plan-p"] } },
+  { name: "a proposal the owner approved", parts: { proposals: [proposal("p", { state: "approved", resolved_at_ms: NOW })] } },
+  { name: "a proposal the owner declined", parts: { proposals: [proposal("p", { state: "declined", resolved_at_ms: NOW, note: "Two is enough" })] } },
 ];
 
 for (const { name, parts } of EXCLUDED) {
@@ -102,6 +105,29 @@ for (const { name, selectedId, lastPosition, expected } of POSITION_CASES) {
 
 test("the pager rests at zero on an empty queue", () => {
   assert.equal(cardPosition([], "question:atlas:gone", 4), 0);
+});
+
+test("an answered plan stays where it was while its card is on screen, and nowhere else", () => {
+  const declined = proposal("p", { state: "declined", resolved_at_ms: NOW, note: "Two is enough" });
+  const proposals = [declined, proposal("other", { state: "approved", resolved_at_ms: NOW })];
+  const queue = buildDecisionQueue(sources({ questions: [question("a", { created_at_ms: 1 }), question("b", { created_at_ms: 2 })], proposals }), NOW);
+  assert.deepEqual(queue.map((decision) => decision.id), ["question:atlas:a", "question:atlas:b"]);
+
+  const shown = commandCenterCards(queue, proposals, "plan:p", 1);
+  assert.deepEqual(shown.map((decision) => decision.id), ["question:atlas:a", "plan:p", "question:atlas:b"]);
+  assert.deepEqual(shown[1], { kind: "plan", id: "plan:p", createdAtMs: declined.created_at_ms, proposal: declined });
+  assert.equal(cardPosition(shown, "plan:p", 1), 1);
+
+  assert.equal(commandCenterCards(queue, proposals, "question:atlas:a", 0), queue);
+  assert.equal(commandCenterCards(queue, proposals, null, 0), queue);
+  assert.equal(commandCenterCards(queue, proposals, "plan:unknown", 0), queue);
+  assert.deepEqual(commandCenterCards([], proposals, "plan:p", 7).map((decision) => decision.id), ["plan:p"]);
+});
+
+test("a plan still waiting is in the queue once, never added again", () => {
+  const proposals = [proposal("p")];
+  const queue = buildDecisionQueue(sources({ proposals }), NOW);
+  assert.equal(commandCenterCards(queue, proposals, "plan:p", 0), queue);
 });
 
 const AGE_CASES: readonly (readonly [number, string])[] = [

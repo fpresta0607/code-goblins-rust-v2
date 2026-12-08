@@ -1,9 +1,10 @@
 import { useEffect, useRef } from "react";
-import { Composer } from "../ui/composer";
+import { Composer, type ComposerSlash } from "../ui/composer";
 import { joinClasses } from "../ui/join-classes";
 import { Keycap } from "../ui/keycap";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
+import { FirstRun } from "./first-run";
 import type { HomeBlocker } from "./home-composer";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
@@ -13,13 +14,14 @@ import { StatusLine } from "./status-line";
 type CeoColumnProps = {
   chat: Chat | undefined;
   session: ChatSession;
+  slash: ComposerSlash & { error: string };
   blocker: HomeBlocker | null;
   connectionError: string;
   focusRevision: number;
 };
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
-export function CeoColumn({ chat, session, blocker, connectionError, focusRevision }: CeoColumnProps) {
+export function CeoColumn({ chat, session, slash, blocker, connectionError, focusRevision }: CeoColumnProps) {
   const { mode, setMode, decisions, openCommandCenter, isPhone, tiles } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -28,15 +30,15 @@ export function CeoColumn({ chat, session, blocker, connectionError, focusRevisi
 
   if (!chat) {
     return (
-      <section aria-label="CEO" className="wall-chat h-full min-h-0 min-w-0 p-6">
-        <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />
+      <section aria-label="CEO" className={joinClasses("wall-chat h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid place-content-center justify-items-center")}>
+        {blocker?.isFirstRun ? <FirstRun /> : <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />}
       </section>
     );
   }
 
   const isCentered = !isPhone && tiles.tiles.length === 0;
   const waitingCount = decisions.queue.length;
-  const failure = session.error || connectionError;
+  const failure = session.error || slash.error || connectionError;
   return (
     <section aria-label="CEO" className="wall-chat grid grid-chat h-full min-h-0 min-w-0">
       <SessionStream
@@ -74,6 +76,7 @@ export function CeoColumn({ chat, session, blocker, connectionError, focusRevisi
           draft={session.draft}
           placeholder="Tell the CEO"
           canSend={session.canSend}
+          slash={slash}
           onDraftChange={session.setDraft}
           onModeChange={setMode}
           onSend={session.send}

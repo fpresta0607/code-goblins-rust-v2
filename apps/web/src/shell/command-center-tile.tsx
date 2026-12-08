@@ -13,21 +13,20 @@ import { TileFrame } from "./tile-frame";
 /** Everything waiting on the owner, one card at a time. The card on screen stays put while others arrive or resolve. */
 export function CommandCenterTile({ tileId }: { tileId: string }) {
   const { decisions } = useShell();
-  const { queue, current, pinCard } = decisions;
+  const { queue, cards, current, pinCard } = decisions;
   const currentId = current?.id ?? null;
   useEffect(() => {
     if (currentId) pinCard(currentId);
   }, [currentId, pinCard]);
-  const pager: DecisionPager = { position: decisions.position, total: queue.length, onPositionChange: decisions.showCard };
+  // An answered plan is kept only while its card is on screen.
+  useEffect(() => () => pinCard(null), [pinCard]);
+  const pager: DecisionPager = { position: decisions.position, total: cards.length, onPositionChange: decisions.showCard };
   const failure = current && decisions.failure?.id === current.id ? decisions.failure.message : "";
 
   return (
     <TileFrame tileId={tileId} lead={<Icon name="inbox" />} name="Command Center">
       {current?.kind === "plan" ? (
-        <>
-          <PlanDecisionCard key={current.id} decision={current} pager={pager} />
-          {failure && <StatusLine tone="danger" text={failure} className="px-6 pb-4" />}
-        </>
+        <PlanDecisionCard key={current.id} decision={current} pager={pager} failure={failure} />
       ) : (
         <CommandCenterPanel isWaiting={queue.length > 0}>
           {current?.kind === "question" && <QuestionDecisionCard key={current.id} decision={current} pager={pager} />}

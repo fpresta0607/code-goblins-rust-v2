@@ -131,7 +131,7 @@ export function useSettings(client: SettingsClient): LiveSettings {
     isAutoUpdate: mapLoadable(preference.state, (stored) => stored.is_automatic),
     accounts: accounts.state,
     models: models.state,
-    agents: agents.state,
+    agents: mapLoadable(agents.state, (overview) => overview.agents),
     registry: registry.state,
     ceo: ceo.state,
     ceoChoices: ceoChoices.state,

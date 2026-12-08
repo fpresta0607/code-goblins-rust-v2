@@ -46,6 +46,8 @@ A worker listed as running belongs to that session; if the session has ended, re
   Running; it also fixes two review findings, environment values in the sign-in command line and child processes inheriting the engine's whole environment.
 - `worktree-agent-a0b1ebf01a26b23c5`: the release workflow that turns a tag into signed installers, a signed update manifest and a draft release.
   Running; it cannot be proven until the owner has placed credentials and a pre-release tag is run.
+- `worktree-agent-af9aa8069d499d8f7`: `scripts/test_repo_rules.py`, six rules as checks: no em dash, no unrecorded markdown file, and counts that may only go down for process creation, engine sleeps, web timers and comments in code.
+  Running; an in-flight branch that adds to one of those counts fails at merge and must remove what it added.
 - The SIQstack website page for V2 is branch `feat/goblins-v2` in the worktree `C:\dev\.siqstack-goblins-v2` of the separate `SIQstack-Website` repository; the branch is pushed as a backup on the owner's instruction, and it must not be merged or deployed without his go-ahead.
 
 ## Remaining work, in order
@@ -60,6 +62,17 @@ A worker listed as running belongs to that session; if the session has ended, re
 8. Release: stable channel, signed and notarised installers on GitHub Releases, one-press updates, the installer for Ubuntu's missing tools.
 9. README with final screenshots, the update note, the website page, then publication on the owner's explicit approval.
 
+On December 8 the owner added a verification standard, to be built into that work as code and not left as prose:
+
+- A feature map: one typed list in the web app of every feature by its product name, how it is reached and what marks it on the page, checked against the tile kinds and launcher tools in code so that it cannot drift.
+- A driver that a worker calls to open a named feature against the fixture controller, run the in-page design checks in `apps/web/tests/inspect-ui.mjs` and save a picture, so that a worker verifies its own UI work without exploring the page each time.
+  Start both after the shell wiring branch merges, because that branch changes the feature set.
+- Each state machine the acceptance document names (agent install, update and rollback; CEO wakes and once-only decisions; the Away switch; the merge train) becomes an explicit transition function with a test that explores every event sequence up to a bound and asserts the contract's invariants.
+- TLA+ models, for the protocols that cross a controller restart or two clients.
+  On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
+  The branch `worktree-agent-a3d914e06530bbc2d` is writing models of CEO wakes with once-only decisions and of agent update with rollback, with `scripts/check-models.sh` and a CI job; it reports findings and changes no engine code.
+  Lean is not installed and nothing here needs it yet.
+
 ## How to work here without losing time
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
@@ -69,6 +82,11 @@ A worker listed as running belongs to that session; if the session has ended, re
   `~/rust_checks.sh` exits 0 whatever the checks did, so read its `fmt exit`, `clippy exit` and `test exit` lines.
 - The two engine build folders are `~/goblins-target-a` and `~/goblins-target-b`; they do not depend on the worktree path, so a new worker reuses a warm one.
 - Quoting through `wsl.exe` from PowerShell breaks on embedded double quotes and parentheses; put the commands in a script file and run `wsl -e bash <script>`.
+- Pushing: on December 8 the owner was asked whether `feat/v2-integration` may be pushed after each merge that passes its checks, and answered "Yes keep working", asking for all work to continue until a signed V2 install is available.
+  Merging to `main`, a release tag and the website deploy were not part of that question and still need his word at the time.
+- The owner's rules of December 8 for every change: no comments in code, with constraints put into names, types, tests and checks; no new markdown file without his request; no timer, sleep or retry as a fix; fix the root cause.
+  `scripts/test_repo_rules.py` enforces what can be enforced once the branch `worktree-agent-af9aa8069d499d8f7` lands, and `scripts/check.sh` runs it.
+  Existing comments, about 2,160 lines of which 1,040 are Rust doc comments, are still in the tree; removing them and turning the ones that state a rule into checks is a separate pass for a quiet tree.
 - A new worktree starts from `main`, far behind this branch; fast-forward it to the integration tip first.
 - Run at most two engine build workers at once; disk is short and each build folder costs several gigabytes.
 - Never add a web dependency from Windows without checking `npm ci` on Linux; `apps/web/src/lockfile.test.ts` names what went missing.
@@ -98,7 +116,6 @@ A worker listed as running belongs to that session; if the session has ended, re
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
-- Whether `feat/v2-integration` may be pushed after each checked merge without asking him each time; he was asked on December 8 and had not answered in words.
 - A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
 - A Mac for the clean install check, his or a friend's.
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.

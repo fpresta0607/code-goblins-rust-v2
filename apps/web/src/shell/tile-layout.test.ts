@@ -119,7 +119,18 @@ test("a layout survives a round trip through storage", () => {
   assert.deepEqual(readTileLayout(serializeTileLayout(layout)), layout);
 });
 
+test("Settings, Help and Usage tiles survive storage, with the goblin a Usage tile was opened on", () => {
+  const createId = ids();
+  let layout = EMPTY_LAYOUT;
+  const contents = [{ kind: "settings" }, { kind: "help" }, { kind: "usage", chatId: null }, { kind: "usage", chatId: "pip-chat" }] as const;
+  contents.forEach((content, index) => {
+    layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
+  });
+  assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
+});
+
 const UNREADABLE: readonly { name: string; stored: string | null }[] = [
+  { name: "a usage tile opened on something that is not a chat", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "usage", chatId: 7 } } }, maximizedId: null }) },
   { name: "nothing stored", stored: null },
   { name: "text that is not JSON", stored: "{" },
   { name: "a value that is not a layout", stored: "[1,2]" },

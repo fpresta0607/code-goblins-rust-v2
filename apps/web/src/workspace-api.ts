@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   createClient,
   createRequester,
@@ -131,15 +132,27 @@ export interface PortfolioSpec {
   repeat?: { runs: number; interval_seconds: number };
   nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
 }
-export interface PortfolioProposalSummary {
-  id: string;
-  chat_id: string;
-  created_at_ms: number;
-  plan_id: string;
-  title: string;
-  node_count: number;
-  project_ids: string[];
-}
+/** The owner's one recorded answer to a proposal. A decline may carry a short note. */
+const proposalAnswerFields = {
+  state: z.enum(["pending", "approved", "declined"]),
+  resolved_at_ms: z.number().optional(),
+  note: z.string().optional(),
+};
+const proposalSummarySchema = z.object({
+  id: z.string(),
+  chat_id: z.string(),
+  created_at_ms: z.number(),
+  plan_id: z.string(),
+  title: z.string(),
+  node_count: z.number(),
+  project_ids: z.array(z.string()),
+  ...proposalAnswerFields,
+});
+export type PortfolioProposalSummary = z.infer<typeof proposalSummarySchema>;
+const proposalAnswerSchema = z.object({ id: z.string(), ...proposalAnswerFields });
+export type ProposalAnswer = z.infer<typeof proposalAnswerSchema>;
+/** The engine refuses a longer decline note. */
+export const DECLINE_NOTE_MAX_BYTES = 512;
 export interface PortfolioProposal {
   id: string;
   chat_id: string;
@@ -286,6 +299,8 @@ export interface Chat {
   kind: "claude_code" | "codex" | "pi" | "acp";
   cwd: string;
   model?: string | null;
+  /** The context window and cost the agent last reported. Read it through readChatUsage, which checks its shape. */
+  usage?: unknown;
   created_at_ms: number;
   updated_at_ms: number;
   turns: ChatTurn[];
@@ -378,6 +393,11 @@ export interface AcpListing {
   distributions: string[];
 }
 export interface CeoBinding { project_id: string; chat_id: string }
+const ceoStatusSchema = z.object({
+  ceo: z.object({ project_id: z.string(), chat_id: z.string() }).nullable(),
+  /** Absent from an engine that does not report its wakes. */
+  wake: z.object({ last_error: z.string().nullable() }).optional(),
+});
 export type OwnerDecision = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
 export interface DecisionAnnotation {
   target: string;
@@ -439,6 +459,12 @@ function list<T>(value: unknown, key: string): T[] {
 }
 function record<T>(value: unknown, key: string): T {
   return object(object(value)[key]) as T;
+}
+/** Checks a response against its schema, so nothing this build has not agreed to read reaches a screen. */
+function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error("The controller returned a response this build does not understand.");
+  return result.data;
 }
 const segment = encodeURIComponent;
 
@@ -535,7 +561,13 @@ export function createWorkspaceClient(token: string) {
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
-      list<PortfolioProposalSummary>(await request("/portfolio/proposals", undefined, signal), "proposals"),
+      checked(z.object({ proposals: z.array(proposalSummarySchema) }), await request("/portfolio/proposals", undefined, signal)).proposals,
+    /** Records the owner's approval and admits exactly the stored plan. A repeat returns the recorded answer. */
+    approveProposal: async (id: string) =>
+      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, {})).proposal,
+    /** Records the owner's decline, with a short note when one was given. It admits nothing. */
+    declineProposal: async (id: string, note: string | null) =>
+      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/decline`, note === null ? {} : { note })).proposal,
     portfolioProposal: async (id: string) =>
       record<PortfolioProposal>(await request(`/portfolio/proposals/${segment(id)}`), "proposal"),
     portfolioPlans: async (signal?: AbortSignal) =>
@@ -809,6 +841,11 @@ export function createWorkspaceClient(token: string) {
     ceo: async (signal?: AbortSignal) => {
       const result = object(await request("/portfolio/ceo", undefined, signal));
       return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
+    },
+    /** The CEO's assignment, and why the controller could not wake it, when it could not. */
+    ceoStatus: async (signal?: AbortSignal) => {
+      const status = checked(ceoStatusSchema, await request("/portfolio/ceo", undefined, signal));
+      return { ceo: status.ceo, wakeError: status.wake?.last_error ?? null };
     },
     setupCeo: async (project_id: string, profile_id: string) =>
       record<CeoBinding>(await request("/portfolio/ceo/setup", {project_id, profile_id}), "ceo"),
