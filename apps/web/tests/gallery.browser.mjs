@@ -210,7 +210,7 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: no variables"), "button", ["Scope: All projects", "Scope: atlas", "Add a variable"], label);
   await assertShown(state("Settings: plain and secret"), ["changed Dec 5, Claude Code and Codex only", "from all projects, every agent", "from all projects, changed Dec 2, every agent"], label);
   assert.deepEqual(
-    (await state("Settings: plain and secret").locator("span.font-semibold").allTextContents()).map((text) => text.replace("​", "")),
+    await state("Settings: plain and secret").locator("span.font-semibold").allTextContents(),
     ["DATABASE_URL=********", "LOG_LEVEL=debug", "NODE_ENV=development", "REGISTRY_TOKEN=********", "Add a variable"],
     `${label}: a secret shows a fixed mask and a plain variable its value`,
   );
@@ -254,12 +254,12 @@ async function assertSettingsBehavior(page, consoleLines) {
 
   const variables = state("Settings: plain and secret");
   await variables.getByRole("button", { name: "Scope: All projects" }).click();
-  await variables.getByText("LOG_LEVEL=​info").waitFor();
+  await variables.getByText("LOG_LEVEL=info").waitFor();
   assert.equal(await variables.getByText("from all projects").count(), 0, "nothing is inherited in the scope for all projects");
   await variables.getByRole("button", { name: "Remove LOG_LEVEL" }).click();
   await variables.getByRole("button", { name: "Remove LOG_LEVEL" }).filter({ hasText: "Remove" }).waitFor();
   await variables.getByRole("button", { name: "Scope: atlas" }).click();
-  await variables.getByText("LOG_LEVEL=​debug").waitFor();
+  await variables.getByText("LOG_LEVEL=debug").waitFor();
 
   const storage = state("Settings: storage");
   await storage.getByRole("button", { name: "Raise limit" }).click();

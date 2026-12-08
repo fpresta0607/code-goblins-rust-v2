@@ -3,7 +3,7 @@ import { HarnessMark } from "../harness-mark";
 import { joinClasses } from "../join-classes";
 
 type AccountLineProps = {
-  name: string;
+  name: ReactNode;
   detail?: string;
   children?: ReactNode;
   /** Makes the whole line one button. Its children must then not be controls. */
