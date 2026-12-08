@@ -130,6 +130,16 @@ impl Keyring for SecretServiceKeyring {
             if collection.is_locked().await.map_err(failure)? {
                 return Err(SecretError::Locked);
             }
+            let found = service
+                .search_items(attributes(address))
+                .await
+                .map_err(failure)?;
+            if !found.locked.is_empty() {
+                return Err(SecretError::Locked);
+            }
+            for item in found.unlocked {
+                item.delete().await.map_err(failure)?;
+            }
             collection
                 .create_item(
                     &address.label(),

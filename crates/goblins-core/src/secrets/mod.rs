@@ -94,6 +94,20 @@ impl<'de> Deserialize<'de> for SecretValue {
     }
 }
 
+const _: fn() = || {
+    trait ImplementedOnlyForTheFallback<Marker> {
+        fn resolve() {}
+    }
+    impl<T: ?Sized> ImplementedOnlyForTheFallback<()> for T {}
+    struct WouldSerialize;
+    struct WouldDisplay;
+    struct WouldCompare;
+    impl<T: ?Sized + Serialize> ImplementedOnlyForTheFallback<WouldSerialize> for T {}
+    impl<T: ?Sized + fmt::Display> ImplementedOnlyForTheFallback<WouldDisplay> for T {}
+    impl<T: ?Sized + PartialEq> ImplementedOnlyForTheFallback<WouldCompare> for T {}
+    let _ = <SecretValue as ImplementedOnlyForTheFallback<_>>::resolve;
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyringState {
