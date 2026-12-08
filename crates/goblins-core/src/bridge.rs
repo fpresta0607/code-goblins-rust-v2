@@ -149,6 +149,26 @@ impl BridgeService {
             .context("task service unavailable")
     }
 
+    /// Whose notes a chat reads and writes. A task stage works in a private
+    /// worktree project, and its notes belong to the project the task serves.
+    /// The flag says whether the chat is such a stage.
+    async fn notes_project(&self, scope: &BridgeScope) -> Result<(String, bool)> {
+        // Without a task service there are no tasks, so no chat is a stage.
+        let tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+            .upgrade();
+        let source = match tasks {
+            Some(tasks) => tasks.source_project(&scope.project_id).await?,
+            None => None,
+        };
+        Ok(match source {
+            Some(project) => (project, true),
+            None => (scope.project_id.clone(), false),
+        })
+    }
+
     async fn observation_scope<'a>(
         &self,
         scope: &'a BridgeScope,
@@ -575,9 +595,8 @@ impl BridgeService {
                     query: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                Ok(
-                    json!({"entries":self.projects.search_context(Some(&scope.project_id), &a.query).await?}),
-                )
+                let (project, _) = self.notes_project(scope).await?;
+                Ok(json!({"entries":self.projects.search_context(Some(&project), &a.query).await?}))
             }
             "goblins_repository_search" => {
                 #[derive(Deserialize)]
@@ -594,12 +613,19 @@ impl BridgeService {
             }
             "goblins_context_list" => {
                 empty(args)?;
-                Ok(json!({"entries":self.projects.context(&scope.project_id).await?}))
+                let (project, _) = self.notes_project(scope).await?;
+                Ok(json!({"entries":self.projects.context(&project).await?}))
             }
             "goblins_context_write" => {
                 ensure!(!scope.read_only, "review context is read-only");
                 let a: WriteContext = serde_json::from_value(args)?;
-                Ok(json!({"entry":self.projects.put_context(&scope.project_id,a).await?}))
+                let (project, is_stage) = self.notes_project(scope).await?;
+                // A goblin adds to the project's notes without replacing the owner's.
+                ensure!(
+                    !is_stage || a.id.starts_with("agent-"),
+                    "a task stage saves project notes under an ID that begins with agent-"
+                );
+                Ok(json!({"entry":self.projects.put_context(&project,a).await?}))
             }
             "goblins_files" => {
                 #[derive(Deserialize)]
@@ -839,7 +865,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_search",
-            "Search this project's shared context.",
+            "Search this project's shared context. A task stage searches the notes of the project its task serves.",
             json!({"query":string()}),
             vec!["query"],
         ),
@@ -851,13 +877,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_list",
-            "Read this project's shared context entries.",
+            "Read this project's shared context entries. A task stage reads the notes of the project its task serves, which the next session also starts from.",
             json!({}),
             vec![],
         ),
         (
             "goblins_context_write",
-            "Save project context. Updating an entry requires its current expected_updated_at_ms.",
+            "Save project context. Updating an entry requires its current expected_updated_at_ms. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-.",
             json!({"id":string(),"title":string(),"body":string(),"expected_updated_at_ms":{"type":"integer"}}),
             vec!["id", "title", "body"],
         ),

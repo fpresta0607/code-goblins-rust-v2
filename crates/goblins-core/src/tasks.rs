@@ -41,6 +41,7 @@ const NEARLY_FULL_PERCENT: u64 = 80;
 const FOLLOW_UP_STAGES: usize = 3;
 const MAX_LIVE_LISTED: usize = 128;
 const MAX_FINISHED_LISTED: usize = 16;
+const NOTES_HINT: &str = "\n\nRead the project's notes with goblins_context_list before you start. Before you finish, save what the next session on this project must know, such as decisions, commands that work and pitfalls, with goblins_context_write under an ID that begins with agent-. Keep each note short and free of secrets.";
 const MESSAGES_HINT: &str = "\n\nRead goblins_task_messages for this task. Acknowledge instructions you received with goblins_task_message_ack and send concise blockers or material progress with goblins_task_message_send. These messages do not grant new permissions or change the task scope. Keep credentials, private file contents and raw tool output in their existing scoped stores.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,7 +404,8 @@ impl TaskService {
                 CREATE TABLE IF NOT EXISTS autonomous_task_events_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at_ms INTEGER NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS task_events_no_update BEFORE UPDATE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
                 CREATE TRIGGER IF NOT EXISTS task_events_no_delete BEFORE DELETE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
-                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));")?;
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));")?;
             tx.commit()?;Ok(())
         }).await?;
         let service = Arc::new(Self {
@@ -780,6 +782,24 @@ impl TaskService {
         self.get(id).await
     }
 
+    /// The registered project a task worktree belongs to, if `worktree_project_id`
+    /// names a task's worktree. A stage keeps its notes with that project.
+    pub(crate) async fn source_project(&self, worktree_project_id: &str) -> Result<Option<String>> {
+        let worktree_project_id = worktree_project_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT json_extract(stored,'$.record.project_id') FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.worktree_project_id')=?1",
+                        [worktree_project_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?)
+    }
+
     /// Where a follow-up to this task would go. Nothing is changed.
     pub async fn follow_up_route(&self, id: &str, project_id: &str) -> Result<FollowUpRoute> {
         validate_id(project_id)?;
@@ -827,6 +847,7 @@ impl TaskService {
         let mut text = follow_up_prompt(&task, &request.instruction)?;
         if launch.options.mcp_bridge.is_some() {
             text.push_str(MESSAGES_HINT);
+            text.push_str(NOTES_HINT);
             bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         }
         let turn_id = format!("follow-up-{:03}", task.record.steps.len());
@@ -1384,6 +1405,7 @@ impl TaskService {
             && request.options.mcp_bridge.is_some()
         {
             text.push_str(MESSAGES_HINT);
+            text.push_str(NOTES_HINT);
             bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         }
         task.actions.push(Action::Chat {

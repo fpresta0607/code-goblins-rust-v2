@@ -1693,6 +1693,131 @@ async fn task_creation_from_an_up_to_date_checkout_has_no_note() {
     assert!(task.last_error.is_none());
 }
 
+async fn agent_tool(
+    fixture: &Fixture,
+    scope: &BridgeScope,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    fixture
+        .bridge
+        .call(
+            scope,
+            AgentToolCall {
+                name: name.into(),
+                arguments: arguments.as_object().unwrap().clone(),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_session() {
+    // Arrange: an assigned CEO and a goblin implementing with its stage bridge.
+    let fixture = Fixture::new().await;
+    let scope = |chat_id: &str| BridgeScope {
+        chat_id: chat_id.into(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    let mut request = fixture.request();
+    let mut ceo_chat = request.worker.clone();
+    ceo_chat.id = "ceo".into();
+    fixture.chats.create(ceo_chat).await.unwrap();
+    Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap()
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "ceo".into(),
+        })
+        .await
+        .unwrap();
+    let source_bridge = fixture
+        .bridge
+        .prepare(scope(&request.worker.id))
+        .await
+        .unwrap();
+    request.worker.options.mcp_bridge = Some(goblins_core::harness::McpBridgeConfig {
+        command: "/bin/true".into(),
+        args: vec![
+            "mcp".into(),
+            "--bridge".into(),
+            source_bridge.to_str().unwrap().into(),
+        ],
+    });
+    let mut next = request.clone();
+    next.id = "next-task".into();
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let stage = fixture.stored_task()["actions"][1].clone();
+    let descriptor: Value = serde_json::from_slice(
+        &fs::read(
+            stage["request"]["options"]["mcp_bridge"]["args"][2]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let goblin = fixture
+        .bridge
+        .authenticate(descriptor["capability_token"].as_str().unwrap())
+        .await
+        .unwrap();
+    let note = json!({"id":"agent-build","title":"Build","body":"Run make check before the gate."});
+
+    // Act
+    let saved = agent_tool(&fixture, &goblin, "goblins_context_write", note)
+        .await
+        .unwrap();
+    let outside_its_notes = agent_tool(
+        &fixture,
+        &goblin,
+        "goblins_context_write",
+        json!({"id":"owner-rules","title":"Rules","body":"Replaced."}),
+    )
+    .await;
+    let seen_by_goblin = agent_tool(&fixture, &goblin, "goblins_context_list", json!({}))
+        .await
+        .unwrap();
+    let seen_by_ceo = agent_tool(&fixture, &scope("ceo"), "goblins_context_list", json!({}))
+        .await
+        .unwrap();
+    fixture.tasks.create(next).await.unwrap();
+    let next_context: String = Connection::open(&fixture.database)
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(stored,'$.context') FROM autonomous_tasks_v1 WHERE id='next-task'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Assert
+    assert_eq!(goblin.project_id, task.worktree_project_id);
+    assert_eq!(saved["entry"]["project_id"], "source");
+    assert!(
+        outside_its_notes
+            .unwrap_err()
+            .to_string()
+            .contains("begins with agent-")
+    );
+    for seen in [&seen_by_goblin, &seen_by_ceo] {
+        assert_eq!(seen["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["entries"][0]["id"], "agent-build");
+    }
+    assert!(next_context.contains("Run make check before the gate."));
+    let prompt = stage["turn"]["text"].as_str().unwrap();
+    assert!(prompt.contains("goblins_context_list"));
+    assert!(prompt.contains("goblins_context_write"));
+}
+
 fn follow_up(id: &str, instruction: &str) -> FollowUp {
     FollowUp {
         id: id.into(),

@@ -47,6 +47,18 @@ With `portfolio=true`, `goblins_orchestration_current` also returns `work`: ever
 The branch is empty while the worktree is detached, which it is until the owner commits to a task branch.
 Fixture tests cover these rules; no live agent has received a follow-up.
 
+## Grouping and project notes
+
+The CEO's dispatch procedure, read with `goblins_ceo_playbook` and topic `ceo-dispatch`, tells it to put related requests for one project into one plan and to start a new session only for a new piece of work, another project, or a follow-up that was not routed.
+This is guidance to the agent; the controller does not group requests itself.
+A project's notes are its shared context entries, the store behind `goblins_context_list`, `goblins_context_search`, `goblins_context_write` and Home's context pane.
+A new task copies its project's notes into its planning and implementing prompts when it is created, so the next session starts from them.
+A writable task stage reads and saves the notes of the project its task serves, not of its private worktree project, and its prompt asks it to save what the next session must know before it finishes.
+A stage saves only under an ID that begins with `agent-`, so it adds to the project's notes without replacing the owner's, and its notes can be told apart.
+A read-only planning or review stage cannot save notes.
+The CEO reads and saves the notes of its own project only; it has no access to another project's notes and asks that project's goblins to record what matters.
+Notes copied into a prompt are cut at 32 KiB without a notice, and the number of notes per project is not capped.
+
 ## CEO and worker messages
 
 A writable task stage and the assigned CEO can exchange instructions and concise progress or blockers through their existing MCP bridges. `goblins_task_message_send` accepts a stable `id` and `text`. The CEO supplies `task_id`. The controller derives a worker's task from its current stage and worktree. `goblins_task_messages` replays the conversation after a cursor, and `goblins_task_message_ack` records receipt of an incoming sequence. The SQLite ledger survives controller restart and carries the conversation into repair stages. Keep secrets and raw output in their existing scoped stores.
