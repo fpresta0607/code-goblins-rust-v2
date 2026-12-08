@@ -181,7 +181,7 @@ try {
   await expectCard(tour, 1);
   await review(page, "tour-2-quests", tour);
   await tour.getByRole("button", { name: "Open quests", exact: true }).click();
-  await questsTile.getByRole("group", { name: "Quests", exact: true }).waitFor();
+  await questsTile.getByText("No quests yet", { exact: true }).waitFor();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
   await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await wayOn("Next").dblclick();
@@ -256,7 +256,7 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
   await help.getByRole("button", { name: /^Quests/ }).click();
-  await questsTile.getByRole("group", { name: "Quests", exact: true }).waitFor();
+  await questsTile.getByText("No quests yet", { exact: true }).waitFor();
   await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await help.getByRole("button", { name: /^The CEO/ }).click();
   await expect(ceo).toBeVisible();
