@@ -299,11 +299,25 @@ pub(crate) struct TurnFailureReport {
     pub failure: AgentFailure,
 }
 
+impl TurnFailureReport {
+    pub(crate) fn into_failure(self) -> AgentFailure {
+        AgentFailure {
+            message: plain(&self.failure.message),
+            at_ms: self.failure.at_ms.min(crate::state::now_ms()),
+            ..self.failure
+        }
+    }
+}
+
 const REDACTED: &str = "[redacted]";
 const QUOTES_AND_BRACKETS: [char; 8] = ['"', '\'', '`', '(', '[', '{', '<', ','];
 const TOKEN_SYMBOLS: &str = "_-+/=";
+const SEPARATORS: [&str; 4] = ["=", ":", ":=", "=>"];
+const MIN_SHORT_TOKEN: usize = 16;
 const MIN_RANDOM_TOKEN: usize = 24;
+const MIN_ONE_CLASS_TOKEN: usize = 32;
 const MIN_RANDOM_BITS_PER_CHARACTER: f64 = 3.5;
+const MIN_ONE_CLASS_BITS_PER_CHARACTER: f64 = 4.2;
 
 fn names_a_secret(name: &str) -> bool {
     let name = name.trim_matches(QUOTES_AND_BRACKETS);
@@ -329,31 +343,30 @@ fn bits_per_character(token: &str) -> f64 {
 fn random_looking(word: &str) -> bool {
     let token =
         word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c)));
-    token.len() >= MIN_RANDOM_TOKEN
-        && !token.starts_with('/')
+    let shaped = !token.starts_with('/')
         && token
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c))
-        && token.chars().any(|c| c.is_ascii_digit())
-        && token.chars().any(|c| c.is_ascii_alphabetic())
-        && bits_per_character(token) >= MIN_RANDOM_BITS_PER_CHARACTER
+            .all(|c| c.is_ascii_alphanumeric() || TOKEN_SYMBOLS.contains(c));
+    let has = |kind: fn(&char) -> bool| token.chars().any(|c| kind(&c));
+    let (upper, lower, digit) = (
+        has(char::is_ascii_uppercase),
+        has(char::is_ascii_lowercase),
+        has(char::is_ascii_digit),
+    );
+    let bits = bits_per_character(token);
+    let mixed = (upper || lower) && digit && bits >= MIN_RANDOM_BITS_PER_CHARACTER;
+    shaped
+        && match token.len() {
+            0..MIN_SHORT_TOKEN => false,
+            MIN_SHORT_TOKEN..MIN_RANDOM_TOKEN => upper && lower && mixed,
+            MIN_RANDOM_TOKEN..MIN_ONE_CLASS_TOKEN => mixed,
+            _ => mixed || bits >= MIN_ONE_CLASS_BITS_PER_CHARACTER,
+        }
 }
 
-fn address_without_secrets(word: &str) -> Option<String> {
-    let start = word.find("://")?;
-    let (lead, rest) = word.split_at(start + 3);
-    let path_start = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(path_start);
-    let host = match authority.rsplit_once('@') {
-        Some((_, host)) => format!("{REDACTED}@{host}"),
-        None => authority.to_owned(),
-    };
-    let (path, hidden) = match tail.find(['?', '#']) {
-        Some(index) => (&tail[..index], format!("?{REDACTED}")),
-        None => (tail, String::new()),
-    };
-    let kept = format!("{lead}{host}{path}{hidden}");
-    (kept != word).then_some(kept)
+fn looks_secret(part: &str) -> bool {
+    crate::integrations::value_looks_like_credential(part.trim_matches(QUOTES_AND_BRACKETS))
+        || random_looking(part)
 }
 
 fn secret_pair(word: &str) -> Option<String> {
@@ -363,16 +376,62 @@ fn secret_pair(word: &str) -> Option<String> {
         .then(|| format!("{name}{}{REDACTED}", &word[separator..=separator]))
 }
 
+fn hidden(part: &str) -> String {
+    secret_pair(part).unwrap_or_else(|| {
+        if looks_secret(part) {
+            REDACTED.to_owned()
+        } else {
+            part.to_owned()
+        }
+    })
+}
+
+fn each_part(text: &str, separators: &[char], redact: &dyn Fn(&str) -> String) -> String {
+    text.split_inclusive(separators)
+        .map(|chunk| match chunk.chars().next_back() {
+            Some(last) if separators.contains(&last) => {
+                format!("{}{last}", redact(&chunk[..chunk.len() - last.len_utf8()]))
+            }
+            _ => redact(chunk),
+        })
+        .collect()
+}
+
+fn address_without_secrets(text: &str) -> String {
+    let Some(start) = text.find("://") else {
+        return each_part(text, &['/'], &|segment| {
+            each_part(segment, &[';', '&'], &hidden)
+        });
+    };
+    let (lead, rest) = (&text[..start], &text[start + 3..]);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = match authority.rsplit_once('@') {
+        Some((_, host)) => format!("{REDACTED}@{host}"),
+        None => authority.to_owned(),
+    };
+    let tail = match tail.find(['?', '#']) {
+        Some(index) => format!("{}?{REDACTED}", address_without_secrets(&tail[..index])),
+        None => address_without_secrets(tail),
+    };
+    format!("{}://{host}{tail}", each_part(lead, &[';', '&'], &hidden))
+}
+
 fn redact_word(word: &str) -> Option<String> {
-    if word.contains("://") {
-        return address_without_secrets(word);
-    }
-    if let Some(pair) = secret_pair(word) {
-        return Some(pair);
-    }
-    (crate::integrations::value_looks_like_credential(word.trim_matches(QUOTES_AND_BRACKETS))
-        || random_looking(word))
-    .then(|| REDACTED.to_owned())
+    let kept = each_part(word, &[','], &|piece| {
+        if piece.contains("://") {
+            address_without_secrets(piece)
+        } else {
+            each_part(piece, &[';', '&'], &hidden)
+        }
+    });
+    (kept != word).then_some(kept)
+}
+
+pub(crate) fn after_the_cut(text: &str) -> &str {
+    text.split_once('\n')
+        .or_else(|| text.split_once(char::is_whitespace))
+        .map_or("", |(_, rest)| rest)
 }
 
 fn introduces_a_secret(word: &str) -> bool {
@@ -386,11 +445,12 @@ fn introduces_a_secret(word: &str) -> bool {
 pub(crate) fn plain(text: &str) -> String {
     let mut words = Vec::new();
     let mut hides_next = false;
+    let mut named = false;
     for word in text.split(|c: char| c.is_whitespace() || c.is_control()) {
         if word.is_empty() {
             continue;
         }
-        let introduces = introduces_a_secret(word);
+        let introduces = introduces_a_secret(word) || (named && SEPARATORS.contains(&word));
         let scheme = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
         words.push(if hides_next && !scheme {
             REDACTED.to_owned()
@@ -400,6 +460,7 @@ pub(crate) fn plain(text: &str) -> String {
             redact_word(word).unwrap_or_else(|| word.to_owned())
         });
         hides_next = introduces;
+        named = names_a_secret(word);
     }
     let line = words.join(" ");
     match line.char_indices().nth(MAX_MESSAGE) {
@@ -467,6 +528,73 @@ mod tests {
             let kept = plain(text);
             assert!(!kept.contains(secret), "{secret} kept in {kept}");
         }
+    }
+
+    #[test]
+    fn a_secret_beside_an_address_spaced_from_its_name_or_short_never_reaches_the_record() {
+        for (text, secret) in [
+            (
+                r#"config {"u":"https://a","api_key":"abcdef12"} refused"#,
+                "abcdef12",
+            ),
+            (
+                "go to https://a.example/next=https://owner:hunter2@b.example/x now",
+                "hunter2",
+            ),
+            (
+                "hook https://hooks.example/T0/Zq7XkP2mWv9RtY4nLb8sHc3J",
+                "Zq7XkP2mWv9RtY4nLb8sHc3J",
+            ),
+            ("api_key=abc;url=https://a.example/", "=abc"),
+            ("api_key = plainvalue77 was refused", "plainvalue77"),
+            (r#""password" : "plainvalue77""#, "plainvalue77"),
+            (
+                "the agent printed Zq7XkP2mWv9RtY4nLb8s and stopped",
+                "Zq7XkP2mWv9RtY4nLb8s",
+            ),
+            (
+                "the agent printed ZqXkPmWvRtYnLbsHcJdFgQeAuIoPaSdFwE and stopped",
+                "ZqXkPmWvRtYnLbsHcJdFgQeAuIoPaSdFwE",
+            ),
+        ] {
+            let kept = plain(text);
+            assert!(!kept.contains(secret), "{secret} kept in {kept}");
+        }
+    }
+
+    #[test]
+    fn a_turn_failure_report_the_agent_could_rewrite_is_redacted_and_dated_no_later_than_now() {
+        let token = ["Zq7XkP2mWv9RtY4n", "Lb8sHc3JdF6gQe1A"].concat();
+        let report = TurnFailureReport {
+            turn_id: "turn-1".into(),
+            failure: AgentFailure {
+                category: FailureCategory::Other,
+                message: format!("the agent printed {token}"),
+                retry_at_ms: None,
+                at_ms: i64::MAX,
+            },
+        };
+
+        let failure = report.into_failure();
+
+        assert_eq!(failure.message, "the agent printed [redacted]");
+        assert!(failure.at_ms <= crate::state::now_ms());
+    }
+
+    #[test]
+    fn output_cut_inside_a_line_loses_that_line_not_its_secret_shape() {
+        let token = ["Zq7XkP2mWv9RtY4n", "Lb8sHc3JdF6gQe1A"].concat();
+        let printed = format!("export API_KEY={token}\nnpm error 404 Not Found\n");
+        let cut = &printed[10..];
+
+        let kept = plain(after_the_cut(cut));
+
+        assert!(!kept.contains(&token[4..]), "{kept}");
+        assert_eq!(kept, "npm error 404 Not Found");
+        assert_eq!(
+            after_the_cut("one long line without a break"),
+            "long line without a break"
+        );
     }
 
     #[test]

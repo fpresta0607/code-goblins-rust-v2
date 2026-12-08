@@ -3,7 +3,11 @@
 //! checked against the registry's SHA-256 and unpacked. Nothing here runs the
 //! agent, and the caller decides when the folder becomes the installed one.
 
-use super::{AgentConfig, AgentError, Result, archive::Packing, failure::plain};
+use super::{
+    AgentConfig, AgentError, Result,
+    archive::{self, Packing},
+    failure::{after_the_cut, plain},
+};
 use crate::{
     controller::executable_path,
     integrations::{AgentManifest, DistributionChoice},
@@ -13,7 +17,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io::Read,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -41,7 +45,7 @@ pub struct HttpsFetch;
 fn public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
-            let [first, second, ..] = v4.octets();
+            let [first, second, third, _] = v4.octets();
             !(v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
@@ -51,18 +55,33 @@ fn public_address(address: IpAddr) -> bool {
                 || v4.is_documentation()
                 || first == 0
                 || first >= 240
-                || (first == 100 && (64..128).contains(&second)))
+                || (first == 100 && (64..128).contains(&second))
+                || (first == 198 && (18..20).contains(&second))
+                || (first == 192 && second == 0 && third == 0))
         }
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => public_address(IpAddr::V4(v4)),
-            None => {
-                !(v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || v6.is_unique_local()
-                    || v6.is_unicast_link_local())
+        IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            let joined =
+                |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
+            let embedded = match segments {
+                [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
+                    Some(joined(high, low))
+                }
+                _ => v6.to_ipv4(),
+            };
+            match embedded {
+                Some(v4) => public_address(IpAddr::V4(v4)),
+                None => {
+                    !(v6.is_loopback()
+                        || v6.is_unspecified()
+                        || v6.is_multicast()
+                        || v6.is_unique_local()
+                        || v6.is_unicast_link_local()
+                        || segments[..2] == [0x64, 0xff9b]
+                        || segments[0] & 0xffc0 == 0xfec0)
+                }
             }
-        },
+        }
     }
 }
 
@@ -184,7 +203,7 @@ fn packing(url: &str) -> Result<Packing> {
     let url = url::Url::parse(url)
         .map_err(|_| AgentError::Invalid("the registry archive address is not a URL".into()))?;
     Packing::of(url.path()).ok_or_else(|| {
-        AgentError::Unsupported("the registry archive is neither a tar nor a zip file".into())
+        AgentError::Unsupported("the registry archive is neither a .tar.gz nor a .zip file".into())
     })
 }
 
@@ -293,6 +312,7 @@ async fn run(mut command: Command, what: &str) -> Result<()> {
         .spawn()
         .map_err(|error| AgentError::Install(format!("{what} could not start: {error}")))?;
     let mut tail = Vec::new();
+    let mut cut = false;
     if let Some(mut stderr) = child.stderr.take() {
         let mut buffer = [0_u8; 4096];
         loop {
@@ -303,15 +323,22 @@ async fn run(mut command: Command, what: &str) -> Result<()> {
             tail.extend_from_slice(&buffer[..read]);
             if tail.len() > KEPT_OUTPUT {
                 tail.drain(..tail.len() - KEPT_OUTPUT);
+                cut = true;
             }
         }
     }
     if child.wait().await?.success() {
         return Ok(());
     }
+    let printed = String::from_utf8_lossy(&tail);
+    let printed = if cut {
+        after_the_cut(&printed)
+    } else {
+        &printed
+    };
     Err(AgentError::Install(format!(
         "{what} failed: {}",
-        plain(&String::from_utf8_lossy(&tail))
+        plain(printed)
     )))
 }
 
@@ -341,6 +368,8 @@ async fn package(
         .arg("--prefix")
         .arg(staging)
         .arg("--ignore-scripts")
+        .arg("--no-audit")
+        .arg("--no-fund")
         .arg(package)
         .current_dir(staging);
     run(command, "npm install").await?;
@@ -417,28 +446,12 @@ async fn archive(
         )));
     }
     let packing = packing(url)?;
-    let decompressor = packing
-        .decompressor()
-        .map(|name| tool(Path::new(name), staging, "unpacking this archive needs it"))
-        .transpose()?;
-    super::archive::check(packing, &download, decompressor.as_deref()).await?;
-    let command = if packing == Packing::Zip {
-        let mut command =
-            super::async_agent_process(tool(Path::new("unzip"), staging, "unpacking needs unzip")?);
-        command.arg("-q").arg(&download).arg("-d").arg(staging);
-        command
-    } else {
-        let mut command =
-            super::async_agent_process(tool(Path::new("tar"), staging, "unpacking needs tar")?);
-        command
-            .arg("-xf")
-            .arg(&download)
-            .arg("--no-same-owner")
-            .arg("-C")
-            .arg(staging);
-        command
-    };
-    run(command, "unpacking the archive").await?;
+    {
+        let (download, staging) = (download.clone(), staging.to_owned());
+        tokio::task::spawn_blocking(move || archive::unpack(packing, &download, &staging))
+            .await
+            .map_err(|error| AgentError::Other(error.into()))??;
+    }
     std::fs::remove_file(&download)?;
     Ok(digest)
 }
@@ -461,8 +474,10 @@ fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
             hasher.update(format!("folder\0{relative}\0"));
             tree_entries(root, &path, hasher)?;
         } else if metadata.is_file() {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = metadata.permissions().mode() & 0o111;
+            #[cfg(unix)]
+            let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
+            #[cfg(not(unix))]
+            let mode = 0;
             hasher.update(format!("file\0{relative}\0{mode:o}\0{}\0", sha256(&path)?));
         } else {
             return Err(AgentError::Install(format!(
@@ -477,6 +492,55 @@ pub(super) fn tree_digest(root: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     tree_entries(root, root, &mut hasher)?;
     Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(unix)]
+fn allow_writes(path: &Path, writable: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(path)?.permissions().mode();
+    let mode = if writable {
+        mode | 0o200
+    } else {
+        mode & !0o222
+    };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn allow_writes(path: &Path, writable: bool) -> std::io::Result<()> {
+    let mut permissions = std::fs::symlink_metadata(path)?.permissions();
+    permissions.set_readonly(!writable);
+    std::fs::set_permissions(path, permissions)
+}
+
+fn mark(folder: &Path, writable: bool) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            mark(&entry.path(), writable)?;
+        } else if !kind.is_symlink() {
+            allow_writes(&entry.path(), writable)?;
+        }
+    }
+    allow_writes(folder, writable)
+}
+
+pub(super) fn seal(folder: &Path) -> Result<()> {
+    Ok(mark(folder, false)?)
+}
+
+pub(super) fn remove(folder: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(folder) {
+        Ok(metadata) if metadata.is_dir() => {
+            mark(folder, true)?;
+            std::fs::remove_dir_all(folder)?;
+        }
+        Ok(_) => std::fs::remove_file(folder)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 pub(super) struct Fetched {
@@ -522,7 +586,16 @@ mod tests {
     fn only_credential_free_https_addresses_on_the_public_internet_are_downloaded() {
         assert!(allowed("https://example.invalid/agent.tar.gz"));
         assert!(allowed("https://93.184.216.34/agent.tar.gz"));
+        assert!(allowed("https://[64:ff9b::5db8:d822]/agent.tar.gz"));
         for refused in [
+            "https://[64:ff9b::7f00:1]/agent.tar.gz",
+            "https://[64:ff9b:1::5db8:d822]/agent.tar.gz",
+            "https://[2002:a00:8::1]/agent.tar.gz",
+            "https://[::127.0.0.1]/agent.tar.gz",
+            "https://[fec0::1]/agent.tar.gz",
+            "https://198.18.0.1/agent.tar.gz",
+            "https://198.19.255.1/agent.tar.gz",
+            "https://192.0.0.8/agent.tar.gz",
             "http://example.invalid/agent.tar.gz",
             "file:///etc/passwd",
             "https://user:secret@example.invalid/agent.tar.gz",

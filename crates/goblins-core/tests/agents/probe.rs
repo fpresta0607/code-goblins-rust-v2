@@ -155,12 +155,10 @@ async fn an_agent_that_never_answers_is_failed_when_the_probe_runs_out_of_time()
 #[tokio::test]
 async fn an_agent_whose_program_is_gone_is_failed_as_not_installed() {
     let (fixture, ready) = Fixture::installed("agent-ready").await;
-    fs::remove_dir_all(
-        fixture
-            .folder("fixture-agent", "1.0.0")
-            .join("node_modules"),
-    )
-    .unwrap();
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    writable(&folder);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(folder.join("node_modules")).unwrap();
 
     let status = fixture.service.probe("fixture-agent").await.unwrap();
 

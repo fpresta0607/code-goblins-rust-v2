@@ -322,7 +322,6 @@ pub struct FinishedTurn {
     pub chat_id: String,
     pub turn_id: String,
     pub executable: PathBuf,
-    pub completed: bool,
     pub failure: Option<crate::agents::AgentFailure>,
     pub finished_at_ms: i64,
 }

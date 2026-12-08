@@ -155,6 +155,70 @@ async fn the_agent_is_probed_again_when_its_login_terminal_ends() {
 }
 
 #[tokio::test]
+async fn a_login_terminal_that_ends_across_a_stop_is_cleared_and_can_be_opened_again() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+    fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    fixture.end_terminals().await;
+
+    let (_catalog, restarted) = fixture.restart().await;
+    restarted.tick().await.unwrap();
+    let after = restarted.status("fixture-agent").await.unwrap();
+    let probes = fixture.agent_requests().len();
+    restarted.tick().await.unwrap();
+    let probes_later = fixture.agent_requests().len();
+    let again = restarted
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+
+    assert_eq!(after.state, AgentState::NeedsSignIn);
+    assert_eq!(after.sign_in, None);
+    assert_eq!(probes_later, probes, "an ended login is probed once");
+    assert_eq!(again.outcome, SignInOutcome::TerminalStarted);
+}
+
+#[tokio::test]
+async fn an_agent_whose_ended_login_cannot_be_recorded_does_not_hold_up_the_others() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([
+        fixture.agent("fixture-agent", "1.0.0", "agent-auth"),
+        fixture.agent("other-agent", "1.0.0", "agent-auth")
+    ]));
+    for id in ["fixture-agent", "other-agent"] {
+        fixture.install(id).await.unwrap();
+        fixture
+            .service
+            .sign_in(id, &operation(), Some("terminal-login"))
+            .await
+            .unwrap();
+    }
+    fixture.sessions.tick().await.unwrap();
+    fixture.end_terminals().await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop_one BEFORE UPDATE ON agent_status
+             WHEN old.agent_id='fixture-agent'
+             BEGIN SELECT RAISE(ABORT,'this agent cannot be written'); END;",
+        )
+        .unwrap();
+
+    let ticked = fixture.service.tick().await;
+    let stuck = fixture.service.status("fixture-agent").await.unwrap();
+    let other = fixture.service.status("other-agent").await.unwrap();
+
+    assert!(ticked.is_err());
+    assert!(stuck.sign_in.is_some());
+    assert_eq!(other.sign_in, None);
+    assert_eq!(other.state, AgentState::NeedsSignIn);
+}
+
+#[tokio::test]
 async fn a_sign_in_that_names_no_method_lists_the_choices_and_starts_nothing() {
     let fixture = Fixture::signed_out("agent-auth").await;
     let before = fixture.agent_requests().len();

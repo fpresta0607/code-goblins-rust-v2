@@ -57,6 +57,136 @@ impl Fixture {
             other => panic!("not waiting for a quiet moment: {other:?}"),
         }
     }
+
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.path("state/state.sqlite3")).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_turn_failure_journaled_just_before_a_stop_still_returns_the_update_after_a_restart() {
+    let fixture = Fixture::with_update("agent-ready").await;
+    fixture.update().await.unwrap();
+    fs::write(fixture.path("agent-state/crash-on-prompt-1.1.0"), "").unwrap();
+    let launch = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &launch).await;
+    let database = fixture.database();
+    database
+        .execute_batch(
+            "CREATE TRIGGER stop_here BEFORE UPDATE ON agent_status
+             BEGIN SELECT RAISE(ABORT,'the controller stopped'); END;",
+        )
+        .unwrap();
+
+    let stopped = fixture.service.tick().await;
+    let journaled: i64 = database
+        .query_row(
+            "SELECT COUNT(*) FROM agent_events WHERE kind='agent.failure'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let before = fixture.service.status("fixture-agent").await.unwrap();
+    database.execute_batch("DROP TRIGGER stop_here").unwrap();
+    let (_catalog, restarted) = fixture.restart().await;
+    restarted.tick().await.unwrap();
+    let after = restarted.status("fixture-agent").await.unwrap();
+
+    assert!(stopped.is_err());
+    assert_eq!(journaled, 1);
+    assert_eq!(before.version.as_deref(), Some("1.1.0"));
+    assert_eq!(after.version.as_deref(), Some("1.0.0"));
+    let record = after.update.unwrap();
+    assert_eq!(record.outcome, UpdateOutcome::Returned);
+    assert_eq!(record.reason.unwrap().category, FailureCategory::Crashed);
+}
+
+#[tokio::test]
+async fn a_second_update_before_the_first_has_worked_keeps_the_version_that_worked() {
+    let fixture = Fixture::with_update("agent-ready").await;
+    fixture.update().await.unwrap();
+    let (_catalog, restarted) = fixture.restart().await;
+    fixture.registry(json!([fixture.agent(
+        "fixture-agent",
+        "1.2.0",
+        "agent-ready"
+    )]));
+    let second = restarted
+        .update("fixture-agent", &operation())
+        .await
+        .unwrap();
+    let (_catalog, again) = fixture.restart().await;
+    fs::write(fixture.path("agent-state/crash-on-prompt-1.2.0"), "").unwrap();
+    let launch = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &launch).await;
+    again.tick().await.unwrap();
+    let after = again.status("fixture-agent").await.unwrap();
+
+    assert_eq!(second.version.as_deref(), Some("1.2.0"));
+    assert_eq!(second.previous_version.as_deref(), Some("1.0.0"));
+    assert_eq!(fixture.launched_version(&launch), "1.2.0");
+    assert_eq!(after.version.as_deref(), Some("1.0.0"));
+    let record = after.update.unwrap();
+    assert_eq!(record.outcome, UpdateOutcome::Returned);
+    assert_eq!(record.version, "1.2.0");
+}
+
+#[tokio::test]
+async fn an_update_waiting_for_quiet_is_probed_again_after_a_restart_before_it_takes_over() {
+    let fixture = Fixture::with_update("agent-ready").await;
+    let launch = fixture.start_turn("chat-1").await;
+    let waiting = fixture.update().await.unwrap();
+    let script = fixture
+        .folder("fixture-agent", "1.1.0")
+        .join("node_modules/@fixture/fixture-agent/agent.py");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&script, "#!/usr/bin/python3\nraise SystemExit(9)\n").unwrap();
+
+    let (_catalog, restarted) = fixture.restart().await;
+    let after_restart = restarted.status("fixture-agent").await.unwrap();
+    fixture.finish_turn("chat-1", &launch).await;
+    restarted.tick().await.unwrap();
+    let after = restarted.status("fixture-agent").await.unwrap();
+
+    assert_eq!(Fixture::waiting_for(&waiting).len(), 1);
+    assert_eq!(
+        goblins_core::agents::stage(&after_restart),
+        Stage::UpdatePending
+    );
+    assert_eq!(after.version.as_deref(), Some("1.0.0"));
+    assert_eq!(after.candidate, None);
+    let record = after.update.unwrap();
+    assert_eq!(record.outcome, UpdateOutcome::RolledBack);
+    assert_eq!(
+        record.reason.unwrap().category,
+        FailureCategory::NotInstalled
+    );
+}
+
+#[tokio::test]
+async fn a_switched_version_whose_first_turn_brings_no_answer_or_an_unexplained_error_returns() {
+    for (file, words, category) in [
+        ("say-nothing", "", FailureCategory::NoAnswer),
+        (
+            "usage-limit",
+            "the model refused the request",
+            FailureCategory::Other,
+        ),
+    ] {
+        let fixture = Fixture::with_update("agent-ready").await;
+        fixture.update().await.unwrap();
+        fs::write(fixture.path(&format!("agent-state/{file}")), words).unwrap();
+
+        let launch = fixture.start_turn("chat-1").await;
+        fixture.finish_turn("chat-1", &launch).await;
+        fixture.service.tick().await.unwrap();
+        let status = fixture.service.status("fixture-agent").await.unwrap();
+
+        assert_eq!(status.version.as_deref(), Some("1.0.0"), "{file}");
+        let record = status.update.unwrap();
+        assert_eq!(record.outcome, UpdateOutcome::Returned, "{file}");
+        assert_eq!(record.reason.unwrap().category, category, "{file}");
+    }
 }
 
 #[tokio::test]
@@ -101,8 +231,24 @@ async fn a_newer_version_is_installed_beside_the_old_one_and_takes_over_once_its
 async fn a_newer_version_whose_probe_fails_never_takes_over_and_the_reason_is_kept() {
     let fixture = Fixture::with_update("agent-crash").await;
 
-    let status = fixture.update().await.unwrap();
+    let status = fixture
+        .service
+        .update("fixture-agent", "press-1")
+        .await
+        .unwrap();
+    let recorded: String = fixture
+        .database()
+        .query_row(
+            "SELECT outcome FROM agent_operations WHERE operation_id='press-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
 
+    assert_eq!(
+        serde_json::from_str::<Value>(&recorded).unwrap()["outcome"],
+        "rolled_back"
+    );
     assert_eq!(status.version.as_deref(), Some("1.0.0"));
     assert_eq!(status.state, AgentState::Ready);
     assert_eq!(status.candidate, None);
@@ -205,6 +351,40 @@ async fn an_update_waits_for_a_queued_turn_says_so_and_switches_once_it_has_ende
     assert_eq!(after.version.as_deref(), Some("1.1.0"));
     assert_eq!(after.update.unwrap().outcome, UpdateOutcome::Switched);
     assert_eq!(fixture.running_version().await, "1.1.0");
+}
+
+#[tokio::test]
+async fn an_update_waits_for_its_agents_turn_however_many_other_turns_are_queued() {
+    let fixture = Fixture::with_update("agent-ready").await;
+    let agent = fixture
+        .service
+        .install_record("fixture-agent", "1.0.0")
+        .await
+        .unwrap()
+        .unwrap()
+        .program
+        .unwrap();
+    let others = (0..256).map(|index| (format!("other-{index}"), fixture.path("tools/npm")));
+    for (chat, executable) in others.chain([("work-1".to_owned(), agent)]) {
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": executable,
+            "cwd": fixture.root.path(), "options": {"timeout_seconds": 10}
+        }))
+        .unwrap();
+        fixture.chats.create(request).await.unwrap();
+        let turn = TurnRequest {
+            id: "turn-1".into(),
+            text: "Work".into(),
+        };
+        fixture.chats.turn(&chat, turn).await.unwrap();
+    }
+
+    let waiting = fixture.update().await.unwrap();
+
+    assert_eq!(waiting.version.as_deref(), Some("1.0.0"));
+    let reasons = Fixture::waiting_for(&waiting);
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(reasons[0].contains("of chat work-1"), "{reasons:?}");
 }
 
 #[tokio::test]

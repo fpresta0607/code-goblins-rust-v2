@@ -93,9 +93,9 @@ pub(crate) enum Event {
 }
 
 pub(crate) fn fault_of_the_version(failure: &AgentFailure) -> bool {
-    matches!(
+    !matches!(
         failure.category,
-        FailureCategory::Crashed | FailureCategory::NotInstalled
+        FailureCategory::NotSignedIn | FailureCategory::UsageLimit
     )
 }
 
@@ -242,7 +242,13 @@ fn probed_candidate(
 }
 
 fn switch(status: &AgentStatus, next: &mut AgentStatus, version: &str, now: i64) {
-    next.previous_version = status.version.clone().filter(|_| !status.unproven);
+    let fallback = match &status.previous_version {
+        Some(previous) => Some(previous.as_str()),
+        None => catalog_version(status),
+    };
+    next.previous_version = fallback
+        .filter(|fallback| *fallback != version)
+        .map(str::to_owned);
     next.candidate = None;
     next.update = Some(record(status, version, UpdateOutcome::Switched, None, now));
     run(next, version.to_owned());
@@ -334,12 +340,11 @@ pub(crate) fn next(status: &AgentStatus, event: &Event, now: i64) -> AgentStatus
         Event::TurnEnded { version, outcome } if current == Some(version) => {
             turn_ended(status, &mut next, outcome, now);
         }
-        Event::Restart => {
-            if let Some(Candidate {
+        Event::Restart => match &status.candidate {
+            Some(Candidate {
                 version,
                 stage: CandidateStage::Pending,
-            }) = &status.candidate
-            {
+            }) => {
                 next.candidate = None;
                 next.update = Some(record(
                     status,
@@ -349,7 +354,17 @@ pub(crate) fn next(status: &AgentStatus, event: &Event, now: i64) -> AgentStatus
                     now,
                 ));
             }
-        }
+            Some(Candidate {
+                version,
+                stage: CandidateStage::WaitingForQuiet { .. },
+            }) => {
+                next.candidate = Some(Candidate {
+                    version: version.clone(),
+                    stage: CandidateStage::Pending,
+                });
+            }
+            _ => {}
+        },
         _ => {}
     }
     next
@@ -362,7 +377,14 @@ mod tests {
 
     const FIRST: &str = "1.0.0";
     const NEWER: &str = "1.1.0";
-    const MAX_DEPTH: usize = 9;
+    const NEWEST: &str = "1.2.0";
+
+    fn names_the_account(failure: &AgentFailure) -> bool {
+        matches!(
+            failure.category,
+            FailureCategory::NotSignedIn | FailureCategory::UsageLimit
+        )
+    }
 
     fn failure(category: FailureCategory) -> AgentFailure {
         AgentFailure {
@@ -399,7 +421,8 @@ mod tests {
 
     #[derive(Clone, Debug)]
     enum Write {
-        Finding(String, bool),
+        Finding(String, bool, bool),
+        Worked(String),
         Status(Box<AgentStatus>),
         Catalog(Option<String>),
     }
@@ -409,6 +432,8 @@ mod tests {
         status: AgentStatus,
         catalog: Option<String>,
         passed: BTreeSet<String>,
+        passed_since_restart: BTreeSet<String>,
+        worked: BTreeSet<String>,
         turn: Option<ActiveTurn>,
         installed: BTreeSet<String>,
     }
@@ -416,10 +441,12 @@ mod tests {
     impl World {
         fn key(&self) -> String {
             format!(
-                "{}|{:?}|{:?}|{:?}|{:?}",
+                "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
                 serde_json::to_string(&self.status).unwrap(),
                 self.catalog,
                 self.passed,
+                self.passed_since_restart,
+                self.worked,
                 self.turn,
                 self.installed
             )
@@ -446,9 +473,10 @@ mod tests {
         OwnerReconciles,
         Probe(String, Finding),
         TurnEnds(TurnOutcome),
+        Works,
     }
 
-    fn steps() -> Vec<Step> {
+    fn every_kind_of_step() -> Vec<Step> {
         let mut steps = vec![
             Step::Event(Event::Installed {
                 version: FIRST.into(),
@@ -471,17 +499,42 @@ mod tests {
             for finding in [
                 Finding::Passed,
                 Finding::RefusedForSignIn(failure(FailureCategory::NotSignedIn)),
-                Finding::Failed(failure(FailureCategory::Crashed)),
+                Finding::Failed(failure(FailureCategory::TimedOut)),
             ] {
                 steps.push(Step::Probe(version.into(), finding));
             }
         }
         for outcome in [
             TurnOutcome::Completed,
-            TurnOutcome::Failed(failure(FailureCategory::Crashed)),
+            TurnOutcome::Failed(failure(FailureCategory::NoAnswer)),
             TurnOutcome::Failed(failure(FailureCategory::NotSignedIn)),
+            TurnOutcome::Failed(failure(FailureCategory::UsageLimit)),
         ] {
             steps.push(Step::TurnEnds(outcome));
+        }
+        steps
+    }
+
+    fn steps_across_three_versions() -> Vec<Step> {
+        let mut steps = vec![
+            Step::Event(Event::Installed {
+                version: FIRST.into(),
+            }),
+            Step::Probe(FIRST.into(), Finding::Passed),
+            Step::Event(Event::Activity {
+                waiting_for: Vec::new(),
+            }),
+            Step::Works,
+            Step::Probe(
+                NEWEST.into(),
+                Finding::Failed(failure(FailureCategory::TimedOut)),
+            ),
+        ];
+        for version in [NEWER, NEWEST] {
+            steps.push(Step::Event(Event::UpdateRequested {
+                version: version.into(),
+            }));
+            steps.push(Step::Probe(version.into(), Finding::Passed));
         }
         steps
     }
@@ -496,13 +549,13 @@ mod tests {
                 world.status_write(next(&world.status, &event, 0))
             }
             Step::Event(event @ Event::Installed { version }) => {
-                let mut writes = vec![Write::Finding(version.clone(), false)];
+                let mut writes = vec![Write::Finding(version.clone(), false, false)];
                 writes.extend(world.status_write(next(&world.status, event, 0)));
                 writes
             }
             Step::Event(event @ Event::UpdateRequested { version }) => {
                 let mut writes = world.status_write(next(&world.status, event, 0));
-                writes.push(Write::Finding(version.clone(), false));
+                writes.push(Write::Finding(version.clone(), false, false));
                 writes
             }
             Step::Event(event) => world.status_write(next(&world.status, event, 0)),
@@ -530,15 +583,33 @@ mod tests {
                     return None;
                 };
                 turn = None;
+                let mut writes = Vec::new();
+                if *outcome == TurnOutcome::Completed {
+                    writes.push(Write::Worked(version.clone()));
+                }
                 let event = Event::TurnEnded {
                     version,
                     outcome: outcome.clone(),
                 };
-                world.status_write(next(&world.status, &event, 0))
+                writes.extend(world.status_write(next(&world.status, &event, 0)));
+                writes
+            }
+            Step::Works => {
+                turn.is_none().then_some(())?;
+                let version = catalog_version(&world.status)?.to_owned();
+                let event = Event::TurnEnded {
+                    version: version.clone(),
+                    outcome: TurnOutcome::Completed,
+                };
+                let mut writes = vec![Write::Worked(version)];
+                writes.extend(world.status_write(next(&world.status, &event, 0)));
+                writes
             }
             Step::Probe(version, finding) => {
                 world.installed.contains(version).then_some(())?;
-                let mut writes = vec![Write::Finding(version.clone(), *finding == Finding::Passed)];
+                let passed = *finding == Finding::Passed;
+                let fresh = passed && candidate_version(&world.status) == Some(version);
+                let mut writes = vec![Write::Finding(version.clone(), passed, fresh)];
                 let event = Event::Probed {
                     version: version.clone(),
                     finding: finding.clone(),
@@ -552,11 +623,17 @@ mod tests {
 
     fn apply(world: &mut World, write: &Write) {
         match write {
-            Write::Finding(version, passed) => {
+            Write::Finding(version, passed, fresh) => {
                 world.installed.insert(version.clone());
                 if *passed {
                     world.passed.insert(version.clone());
                 }
+                if *fresh {
+                    world.passed_since_restart.insert(version.clone());
+                }
+            }
+            Write::Worked(version) => {
+                world.worked.insert(version.clone());
             }
             Write::Status(status) => world.status = status.as_ref().clone(),
             Write::Catalog(catalog) => world.catalog = catalog.clone(),
@@ -565,6 +642,7 @@ mod tests {
 
     fn restart(world: &World) -> World {
         let mut restarted = world.clone();
+        restarted.passed_since_restart.clear();
         if let Some((_, turn)) = &mut restarted.turn {
             *turn = Turn::Uncertain;
         }
@@ -599,6 +677,27 @@ mod tests {
             "switched while a turn was queued, running or uncertain: {}",
             at()
         );
+        if switched {
+            let version = after.status.version.clone().unwrap_or_default();
+            assert!(
+                after.passed_since_restart.contains(&version),
+                "switched to {version} on a probe from before a restart: {}",
+                at()
+            );
+        }
+        if let Some(previous) = &after.status.previous_version {
+            assert!(
+                previous == FIRST || after.worked.contains(previous),
+                "the fallback {previous} is a version that never worked: {}",
+                at()
+            );
+            assert!(
+                after.status.state != AgentState::Failed
+                    || after.status.reason.as_ref().is_some_and(names_the_account),
+                "a failed update stayed on with a fallback in reach: {}",
+                at()
+            );
+        }
         if let Some(waiting) = awaits_sign_in(&after.status) {
             assert_ne!(
                 after.status.version.as_deref(),
@@ -631,10 +730,10 @@ mod tests {
         }
     }
 
-    fn successors(world: &World, at: &dyn Fn() -> String) -> Vec<(World, String)> {
+    fn successors(world: &World, steps: &[Step], at: &dyn Fn() -> String) -> Vec<(World, String)> {
         let mut found = Vec::new();
-        for step in steps() {
-            let Some((writes, turn)) = effects(world, &step) else {
+        for step in steps {
+            let Some((writes, turn)) = effects(world, step) else {
                 continue;
             };
             let name = format!("{step:?}");
@@ -658,18 +757,40 @@ mod tests {
                     found.push((restarted, format!("{name} stopped after write {index}")));
                 }
             }
+            let blamed = match step {
+                Step::Probe(version, Finding::Failed(reason)) => {
+                    world.status.version.as_ref() == Some(version) && !names_the_account(reason)
+                }
+                Step::TurnEnds(TurnOutcome::Failed(reason)) => {
+                    world.turn.as_ref().map(|(version, _)| version) == world.status.version.as_ref()
+                        && !names_the_account(reason)
+                }
+                _ => false,
+            };
+            if let (true, Some(fallback)) = (blamed, &world.status.previous_version) {
+                let record = partial.status.update.as_ref();
+                assert!(
+                    partial.status.version.as_ref() == Some(fallback)
+                        && record.is_some_and(|record| {
+                            record.outcome == UpdateOutcome::Returned && record.reason.is_some()
+                        }),
+                    "a failed update did not roll back by itself and say why: {} -> {name}",
+                    at()
+                );
+            }
             found.push((partial, name));
         }
         found.push((restart(world), "restart".into()));
         found
     }
 
-    #[test]
-    fn every_bounded_sequence_of_events_and_stops_keeps_the_update_invariants() {
+    fn explore(steps: &[Step], max_depth: usize) -> usize {
         let start = World {
             status: fresh(),
             catalog: None,
             passed: BTreeSet::new(),
+            passed_since_restart: BTreeSet::new(),
+            worked: BTreeSet::new(),
             turn: None,
             installed: BTreeSet::new(),
         };
@@ -677,7 +798,7 @@ mod tests {
         let mut explored: Vec<(Option<usize>, String)> = vec![(None, "start".into())];
         let mut queue = VecDeque::from([(start, 0_usize, 0_usize)]);
         while let Some((world, index, depth)) = queue.pop_front() {
-            if depth >= MAX_DEPTH {
+            if depth >= max_depth {
                 continue;
             }
             let at = || {
@@ -690,14 +811,26 @@ mod tests {
                 names.reverse();
                 names.join(" -> ")
             };
-            for (successor, step) in successors(&world, &at) {
+            for (successor, step) in successors(&world, steps, &at) {
                 if seen.insert(successor.key()) {
                     explored.push((Some(index), step));
                     queue.push_back((successor, explored.len() - 1, depth + 1));
                 }
             }
         }
-        assert!(seen.len() > 5_000, "explored {} states", seen.len());
+        seen.len()
+    }
+
+    #[test]
+    fn every_bounded_sequence_of_events_and_stops_keeps_the_update_invariants() {
+        let states = explore(&every_kind_of_step(), 9);
+        assert!(states > 5_000, "explored {states} states");
+    }
+
+    #[test]
+    fn updates_across_three_versions_keep_a_fallback_that_worked() {
+        let states = explore(&steps_across_three_versions(), 8);
+        assert!(states > 5_000, "explored {states} states");
     }
 
     #[test]

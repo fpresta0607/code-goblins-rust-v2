@@ -297,28 +297,27 @@ impl AgentService {
 
     /// Once an agent's login terminal has ended, the agent is probed again,
     /// so its state is what it now reports.
-    pub(super) async fn finish_logins(&self) -> Result<()> {
-        for waiting in self.statuses().await? {
-            let Some(pending) = &waiting.sign_in else {
-                continue;
-            };
-            let ended = match self.sessions.status(&pending.session_id).await {
-                Ok(session) => {
-                    matches!(session.launch_state.as_str(), "finished" | "cancelled")
-                        && !session.reservation_held
-                }
-                Err(SessionError::NotFound(_)) => true,
-                Err(error) => return Err(error.into()),
-            };
-            if !ended {
-                continue;
+    pub(super) async fn finish_login(&self, agent_id: &str) -> Result<()> {
+        let waiting = self.status(agent_id).await?;
+        let Some(pending) = &waiting.sign_in else {
+            return Ok(());
+        };
+        let ended = match self.sessions.status(&pending.session_id).await {
+            Ok(session) => {
+                matches!(session.launch_state.as_str(), "finished" | "cancelled")
+                    && !session.reservation_held
             }
-            let (mut status, record) = self.signing_in(&waiting.id).await?;
-            status.sign_in = None;
-            let found = self.negotiate(&record, None).await?;
-            self.probed(status, record, found).await?;
-            self.switch_when_quiet(&waiting.id).await?;
+            Err(SessionError::NotFound(_)) => true,
+            Err(error) => return Err(error.into()),
+        };
+        if !ended {
+            return Ok(());
         }
+        let (mut status, record) = self.signing_in(agent_id).await?;
+        status.sign_in = None;
+        let found = self.negotiate(&record, None).await?;
+        self.probed(status, record, found).await?;
+        self.switch_when_quiet(agent_id).await?;
         Ok(())
     }
 }

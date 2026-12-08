@@ -171,3 +171,28 @@ async fn the_folder_a_contained_turn_must_see_is_the_agents_own_version_folder()
     assert_eq!(folder, Some(fixture.folder("fixture-agent", "1.0.0")));
     assert_eq!(elsewhere, None);
 }
+
+#[tokio::test]
+async fn an_agent_whose_install_record_is_gone_is_not_run_even_when_named() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "DELETE FROM agent_installs WHERE agent_id='fixture-agent'",
+            [],
+        )
+        .unwrap();
+
+    let (catalog, _service) = fixture.restart().await;
+    let decision = catalog
+        .route(&fixture.route_naming("fixture-agent"))
+        .await
+        .unwrap();
+
+    assert_eq!(decision.selected_profile_id, None);
+    assert!(blocked_by(
+        &decision,
+        "fixture-agent",
+        RouteReasonCode::AgentNotReady
+    ));
+}

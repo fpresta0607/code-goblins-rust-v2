@@ -1,8 +1,9 @@
 use super::{
-    AgentError, AgentService, AgentStatus, CandidateStage, Event, Result, life, offered, safe_id,
+    AgentError, AgentFailure, AgentService, AgentStatus, Candidate, CandidateStage, Event,
+    FailureCategory, Finding, Result, life, offered, safe_id,
 };
 use crate::integrations::AgentManifest;
-use serde_json::{Value, json};
+use serde_json::json;
 
 impl AgentService {
     pub async fn update(&self, agent_id: &str, operation_id: &str) -> Result<AgentStatus> {
@@ -27,8 +28,11 @@ impl AgentService {
         self.begin(operation_id, agent_id, "update", &request)
             .await?;
         let result = self.update_locked(status, agent, registry.source).await;
-        self.finish(operation_id, result.as_ref().map(|_| Value::Null))
-            .await?;
+        self.finish(
+            operation_id,
+            result.as_ref().map(|status| json!(status.update)),
+        )
+        .await?;
         result
     }
 
@@ -74,10 +78,28 @@ impl AgentService {
             .await
     }
 
-    pub(super) async fn finish_updates(&self) -> Result<()> {
-        for status in self.statuses().await? {
-            self.switch_when_quiet(&status.id).await?;
+    pub(super) async fn finish_update(&self, agent_id: &str) -> Result<AgentStatus> {
+        let status = self.status(agent_id).await?;
+        if let Some(Candidate {
+            version,
+            stage: CandidateStage::Pending,
+        }) = status.candidate.clone()
+        {
+            match self.install_record(agent_id, &version).await? {
+                Some(record) => {
+                    let found = self.negotiate(&record, None).await?;
+                    self.probed(status, record, found).await?;
+                }
+                None => {
+                    let finding = Finding::Failed(AgentFailure::new(
+                        FailureCategory::NotInstalled,
+                        "this version was never installed",
+                    ));
+                    self.record_event(status, &Event::Probed { version, finding })
+                        .await?;
+                }
+            }
         }
-        Ok(())
+        self.switch_when_quiet(agent_id).await
     }
 }

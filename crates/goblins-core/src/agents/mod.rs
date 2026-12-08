@@ -415,33 +415,34 @@ impl AgentService {
     async fn publish(&self) -> Result<()> {
         let mut readiness = BTreeMap::new();
         for status in self.statuses().await? {
-            let Some(version) = life::catalog_version(&status) else {
-                continue;
+            let record = match life::catalog_version(&status) {
+                Some(version) => self.install_record(&status.id, version).await?,
+                None => None,
             };
-            let Some(record) = self.install_record(&status.id, version).await? else {
-                continue;
-            };
-            self.point_catalog_at(&record).await?;
+            if let Some(record) = &record {
+                self.point_catalog_at(record).await?;
+            }
             let words = status
                 .reason
                 .as_ref()
                 .map(|reason| format!(": {}", reason.message))
                 .unwrap_or_default();
-            let reason = match status.state {
-                AgentState::Ready => String::new(),
-                AgentState::NeedsSignIn => format!("the agent needs a sign-in{words}"),
-                AgentState::Failed => format!("the agent failed its last check{words}"),
-                AgentState::Installed | AgentState::NotInstalled => {
+            let reason = match (status.state, &record) {
+                (_, None) => "the agent has no installed version that passed a probe".into(),
+                (AgentState::Ready, _) => String::new(),
+                (AgentState::NeedsSignIn, _) => format!("the agent needs a sign-in{words}"),
+                (AgentState::Failed, _) => format!("the agent failed its last check{words}"),
+                (AgentState::Installed | AgentState::NotInstalled, _) => {
                     "the agent has not passed a probe yet".into()
                 }
             };
-            let ready = life::routable(&status);
+            let ready = record.is_some() && life::routable(&status);
             readiness.insert(
                 status.id,
                 AgentReadiness {
                     ready,
                     reason,
-                    program: record.program.filter(|_| ready),
+                    program: record.and_then(|record| record.program).filter(|_| ready),
                 },
             );
         }
@@ -451,8 +452,11 @@ impl AgentService {
 
     async fn record_event(&self, status: AgentStatus, event: &Event) -> Result<AgentStatus> {
         let mut next = life::next(&status, event, now_ms());
-        if serde_json::to_value(&next)? == serde_json::to_value(&status)? {
-            return Ok(status);
+        if let Some(stored) = self.load_status(&status.id).await? {
+            next.updated_at_ms = stored.updated_at_ms;
+            if serde_json::to_value(&next)? == serde_json::to_value(&stored)? {
+                return Ok(next);
+            }
         }
         next.updated_at_ms = now_ms();
         self.save_status(&next).await?;
@@ -902,9 +906,7 @@ impl AgentService {
         };
         let placed = fetched.and_then(|fetched| {
             // A folder left here was never recorded as installed, or its program is gone.
-            if directory.exists() {
-                std::fs::remove_dir_all(&directory)?;
-            }
+            install::remove(&directory)?;
             std::fs::rename(&staging, &directory)?;
             let program = directory.join(&fetched.program);
             let resolved = crate::controller::executable_path(&program, &directory)
@@ -914,6 +916,7 @@ impl AgentService {
                     "the installed program points outside its install folder".into(),
                 ));
             }
+            install::seal(&directory)?;
             Ok((program, fetched.checksum, install::tree_digest(&directory)?))
         });
         match placed {
@@ -929,9 +932,7 @@ impl AgentService {
             }
             Err(error) => {
                 for leftover in [&staging, &directory] {
-                    if leftover.exists() {
-                        std::fs::remove_dir_all(leftover)?;
-                    }
+                    install::remove(leftover)?;
                 }
                 let message = match &error {
                     AgentError::Install(message) => message.clone(),

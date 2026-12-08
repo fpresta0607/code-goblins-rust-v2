@@ -96,6 +96,8 @@ if mode.startswith('agent-'):
                     said = 'my key is ' + key + ' and my token is ' + os.environ.get('REGISTRY_TOKEN', 'none')
                     for start in range(0, len(said), 3):
                         update('probe-session', said[start:start + 3])
+                elif not (state / 'say-nothing').exists():
+                    update('probe-session', 'done')
                 reply(request, stopReason='end_turn')
         else:
             fail(request, -32601, 'Method not found')

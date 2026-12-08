@@ -818,7 +818,12 @@ impl ChatService {
         .await?)
     }
 
-    async fn turn_rows(&self, condition: &'static str, since_ms: i64) -> Result<Vec<TurnRow>> {
+    async fn turn_rows(
+        &self,
+        condition: &'static str,
+        since_ms: i64,
+        limit: i64,
+    ) -> Result<Vec<TurnRow>> {
         let rows: Vec<(String, String, String)> = self
             .store
             .call(move |db, _| {
@@ -827,10 +832,10 @@ impl ChatService {
                      FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
                      WHERE {condition} AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
                      ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.ordinal
-                     LIMIT 256"
+                     LIMIT ?2"
                 ))?;
                 let rows = statement
-                    .query_map([since_ms], |row| {
+                    .query_map(params![since_ms, limit], |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                     })?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -860,6 +865,7 @@ impl ChatService {
             .turn_rows(
                 "json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling','uncertain')",
                 i64::MIN,
+                -1,
             )
             .await?
             .into_iter()
@@ -888,6 +894,7 @@ impl ChatService {
             .turn_rows(
                 "(json_extract(t.stored,'$.record.failure') IS NOT NULL OR json_extract(t.stored,'$.record.state')='completed')",
                 since_ms,
+                256,
             )
             .await?
             .into_iter()
@@ -895,7 +902,6 @@ impl ChatService {
                 chat_id: row.chat_id,
                 turn_id: row.record.id,
                 executable: row.program,
-                completed: row.record.state == TurnState::Completed,
                 failure: row.record.failure,
                 finished_at_ms: row.record.updated_at_ms,
             })
@@ -1030,7 +1036,7 @@ impl ChatService {
                     "failure report belongs to another turn".into(),
                 ));
             }
-            turn.record.failure = Some(report.failure);
+            turn.record.failure = Some(report.into_failure());
         }
         turn.record.updated_at_ms = now_ms();
         save_turn(&self.store, chat_id, turn).await

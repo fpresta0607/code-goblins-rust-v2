@@ -190,6 +190,7 @@ fn report(init: &InitializeResponse) -> AgentReport {
         .auth_methods
         .iter()
         .take(MAX_METHODS)
+        .filter(|method| failure::plain(&method.id().0) == *method.id().0)
         .map(|method| {
             let (kind, arguments, mut environment_names) = match method {
                 AuthMethod::Terminal(terminal) => (
@@ -198,7 +199,7 @@ fn report(init: &InitializeResponse) -> AgentReport {
                         .args
                         .iter()
                         .take(MAX_ARGUMENTS)
-                        .map(|argument| bounded(argument, 256))
+                        .map(|argument| bounded(&failure::plain(argument), 256))
                         .collect(),
                     terminal
                         .env
@@ -213,7 +214,7 @@ fn report(init: &InitializeResponse) -> AgentReport {
             environment_names.sort();
             SignInMethod {
                 id: bounded(&method.id().0, 128),
-                name: bounded(method.name(), 160),
+                name: bounded(&failure::plain(method.name()), 160),
                 description: method.description().map(failure::plain),
                 kind,
                 arguments,
@@ -362,6 +363,7 @@ async fn converse(
 /// Keeps the tail of what the agent printed, for the reason a crash is shown with.
 async fn tail(mut stderr: tokio::process::ChildStderr) -> String {
     let mut kept = Vec::new();
+    let mut cut = false;
     let mut buffer = [0_u8; 2048];
     while let Ok(read) = stderr.read(&mut buffer).await {
         if read == 0 {
@@ -370,9 +372,15 @@ async fn tail(mut stderr: tokio::process::ChildStderr) -> String {
         kept.extend_from_slice(&buffer[..read]);
         if kept.len() > KEPT_OUTPUT {
             kept.drain(..kept.len() - KEPT_OUTPUT);
+            cut = true;
         }
     }
-    String::from_utf8_lossy(&kept).into_owned()
+    let printed = String::from_utf8_lossy(&kept);
+    if cut {
+        failure::after_the_cut(&printed).to_owned()
+    } else {
+        printed.into_owned()
+    }
 }
 
 /// Start the agent, ask it what it is, optionally sign in through one of its
@@ -508,4 +516,31 @@ fn scrubbed(report: AgentReport, owner: &ResolvedEnvironment) -> Option<AgentRep
     let mut value = serde_json::to_value(report).ok()?;
     owner.scrubber().scrub_json(&mut value);
     serde_json::from_value(value).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertised_sign_in_methods_are_kept_without_what_looks_secret() {
+        let token = ["Zq7XkP2mWv9RtY4n", "Lb8sHc3JdF6gQe1A"].concat();
+        let init: InitializeResponse = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1,
+            "authMethods": [
+                {"id": "terminal-login", "name": format!("Log in as {token}"), "type": "terminal",
+                 "args": ["--login", format!("--token={token}")], "env": {}},
+                {"id": format!("login-{token}"), "name": "Sign in"}
+            ]
+        }))
+        .unwrap();
+
+        let methods = report(&init).sign_in_methods;
+
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].id, "terminal-login");
+        assert_eq!(methods[0].arguments[0], "--login");
+        let kept = serde_json::to_string(&methods).unwrap();
+        assert!(!kept.contains(&token), "{kept}");
+    }
 }

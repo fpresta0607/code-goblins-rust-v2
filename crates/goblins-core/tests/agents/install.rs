@@ -44,8 +44,11 @@ async fn an_npx_agent_is_installed_at_its_exact_version_into_its_own_folder() {
     let calls = fixture.npm_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0][0], "install");
-    assert_eq!(calls[0][3], "--ignore-scripts");
-    assert_eq!(calls[0][4], "@fixture/fixture-agent@1.0.0");
+    assert_eq!(
+        calls[0][3..6],
+        ["--ignore-scripts", "--no-audit", "--no-fund"]
+    );
+    assert_eq!(calls[0][6], "@fixture/fixture-agent@1.0.0");
 }
 
 #[tokio::test]
@@ -214,7 +217,7 @@ async fn an_archive_without_a_published_checksum_is_refused_before_it_is_downloa
 }
 
 #[tokio::test]
-async fn an_archive_holding_a_link_is_refused_before_anything_is_unpacked() {
+async fn an_archive_holding_a_link_is_refused_and_nothing_of_it_stays() {
     let fixture = Fixture::new().await;
     fs::create_dir_all(fixture.path("payload/bin")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", fixture.path("payload/bin/escape")).unwrap();
@@ -258,17 +261,21 @@ async fn a_package_that_is_not_one_exact_registry_release_is_refused_before_npm_
 }
 
 #[tokio::test]
-async fn files_changed_after_the_install_fail_the_next_probe() {
+async fn the_installed_files_are_read_only_and_a_change_made_anyway_fails_the_next_probe() {
     let (fixture, ready) = Fixture::installed("agent-ready").await;
-    let script = fixture
-        .folder("fixture-agent", "1.0.0")
-        .join("node_modules/@fixture/fixture-agent/agent.py");
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    let script = folder.join("node_modules/@fixture/fixture-agent/agent.py");
     let mut changed = fs::read_to_string(&script).unwrap();
     changed.push_str("\nprint('changed')\n");
-    fs::write(&script, changed).unwrap();
 
+    let edited = fs::write(&script, &changed).unwrap_err();
+    let added = fs::write(folder.join("cache.json"), "{}").unwrap_err();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&script, changed).unwrap();
     let probed = fixture.service.probe("fixture-agent").await.unwrap();
 
+    assert_eq!(edited.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(added.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(ready.state, AgentState::Ready);
     assert_eq!(probed.state, AgentState::Failed);
     let reason = probed.reason.unwrap();
@@ -380,7 +387,7 @@ async fn the_starter_data_is_used_when_the_registry_cannot_be_fetched() {
     );
     let version = status.version.unwrap();
     assert_eq!(
-        fixture.npm_calls()[0][4],
+        fixture.npm_calls()[0][6],
         format!("@agentclientprotocol/codex-acp@{version}")
     );
     let record = fixture

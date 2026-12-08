@@ -4,7 +4,8 @@
 //! event and, when it means the agent cannot work, reflected in its state.
 
 use super::{
-    AgentFailure, AgentService, AgentState, Event, FailureCategory, Result, TurnOutcome, safe_id,
+    AgentFailure, AgentService, AgentState, AgentStatus, Event, FailureCategory, Result,
+    TurnOutcome, safe_id,
 };
 use crate::{harness::FinishedTurn, state::now_ms};
 use rusqlite::params;
@@ -146,14 +147,12 @@ impl AgentService {
                         .await?
                         .and_then(|record| record.probed_at_ms)
                         .is_some_and(|probed| probed > failure.at_ms);
-                    let first_look = self
-                        .journal_failure(&agent_id, &version, failure, Some(&turn))
+                    self.journal_failure(&agent_id, &version, failure, Some(&turn))
                         .await?;
-                    match (turn.completed, first_look && !probed_since) {
-                        (true, _) => TurnOutcome::Completed,
-                        (false, true) => TurnOutcome::Failed(failure.clone()),
-                        (false, false) => continue,
+                    if probed_since {
+                        continue;
                     }
+                    TurnOutcome::Failed(failure.clone())
                 }
                 None => TurnOutcome::Completed,
             };
@@ -165,17 +164,14 @@ impl AgentService {
 
     /// Probe an agent whose usage limit was stated to end at a time that has
     /// now passed. A probe sends no prompt, so it cannot hit the limit again.
-    async fn probe_after_limits(&self) -> Result<()> {
-        let now = now_ms();
-        for status in self.statuses().await? {
-            let due = status.state == AgentState::Failed
-                && status.reason.as_ref().is_some_and(|reason| {
-                    reason.category == FailureCategory::UsageLimit
-                        && reason.retry_at_ms.is_some_and(|at| at <= now)
-                });
-            if due {
-                self.probe_locked(&status.id).await?;
-            }
+    async fn probe_after_limit(&self, status: &AgentStatus) -> Result<()> {
+        let due = status.state == AgentState::Failed
+            && status.reason.as_ref().is_some_and(|reason| {
+                reason.category == FailureCategory::UsageLimit
+                    && reason.retry_at_ms.is_some_and(|at| at <= now_ms())
+            });
+        if due {
+            self.probe_locked(&status.id).await?;
         }
         Ok(())
     }
@@ -188,9 +184,18 @@ impl AgentService {
         let Ok(_guard) = self.mutations.try_lock() else {
             return Ok(());
         };
-        self.observe_turns().await?;
-        self.probe_after_limits().await?;
-        self.finish_updates().await?;
-        self.finish_logins().await
+        let mut failed = self.observe_turns().await.err();
+        for status in self.statuses().await? {
+            if let Err(error) = self.look_after(&status).await {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    async fn look_after(&self, status: &AgentStatus) -> Result<()> {
+        self.probe_after_limit(status).await?;
+        self.finish_update(&status.id).await?;
+        self.finish_login(&status.id).await
     }
 }

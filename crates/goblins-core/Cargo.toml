@@ -11,6 +11,7 @@ description = "Durable orchestration and resource scheduling over Herdr Core"
 agent-client-protocol = "=5.6.1"
 aws-lc-rs = { version = "1", default-features = false }
 cap-std = "4.0.3"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 anyhow.workspace = true
 hex.workspace = true
 libc.workspace = true

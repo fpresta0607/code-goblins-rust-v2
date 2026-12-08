@@ -138,6 +138,21 @@ struct Fixture {
     answers: Mutex<Vec<String>>,
 }
 
+fn writable(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        writable(self.root.path());
+    }
+}
+
 impl Fixture {
     async fn new(keyring: Option<Arc<dyn Keyring>>) -> Self {
         let root = tempfile::tempdir().unwrap();
