@@ -942,9 +942,15 @@ try {
   await page.getByText("A2UI verification details", { exact: true }).waitFor();
   await page.locator(".goblin-a2ui").getByText("Agent artifact",{exact:true}).first().waitFor();
   const quest = page.getByRole("region",{name:"Workshop quest",exact:true});
-  await quest.getByRole("heading",{name:"Workshop quest",exact:true}).waitFor();
+  const questTitle = quest.getByRole("heading", { name: "Workshop quest", exact: true });
+  await questTitle.waitFor();
   await quest.getByText("Review the reported test evidence.",{exact:true}).waitFor();
   assert.equal(await quest.getByRole("button").count(),0);
+  await expect(questTitle).toHaveCSS("font-family", /Pixelify Sans/);
+  await expect(questTitle).toHaveCSS("color", "rgb(24, 33, 40)");
+  await expect(quest.locator(".goblin-quest-plaque")).toHaveCSS("clip-path", /^polygon/);
+  await quest.scrollIntoViewIfNeeded();
+  await expect(quest).toBeInViewport({ ratio: 0.95 });
   await shot("goblins-home-a2ui-quest.png");
   const widget = page.getByRole("region", { name: "Verification summary", exact: true });
   await widget.getByText("203", { exact: true }).waitFor();
