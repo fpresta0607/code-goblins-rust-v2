@@ -347,23 +347,3 @@ impl EnvironmentService {
         .await
     }
 }
-
-impl EnvironmentService {
-    pub(super) async fn secret_addresses(&self) -> Result<Vec<SecretAddress>> {
-        Ok(self
-            .store
-            .call(|connection, _| {
-                let mut statement = connection.prepare(
-                    "SELECT scope,name FROM environment_variables WHERE is_secret=1 ORDER BY scope,name",
-                )?;
-                let rows = statement
-                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                Ok(rows
-                    .into_iter()
-                    .map(|(scope, name)| SecretAddress::variable(&scope, &name))
-                    .collect())
-            })
-            .await?)
-    }
-}

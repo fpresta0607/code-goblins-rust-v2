@@ -77,6 +77,13 @@ impl Keyring for MemoryKeyring {
             Ok(self.items.lock().unwrap().remove(address).is_some())
         })
     }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async {
+            self.unlocked()?;
+            Ok(self.items.lock().unwrap().keys().cloned().collect())
+        })
+    }
 }
 
 impl Fixture {

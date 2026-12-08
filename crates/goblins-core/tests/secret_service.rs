@@ -2,7 +2,7 @@
 
 use goblins_core::secrets::{
     EncryptedFile, Keyring, KeyringState, REDACTED, Scrubber, SecretAddress, SecretError,
-    SecretStore, SecretValue, StoreChoice, StoreKind, StoreLocation,
+    SecretStore, SecretValue, StoreChoice, StoreKind, StoreLocation, Switched,
 };
 use std::{
     fs,
@@ -248,7 +248,86 @@ fn the_secret_service_backend_works_against_an_isolated_keyring() {
     let bus = private_bus(root.path());
     isolated_keyring(root.path(), &bus.address);
 
+    run_inside("a_switch_that_fails_partway", &bus.address);
     run_inside("inside_an_isolated_keyring", &bus.address);
+}
+
+fn moved_cleanly(moved: usize) -> Switched {
+    Switched {
+        moved,
+        left_in_previous_store: Vec::new(),
+    }
+}
+
+fn corrupt_entry(directory: &Path, name: &str) {
+    let path = directory.join("secrets.json");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let entry = document["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["address"]["variable"] == name)
+        .unwrap();
+    entry["sealed"] = serde_json::Value::from("00".repeat(32));
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "runs inside its outer test, on a private bus"]
+async fn a_switch_that_fails_partway() {
+    on_private_bus();
+    let root = tempfile::tempdir().unwrap();
+    let fallback = root.path().join("fallback");
+    let store = recorded(root.path());
+    let provider = SecretAddress::provider("openrouter");
+    let variable = SecretAddress::variable("all_projects", "REGISTRY_TOKEN");
+    let goblins_items = [("service", "goblins-v2")];
+    assert_eq!(
+        store.switch(StoreKind::File).await.unwrap(),
+        moved_cleanly(0)
+    );
+    store.write(&provider, &secret(NEW_KEY)).await.unwrap();
+    store.write(&variable, &secret(TOKEN)).await.unwrap();
+    corrupt_entry(&fallback, "REGISTRY_TOKEN");
+
+    let failed = store.switch(StoreKind::System).await;
+
+    assert!(matches!(failed, Err(SecretError::Corrupt(_))), "{failed:?}");
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::File));
+    assert_eq!(keyring_items(&goblins_items).await, 0);
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        NEW_KEY
+    ));
+
+    assert!(store.delete(&variable).await.unwrap());
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o500)).unwrap();
+    let switched = store.switch(StoreKind::System).await;
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(
+        switched.unwrap(),
+        Switched {
+            moved: 1,
+            left_in_previous_store: vec![provider.clone()],
+        }
+    );
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        NEW_KEY
+    ));
+    assert!(
+        EncryptedFile::open(fallback)
+            .unwrap()
+            .read(&provider)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(store.delete(&provider).await.unwrap());
+    assert_eq!(keyring_items(&goblins_items).await, 0);
 }
 
 #[tokio::test]
@@ -322,17 +401,13 @@ async fn inside_an_isolated_keyring() {
     assert_eq!(store.kind().await.unwrap(), Some(StoreKind::System));
     let hand_saved = [("service", "goblins-v2"), ("provider", "openrouter")];
 
-    store
-        .switch(StoreKind::File, std::slice::from_ref(&provider))
-        .await
-        .unwrap();
+    let to_file = store.switch(StoreKind::File).await.unwrap();
     let in_file = keyring_items(&hand_saved).await;
     let read_from_file = store.read(&provider).await.unwrap().unwrap();
-    store
-        .switch(StoreKind::System, std::slice::from_ref(&provider))
-        .await
-        .unwrap();
+    let to_system = store.switch(StoreKind::System).await.unwrap();
 
+    assert_eq!(to_file, moved_cleanly(1));
+    assert_eq!(to_system, moved_cleanly(1));
     assert_eq!(in_file, 0);
     assert!(same(&read_from_file, NEW_KEY));
     assert_eq!(keyring_items(&hand_saved).await, 1);
@@ -438,6 +513,7 @@ async fn a_recorded_keyring_that_is_gone() {
     let root = tempfile::tempdir().unwrap();
     let record = root.path().join("secret-store.json");
     fs::write(&record, "{\"kind\":\"system\"}").unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
     let store = recorded(root.path());
 
     let written = store
