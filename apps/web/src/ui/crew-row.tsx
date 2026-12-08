@@ -10,17 +10,19 @@ type CrewRowProps = {
   title: string;
   detail: ReactNode;
   isOpen?: boolean;
+  isExpanded?: boolean;
   isLive?: boolean;
   isCollapsed?: boolean;
   onSelect?: () => void;
 };
 
-export function CrewRow({ persona, state, title, detail, isOpen = false, isLive = false, isCollapsed = false, onSelect }: CrewRowProps) {
+export function CrewRow({ persona, state, title, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect }: CrewRowProps) {
   return (
     <button
       type="button"
       onClick={onSelect}
       aria-current={isOpen ? "true" : undefined}
+      aria-expanded={isExpanded}
       aria-label={isCollapsed ? title : undefined}
       title={isCollapsed ? title : undefined}
       className={joinClasses(

@@ -13,12 +13,13 @@ import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 // Tools that still live in the classic workspace.
-const UNAVAILABLE_TOOLS: readonly LauncherToolId[] = ["terminal", "browser", "files", "git", "quests", "connections"];
+const UNAVAILABLE_TOOLS: readonly LauncherToolId[] = ["terminal", "browser", "files", "git", "connections"];
 
 const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
   settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
   usage: { icon: "gauge", title: "Usage", detail: "This month, context", content: { kind: "usage", chatId: null } },
   help: { icon: "spark", title: "Help", detail: "Ways to start, keys", content: { kind: "help" } },
+  quests: { icon: "task", title: "Quests", detail: "Stages, checks, rules", content: { kind: "quests", questId: null } },
 };
 
 type LauncherTileProps = {
@@ -51,6 +52,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     if (toolId === "goblin") setIsListingAll(true);
     if (toolId === "command-center") tiles.choose(tile.id, { kind: "command-center" });
     if (toolId === "usage") tiles.choose(tile.id, TOOL_RESULTS.usage.content);
+    if (toolId === "quests") tiles.choose(tile.id, TOOL_RESULTS.quests.content);
   };
   const isBelow = content.placement === "down";
 

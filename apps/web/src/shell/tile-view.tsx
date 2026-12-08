@@ -2,6 +2,7 @@ import { CommandCenterTile } from "./command-center-tile";
 import { GoblinTile } from "./goblin-tile";
 import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
+import { QuestsTile } from "./quests-tile";
 import { SettingsTile } from "./settings-tile";
 import type { Tile } from "./tile-layout";
 import { UsageTile } from "./usage-tile";
@@ -20,6 +21,8 @@ export function TileView({ tile }: { tile: Tile }) {
       return <HelpTile tileId={tile.id} />;
     case "usage":
       return <UsageTile tileId={tile.id} chatId={content.chatId} />;
+    case "quests":
+      return <QuestsTile tileId={tile.id} questId={content.questId} />;
     case "launcher":
       return <LauncherTile tile={tile} content={content} />;
   }
