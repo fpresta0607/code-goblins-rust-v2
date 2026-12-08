@@ -39,9 +39,24 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
     .filter((approval) => approval.state === "awaiting_approval")
     .map((approval): Decision => ({ kind: "approval", id: `approval:${approval.operation_id}`, createdAtMs: approval.created_at_ms, approval }));
   const plans = sources.proposals
-    .filter((proposal) => !sources.submittedPlanIds.includes(proposal.plan_id))
-    .map((proposal): Decision => ({ kind: "plan", id: `plan:${proposal.id}`, createdAtMs: proposal.created_at_ms, proposal }));
+    .filter((proposal) => proposal.state === "pending" && !sources.submittedPlanIds.includes(proposal.plan_id))
+    .map(planDecision);
   return [...permissions, ...[...questions, ...approvals, ...plans].sort(byAge)];
+}
+
+function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {
+  return { kind: "plan", id: `plan:${proposal.id}`, createdAtMs: proposal.created_at_ms, proposal };
+}
+
+export function commandCenterCards(queue: readonly Decision[], proposals: readonly PortfolioProposalSummary[], pinnedId: string | null, lastPosition: number): readonly Decision[] {
+  if (pinnedId === null || queue.some((decision) => decision.id === pinnedId)) return queue;
+  const answered = proposals
+    .filter((proposal) => proposal.state !== "pending")
+    .map(planDecision)
+    .find((decision) => decision.id === pinnedId);
+  if (!answered) return queue;
+  const position = Math.max(0, Math.min(lastPosition, queue.length));
+  return [...queue.slice(0, position), answered, ...queue.slice(position)];
 }
 
 /** Keeps the owner on the same card while others resolve around it. */

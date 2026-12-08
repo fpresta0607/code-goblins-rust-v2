@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
 import { useChatSession } from "../use-chat-session";
+import { useSlashMenu } from "../use-slash-menu";
 import type { Chat } from "../workspace-api";
 import { CeoColumn } from "./ceo-column";
 import type { HomeBlocker } from "./home-composer";
@@ -27,6 +28,7 @@ type CeoAreaProps = {
 export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusRevision, alert, onSent, onOpenConversation }: CeoAreaProps) {
   const { api, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
+  const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
   const homeSession = {
     ...session,
     send: () => {
@@ -35,12 +37,13 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
       onSent();
     },
   };
-  const column = <CeoColumn chat={chat} session={session} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
+  const column = <CeoColumn chat={chat} session={session} slash={slash} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
 
   if (isPhone && view === "home") {
     return (
       <PhoneHome
         session={homeSession}
+        slash={slash}
         ceoState={ceoState}
         blocker={blocker}
         connectionError={connectionError}
@@ -58,7 +61,7 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
     );
   }
   if (view === "home") {
-    return <HomeStage session={homeSession} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
+    return <HomeStage session={homeSession} slash={slash} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
   }
   return <Workbench ceoColumn={column} />;
 }

@@ -209,6 +209,12 @@ impl SessionService {
         Ok(value.record)
     }
 
+    /// The version the configured Herdr Core answers with. Asking may
+    /// start the core, as any session launch would.
+    pub async fn runtime_version(&self) -> Result<String> {
+        Ok(self.herdr.hello().await?.version)
+    }
+
     pub async fn resources(&self) -> Result<ResourceOverview> {
         let sessions = store::all(&self.store).await?;
         let active = reservations(&sessions);

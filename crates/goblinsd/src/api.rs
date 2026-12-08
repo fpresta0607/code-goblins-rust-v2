@@ -54,6 +54,14 @@ pub fn routes() -> Router<Control> {
             post(delete_speech),
         )
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/setup", get(setup_status))
+        .route("/v2/agents", get(agents))
+        .route("/v2/agents/{id}", get(agent))
+        .route("/v2/agents/{id}/models", get(agent_models))
+        .route("/v2/agents/{id}/install", post(install_agent))
+        .route("/v2/agents/{id}/probe", post(probe_agent))
+        .route("/v2/agents/{id}/update", post(update_agent))
+        .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
@@ -295,6 +303,123 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
         json!({"agents": crate::acp_registry::discover().await?}),
     ))
 }
+
+/// Every dependency as found or missing with its version, whether a CEO is
+/// assigned, and how many projects are registered.
+async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    let mut dependencies = crate::setup::programs().await;
+    // The controller cannot run without Herdr Core, so it is found; what is
+    // asked here is whether it answers, and with which version.
+    let herdr = c.sessions.runtime_version().await;
+    dependencies.push(crate::setup::Dependency {
+        id: "herdr_core",
+        name: "Herdr Core",
+        found: true,
+        detail: Some(match &herdr {
+            Ok(_) => format!("requires {}", goblins_core::herdr::PINNED_VERSION),
+            Err(error) => format!("did not answer: {error}"),
+        }),
+        version: herdr.ok(),
+    });
+    dependencies.push(crate::setup::keyring().await);
+    let ceo = c.app.portfolio.ceo().await?;
+    Ok(Json(json!({
+        "dependencies": dependencies,
+        "ceo": {
+            "assigned": ceo.is_some(),
+            "project_id": ceo.as_ref().map(|ceo| &ceo.project_id),
+            "chat_id": ceo.as_ref().map(|ceo| &ceo.chat_id)
+        },
+        "projects": {"registered": c.app.projects.list().await?.len()}
+    })))
+}
+
+async fn agents(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.agents.overview().await?)?))
+}
+
+async fn agent_models(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.agents.models(&id).await?)?))
+}
+
+async fn agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({
+        "agent": c.app.agents.status(&id).await?,
+        "installs": c.app.agents.installs(&id).await?,
+        "events": c.app.agents.events(&id, 50).await?
+    })))
+}
+
+async fn install_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    let agents = c.app.agents.clone();
+    // The install runs to its end even when the request is abandoned, so a
+    // closed window cannot leave it half done.
+    let status =
+        tokio::spawn(async move { agents.install(&id, &request.operation_id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+async fn update_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    let agents = c.app.agents.clone();
+    let status =
+        tokio::spawn(async move { agents.update(&id, &request.operation_id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let agents = c.app.agents.clone();
+    let status = tokio::spawn(async move { agents.probe(&id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInAgent {
+    operation_id: String,
+    #[serde(default)]
+    method_id: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+async fn sign_in_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<SignInAgent>,
+) -> ApiResult<Json<Value>> {
+    if request.account_id.is_some() {
+        return Err(goblins_core::agents::AgentError::Unsupported(
+            "an agent is signed in as one account in this build, so account_id is not accepted"
+                .into(),
+        )
+        .into());
+    }
+    let agents = c.app.agents.clone();
+    let signed = tokio::spawn(async move {
+        agents
+            .sign_in(&id, &request.operation_id, request.method_id.as_deref())
+            .await
+    })
+    .await??;
+    Ok(Json(json!({
+        "agent": signed.agent,
+        "sign_in": {
+            "outcome": signed.outcome,
+            "method_id": signed.method_id,
+            "session_id": signed.session_id
+        },
+        "methods": signed.methods
+    })))
+}
+
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"permissions":c.app.chats.permissions().await?}),

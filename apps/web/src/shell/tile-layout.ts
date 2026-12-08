@@ -4,6 +4,8 @@ export type TileContent =
   | { kind: "goblin"; chatId: string }
   | { kind: "command-center" }
   | { kind: "settings" }
+  | { kind: "help" }
+  | { kind: "usage"; chatId: string | null }
   | { kind: "launcher"; anchorId: string | null; placement: SplitDirection };
 
 export type Tile = { id: string; content: TileContent };
@@ -107,7 +109,8 @@ function isDirection(value: unknown): value is SplitDirection {
 function readContent(value: unknown): TileContent | null {
   if (!isRecord(value)) return null;
   if (value.kind === "goblin" && typeof value.chatId === "string") return { kind: "goblin", chatId: value.chatId };
-  if (value.kind === "command-center" || value.kind === "settings") return { kind: value.kind };
+  if (value.kind === "command-center" || value.kind === "settings" || value.kind === "help") return { kind: value.kind };
+  if (value.kind === "usage" && (value.chatId === null || typeof value.chatId === "string")) return { kind: "usage", chatId: value.chatId };
   if (value.kind === "launcher" && isDirection(value.placement) && (value.anchorId === null || typeof value.anchorId === "string")) {
     return { kind: "launcher", anchorId: value.anchorId, placement: value.placement };
   }

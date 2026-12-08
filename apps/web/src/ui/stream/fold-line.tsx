@@ -4,13 +4,15 @@ type FoldLineProps = {
   label: string;
   icon?: IconName;
   hasMark?: boolean;
+  isOpen?: boolean;
   onClick: () => void;
 };
 
-export function FoldLine({ label, icon, hasMark = false, onClick }: FoldLineProps) {
+export function FoldLine({ label, icon, hasMark = false, isOpen, onClick }: FoldLineProps) {
   return (
     <button
       type="button"
+      aria-expanded={isOpen}
       onClick={onClick}
       className="flex w-fit items-center gap-2 rounded-control py-1 pr-2 text-sm text-muted transition-colors hover:text-text motion-reduce:transition-none"
     >

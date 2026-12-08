@@ -9,6 +9,24 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
 const gib = 1024 ** 3;
+const UNSERVED_ROUTES = [
+  /^\/v2\/updates(\/|$)/,
+  /^\/v2\/agents(\/|$)/,
+  /^\/v2\/accounts$/,
+  /^\/v2\/keys(\/|$)/,
+  /^\/v2\/portfolio\/ceo\/(choices|runner)$/,
+  /^\/v2\/usage(\/|$)/,
+  /^\/v2\/storage(\/|$)/,
+  /^\/v2\/environment(\/|$)/,
+  /^\/v2\/projects\/[^/]+\/environment(\/|$)/,
+  /^\/v2\/chats\/[^/]+\/compact$/,
+];
+
+export function isUnservedRoute(address) {
+  if (!URL.canParse(address)) return false;
+  const { pathname } = new URL(address);
+  return UNSERVED_ROUTES.some((pattern) => pattern.test(pathname));
+}
 
 export function createFixtureController() {
   const requests = [],
@@ -290,6 +308,11 @@ export function createFixtureController() {
     proposals: [],
     proposalSpecs: new Map(),
     plans: [],
+    wake: { pending_id: null, is_enqueued: false, last_error: null },
+    registry: [],
+    playbooks: [],
+    updates: null,
+    agents: null,
     install,
   };
   async function install(page) {
@@ -373,6 +396,32 @@ export function createFixtureController() {
           fixture.permissions = fixture.permissions.filter(p => p !== permission);
           fixture.permissionChoice = body;
           value = {decision: body, provider_execution_confirmed: false};
+        }
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST") {
+          const summary = fixture.proposals.find(p => p.id === parts[4]);
+          assert.ok(summary, "only a listed proposal can be answered");
+          assert.ok(["approve", "decline"].includes(parts[5]));
+          const answer = parts[5] === "approve" ? "approved" : "declined";
+          if (answer === "declined") {
+            assert.deepEqual(Object.keys(body).filter(key => key !== "note"), [], "a decline carries only a note");
+            if (body.note !== undefined) assert.ok(typeof body.note === "string" && body.note.trim() && Buffer.byteLength(body.note) <= 512, "a decline note is 1 to 512 bytes");
+          }
+          if (summary.state !== "pending" && summary.state !== answer) {
+            await route.fulfill({ status: 400, json: { error: `proposal was already ${summary.state}` } });
+            return;
+          }
+          let plan = null;
+          if (summary.state === "pending") {
+            summary.state = answer;
+            summary.resolved_at_ms = Date.now();
+            if (body.note !== undefined) summary.note = body.note;
+            if (answer === "approved") {
+              plan = { id: summary.plan_id, title: summary.title, max_active: 1, deadline_ms: null, total_runs: 1, stopped: false, runs: [] };
+              fixture.plans.push(plan);
+            }
+          }
+          const { plan_id: _planId, title: _title, node_count: _count, project_ids: _projects, ...recorded } = summary;
+          value = { proposal: { ...recorded, spec: fixture.proposalSpecs.get(summary.id) }, plan };
         }
         else if (url.pathname === "/v2/projects/atlas/speech") {
           assert.equal(method,"GET");
@@ -482,6 +531,11 @@ export function createFixtureController() {
           value = catalog;
         } else if (url.pathname === "/v2/chats" && method === "GET")
           value = { chats };
+        else if (parts[2] === "chats" && parts.length === 4 && method === "GET") {
+          const chat = chats.find((c) => c.id === parts[3]);
+          assert.ok(chat, "only a listed chat can be read");
+          value = { chat };
+        }
         else if (url.pathname === "/v2/chats" && method === "POST") {
           const chat = {
             id: body.id,
@@ -782,7 +836,53 @@ export function createFixtureController() {
             { name: "independent-review", stages: ["review"], sha256: "c".repeat(64), automatic: true },
             ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
           ] };
-        } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: fixture.ceoFixture };
+        } else if (url.pathname === "/v2/portfolio/ceo" && method === "GET") value = { ceo: fixture.ceoFixture, wake: fixture.wake };
+        else if (url.pathname === "/v2/portfolio/ceo/setup" && method === "POST") {
+          assert.deepEqual(Object.keys(body).sort(), ["profile_id", "project_id"]);
+          const project = projects.find((p) => p.id === body.project_id);
+          assert.ok(project, "the CEO is set up in a registered project");
+          assert.ok(catalog.document.harnesses.some((harness) => harness.id === body.profile_id), "the CEO runs on a catalog profile");
+          if (!fixture.ceoFixture) {
+            const chat = { id: "ceo-setup-chat", title: "Goblin CEO", kind: "claude_code", cwd: project.cwd, model: null, created_at_ms: Date.now(), updated_at_ms: Date.now(), turns: [], takeovers: [] };
+            chats.push(chat);
+            fixture.ceoFixture = { project_id: project.id, chat_id: chat.id };
+          }
+          value = { ceo: fixture.ceoFixture };
+        } else if (url.pathname === "/v2/portfolio/ceo/start" && method === "POST") {
+          assert.deepEqual(body, fixture.ceoFixture, "the CEO is started as it was assigned");
+          const chat = chats.find((c) => c.id === body.chat_id);
+          let turn = chat.turns.find((t) => t.id === "ceo-startup-v1");
+          if (!turn) {
+            turn = { id: "ceo-startup-v1", text: "Start the workshop.", session_id: "api-cleanup", state: fixture.nextTurnState, created_at_ms: Date.now(), updated_at_ms: Date.now() };
+            chat.turns.push(turn);
+          }
+          value = { turn };
+        } else if (url.pathname === "/v2/acp/registry" && method === "GET") value = { agents: fixture.registry };
+        else if (url.pathname === "/v2/playbooks" && method === "GET") value = { playbooks: fixture.playbooks };
+        else if (url.pathname === "/v2/updates" && method === "GET" && fixture.updates) value = fixture.updates;
+        else if (parts[2] === "updates" && parts[5] === "apply" && method === "POST" && fixture.updates) {
+          const update = fixture.updates.updates.find((u) => u.kind === parts[3] && u.id === parts[4]);
+          assert.ok(update, "only a reported update can be applied");
+          assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
+          update.state = "applying";
+          value = { update };
+        } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
+        else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
+          assert.match(body.operation_id, /^operation-[0-9a-f-]{36}$/);
+          if (parts[4] === "install") {
+            const offered = fixture.agents.available.find((agent) => agent.id === parts[3]);
+            assert.ok(offered?.installable, "only an installable agent on offer is installed");
+            fixture.agents.available = fixture.agents.available.filter((agent) => agent !== offered);
+            const agent = { id: offered.id, name: offered.name, version: offered.version, state: "installed", reason: null };
+            fixture.agents.agents.push(agent);
+            value = { agent };
+          } else {
+            assert.equal(parts[4], "sign-in");
+            const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);
+            assert.equal(agent?.state, "needs_sign_in", "only an agent that needs a sign-in is signed in");
+            value = { card_id: `sign-in-${agent.id}` };
+          }
+        }
         else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
         else if (url.pathname === "/v2/portfolio/plans" && method === "GET") value = { plans: fixture.plans };
         else if (url.pathname === "/v2/portfolio/plans" && method === "POST") {
@@ -794,7 +894,8 @@ export function createFixtureController() {
         else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 5) {
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "a proposal must be listed before it is opened");
-          value = { proposal: { id: summary.id, chat_id: summary.chat_id, created_at_ms: summary.created_at_ms, spec: fixture.proposalSpecs.get(summary.id) } };
+          const { plan_id: _planId, title: _title, node_count: _count, project_ids: _projects, ...recorded } = summary;
+          value = { proposal: { ...recorded, spec: fixture.proposalSpecs.get(summary.id) } };
         }
         else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
         else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
@@ -856,6 +957,9 @@ export function createFixtureController() {
               created_at_ms: Date.now(),
             });
           value = result;
+        } else if (isUnservedRoute(url.href)) {
+          await route.fulfill({ status: 404, body: "" });
+          return;
         } else throw new Error(`Unexpected fixture API: ${method} ${url.pathname}`);
         await route.fulfill({ json: value });
         return;

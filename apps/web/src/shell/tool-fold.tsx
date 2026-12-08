@@ -7,8 +7,8 @@ import { ToolRow } from "./tool-row";
 export function ToolFold({ tools }: { tools: readonly ToolItem[] }) {
   const [isOpen, setIsOpen] = useState(false);
   return (
-    <div className="grid gap-1">
-      <FoldLine hasMark label={`${tools.length} actions`} onClick={() => setIsOpen((current) => !current)} />
+    <div className="grid grid-cols-1 gap-1">
+      <FoldLine hasMark label={`${tools.length} actions`} isOpen={isOpen} onClick={() => setIsOpen((current) => !current)} />
       {isOpen && tools.map((tool) => <ToolRow key={tool.id} tool={tool} />)}
     </div>
   );

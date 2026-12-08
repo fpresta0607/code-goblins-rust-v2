@@ -18,7 +18,7 @@ use tokio::{
 };
 
 #[path = "acp.rs"]
-mod acp;
+pub(super) mod acp;
 #[path = "pi_rpc.rs"]
 mod pi_rpc;
 

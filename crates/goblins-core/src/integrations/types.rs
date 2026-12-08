@@ -42,6 +42,17 @@ pub struct CatalogSnapshot {
     pub revision: u64,
     pub document: CatalogDocument,
     pub runtime: RuntimeSupport,
+    /// What the last probe established about each installed registry agent,
+    /// by profile ID. Server-owned like `runtime`, never part of the document.
+    #[serde(default)]
+    pub agents: BTreeMap<String, AgentReadiness>,
+}
+
+/// Whether an installed agent's last probe passed, and why not when it did not.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentReadiness {
+    pub ready: bool,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -398,6 +409,7 @@ pub enum ReasonSeverity {
 pub enum RouteReasonCode {
     Disabled,
     ExecutableMissing,
+    AgentNotReady,
     ProjectScope,
     CapabilityMissing,
     DriverUnavailable,

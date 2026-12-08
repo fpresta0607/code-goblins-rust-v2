@@ -1015,146 +1015,7 @@ async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
     assert!(!root.path().join("observed.json").exists());
 }
 
-const ACP_FIXTURE: &str = r#"import json, sys
-from pathlib import Path
-
-def read(method):
-    request = json.loads(sys.stdin.readline())
-    assert request['method'] == method, request
-    return request
-
-def send(**fields):
-    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
-
-def reply(request, **result):
-    send(id=request['id'], result=result)
-
-def update(session_id, text):
-    send(method='session/update', params={'sessionId': session_id, 'update': {
-        'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}})
-
-mode = sys.argv[1]
-configured = mode.startswith('config-')
-model = 'preset'
-effort = 'medium'
-
-def options():
-    return [{'id': 'fixture-model', 'name': 'Model', 'type': 'select', 'category': 'model',
-                 'currentValue': model, 'options': [{'value': name, 'name': name} for name in ['preset', 'chosen']]},
-            {'id': 'fixture-effort', 'name': 'Thought level', 'type': 'select', 'category': 'thought_level',
-                 'currentValue': effort, 'options': [{'group': 'levels', 'name': 'Levels', 'options': [
-                     {'value': name, 'name': name} for name in ['medium', 'high']]}]}]
-
-reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
-if mode == 'unsupported':
-    assert sys.stdin.readline() == ''
-    sys.exit(0)
-
-if mode == 'usage':
-    setup = json.loads(sys.stdin.readline())
-    assert setup['method'] in ('session/new', 'session/load'), setup
-    reply(setup, **({'sessionId': 'saved-acp'} if setup['method'] == 'session/new' else {}))
-    prompt = read('session/prompt')
-    turns = Path('usage-turns')
-    count = int(turns.read_text()) + 1 if turns.exists() else 1
-    turns.write_text(str(count))
-    for used in (count * 1000 - 1, count * 1000):
-        send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
-            'sessionUpdate': 'usage_update', 'used': used, 'size': 200000,
-            'cost': {'amount': count / 4, 'currency': 'USD'}}})
-    reply(prompt, stopReason='end_turn')
-    sys.exit(0)
-
-if mode in ('resume', 'config-resume'):
-    load = read('session/load')
-    Path('mcp-servers.json').write_text(json.dumps(load['params']['mcpServers']))
-    assert load['params']['sessionId'] == 'saved-acp'
-    update('saved-acp', 'old history')
-    reply(load, **({'configOptions': options()} if configured else {}))
-else:
-    initial = {'configOptions': options()} if configured and mode != 'config-missing' else {}
-    new = read('session/new')
-    Path('mcp-servers.json').write_text(json.dumps(new['params']['mcpServers']))
-    reply(new, sessionId='saved-acp', **initial)
-
-if mode == 'config-missing':
-    assert sys.stdin.readline() == ''
-    sys.exit(0)
-
-if configured:
-    set_model = read('session/set_config_option')
-    assert set_model['params']['sessionId'] == 'saved-acp'
-    assert set_model['params']['configId'] == 'fixture-model' and set_model['params']['value'] == 'chosen'
-    model = 'chosen'
-    reply(set_model, configOptions=options())
-    set_effort = read('session/set_config_option')
-    assert set_effort['params']['configId'] == 'fixture-effort' and set_effort['params']['value'] == 'high'
-    effort = 'high'
-    if mode == 'config-mismatch':
-        model = 'preset'
-    reply(set_effort, configOptions=options())
-    if mode == 'config-mismatch':
-        assert sys.stdin.readline() == ''
-        sys.exit(0)
-
-prompt = read('session/prompt')
-assert prompt['params']['sessionId'] == 'saved-acp'
-assert prompt['params']['prompt'][0]['text'] == 'private prompt\nwith a second line'
-Path('submitted').write_text(mode)
-if mode == 'disconnect':
-    sys.exit(0)
-if mode == 'cancel':
-    assert read('session/cancel')['params']['sessionId'] == 'saved-acp'
-    reply(prompt, stopReason='cancelled')
-elif mode == 'updates':
-    def emit(tag, **fields):
-        send(method='session/update', params={'sessionId': 'saved-acp', 'update': dict(sessionUpdate=tag, **fields)})
-    def block(text):
-        return {'type': 'text', 'text': text}
-    emit('user_message_chunk', content=block('echoed prompt'))
-    emit('agent_thought_chunk', content=block('weighing options'))
-    emit('agent_message_chunk', content={'type': 'resource_link', 'uri': 'file:///report.md', 'name': 'report.md'})
-    emit('tool_call', toolCallId='tool-1', title='Edit notes', kind='edit', status='in_progress',
-         content=[{'type': 'content', 'content': block('editing')},
-                  {'type': 'diff', 'path': '/project/notes.md', 'oldText': 'before', 'newText': 'after'},
-                  {'type': 'terminal', 'terminalId': 'term-1'}],
-         locations=[{'path': '/project/notes.md', 'line': 3}], rawInput={'command': 'raw-input-marker'})
-    emit('tool_call_update', toolCallId='tool-1', status='completed',
-         content=[{'type': 'content', 'content': block('terminal says done')}])
-    emit('plan', entries=[{'content': 'fixture plan', 'priority': 'high', 'status': 'in_progress'}])
-    emit('plan_update', plan={'type': 'items', 'planId': 'plan-1', 'entries': [
-        {'content': 'identified step', 'priority': 'low', 'status': 'pending'}]})
-    emit('plan_removed', planId='plan-1')
-    emit('available_commands_update', availableCommands=[
-        {'name': 'review', 'description': 'Review changes', 'input': {'hint': 'scope'}}])
-    emit('current_mode_update', currentModeId='plan-mode')
-    emit('config_option_update', configOptions=options())
-    emit('session_info_update', title='Fixture session')
-    emit('usage_update', used=1200, size=200000, cost={'amount': 0.42, 'currency': 'USD'})
-    emit('notice', severity='warning', title='Rate limited', description='Retrying soon')
-    emit('compaction_update', compactionId='c1', status='in_progress')
-    emit('compaction_summary_chunk', compactionId='c1', content=block('summary so far'))
-    emit('subagent_update', sessionId='child-1', title='Helper')
-    emit('session_message', messageId='m1', senderSessionId='child-1', content=[block('helper says hi')])
-    emit('session_message_chunk', messageId='m1', content=block(' and more'))
-    emit('future_update', payload='not in the pinned schema')
-    update('saved-acp', 'final answer')
-    reply(prompt, stopReason='end_turn')
-else:
-    update('other-session', 'foreign output')
-    update('saved-acp', 'current output')
-    for sid in ['other-session', 'saved-acp']:
-        send(method='session/update', params={'sessionId': sid, 'update': {
-            'sessionUpdate': 'plan', 'entries': [
-                {'content': 'fixture plan' if sid == 'saved-acp' else 'foreign plan',
-                 'priority': 'medium', 'status': 'in_progress'}]}})
-    send(id=111, method='session/request_permission', params={'sessionId': 'saved-acp',
-        'toolCall': {'toolCallId': 'tool', 'title': 'fixture'},
-        'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
-    response = json.loads(sys.stdin.readline())
-    assert response['id'] == 111 and response['result']['outcome']['outcome'] == 'cancelled'
-    reply(prompt, stopReason='end_turn')
-"#;
+const ACP_FIXTURE: &str = include_str!("fixtures/acp_agent.py");
 
 async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
     acp_fixture_with(mode, resume, |_| {}).await
@@ -1519,6 +1380,118 @@ async fn acp_distinguishes_rejected_resume_confirmed_cancel_and_lost_reply() {
         "disconnect"
     );
     assert!(run_wrapper(&disconnected).await.is_err());
+}
+
+fn failure_events(path: &Path) -> Vec<Value> {
+    events(path)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["kind"] == "agent_failure")
+        .collect()
+}
+
+#[tokio::test]
+async fn acp_journals_a_refusal_for_want_of_sign_in_in_the_agents_own_words() {
+    let (_root, path) = acp_fixture("auth-required", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+
+    assert_eq!(receipt["state"], "failed");
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0]["data"];
+    assert_eq!(failure["category"], "not_signed_in");
+    assert_eq!(failure["retry_at_ms"], Value::Null);
+    let words = failure["message"].as_str().unwrap();
+    assert!(words.contains("Run the fixture login first"), "{words}");
+    // A credential-looking value in the agent's words is never written down.
+    assert!(!events(&path).contains("sk-fixture-secret"));
+    let shown = receipt["error"].as_str().unwrap();
+    assert!(shown.starts_with("The agent is not signed in: "), "{shown}");
+    assert!(!shown.contains("sk-fixture-secret"));
+    let kept: Value =
+        serde_json::from_slice(&fs::read(path.parent().unwrap().join("failure.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["turn_id"], "t1");
+    assert_eq!(kept["category"], "not_signed_in");
+}
+
+#[tokio::test]
+async fn acp_journals_a_usage_limit_with_the_time_the_provider_stated() {
+    let (root, path) = acp_fixture("limit", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+
+    // The agent answered the prompt with an error: an outcome, not a lost reply.
+    assert_eq!(receipt["state"], "failed");
+    assert!(root.path().join("submitted").exists());
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0];
+    assert_eq!(failure["data"]["category"], "usage_limit");
+    let wait = failure["data"]["retry_at_ms"].as_i64().unwrap()
+        - failure["created_at_ms"].as_i64().unwrap();
+    assert!((7_490_000..=7_500_000).contains(&wait), "{wait}");
+    let shown = receipt["error"].as_str().unwrap();
+    assert!(
+        shown.contains("usage limit") && shown.contains("Try again in 2 hours 5 minutes"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn acp_says_so_when_the_agents_program_is_missing_or_it_stops_mid_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = descriptor(root.path(), "acp", json!({}));
+    modify(&missing, |value| {
+        value["executable"] = json!("/nonexistent/goblins-fixture-agent");
+    });
+    run_wrapper(&missing).await.unwrap();
+    let (_root, stopped) = acp_fixture("disconnect", false).await;
+
+    let not_installed = failure_events(&missing);
+    let crashed = failure_events(&stopped);
+
+    assert_eq!(result(&missing)["state"], "failed");
+    assert_eq!(not_installed.len(), 1);
+    assert_eq!(not_installed[0]["data"]["category"], "not_installed");
+    // A reply that never came leaves the turn uncertain, and says the agent stopped.
+    assert_eq!(result(&stopped)["state"], "uncertain");
+    assert_eq!(crashed.len(), 1);
+    assert_eq!(crashed[0]["data"]["category"], "crashed");
+}
+
+#[tokio::test]
+async fn acp_journals_no_failure_for_a_turn_that_completed_or_was_cancelled() {
+    for mode in ["new", "cancel"] {
+        let (_root, path) = acp_fixture(mode, false).await;
+
+        assert!(failure_events(&path).is_empty(), "{mode}");
+        assert!(!path.parent().unwrap().join("failure.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn acp_says_so_when_a_turn_ends_without_an_answer() {
+    let (_root, path) = acp_fixture("banner", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+    let journal: Vec<Value> = events(&path)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    // The agent's own completion signal stands; what is missing is said beside it.
+    assert_eq!(receipt["state"], "completed");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["data"]["category"], "no_answer");
+    // What the agent sent before it had the prompt is not an answer to it.
+    assert!(journal.iter().all(|event| event["kind"] != "message"));
+    let kept: Value =
+        serde_json::from_slice(&fs::read(path.parent().unwrap().join("failure.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["category"], "no_answer");
 }
 
 const PI_RPC_FIXTURE: &str = r#"#!/usr/bin/python3

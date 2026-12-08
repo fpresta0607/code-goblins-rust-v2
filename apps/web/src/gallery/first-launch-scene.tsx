@@ -1,4 +1,5 @@
 import { Goblin } from "../ui/goblin";
+import { ready } from "../ui/loadable";
 import { PixelHeading } from "../ui/pixel-heading";
 import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
 import { AppWindow } from "./app-window";
@@ -17,7 +18,7 @@ export function FirstLaunchScene() {
             Welcome to the workshop
           </PixelHeading>
         </div>
-        <SetupAgentsCard agents={SETUP_AGENTS} onAct={noop} onSkip={noop} onContinue={noop} />
+        <SetupAgentsCard agents={ready(SETUP_AGENTS)} onAct={noop} onContinue={noop} />
       </div>
     </AppWindow>
   );

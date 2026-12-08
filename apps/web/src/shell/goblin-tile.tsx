@@ -1,7 +1,9 @@
+import { chatContext } from "../chat-usage";
 import { Icon } from "../Icon";
 import { Composer } from "../ui/composer";
 import { Goblin } from "../ui/goblin";
 import { TileInput } from "../ui/tile-input";
+import { ContextGauge } from "../ui/usage/context-gauge";
 import { useChatSession } from "../use-chat-session";
 import { CrewDetail } from "./crew-detail";
 import { memberForChat } from "./crew-model";
@@ -13,7 +15,7 @@ import { TileFrame } from "./tile-frame";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, chats, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode } = useShell();
+  const { api, chats, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode, openUsage } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
@@ -28,6 +30,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
 
   const placeholder = `Message ${member.roleName}`;
   const onStop = session.canStop ? session.stop : undefined;
+  const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: member.roleName, persona: member.persona }, chat.usage);
   const field = isPhone ? (
     <div className="dock-safe px-3">
       <Composer variant="dock" mode={mode} draft={session.draft} placeholder={placeholder} canSend={session.canSend} onDraftChange={session.setDraft} onModeChange={setMode} onSend={session.send} onStop={onStop} />
@@ -42,6 +45,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
       lead={<Goblin persona={member.persona} state={member.state} size="sm" />}
       name={member.title}
       detail={<CrewDetail member={member} />}
+      meter={context && <ContextGauge context={context} onOpen={() => openUsage(chat.id)} />}
       footer={
         <div className="flex-none">
           {session.error && <StatusLine tone="danger" text={session.error} className="px-4 pb-2" />}

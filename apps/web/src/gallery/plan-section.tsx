@@ -4,6 +4,7 @@ import { StageRow } from "../ui/stage-row";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
+import { PlanReviewStates } from "./plan-review-states";
 
 const AXES = ["coding", "reasoning", "speed", "cost", "context", "tools"];
 
@@ -40,6 +41,8 @@ export function PlanSection() {
           <PlaybookRow name="Security review" detail="read only" personas={["security", "reviewer"]} onSelect={noop} />
         </div>
       </GalleryGroup>
+
+      <PlanReviewStates />
     </GallerySection>
   );
 }

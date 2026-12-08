@@ -1,6 +1,8 @@
 import type {
   Account,
   AgentModels,
+  AgentOverview,
+  AvailableAgent,
   CeoChoice,
   CeoRunner,
   Connector,
@@ -91,17 +93,25 @@ export const UPDATES_IN_FLIGHT: UpdatesReport = {
 };
 
 export const AGENTS: readonly InstalledAgent[] = [
-  { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready" },
-  { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready" },
-  { id: "gemini", name: "Gemini CLI", version: "0.9.1", state: "signed_out" },
-  { id: "pi", name: "Pi", version: "1.4.0", billing: "per_use", state: "ready" },
+  { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready", reason: null },
+  { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready", reason: null },
+  { id: "gemini", name: "Gemini CLI", version: "0.9.1", state: "needs_sign_in", reason: null },
+  { id: "pi", name: "Pi", version: "1.4.0", billing: "per_use", state: "ready", reason: null },
 ];
 
 export const AGENTS_EVERY_STATE: readonly InstalledAgent[] = [
   ...AGENTS,
-  { id: "lantern", name: "Lantern", version: "0.4.1", state: "checking" },
-  { id: "quill", name: "Quill", version: "1.2.0", billing: "per_use", state: "failed", reason: "no reply to its probe" },
+  { id: "lantern", name: "Lantern", version: "0.4.1", state: "installed", reason: null },
+  { id: "quill", name: "Quill", version: "1.2.0", billing: "per_use", state: "failed", reason: { message: "no reply to its probe" } },
 ];
+
+export const AVAILABLE_AGENTS: readonly AvailableAgent[] = [
+  { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
+  { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },
+  { id: "lantern", name: "Lantern", version: "0.4.1", state: "failed", installable: true, unavailable_reason: null, reason: { message: "the download stopped" } },
+];
+
+export const AGENT_OVERVIEW: AgentOverview = { agents: AGENTS.slice(0, 3), available: [...AVAILABLE_AGENTS] };
 
 export const REGISTRY: readonly RegistryAgent[] = [
   { id: "claude-code", name: "Claude Code", version: "2.1.228", description: "" },
@@ -253,6 +263,7 @@ export const CONTEXTS: readonly GoblinContext[] = [
     persona: "reviewer",
     window_tokens: 200_000,
     used_tokens: 61_000,
+    cost: { amount: 1.84, currency: "USD" },
     compacts_at_ratio: 0.9,
     parts: [
       { kind: "messages", tokens: 38_000 },

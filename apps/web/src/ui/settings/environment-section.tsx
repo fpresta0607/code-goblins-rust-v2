@@ -39,7 +39,7 @@ export function EnvironmentSection({ projects, environment, scope, agents, failu
   const [editing, setEditing] = useState<Editing | null>(seededForm ? { ...seededForm, isSeeded: true } : null);
   const [isSaving, setIsSaving] = useState(false);
   const isServed = environment.status !== "unavailable";
-  const agentChoices = agents.map((agent) => ({ id: agent.id, name: agent.name, iconUrl: agent.icon_url }));
+  const agentChoices = agents.map((agent) => ({ id: agent.id, name: agent.name }));
   const agentNames = Object.fromEntries(agents.map((agent) => [agent.id, agent.name]));
   const open = (name: string) => setEditing({ name, isSeeded: false });
   const changeScope = (next: EnvironmentScope) => {
