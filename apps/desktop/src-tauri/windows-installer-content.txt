@@ -545,6 +545,7 @@ InstallExecuteSequence	Action=InstallFinalize	Condition=	Sequence=6600
 InstallExecuteSequence	Action=InstallInitialize	Condition=	Sequence=1500
 InstallExecuteSequence	Action=InstallValidate	Condition=	Sequence=1400
 InstallExecuteSequence	Action=LaunchApplication	Condition=AUTOLAUNCHAPP AND NOT Installed	Sequence=6601
+InstallExecuteSequence	Action=LaunchConditions	Condition=	Sequence=100
 InstallExecuteSequence	Action=MigrateFeatureStates	Condition=	Sequence=1200
 InstallExecuteSequence	Action=ProcessComponents	Condition=	Sequence=1600
 InstallExecuteSequence	Action=PublishFeatures	Condition=	Sequence=6300
@@ -569,6 +570,7 @@ InstallUISequence	Action=ExitDialog	Condition=	Sequence=-1
 InstallUISequence	Action=FatalError	Condition=	Sequence=-3
 InstallUISequence	Action=FileCost	Condition=	Sequence=900
 InstallUISequence	Action=FindRelatedProducts	Condition=	Sequence=25
+InstallUISequence	Action=LaunchConditions	Condition=	Sequence=100
 InstallUISequence	Action=MaintenanceWelcomeDlg	Condition=Installed AND NOT RESUME AND NOT Preselected AND NOT PATCH	Sequence=1296
 InstallUISequence	Action=MigrateFeatureStates	Condition=	Sequence=1200
 InstallUISequence	Action=PrepareDlg	Condition=	Sequence=49
@@ -578,6 +580,7 @@ InstallUISequence	Action=SetARPINSTALLLOCATION	Condition=	Sequence=1001
 InstallUISequence	Action=UserExit	Condition=	Sequence=-2
 InstallUISequence	Action=ValidateProductID	Condition=	Sequence=700
 InstallUISequence	Action=WelcomeDlg	Condition=NOT Installed OR PATCH	Sequence=1298
+LaunchCondition	Condition=NOT WIX_DOWNGRADE_DETECTED	Description=A newer version of Code Goblins is already installed.
 ListBox
 Media	DiskId=1	LastSequence=9	DiskPrompt=	Cabinet=#app.cab	VolumeLabel=	Source=
 MsiFileHash	File_=PathFile_{file:runtime/LICENSE}	Options=0	HashPart1={hash}	HashPart2={hash}	HashPart3={hash}	HashPart4={hash}
@@ -601,7 +604,7 @@ Property	Property=ProductLanguage	Value=1033
 Property	Property=ProductName	Value=Code Goblins
 Property	Property=ProductVersion	Value={version}
 Property	Property=REINSTALLMODE	Value=amus
-Property	Property=SecureCustomProperties	Value=ARPNOREPAIR;AUTOLAUNCHAPP;DESKTOPSHORTCUTEXISTS;LAUNCHAPPARGS;WIX_UPGRADE_DETECTED
+Property	Property=SecureCustomProperties	Value=ARPNOREPAIR;AUTOLAUNCHAPP;DESKTOPSHORTCUTEXISTS;LAUNCHAPPARGS;WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED
 Property	Property=UpgradeCode	Value={11356AB1-8927-543E-B0BA-24181A423767}
 Property	Property=WIXUI_EXITDIALOGOPTIONALCHECKBOX	Value=1
 Property	Property=WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT	Value=Launch Code Goblins
@@ -677,7 +680,22 @@ UIText	Key=VolumeCostRequired	Text=Required
 UIText	Key=VolumeCostSize	Text=Disk Size
 UIText	Key=VolumeCostVolume	Text=Volume
 UIText	Key=bytes	Text=bytes
-Upgrade	UpgradeCode={11356AB1-8927-543E-B0BA-24181A423767}	VersionMin=0	VersionMax=	Language=	Attributes=257	Remove=	ActionProperty=WIX_UPGRADE_DETECTED
+Upgrade	UpgradeCode={11356AB1-8927-543E-B0BA-24181A423767}	VersionMin=	VersionMax={version}	Language=	Attributes=513	Remove=	ActionProperty=WIX_UPGRADE_DETECTED
+Upgrade	UpgradeCode={11356AB1-8927-543E-B0BA-24181A423767}	VersionMin={version}	VersionMax=	Language=	Attributes=2	Remove=	ActionProperty=WIX_DOWNGRADE_DETECTED
+\u0005SummaryInformation	Property=AppName	Value=Windows Installer XML Toolset (3.14.1.8722)
+\u0005SummaryInformation	Property=Author	Value=codegoblins
+\u0005SummaryInformation	Property=Codepage	Value=1252
+\u0005SummaryInformation	Property=Comments	Value=This installer database contains the logic and data required to install Code Goblins.
+\u0005SummaryInformation	Property=CreateTime	Value={time}
+\u0005SummaryInformation	Property=Keywords	Value=Installer
+\u0005SummaryInformation	Property=LastSaveTime	Value={time}
+\u0005SummaryInformation	Property=PageCount	Value=450
+\u0005SummaryInformation	Property=RevisionNumber	Value={guid}
+\u0005SummaryInformation	Property=Security	Value=2
+\u0005SummaryInformation	Property=Subject	Value=Code Goblins
+\u0005SummaryInformation	Property=Template	Value=x64;0
+\u0005SummaryInformation	Property=Title	Value=Installation Database
+\u0005SummaryInformation	Property=WordCount	Value=2
 _Validation	Table=AdminExecuteSequence	Column=Action	Nullable=N	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Identifier	Set=	Description=Name of action to invoke, either in the engine or the handler DLL.
 _Validation	Table=AdminExecuteSequence	Column=Condition	Nullable=Y	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Condition	Set=	Description=Optional expression which skips the action if evaluates to expFalse.If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
 _Validation	Table=AdminExecuteSequence	Column=Sequence	Nullable=Y	MinValue=-4	MaxValue=32767	KeyTable=	KeyColumn=	Category=	Set=	Description=Number that determines the sort order in which the actions are to be executed.  Leave blank to suppress action.
@@ -775,6 +793,8 @@ _Validation	Table=InstallExecuteSequence	Column=Sequence	Nullable=Y	MinValue=-4	
 _Validation	Table=InstallUISequence	Column=Action	Nullable=N	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Identifier	Set=	Description=Name of action to invoke, either in the engine or the handler DLL.
 _Validation	Table=InstallUISequence	Column=Condition	Nullable=Y	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Condition	Set=	Description=Optional expression which skips the action if evaluates to expFalse.If the expression syntax is invalid, the engine will terminate, returning iesBadActionData.
 _Validation	Table=InstallUISequence	Column=Sequence	Nullable=Y	MinValue=-4	MaxValue=32767	KeyTable=	KeyColumn=	Category=	Set=	Description=Number that determines the sort order in which the actions are to be executed.  Leave blank to suppress action.
+_Validation	Table=LaunchCondition	Column=Condition	Nullable=N	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Condition	Set=	Description=Expression which must evaluate to TRUE in order for install to commence.
+_Validation	Table=LaunchCondition	Column=Description	Nullable=N	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Formatted	Set=	Description=Localizable text to display when condition fails and install must abort.
 _Validation	Table=ListBox	Column=Order	Nullable=N	MinValue=1	MaxValue=32767	KeyTable=	KeyColumn=	Category=	Set=	Description=A positive integer used to determine the ordering of the items within one list..The integers do not have to be consecutive.
 _Validation	Table=ListBox	Column=Property	Nullable=N	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Identifier	Set=	Description=A named property to be tied to this item. All the items tied to the same property become part of the same listbox.
 _Validation	Table=ListBox	Column=Text	Nullable=Y	MinValue=	MaxValue=	KeyTable=	KeyColumn=	Category=Text	Set=	Description=The visible text to be assigned to the item. Optional. If this entry or the entire column is missing, the text is the same as the value.
