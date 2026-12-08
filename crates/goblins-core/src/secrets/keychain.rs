@@ -1,6 +1,6 @@
 use super::{
-    Keyring, KeyringFuture, KeyringState, Result, SERVICE, SecretAddress, SecretError,
-    SecretValue, StoredSecret,
+    Keyring, KeyringFuture, KeyringState, Result, SERVICE, SecretAddress, SecretError, SecretValue,
+    StoredSecret,
 };
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
@@ -86,8 +86,7 @@ impl Keyring for Keychain {
         let account = account(address);
         let bytes = value.reveal_to_store_or_child().as_bytes().to_vec();
         Box::pin(async move {
-            blocking(move || set_generic_password(SERVICE, &account, &bytes).map_err(failure))
-                .await
+            blocking(move || set_generic_password(SERVICE, &account, &bytes).map_err(failure)).await
         })
     }
 

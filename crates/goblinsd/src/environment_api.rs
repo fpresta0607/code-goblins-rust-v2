@@ -96,7 +96,10 @@ async fn save_key(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     let request: SaveKey = body(&bytes)?;
-    c.app.environment.save_key(&provider, &request.secret).await?;
+    c.app
+        .environment
+        .save_key(&provider, &request.secret)
+        .await?;
     let agents = c.app.agents.clone();
     let signing = provider.clone();
     tokio::spawn(async move { agents.sign_in_with_key(&signing).await }).await??;
@@ -125,13 +128,23 @@ async fn environment(c: &Control, scope: Scope) -> ApiResult<Json<Value>> {
     })))
 }
 
-async fn set_variable(c: &Control, scope: Scope, name: &str, bytes: &Bytes) -> ApiResult<Json<Value>> {
+async fn set_variable(
+    c: &Control,
+    scope: Scope,
+    name: &str,
+    bytes: &Bytes,
+) -> ApiResult<Json<Value>> {
     let write: VariableWrite = body(bytes)?;
     let variable = c.app.environment.set_variable(&scope, name, write).await?;
     Ok(Json(json!({"variable": variable})))
 }
 
-async fn remove_variable(c: &Control, scope: Scope, name: &str, bytes: &Bytes) -> ApiResult<Json<Value>> {
+async fn remove_variable(
+    c: &Control,
+    scope: Scope,
+    name: &str,
+    bytes: &Bytes,
+) -> ApiResult<Json<Value>> {
     body::<Nothing>(bytes)?;
     c.app.environment.remove_variable(&scope, name).await?;
     Ok(Json(json!({"removed": true})))

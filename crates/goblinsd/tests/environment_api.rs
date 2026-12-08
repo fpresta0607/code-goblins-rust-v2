@@ -9,8 +9,8 @@ use goblins_core::{
     agents::{AgentConfig, Fetch, FetchFuture},
     resources::ResourcePolicy,
     secrets::{
-        Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue,
-        StoreChoice, StoredSecret,
+        Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue, StoreChoice,
+        StoredSecret,
     },
     session::SessionService,
     workflow::WorkflowService,
@@ -269,7 +269,10 @@ impl Fixture {
 
     fn assert_never_shown(&self, secret: &str) {
         for answer in self.answers.lock().unwrap().iter() {
-            assert!(!answer.contains(secret), "a response held the secret: {answer}");
+            assert!(
+                !answer.contains(secret),
+                "a response held the secret: {answer}"
+            );
         }
         let holding = self.files_containing(secret);
         assert!(holding.is_empty(), "the secret is stored in {holding:?}");
@@ -387,7 +390,11 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
     let secret = |value: &str| json!({"is_secret": true, "value": value, "agent_ids": []});
 
     let (saved_status, saved) = f
-        .call("POST", "/v2/environment/REGISTRY_TOKEN", Some(secret(TOKEN)))
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN",
+            Some(secret(TOKEN)),
+        )
         .await;
     let (plain_status, plain) = f
         .call(
@@ -452,10 +459,18 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         )
         .await;
     let (removed_status, removed) = f
-        .call("POST", "/v2/environment/REGISTRY_TOKEN/remove", Some(json!({})))
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN/remove",
+            Some(json!({})),
+        )
         .await;
     let (missing_status, _) = f
-        .call("POST", "/v2/environment/REGISTRY_TOKEN/remove", Some(json!({})))
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN/remove",
+            Some(json!({})),
+        )
         .await;
     let (_, after) = f.call("GET", "/v2/environment", None).await;
 
@@ -479,11 +494,21 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
     assert_eq!(shop["variables"].as_array().unwrap().len(), 1);
     assert_eq!(shop["variables"][0]["name"], "REGISTRY_TOKEN");
     assert_eq!(sensitive_status, StatusCode::BAD_REQUEST);
-    assert!(sensitive["error"].as_str().unwrap().contains("only be saved as a secret"));
+    assert!(
+        sensitive["error"]
+            .as_str()
+            .unwrap()
+            .contains("only be saved as a secret")
+    );
     for (status, body) in &refusals {
         assert_eq!(*status, StatusCode::BAD_REQUEST, "{body}");
     }
-    assert_eq!(unknown_project.0, StatusCode::NOT_FOUND, "{}", unknown_project.1);
+    assert_eq!(
+        unknown_project.0,
+        StatusCode::NOT_FOUND,
+        "{}",
+        unknown_project.1
+    );
     assert_eq!(removed_status, StatusCode::OK, "{removed}");
     assert_eq!(missing_status, StatusCode::NOT_FOUND);
     assert_eq!(after["variables"].as_array().unwrap().len(), 1);

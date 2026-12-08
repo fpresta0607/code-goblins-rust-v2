@@ -1,8 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use goblins_core::secrets::{
-    KeyringState, SecretAddress, SecretError, SecretStore, SecretValue, StoreChoice,
-    StoreLocation,
+    KeyringState, SecretAddress, SecretError, SecretStore, SecretValue, StoreChoice, StoreLocation,
 };
 use std::{
     fs,
@@ -77,7 +76,13 @@ fn private_bus(root: &Path) -> PrivateBus {
 
 fn run_inside(test: &str, address: &str) {
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test, "--ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            test,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("DBUS_SESSION_BUS_ADDRESS", address)
         .env(PRIVATE_BUS, address)
         .status()
@@ -177,19 +182,46 @@ async fn inside_an_isolated_keyring() {
 
     assert_eq!(store.location().await.unwrap(), Some(StoreLocation::System));
     assert_eq!(store.state().await.unwrap(), KeyringState::Available);
-    assert!(store.find(&provider).await.unwrap().unwrap().modified_ms.is_some());
-    assert!(same(&store.read(&provider).await.unwrap().unwrap(), OWNER_KEY));
+    assert!(
+        store
+            .find(&provider)
+            .await
+            .unwrap()
+            .unwrap()
+            .modified_ms
+            .is_some()
+    );
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        OWNER_KEY
+    ));
 
     store.write(&provider, &secret(NEW_KEY)).await.unwrap();
     store.write(&variable, &secret(TOKEN)).await.unwrap();
-    assert!(same(&store.read(&provider).await.unwrap().unwrap(), NEW_KEY));
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        NEW_KEY
+    ));
     let stored = secret_tool(
-        &["lookup", "service", "goblins-v2", "variable", "REGISTRY_TOKEN"],
+        &[
+            "lookup",
+            "service",
+            "goblins-v2",
+            "variable",
+            "REGISTRY_TOKEN",
+        ],
         None,
     );
     assert_eq!(stored.trim_end(), TOKEN);
     let listed = secret_tool(
-        &["search", "--all", "service", "goblins-v2", "provider", "openrouter"],
+        &[
+            "search",
+            "--all",
+            "service",
+            "goblins-v2",
+            "provider",
+            "openrouter",
+        ],
         None,
     );
     let items = listed.lines().filter(|line| line.starts_with('[')).count();
@@ -200,7 +232,13 @@ async fn inside_an_isolated_keyring() {
     let service = secret_service::SecretService::connect(secret_service::EncryptionType::Dh)
         .await
         .unwrap();
-    service.get_default_collection().await.unwrap().lock().await.unwrap();
+    service
+        .get_default_collection()
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .unwrap();
 
     assert_eq!(store.state().await.unwrap(), KeyringState::Locked);
     assert!(store.find(&provider).await.unwrap().is_some());
@@ -243,7 +281,10 @@ async fn without_a_keyring() {
         })
     );
     assert_eq!(store.state().await.unwrap(), KeyringState::Missing);
-    assert!(same(&store.read(&provider).await.unwrap().unwrap(), OWNER_KEY));
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        OWNER_KEY
+    ));
     assert_eq!(
         fs::metadata(&fallback).unwrap().permissions().mode() & 0o777,
         0o700

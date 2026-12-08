@@ -1,7 +1,9 @@
 use super::{EnvironmentError, EnvironmentService, Result, Scope, VariableKind};
 use crate::{
     child_process,
-    secrets::{Keyring, KeyringState, SecretAddress, SecretError, SecretStore, SecretValue, StoreLocation},
+    secrets::{
+        Keyring, KeyringState, SecretAddress, SecretError, SecretStore, SecretValue, StoreLocation,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, process::Command};
@@ -32,7 +34,10 @@ impl ResolvedEnvironment {
     }
 
     pub fn secret_values(&self) -> Vec<SecretValue> {
-        self.secrets.iter().map(|(_, value)| value.clone()).collect()
+        self.secrets
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect()
     }
 
     pub fn scrub(&self, text: &str) -> String {
@@ -112,7 +117,10 @@ impl EnvironmentService {
                 }
             }
         }
-        for variable in chosen.into_values().filter(|variable| variable.reaches(agent)) {
+        for variable in chosen
+            .into_values()
+            .filter(|variable| variable.reaches(agent))
+        {
             delivery.secrets.remove(&variable.name);
             match variable.kind {
                 VariableKind::Plain { value } => {

@@ -7,8 +7,7 @@ impl AgentService {
         let mut changed = Vec::new();
         for status in self.statuses().await? {
             let recorded = signed.contains(&status.id);
-            if status.version.is_none() || !(recorded || status.state == AgentState::NeedsSignIn)
-            {
+            if status.version.is_none() || !(recorded || status.state == AgentState::NeedsSignIn) {
                 continue;
             }
             let (status, record) = self.active(&status.id).await?;

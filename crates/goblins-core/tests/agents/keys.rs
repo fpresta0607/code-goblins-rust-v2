@@ -4,9 +4,7 @@ use goblins_core::{
     environment::{EnvironmentError, Scope, Variable, VariableWrite},
     harness::{HarnessError, TurnState},
     projects::RegisterProject,
-    secrets::{
-        KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue, StoredSecret,
-    },
+    secrets::{KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue, StoredSecret},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -107,7 +105,10 @@ impl Fixture {
         let launch = self.start_turn(chat).await;
         let described = fs::read_to_string(&launch).unwrap();
         for secret in [GOOD_KEY, TOKEN] {
-            assert!(!described.contains(secret), "the launch descriptor holds a value");
+            assert!(
+                !described.contains(secret),
+                "the launch descriptor holds a value"
+            );
         }
         self.finish_turn(chat, &launch).await
     }
@@ -160,7 +161,12 @@ async fn a_refused_key_signs_nothing_in_and_a_replaced_key_is_probed_again() {
     assert!(reason.contains("[redacted]"), "{reason}");
     assert!(!reason.contains(BAD_KEY));
     assert_eq!(
-        fixture.environment.key("openrouter").await.unwrap().agent_ids,
+        fixture
+            .environment
+            .key("openrouter")
+            .await
+            .unwrap()
+            .agent_ids,
         ["fixture-agent"]
     );
     fixture.assert_stored_nowhere(&[GOOD_KEY, BAD_KEY]);
@@ -202,11 +208,15 @@ async fn a_session_gets_its_key_and_named_secret_through_its_environment_only() 
     assert_eq!(launch["key"], GOOD_KEY);
     assert_eq!(launch["token"], TOKEN);
     assert_eq!(launch["engine"], Value::Null);
-    let chat = serde_json::to_string(&fixture.chats.status("chat-with-key").await.unwrap()).unwrap();
+    let chat =
+        serde_json::to_string(&fixture.chats.status("chat-with-key").await.unwrap()).unwrap();
     assert!(!chat.contains(GOOD_KEY) && !chat.contains(TOKEN));
     assert!(
-        !files_containing(&fixture.path("state"), "my key is [redacted] and my token is [redacted]")
-            .is_empty()
+        !files_containing(
+            &fixture.path("state"),
+            "my key is [redacted] and my token is [redacted]"
+        )
+        .is_empty()
     );
     fixture.assert_stored_nowhere(&[GOOD_KEY, TOKEN]);
 }
@@ -261,7 +271,11 @@ async fn a_projects_own_value_wins_over_the_value_for_all_projects() {
         .unwrap();
     let plain = |value: &str| json!({"is_secret": false, "value": value, "agent_ids": []});
     fixture
-        .variable(Scope::AllProjects, "FIXTURE_VARIABLE", plain("all projects"))
+        .variable(
+            Scope::AllProjects,
+            "FIXTURE_VARIABLE",
+            plain("all projects"),
+        )
         .await;
     fixture
         .variable(
@@ -289,7 +303,11 @@ async fn a_projects_own_value_wins_over_the_value_for_all_projects() {
 async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() {
     let keyring = Arc::new(MemoryKeyring::default());
     let fixture = Fixture::build(|_| {}, Some(keyring.clone())).await;
-    fixture.registry(json!([fixture.agent("fixture-agent", "1.0.0", "agent-ready")]));
+    fixture.registry(json!([fixture.agent(
+        "fixture-agent",
+        "1.0.0",
+        "agent-ready"
+    )]));
     fixture.install("fixture-agent").await.unwrap();
     fixture
         .variable(
@@ -347,7 +365,15 @@ async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() 
         fixture.environment.keyring_state().await.unwrap(),
         KeyringState::Locked
     );
-    assert!(fixture.chats.status("chat-locked").await.unwrap().turns.is_empty());
+    assert!(
+        fixture
+            .chats
+            .status("chat-locked")
+            .await
+            .unwrap()
+            .turns
+            .is_empty()
+    );
     let launches_after = fs::read_to_string(fixture.path("agent-state/launches.jsonl"))
         .unwrap()
         .lines()

@@ -1318,7 +1318,8 @@ mod tests {
     fn permission_fixture(directory: &Path) -> (Mutex<AcpOutput>, RequestPermissionRequest) {
         let mut journal = Journal::new(directory, "turn").unwrap();
         journal.session_id = Some("session".into());
-        journal.secrets = vec![crate::secrets::SecretValue::new("private-test-token".into()).unwrap()];
+        journal.secrets =
+            vec![crate::secrets::SecretValue::new("private-test-token".into()).unwrap()];
         let request = serde_json::from_value(json!({
             "sessionId":"session",
             "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute"},
@@ -1521,7 +1522,8 @@ mod tests {
     fn update_fixture(directory: &Path) -> AcpOutput {
         let mut journal = Journal::new(directory, "turn").unwrap();
         journal.session_id = Some("session".into());
-        journal.secrets = vec![crate::secrets::SecretValue::new("private-test-token".into()).unwrap()];
+        journal.secrets =
+            vec![crate::secrets::SecretValue::new("private-test-token".into()).unwrap()];
         AcpOutput {
             journal,
             final_text: None,

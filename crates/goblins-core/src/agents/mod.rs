@@ -21,9 +21,9 @@ mod probe;
 mod sign_in;
 mod update;
 pub use failure::{AgentFailure, FailureCategory};
-pub use login::{LOGIN_COMMAND, login_command};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
+pub use login::{LOGIN_COMMAND, login_command};
 pub use observe::AgentEvent;
 pub use overview::{
     AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,

@@ -86,7 +86,12 @@ mod tests {
             .collect();
 
         assert!(!names.is_empty());
-        assert!(names.iter().all(|name| BASE_ENVIRONMENT.contains(&name.as_str())), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|name| BASE_ENVIRONMENT.contains(&name.as_str())),
+            "{names:?}"
+        );
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         assert!(!names.contains(&"CARGO_MANIFEST_DIR".to_owned()));
     }

@@ -36,10 +36,7 @@ fn a_secret_value_is_read_only_where_it_enters_a_child_or_the_keychain() {
         let mut files = Vec::new();
         rust_files(&source, &mut files);
         for file in files {
-            let count = fs::read_to_string(&file)
-                .unwrap()
-                .matches(EXPOSURE)
-                .count();
+            let count = fs::read_to_string(&file).unwrap().matches(EXPOSURE).count();
             if count > 0 {
                 let name = file
                     .strip_prefix(crates)

@@ -65,11 +65,7 @@ impl SecretValue {
 
     pub fn scrub_json(&self, value: &mut serde_json::Value) {
         match value {
-            serde_json::Value::String(text) => {
-                if text.contains(&self.0) {
-                    *text = self.scrub(text);
-                }
-            }
+            serde_json::Value::String(text) => *text = self.scrub(text),
             serde_json::Value::Array(values) => {
                 values.iter_mut().for_each(|value| self.scrub_json(value))
             }
@@ -306,7 +302,8 @@ mod tests {
     #[test]
     fn scrubbing_replaces_every_copy_of_the_value() {
         let secret = SecretValue::new("sk-recognisable-0451".into()).unwrap();
-        let mut value = serde_json::json!({"a": ["x sk-recognisable-0451 y"], "b": "sk-recognisable-0451"});
+        let mut value =
+            serde_json::json!({"a": ["x sk-recognisable-0451 y"], "b": "sk-recognisable-0451"});
 
         secret.scrub_json(&mut value);
 

@@ -357,8 +357,11 @@ async fn archive(
         )));
     }
     let command = if archive_is_zip(url)? {
-        let mut command =
-            child_process::async_command(tool(Path::new("unzip"), staging, "unpacking needs unzip")?);
+        let mut command = child_process::async_command(tool(
+            Path::new("unzip"),
+            staging,
+            "unpacking needs unzip",
+        )?);
         command.arg("-q").arg(&download).arg("-d").arg(staging);
         command
     } else {

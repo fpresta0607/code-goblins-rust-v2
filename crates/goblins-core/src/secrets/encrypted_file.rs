@@ -139,9 +139,14 @@ impl EncryptedFile {
         serde_json::to_vec(address).map_err(|_| unreadable("an address cannot be encoded"))
     }
 
-    fn seal(key: &LessSafeKey, address: &SecretAddress, value: &SecretValue) -> Result<SealedEntry> {
+    fn seal(
+        key: &LessSafeKey,
+        address: &SecretAddress,
+        value: &SecretValue,
+    ) -> Result<SealedEntry> {
         let mut nonce = [0_u8; NONCE_LEN];
-        aws_lc_rs::rand::fill(&mut nonce).map_err(|_| unreadable("no random nonce could be made"))?;
+        aws_lc_rs::rand::fill(&mut nonce)
+            .map_err(|_| unreadable("no random nonce could be made"))?;
         let mut sealed = value.reveal_to_store_or_child().as_bytes().to_vec();
         key.seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
@@ -287,10 +292,22 @@ mod tests {
         let read = reopened.read(&address).await.unwrap().unwrap();
 
         assert_eq!(read.scrub(RECOGNISABLE), "[redacted]");
-        assert!(reopened.find(&address).await.unwrap().unwrap().modified_ms.is_some());
+        assert!(
+            reopened
+                .find(&address)
+                .await
+                .unwrap()
+                .unwrap()
+                .modified_ms
+                .is_some()
+        );
         assert_eq!(reopened.state().await.unwrap(), KeyringState::Missing);
         let stored = every_file(&root.path().join("secrets"));
-        assert!(!stored.windows(RECOGNISABLE.len()).any(|window| window == RECOGNISABLE.as_bytes()));
+        assert!(
+            !stored
+                .windows(RECOGNISABLE.len())
+                .any(|window| window == RECOGNISABLE.as_bytes())
+        );
     }
 
     #[tokio::test]
@@ -304,7 +321,10 @@ mod tests {
             .unwrap();
 
         for name in [KEY_FILE, DATA_FILE] {
-            let mode = std::fs::metadata(directory.join(name)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(directory.join(name))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600, "{name}");
         }
         let mode = std::fs::metadata(&directory).unwrap().permissions().mode();
@@ -319,8 +339,11 @@ mod tests {
         let address = SecretAddress::provider("openrouter");
         file.write(&address, &secret()).await.unwrap();
 
-        std::fs::set_permissions(directory.join(KEY_FILE), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
+        std::fs::set_permissions(
+            directory.join(KEY_FILE),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
 
         assert!(matches!(
             file.read(&address).await,

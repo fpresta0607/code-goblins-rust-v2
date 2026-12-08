@@ -91,8 +91,9 @@ impl<'de> Deserialize<'de> for VariableWrite {
         let value = match incoming.value {
             None => None,
             Some(value) if incoming.is_secret => Some(WrittenValue::Secret(
-                SecretValue::new(value)
-                    .map_err(|_| serde::de::Error::custom("a secret value must be 1 to 32768 bytes without NUL"))?,
+                SecretValue::new(value).map_err(|_| {
+                    serde::de::Error::custom("a secret value must be 1 to 32768 bytes without NUL")
+                })?,
             )),
             Some(value) => Some(WrittenValue::Plain(value)),
         };
@@ -104,7 +105,9 @@ impl<'de> Deserialize<'de> for VariableWrite {
     }
 }
 
-fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, bool, Option<String>, String, i64)> {
+fn row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(String, String, bool, Option<String>, String, i64)> {
     Ok((
         row.get(0)?,
         row.get(1)?,
@@ -239,7 +242,13 @@ impl EnvironmentService {
                 VariableKind::Secret
             }
             (None, Some(stored)) if stored.is_secret() == write.is_secret => stored.kind.clone(),
-            (None, Some(Variable { kind: VariableKind::Plain { value }, .. })) => {
+            (
+                None,
+                Some(Variable {
+                    kind: VariableKind::Plain { value },
+                    ..
+                }),
+            ) => {
                 let value = SecretValue::new(value.clone()).map_err(|_| {
                     EnvironmentError::Invalid(format!("{name} has no value to keep as a secret"))
                 })?;
