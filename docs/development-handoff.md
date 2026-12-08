@@ -62,6 +62,11 @@ A worker listed as running belongs to that session; if the session has ended, re
   Two things it could not settle in the web app, both for the engine: the CEO setup route requires a registered `project_id`, so the first run now makes the owner choose a project for the CEO, where `DESIGN.md` says the CEO works across every project; and the shell test fixture still answers `/v2/agents` with 404 by default although the engine serves it.
 - `worktree-agent-a3d373ae295daf304`: the feature map tied to the code's types, a driver command that opens a feature by id against the fixture controller and runs the design checks, a browser test that walks the whole map, and the skill `.agents/skills/goblins-verify/SKILL.md`.
   Running.
+- `worktree-agent-a1f44d0888f87f8e7`: the Quests tile from `DESIGN.md`: each quest as a live stage map with one block per check, the checks of a chosen stage with their evidence, and the project's rules, on typed contracts with "not reported yet" where the engine serves nothing.
+  Running; it reports the routes and fields the engine must add, which belong to step 6 of the remaining work.
+- `worktree-agent-aefd26e048cc08c73`: the five-card tour led by the CEO and the five ideas in the Help tile, with every teaching sentence in one content file that the design lint allows.
+  Running; the owner asked for it on December 8 and `DESIGN.md` has the Tour entry.
+- At 15:15 the owner interrupted the session, which stopped the keys, CEO, release and feature map workers; he then said to continue, and each was resumed from its transcript with its uncommitted edits intact.
 - `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
   Built in commits `fe6dc91`, `3520c02`, `b272a6a`, `17e6d1e` and `4863c47`, green on its own tip, not merged.
   It adds `crates/goblins-core/src/secrets/` (Secret Service on Linux, Keychain on macOS, an AES-256-GCM file with its key beside it when no keyring exists), the routes for keys and environment, delivery through the session environment only, `child_process.rs` as the one way to start agent, login and npm children from an empty environment, a secret type that cannot be printed or serialized, and `[redacted]` in place of echoed values.
