@@ -62,6 +62,8 @@ struct Cursor {
     observation_seq: i64,
     message_seq: i64,
     resolution_seq: i64,
+    stall_seq: i64,
+    worker_question_seq: i64,
 }
 
 struct TaskChange {
@@ -78,12 +80,28 @@ struct ProposalAnswer {
     note: Option<String>,
 }
 
+struct Stall {
+    plan_id: String,
+    node_id: String,
+    title: String,
+    project_id: String,
+    reason: String,
+}
+
+struct WorkerQuestion {
+    task_id: String,
+    title: String,
+    project_id: String,
+}
+
 #[derive(Default)]
 struct Changes {
     tasks: Vec<TaskChange>,
     unread_messages: Vec<(String, i64)>,
     answered_questions: Vec<String>,
     proposals: Vec<ProposalAnswer>,
+    stalls: Vec<Stall>,
+    worker_questions: Vec<WorkerQuestion>,
 }
 
 pub struct CeoWake(StateStore);
@@ -103,36 +121,21 @@ impl CeoWake {
                         project_id TEXT NOT NULL, question_id TEXT NOT NULL,
                         request_id TEXT NOT NULL,
                         is_settled INTEGER NOT NULL DEFAULT 0 CHECK(is_settled IN (0,1)),
-                        PRIMARY KEY(project_id,question_id));",
+                        PRIMARY KEY(project_id,question_id));
+                    CREATE TABLE IF NOT EXISTS ceo_wake_cursors_v1(
+                        source TEXT PRIMARY KEY CHECK(source IN ('stall','worker_question')),
+                        seq INTEGER NOT NULL);
+                    CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                        UNIQUE(project_id,question_id));
+                    CREATE INDEX IF NOT EXISTS ceo_wake_open_questions_v1
+                        ON ceo_wake_questions_v1(project_id,question_id) WHERE is_settled=0;",
                 )?;
                 Ok(())
             })
             .await?;
         Ok(Self(store))
-    }
-
-    /// Record a question the assigned CEO asked, so the owner's answer wakes it.
-    /// The caller has verified that the asking chat is the assigned CEO.
-    pub(crate) async fn track_question(
-        &self,
-        project_id: &str,
-        question_id: &str,
-        request_id: &str,
-    ) -> StateResult<()> {
-        let row = (
-            project_id.to_owned(),
-            question_id.to_owned(),
-            request_id.to_owned(),
-        );
-        self.0
-            .call(move |db, _| {
-                db.execute(
-                    "INSERT OR IGNORE INTO ceo_wake_questions_v1(project_id,question_id,request_id) VALUES(?1,?2,?3)",
-                    params![row.0, row.1, row.2],
-                )?;
-                Ok(())
-            })
-            .await
     }
 
     /// The CEO read this answer during a turn; a wake would only repeat it.
@@ -149,6 +152,28 @@ impl CeoWake {
                     params![key.0, key.1],
                 )?;
                 Ok(())
+            })
+            .await
+    }
+
+    pub(crate) async fn question_id(
+        &self,
+        project_id: &str,
+        request_id: &str,
+        own_question_id: String,
+    ) -> StateResult<String> {
+        let key = (project_id.to_owned(), request_id.to_owned());
+        self.0
+            .call(move |db, _| {
+                let tracked: Option<String> = db
+                    .query_row(
+                        "SELECT question_id FROM ceo_wake_questions_v1 WHERE project_id=?1 AND request_id=?2
+                         ORDER BY question_id=?3 DESC,rowid DESC LIMIT 1",
+                        params![key.0, key.1, own_question_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                Ok(tracked.unwrap_or(own_question_id))
             })
             .await
     }
@@ -182,8 +207,24 @@ impl CeoWake {
                 saved_wake(db)
             })
             .await?;
-        if let Some(wake) = pending {
+        if let Some(mut wake) = pending {
             if !wake.is_enqueued {
+                if let Some(ceo) = ceo.filter(|ceo| ceo.chat_id != wake.chat_id) {
+                    if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+                        return Ok(());
+                    }
+                    wake.chat_id = ceo.chat_id.clone();
+                    let saved = serde_json::to_string(&wake)?;
+                    self.0
+                        .call(move |db, _| {
+                            db.execute(
+                                "UPDATE ceo_wake_v1 SET pending=?1 WHERE singleton=1",
+                                [saved],
+                            )?;
+                            Ok(())
+                        })
+                        .await?;
+                }
                 return self.deliver(chats, wake).await;
             }
             let chat = chats.status(&wake.chat_id).await?;
@@ -202,12 +243,13 @@ impl CeoWake {
                 })
                 .await?;
         }
-        let mut started_chat = None;
-        if let Some(ceo) = ceo
-            && !chats.status(&ceo.chat_id).await?.turns.is_empty()
-        {
-            started_chat = Some(ceo.chat_id.clone());
+        let Some(ceo) = ceo else {
+            return Ok(());
+        };
+        if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+            return Ok(());
         }
+        let started_chat = ceo.chat_id.clone();
         match self.0.call(move |db, _| prepare(db, started_chat)).await? {
             Some(wake) => self.deliver(chats, wake).await,
             None => Ok(()),
@@ -218,23 +260,26 @@ impl CeoWake {
     /// reply or a restart cannot add a second message. A refusal is recorded
     /// for the owner and tried again on the next tick.
     async fn deliver(&self, chats: &ChatService, wake: PendingWake) -> Result<()> {
-        let refusal = chats
-            .enqueue(
+        let (id, chat) = (wake.id.clone(), wake.chat_id.clone());
+        let Some(refusal) = chats
+            .enqueue_guarded(
                 &wake.chat_id,
                 TurnRequest {
                     id: wake.id.clone(),
                     text: wake.text,
                 },
+                move |db| mark_enqueued_while_bound(db, &chat, &id),
             )
             .await
             .err()
-            .map(|error| clip(&error.to_string(), MAX_ERROR_BYTES));
+            .map(|error| clip(&error.to_string(), MAX_ERROR_BYTES))
+        else {
+            return Ok(());
+        };
         self.0
             .call(move |db, _| {
                 db.execute(
-                    "UPDATE ceo_wake_v1 SET last_error=?2,
-                        pending=CASE WHEN ?2 IS NULL THEN json_set(pending,'$.is_enqueued',json('true')) ELSE pending END
-                     WHERE singleton=1 AND json_extract(pending,'$.id')=?1",
+                    "UPDATE ceo_wake_v1 SET last_error=?2 WHERE singleton=1 AND json_extract(pending,'$.id')=?1",
                     params![wake.id, refusal],
                 )?;
                 Ok(())
@@ -246,12 +291,65 @@ impl CeoWake {
 
 /// The first tick starts the cursor at the present, so an installation that
 /// already has history is told only about what happens from then on.
+pub(crate) fn track_question(
+    db: &Connection,
+    project_id: &str,
+    question_id: &str,
+    request_id: &str,
+) -> StateResult<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_questions_v1(project_id,question_id,request_id) VALUES(?1,?2,?3)",
+        params![project_id, question_id, request_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn track_worker_question(
+    db: &Connection,
+    task_id: &str,
+    project_id: &str,
+    question_id: &str,
+) -> StateResult<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id) VALUES(?1,?2,?3)",
+        params![task_id, project_id, question_id],
+    )?;
+    Ok(())
+}
+
+fn mark_enqueued_while_bound(db: &Connection, chat: &str, wake_id: &str) -> StateResult<()> {
+    let bound: Option<String> = db
+        .query_row(
+            "SELECT chat_id FROM portfolio_ceo_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if bound.as_deref() != Some(chat) {
+        return Err(StateError::InvalidInput(
+            "the conversation this wake was prepared for no longer holds the CEO role".into(),
+        ));
+    }
+    db.execute(
+        "UPDATE ceo_wake_v1 SET last_error=NULL,pending=json_set(pending,'$.is_enqueued',json('true'))
+         WHERE singleton=1 AND json_extract(pending,'$.id')=?1",
+        [wake_id],
+    )?;
+    Ok(())
+}
+
 fn start_cursor(db: &Connection) -> StateResult<()> {
     db.execute(
         "INSERT OR IGNORE INTO ceo_wake_v1(singleton,observation_seq,message_seq,resolution_seq) VALUES(1,
             (SELECT COALESCE(MAX(seq),0) FROM orchestration_events_v1),
             (SELECT COALESCE(MAX(seq),0) FROM task_messages_v1),
             (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1))",
+        [],
+    )?;
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_cursors_v1(source,seq) VALUES
+            ('stall',(SELECT COALESCE(MAX(seq),0) FROM portfolio_stalls_v1)),
+            ('worker_question',(SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1))",
         [],
     )?;
     Ok(())
@@ -274,13 +372,17 @@ fn saved_wake(db: &Connection) -> StateResult<(Option<PendingWake>, Option<Strin
 
 /// One transaction moves the cursor to the present and saves the wake that
 /// covers the interval. Without a started CEO the interval is dropped.
-fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<PendingWake>> {
+fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWake>> {
     let tx = db.transaction()?;
     let (from, to) = tx.query_row(
         "SELECT observation_seq,message_seq,resolution_seq,
+            (SELECT seq FROM ceo_wake_cursors_v1 WHERE source='stall'),
+            (SELECT seq FROM ceo_wake_cursors_v1 WHERE source='worker_question'),
             (SELECT COALESCE(MAX(seq),0) FROM orchestration_events_v1),
             (SELECT COALESCE(MAX(seq),0) FROM task_messages_v1),
-            (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1)
+            (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1),
+            (SELECT COALESCE(MAX(seq),0) FROM portfolio_stalls_v1),
+            (SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1)
          FROM ceo_wake_v1 WHERE singleton=1",
         [],
         |row| {
@@ -289,27 +391,30 @@ fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<
                     observation_seq: row.get(0)?,
                     message_seq: row.get(1)?,
                     resolution_seq: row.get(2)?,
+                    stall_seq: row.get(3)?,
+                    worker_question_seq: row.get(4)?,
                 },
                 Cursor {
-                    observation_seq: row.get(3)?,
-                    message_seq: row.get(4)?,
-                    resolution_seq: row.get(5)?,
+                    observation_seq: row.get(5)?,
+                    message_seq: row.get(6)?,
+                    resolution_seq: row.get(7)?,
+                    stall_seq: row.get(8)?,
+                    worker_question_seq: row.get(9)?,
                 },
             ))
         },
     )?;
-    let mut wake = None;
-    if let Some(chat_id) = ceo_chat {
-        let changes = collect(&tx, &from, &to, &chat_id)?;
-        if !changes.is_empty() {
-            wake = Some(PendingWake {
-                id: format!("{WAKE_ID_PREFIX}{}", Uuid::new_v4().simple()),
-                chat_id,
-                text: compose(&changes, &from)?,
-                is_enqueued: false,
-            });
-        }
-    }
+    let changes = collect(&tx, &from, &to, &chat_id)?;
+    let wake = if changes.is_empty() {
+        None
+    } else {
+        Some(PendingWake {
+            id: format!("{WAKE_ID_PREFIX}{}", Uuid::new_v4().simple()),
+            chat_id,
+            text: compose(&changes, &from)?,
+            is_enqueued: false,
+        })
+    };
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![
@@ -319,6 +424,15 @@ fn prepare(db: &mut Connection, ceo_chat: Option<String>) -> StateResult<Option<
             wake.as_ref().map(serde_json::to_string).transpose()?
         ],
     )?;
+    for (source, seq) in [
+        ("stall", to.stall_seq),
+        ("worker_question", to.worker_question_seq),
+    ] {
+        tx.execute(
+            "UPDATE ceo_wake_cursors_v1 SET seq=?2 WHERE source=?1",
+            params![source, seq],
+        )?;
+    }
     tx.commit()?;
     Ok(wake)
 }
@@ -329,6 +443,8 @@ impl Changes {
             && self.unread_messages.is_empty()
             && self.answered_questions.is_empty()
             && self.proposals.is_empty()
+            && self.stalls.is_empty()
+            && self.worker_questions.is_empty()
     }
 }
 
@@ -342,14 +458,15 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
     let tasks = db
         .prepare(&format!(
             "SELECT now.entity_id,json_extract(t.stored,'$.record.title'),now.project_id,now.state
-             FROM orchestration_current_v1 c
+             FROM (SELECT DISTINCT e.entity_id FROM orchestration_events_v1 e NOT INDEXED
+                   WHERE e.seq>?1 AND e.seq<=?2 AND e.kind='task' AND e.parent_id=''
+                     AND e.baseline=0 AND e.state IN ({states})) entered
+             CROSS JOIN orchestration_current_v1 c
+               ON c.kind='task' AND c.parent_id='' AND c.entity_id=entered.entity_id
              JOIN orchestration_events_v1 now ON now.seq=c.seq
              JOIN autonomous_tasks_v1 t ON t.id=c.entity_id
-             WHERE c.kind='task' AND c.parent_id='' AND now.state IN ({states})
+             WHERE now.state IN ({states})
                AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=now.project_id)
-               AND EXISTS(SELECT 1 FROM orchestration_events_v1 e
-                          WHERE e.kind='task' AND e.parent_id='' AND e.entity_id=c.entity_id
-                            AND e.baseline=0 AND e.state IN ({states}) AND e.seq>?1 AND e.seq<=?2)
              ORDER BY now.seq"
         ))?
         .query_map(params![from.observation_seq, to.observation_seq], |row| {
@@ -380,7 +497,8 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
           AND q.answer IS NOT NULL)";
     let answered_questions = db
         .prepare(&format!(
-            "SELECT request_id FROM ceo_wake_questions_v1 WHERE {ANSWERED} ORDER BY rowid"
+            "SELECT request_id FROM ceo_wake_questions_v1 INDEXED BY ceo_wake_open_questions_v1
+             WHERE {ANSWERED} ORDER BY rowid"
         ))?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -393,7 +511,10 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             "SELECT json_extract(p.body,'$.spec.id'),json_extract(p.body,'$.spec.title'),r.decision,r.note
              FROM portfolio_proposal_resolutions_v1 r
              JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
-             WHERE r.seq>?1 AND r.seq<=?2 AND json_extract(p.body,'$.chat_id')=?3 ORDER BY r.seq",
+             WHERE r.seq>?1 AND r.seq<=?2
+               AND (json_extract(p.body,'$.chat_id')=?3 OR json_extract(p.body,'$.chat_id') IN
+                    (SELECT chat_id FROM portfolio_ceo_history_v1))
+             ORDER BY r.seq",
         )?
         .query_map(
             params![from.resolution_seq, to.resolution_seq, ceo_chat],
@@ -407,11 +528,52 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             },
         )?
         .collect::<rusqlite::Result<_>>()?;
+    let stalls = db
+        .prepare(
+            "SELECT s.plan_id,s.node_id,s.title,s.project_id,s.reason FROM portfolio_stalls_v1 s
+             WHERE s.seq>?1 AND s.seq<=?2
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=s.project_id)
+             ORDER BY s.seq",
+        )?
+        .query_map(params![from.stall_seq, to.stall_seq], |row| {
+            Ok(Stall {
+                plan_id: row.get(0)?,
+                node_id: row.get(1)?,
+                title: row.get(2)?,
+                project_id: row.get(3)?,
+                reason: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let worker_questions = db
+        .prepare(
+            "SELECT w.task_id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id')
+             FROM ceo_wake_worker_questions_v1 w
+             JOIN autonomous_tasks_v1 t ON t.id=w.task_id
+             JOIN owner_questions q ON q.project_id=w.project_id AND q.id=w.question_id
+             WHERE w.seq>?1 AND w.seq<=?2 AND q.answer IS NULL
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a
+                              WHERE a.project_id=json_extract(t.stored,'$.record.project_id'))
+             ORDER BY w.seq",
+        )?
+        .query_map(
+            params![from.worker_question_seq, to.worker_question_seq],
+            |row| {
+                Ok(WorkerQuestion {
+                    task_id: row.get(0)?,
+                    title: row.get(1)?,
+                    project_id: row.get(2)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(Changes {
         tasks,
         unread_messages,
         answered_questions,
         proposals,
+        stalls,
+        worker_questions,
     })
 }
 
@@ -495,6 +657,48 @@ fn compose(changes: &Changes, from: &Cursor) -> StateResult<String> {
         );
         tools.push(
             "goblins_orchestration_current with portfolio=true for the tasks of an approved plan as the controller admits them."
+                .to_owned(),
+        );
+    }
+    if !changes.stalls.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .stalls
+                .iter()
+                .map(|stall| {
+                    format!(
+                        "Plan {} node {} {} in project {} was not started: {}. Nothing is retried automatically.",
+                        stall.plan_id,
+                        stall.node_id,
+                        quoted(&stall.title),
+                        stall.project_id,
+                        quoted(&stall.reason)
+                    )
+                })
+                .collect(),
+        );
+    }
+    if !changes.worker_questions.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .worker_questions
+                .iter()
+                .map(|question| {
+                    format!(
+                        "The goblin on task {} {} in project {} asked the owner a question. It waits in the owner's inbox and the answer goes to that goblin.",
+                        question.task_id,
+                        quoted(&question.title),
+                        question.project_id
+                    )
+                })
+                .collect(),
+        );
+    }
+    if !changes.stalls.is_empty() || !changes.worker_questions.is_empty() {
+        tools.push(
+            "goblins_orchestration_current with portfolio=true for the work that runs, waits or holds a session."
                 .to_owned(),
         );
     }

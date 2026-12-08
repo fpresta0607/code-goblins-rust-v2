@@ -219,7 +219,7 @@ goblins task status fix-parser
 
 Using the same provider for worker and reviewer still uses separate conversations. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
 
-The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
+The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
 
 ```sh
 goblins task cancel fix-parser
@@ -229,6 +229,11 @@ goblins task cleanup fix-parser
 Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
+
+A task that is `ready` and has not landed takes more work as a follow-up, through a portfolio plan node that names it in `follows`.
+The follow-up is one more turn in the conversation that last wrote in the task's worktree, so the agent keeps its context, and verification and an independent review in a new conversation run again before the task is `ready`.
+The task status lists the applied follow-ups in `follow_ups`, and a follow-up keeps the task's existing repair budget.
+See [Follow-ups to held work](portfolio-and-mobile.md#follow-ups-to-held-work).
 
 ## Verification and explicit publication
 

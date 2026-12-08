@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
@@ -69,6 +72,7 @@ type Job = Box<dyn FnOnce(&mut Connection, &dyn Clock) + Send>;
 #[derive(Clone)]
 pub struct StateStore {
     sender: mpsc::Sender<Job>,
+    steps: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,10 +93,22 @@ impl StateStore {
         let path = path.as_ref().to_owned();
         let (sender, mut receiver) = mpsc::channel::<Job>(128);
         let (send_ready, receive_ready) = std::sync::mpsc::sync_channel(1);
+        let steps = Arc::new(AtomicU64::new(0));
+        let counted = steps.clone();
         std::thread::Builder::new()
             .name("goblins-state-writer".into())
             .spawn(move || {
-                let mut connection = match initialize(&path) {
+                let initialized = initialize(&path).and_then(|connection| {
+                    connection.progress_handler(
+                        1,
+                        Some(move || {
+                            counted.fetch_add(1, Ordering::Relaxed);
+                            false
+                        }),
+                    )?;
+                    Ok(connection)
+                });
+                let mut connection = match initialized {
                     Ok(connection) => {
                         if send_ready.send(Ok(())).is_err() {
                             return;
@@ -109,7 +125,11 @@ impl StateStore {
                 }
             })?;
         receive_ready.recv().map_err(|_| StateError::Closed)??;
-        Ok(Self { sender })
+        Ok(Self { sender, steps })
+    }
+
+    pub fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Relaxed)
     }
 
     pub(crate) async fn call<T, F>(&self, operation: F) -> Result<T>
@@ -231,6 +251,10 @@ fn initialize(path: &Path) -> Result<Connection> {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS session_unsettled ON sessions(priority DESC,created_at_ms,id)
+         WHERE json_extract(data,'$.record.reservation_held') OR json_extract(data,'$.record.launch_state')='queued';",
+    )?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

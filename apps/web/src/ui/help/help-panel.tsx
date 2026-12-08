@@ -3,19 +3,20 @@ import { Icon } from "../../Icon";
 import { AccountLine } from "../cards/account-line";
 import { ListGroup } from "../list-group";
 import { PanelBody } from "../panel-body";
-import { HELP_KEYS, HELP_STARTS, type HelpKey, type HelpStartId } from "./help-content";
+import { HELP_KEYS, HELP_STARTS, IDEAS, TOUR, type HelpKey, type HelpStartId, type IdeaId } from "./help-content";
 import { KeyHint } from "./key-hint";
 
 type HelpPanelProps = {
   /** Sends the question to the CEO. Absent while there is no CEO to ask. */
   onAsk?: (question: string) => void;
+  onTour?: () => void;
+  onIdea: (id: IdeaId) => void;
   onStart: (id: HelpStartId) => void;
   /** The shell's own shortcuts, where they differ from the defaults. */
   keys?: readonly HelpKey[];
 };
 
-/** The body of the Help tile: a field that asks the CEO, four ways to start, and the keys worth knowing. */
-export function HelpPanel({ onAsk, onStart, keys = HELP_KEYS }: HelpPanelProps) {
+export function HelpPanel({ onAsk, onTour, onIdea, onStart, keys = HELP_KEYS }: HelpPanelProps) {
   const [question, setQuestion] = useState("");
   return (
     <PanelBody>
@@ -39,6 +40,18 @@ export function HelpPanel({ onAsk, onStart, keys = HELP_KEYS }: HelpPanelProps) 
           className="min-w-0 flex-1 text-text placeholder:text-muted disabled:cursor-not-allowed"
         />
       </form>
+      <ListGroup label="Ideas">
+        {onTour && <AccountLine lead={<Icon name="play" className="mx-1 size-icon-lg text-muted" />} name={TOUR.start} detail={TOUR.detail} onSelect={onTour} />}
+        {IDEAS.map((idea) => (
+          <AccountLine
+            key={idea.id}
+            lead={<Icon name={idea.icon} className="mx-1 size-icon-lg text-muted" />}
+            name={idea.name}
+            detail={idea.detail}
+            onSelect={() => onIdea(idea.id)}
+          />
+        ))}
+      </ListGroup>
       <ListGroup label="Start here">
         {HELP_STARTS.map((start) => (
           <AccountLine

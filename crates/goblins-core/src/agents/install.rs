@@ -225,11 +225,7 @@ async fn run(mut command: Command, what: &str) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_remove("HC_TERMINAL_ID")
-        .env_remove("HC_SOCKET")
-        .env_remove("HC_SESSION")
-        .env_remove("GOBLINS_TOKEN");
+        .kill_on_drop(true);
     let mut child = command
         .spawn()
         .map_err(|error| AgentError::Install(format!("{what} could not start: {error}")))?;
@@ -276,7 +272,7 @@ async fn package(
         staging,
         "installing this agent needs Node.js and npm",
     )?;
-    let mut command = Command::new(npm);
+    let mut command = super::async_agent_process(npm);
     command
         .arg("install")
         .arg("--prefix")
@@ -360,11 +356,13 @@ async fn archive(
         )));
     }
     let command = if archive_is_zip(url)? {
-        let mut command = Command::new(tool(Path::new("unzip"), staging, "unpacking needs unzip")?);
+        let mut command =
+            super::async_agent_process(tool(Path::new("unzip"), staging, "unpacking needs unzip")?);
         command.arg("-q").arg(&download).arg("-d").arg(staging);
         command
     } else {
-        let mut command = Command::new(tool(Path::new("tar"), staging, "unpacking needs tar")?);
+        let mut command =
+            super::async_agent_process(tool(Path::new("tar"), staging, "unpacking needs tar")?);
         command
             .arg("-xf")
             .arg(&download)

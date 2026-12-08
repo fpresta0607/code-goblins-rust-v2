@@ -20,6 +20,7 @@ const JSX_TEXT = />([^<>{}]+)</g;
 const COPY_SENTENCE = /(?:^|\s)[A-Z][\w'’]*(?:\s+[\w'’,-]+){3,}\.(?=\s|$)/;
 const ERROR_MESSAGE = /Error\(/;
 const FIXTURE_DIRECTORY = "src/gallery/";
+const TEACHING_CONTENT_FILE = "src/ui/help/help-content.ts";
 
 function copyTexts(line: string): string[] {
   const literals = [...line.matchAll(STRING_LITERAL)].map((match) => match[1] ?? match[2] ?? match[3] ?? "");
@@ -51,8 +52,9 @@ const LINE_RULES: readonly LineRule[] = [
   },
   {
     rule: "no-helper-sentence",
-    message: "No helper text and no disclaimers: copy is a label or one line of state, never a sentence",
-    test: (line, file) => !file.startsWith(FIXTURE_DIRECTORY) && !ERROR_MESSAGE.test(line) && copyTexts(line).some((text) => COPY_SENTENCE.test(text.trim())),
+    message: `No helper text and no disclaimers: copy is a label or one line of state, and sentences that teach live only in ${TEACHING_CONTENT_FILE}`,
+    test: (line, file) =>
+      file !== TEACHING_CONTENT_FILE && !file.startsWith(FIXTURE_DIRECTORY) && !ERROR_MESSAGE.test(line) && copyTexts(line).some((text) => COPY_SENTENCE.test(text.trim())),
   },
   {
     rule: "pixel-font-size",

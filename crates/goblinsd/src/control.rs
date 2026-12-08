@@ -16,6 +16,8 @@ use axum::{
 };
 use goblins_core::{
     controller::write_json,
+    environment::EnvironmentError,
+    secrets::{KeyringState, SecretError},
     session::{
         SessionActionRequest, SessionError, SessionSendRequest, SessionService, SessionStartRequest,
     },
@@ -81,6 +83,7 @@ pub fn router(control: Control) -> Router {
         )
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
+        .merge(crate::environment_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -624,8 +627,42 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
     }
 }
 
+fn environment_error(error: &anyhow::Error) -> Option<&EnvironmentError> {
+    use goblins_core::{agents::AgentError, harness::HarnessError};
+    match (
+        error.downcast_ref::<EnvironmentError>(),
+        error.downcast_ref::<AgentError>(),
+        error.downcast_ref::<HarnessError>(),
+    ) {
+        (Some(error), _, _)
+        | (_, Some(AgentError::Environment(error)), _)
+        | (_, _, Some(HarnessError::Environment(error))) => Some(error),
+        _ => None,
+    }
+}
+
+fn environment_status(error: &EnvironmentError) -> StatusCode {
+    match error {
+        EnvironmentError::Invalid(_) | EnvironmentError::Secrets(SecretError::Invalid(_)) => {
+            StatusCode::BAD_REQUEST
+        }
+        EnvironmentError::NotFound(_) => StatusCode::NOT_FOUND,
+        EnvironmentError::Secrets(SecretError::Locked) => StatusCode::LOCKED,
+        EnvironmentError::Secrets(SecretError::Missing(_)) => StatusCode::CONFLICT,
+        EnvironmentError::Secrets(SecretError::Unreachable(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let Some(error) = environment_error(&self.0) {
+            let mut body = json!({"error": error.to_string()});
+            if matches!(error, EnvironmentError::Secrets(SecretError::Locked)) {
+                body["keyring"] = json!(KeyringState::Locked);
+            }
+            return (environment_status(error), Json(body)).into_response();
+        }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
         } else if let Some(error) = self.0.downcast_ref::<WorkflowError>() {

@@ -32,6 +32,10 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
       - name: Install pinned web dependencies
         run: npm --prefix apps/web ci --include=dev
+      - name: Isolated keyring test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools
       - name: Locked source checks
         run: sh scripts/check.sh
       - name: Browser fixture qualification

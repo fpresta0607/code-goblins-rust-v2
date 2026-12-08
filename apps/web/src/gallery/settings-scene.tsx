@@ -18,7 +18,7 @@ export function SettingsScene() {
         <SettingsFixture data={SETTINGS_FULL} hasVariables />
       </Tile>
       <Tile lead={<Icon name="spark" />} name="Help" onNewTile={noop} onClose={noop}>
-        <HelpPanel onAsk={noop} onStart={noop} />
+        <HelpPanel onAsk={noop} onTour={noop} onIdea={noop} onStart={noop} />
       </Tile>
     </TilePairScene>
   );
