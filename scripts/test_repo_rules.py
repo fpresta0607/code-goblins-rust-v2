@@ -1,0 +1,371 @@
+import functools
+import json
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RECORD_PATH = Path(__file__).with_name("repo-rules.json")
+RECORD_TEXT = RECORD_PATH.read_bytes().decode("utf-8").replace("\r\n", "\n")
+RECORD = json.loads(RECORD_TEXT)
+
+EM_DASH = "\u2014"
+LOCK_FILES = ("Cargo.lock", "package-lock.json")
+PROCESS_CREATION = re.compile(r"\bCommand::new\(")
+ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
+WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
+TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
+
+RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
+RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
+RUST_CHAR = re.compile(r"'(?:\\.[^'\n]*|[^'\\\n])'")
+SCRIPT_TOKEN = re.compile("|".join([r"//", r"/\*", r"[\"'`/{}]"]))
+SCRIPT_STRING = re.compile("|".join([r'"(?:\\.|[^"\\\n])*"?', r"'(?:\\.|[^'\\\n])*'?"]), re.S)
+SCRIPT_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
+SCRIPT_REGEX_FOLLOWS = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%~^>])$|\b(?:return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$")
+TEMPLATE_TOKEN = re.compile(r"\\.|`|\$\{", re.S)
+CSS_TOKEN = re.compile("|".join([r"/\*", r'"(?:\\.|[^"\\\n])*"?', r"'(?:\\.|[^'\\\n])*'?"]), re.S)
+PYTHON_TOKEN = re.compile("|".join([
+    r"#",
+    r'"""(?:\\.|[^\\])*?(?:"""|\Z)',
+    r"'''(?:\\.|[^\\])*?(?:'''|\Z)",
+    r'"(?:\\.|[^"\\\n])*"?',
+    r"'(?:\\.|[^'\\\n])*'?",
+]), re.S)
+SHELL_TOKEN = re.compile("|".join([
+    r"(?:^|(?<=[\s;&|()]))#",
+    r"\\.",
+    r"'[^']*'?",
+    r'"(?:\\.|[^"\\])*"?',
+    r"(?<!<)<<-?[ \t]*([\"']?)([A-Za-z_]\w*)\1",
+    r"\n",
+]), re.M | re.S)
+
+
+def line_end(source, index):
+    end = source.find("\n", index)
+    return len(source) if end == -1 else end
+
+
+def block_end(source, index):
+    end = source.find("*/", index + 2)
+    return len(source) if end == -1 else end + 2
+
+
+def rust_comments(source):
+    spans, index = [], 0
+    while match := RUST_TOKEN.search(source, index):
+        start, token = match.start(), match.group()
+        if token == "//":
+            index = line_end(source, start)
+            spans.append((start, index))
+        elif token == "/*":
+            index, depth = start + 2, 1
+            while depth and index < len(source):
+                if source.startswith("/*", index):
+                    index, depth = index + 2, depth + 1
+                elif source.startswith("*/", index):
+                    index, depth = index + 2, depth - 1
+                else:
+                    index += 1
+            spans.append((start, index))
+        elif token == '"':
+            index = RUST_STRING.match(source, start).end()
+        elif token.endswith('"'):
+            close = source.find('"' + match.group(1), match.end())
+            index = len(source) if close == -1 else close + 1 + len(match.group(1))
+        else:
+            char = RUST_CHAR.match(source, start)
+            index = char.end() if char else start + 1
+    return spans
+
+
+def script_comments(source):
+    spans = []
+    scan_script(source, 0, spans, False)
+    return spans
+
+
+def scan_script(source, index, spans, inside_template):
+    depth = 0
+    while match := SCRIPT_TOKEN.search(source, index):
+        start, token = match.start(), match.group()
+        index = start + 1
+        if token == "//":
+            index = line_end(source, start)
+            spans.append((start, index))
+        elif token == "/*":
+            index = block_end(source, start)
+            spans.append((start, index))
+        elif token in "'\"":
+            index = SCRIPT_STRING.match(source, start).end()
+        elif token == "`":
+            index = scan_template(source, index, spans)
+        elif token == "/":
+            regex = SCRIPT_REGEX.match(source, start)
+            before = start
+            while before and source[before - 1].isspace():
+                before -= 1
+            if regex and SCRIPT_REGEX_FOLLOWS.search(source, max(0, before - 12), before):
+                index = regex.end()
+        elif token == "{":
+            depth += 1
+        elif token == "}" and inside_template and depth == 0:
+            return index
+        elif token == "}":
+            depth -= 1
+    return len(source)
+
+
+def scan_template(source, index, spans):
+    while match := TEMPLATE_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "`":
+            return index
+        if match.group() == "${":
+            index = scan_script(source, index, spans, True)
+    return len(source)
+
+
+def css_comments(source):
+    spans, index = [], 0
+    while match := CSS_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "/*":
+            index = block_end(source, match.start())
+            spans.append((match.start(), index))
+    return spans
+
+
+def python_comments(source):
+    spans, index = [], 0
+    while match := PYTHON_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "#":
+            index = line_end(source, match.start())
+            spans.append((match.start(), index))
+    return spans
+
+
+def shell_comments(source):
+    spans, heredocs, index = [], [], 0
+    while match := SHELL_TOKEN.search(source, index):
+        index = match.end()
+        if match.group() == "#":
+            index = line_end(source, match.start())
+            spans.append((match.start(), index))
+        elif match.group(2):
+            heredocs.append(match.group(2))
+        elif match.group() == "\n":
+            for delimiter in heredocs:
+                close = re.compile(rf"^[ \t]*{re.escape(delimiter)}[ \t]*$", re.M).search(source, index)
+                index = len(source) if close is None else close.end()
+            heredocs = []
+    return spans
+
+
+COMMENT_SCANNERS = {
+    ".rs": rust_comments,
+    ".ts": script_comments,
+    ".tsx": script_comments,
+    ".js": script_comments,
+    ".mjs": script_comments,
+    ".cjs": script_comments,
+    ".py": python_comments,
+    ".sh": shell_comments,
+    ".css": css_comments,
+}
+
+
+def comment_lines(path, source):
+    lines = set()
+    for start, end in COMMENT_SCANNERS[Path(path).suffix](source):
+        if source.startswith(TOOL_DIRECTIVES, start) or (start == 0 and source.startswith("#!")):
+            continue
+        first = source.count("\n", 0, start)
+        for offset, text in enumerate(source[start:end].split("\n")):
+            if text.strip():
+                lines.add(first + offset)
+    return len(lines)
+
+
+@functools.cache
+def tracked_files():
+    try:
+        listing = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    except FileNotFoundError as error:
+        raise AssertionError("git is not on PATH, and the repository rules read the tracked files with git ls-files.") from error
+    except subprocess.CalledProcessError as error:
+        raise AssertionError(f"git ls-files failed ({error.stderr.decode('utf-8', 'replace').strip()}); run the repository rules inside a git checkout.") from error
+    return tuple(name for name in listing.decode("utf-8").split("\0") if name)
+
+
+@functools.cache
+def tracked_text():
+    texts = {}
+    for path in tracked_files():
+        data = (ROOT / path).read_bytes()
+        if b"\0" not in data:
+            texts[path] = data.decode("utf-8").replace("\r\n", "\n")
+    return texts
+
+
+def em_dashes(texts):
+    return {path: text.count(EM_DASH) for path, text in texts.items()
+            if EM_DASH in text and Path(path).name not in LOCK_FILES}
+
+
+def markdown_files(paths):
+    return {path for path in paths if path.lower().endswith(".md")}
+
+
+def engine_source(path):
+    return re.match(r"crates/[^/]+/src/", path) is not None
+
+
+def web_source(path):
+    return path.startswith("apps/web/src/") and not path.endswith((".test.ts", ".test.tsx"))
+
+
+def call_counts(texts, in_scope, pattern):
+    counts = {path: len(pattern.findall(text)) for path, text in texts.items() if in_scope(path)}
+    return {path: count for path, count in counts.items() if count}
+
+
+def comment_counts(texts):
+    counts = {path: comment_lines(path, text) for path, text in texts.items()
+              if Path(path).suffix in COMMENT_SCANNERS}
+    return {path: count for path, count in counts.items() if count}
+
+
+def ratchet_problems(rule, recorded, found, advice):
+    problems = []
+    for path in sorted(recorded.keys() | found.keys()):
+        allowed, count = recorded.get(path, 0), found.get(path, 0)
+        if count > allowed:
+            problems.append(f"{path}: {rule} is recorded at {allowed} and found {count}. {advice}")
+        elif count < allowed:
+            problems.append(f"{path}: {rule} is recorded at {allowed} and found {count}. "
+                            f"Lower its entry in scripts/repo-rules.json to {count}, deleting it at 0, so the record stays exact.")
+    return problems
+
+
+class RepositoryRuleTests(unittest.TestCase):
+    def assert_no_problems(self, problems):
+        if problems:
+            self.fail("\n" + "\n".join(problems))
+
+    def test_em_dash_matching_skips_lock_files_and_other_dashes(self):
+        texts = {"a.md": f"one {EM_DASH} two {EM_DASH}", "b.ts": "one - two \u2013 three", "x/Cargo.lock": EM_DASH}
+        self.assertEqual(em_dashes(texts), {"a.md": 2})
+
+    def test_no_tracked_text_file_contains_an_em_dash(self):
+        self.assert_no_problems([
+            f"{path}: em_dash allows 0 and found {count}. Replace each U+2014 with a plain hyphen, or write it as an escape in code."
+            for path, count in sorted(em_dashes(tracked_text()).items())
+        ])
+
+    def test_markdown_matching_takes_only_markdown_paths(self):
+        paths = ["docs/a.md", "NOTES.MD", "docs/a.mdx", "a.md.txt", "md/readme.txt"]
+        self.assertEqual(markdown_files(paths), {"docs/a.md", "NOTES.MD"})
+
+    def test_tracked_markdown_files_match_the_record(self):
+        recorded, found = set(RECORD["markdown_files"]), markdown_files(tracked_files())
+        self.assert_no_problems([
+            f"{path}: markdown_files records {len(recorded)} files and git tracks {len(found)}, including this unrecorded one. "
+            "New documents need the owner's request; with it, add the path to markdown_files in scripts/repo-rules.json."
+            for path in sorted(found - recorded)
+        ] + [
+            f"{path}: markdown_files records {len(recorded)} files including this one, and git tracks {len(found)} without it. "
+            "Remove it from markdown_files in scripts/repo-rules.json."
+            for path in sorted(recorded - found)
+        ])
+
+    def test_process_creation_matching(self):
+        texts = {
+            "crates/core/src/a.rs": 'Command::new("git"); std::process::Command::new(x); tokio::process::Command::new(y)',
+            "crates/core/src/b.rs": "MyCommand::new(x); Command::new_with(y); Command::new",
+            "crates/core/tests/c.rs": 'Command::new("git")',
+            "apps/desktop/src-tauri/src/d.rs": 'Command::new("git")',
+        }
+        self.assertEqual(call_counts(texts, engine_source, PROCESS_CREATION), {"crates/core/src/a.rs": 3})
+
+    def test_process_creation_does_not_grow(self):
+        found = call_counts(tracked_text(), engine_source, PROCESS_CREATION)
+        self.assert_no_problems(ratchet_problems("process_creation", RECORD["process_creation"], found,
+            "Engine code must not start new processes; reuse an existing launch path, or raise the record only with the owner's approval."))
+
+    def test_engine_sleep_matching(self):
+        texts = {
+            "crates/core/src/a.rs": "std::thread::sleep(d); tokio::time::sleep(d).await; thread::sleep(d)",
+            "crates/core/src/b.rs": "runtime::sleep(d); thread::sleep_ms(d); sleep(d)",
+            "crates/core/tests/c.rs": "thread::sleep(d)",
+        }
+        self.assertEqual(call_counts(texts, engine_source, ENGINE_SLEEP), {"crates/core/src/a.rs": 3})
+
+    def test_engine_sleep_does_not_grow(self):
+        found = call_counts(tracked_text(), engine_source, ENGINE_SLEEP)
+        self.assert_no_problems(ratchet_problems("engine_sleep", RECORD["engine_sleep"], found,
+            "Engine code must not add sleeps; wait on an event, channel or deadline instead, or raise the record only with the owner's approval."))
+
+    def test_web_timer_matching(self):
+        texts = {
+            "apps/web/src/a.ts": "setTimeout(f, 1); window.setInterval(f, 2)",
+            "apps/web/src/b.tsx": "resetTimeout(f); clearTimeout(t); setTimeoutLater(f)",
+            "apps/web/src/c.test.ts": "setTimeout(f, 1)",
+            "apps/web/src/d.test.tsx": "setInterval(f, 1)",
+            "apps/web/tests/e.mjs": "setTimeout(f, 1)",
+        }
+        self.assertEqual(call_counts(texts, web_source, WEB_TIMER), {"apps/web/src/a.ts": 2})
+
+    def test_web_timers_do_not_grow(self):
+        found = call_counts(tracked_text(), web_source, WEB_TIMER)
+        self.assert_no_problems(ratchet_problems("web_timers", RECORD["web_timers"], found,
+            "The web app must not add timers; react to state or events instead, or raise the record only with the owner's approval."))
+
+    def test_comment_scanners_skip_literals_and_count_real_comments(self):
+        cases = [
+            ("a.rs", 'let url = "https://example.com";\nlet x = 1; // real', 1),
+            ("a.rs", 'let raw = r#"// not "quoted" /* not */"#; let quote = \'"\'; let slash = \'/\';', 0),
+            ("a.rs", "fn f<'a>(x: &'a str) -> &'a str { x } // real", 1),
+            ("a.rs", "/* outer /* inner */\nstill\n*/ let x = 1;\n/// doc\n//! inner doc", 5),
+            ("a.rs", "// SAFETY: no arguments.\nunsafe { f() }", 0),
+            ("a.ts", "const url = 'https://example.com'; const hex = \"#fff\";", 0),
+            ("a.ts", "const t = `// not ${value} /* not */`;\nconst u = `${value /* real */}`;", 1),
+            ("a.ts", "const re = /\\/*[\"'`]/g;\nconst half = total / 2; /* real */", 1),
+            ("a.ts", "/** doc\n * more\n */\nexport const a = 1;", 3),
+            ("a.d.ts", '/// <reference types="vite/client" />', 0),
+            ("a.tsx", 'const a = <div className="p-2">{/* real */}</div>;', 1),
+            ("a.css", "a { background: url('//cdn/x.png'); content: \"/* not */\"; }\nb { color: red; } /* real */", 1),
+            ("a.py", "#!/usr/bin/env python3\nhex = '#fff'\nx = 1  # real", 1),
+            ("a.py", 's = """\n# not\n"""\nt = "#" + \'#\'', 0),
+            ("a.sh", "#!/bin/sh\necho \"#not\" '#not' $# ${#x} ${x#y} a#b\nls # real", 1),
+            ("a.sh", "cat <<'EOF' > out\n# not\nEOF\n# real", 1),
+        ]
+        for path, source, expected in cases:
+            with self.subTest(path=path, source=source):
+                self.assertEqual(comment_lines(path, source), expected)
+
+    def test_code_comments_do_not_grow(self):
+        self.assert_no_problems(ratchet_problems("comment_lines", RECORD["comment_lines"], comment_counts(tracked_text()),
+            "Do not add comments to code; express the constraint as a name, a type, a test or a static rule, or raise the record only with the owner's approval."))
+
+    def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
+        recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}
+        found = {"same.rs": 2, "grew.rs": 2, "fell.rs": 1, "new.rs": 1}
+        self.assertEqual(ratchet_problems("rule", recorded, found, "Remove it."), [
+            "fell.rs: rule is recorded at 3 and found 1. Lower its entry in scripts/repo-rules.json to 1, deleting it at 0, so the record stays exact.",
+            "gone.rs: rule is recorded at 1 and found 0. Lower its entry in scripts/repo-rules.json to 0, deleting it at 0, so the record stays exact.",
+            "grew.rs: rule is recorded at 1 and found 2. Remove it.",
+            "new.rs: rule is recorded at 0 and found 1. Remove it.",
+        ])
+
+    def test_record_is_sorted_with_one_entry_per_line(self):
+        canonical = dict(RECORD, markdown_files=sorted(RECORD["markdown_files"]))
+        self.assertEqual(RECORD_TEXT, json.dumps(canonical, indent=2, sort_keys=True) + "\n",
+                         "Rewrite scripts/repo-rules.json with sorted keys, a sorted markdown_files list and one entry per line.")
+
+
+if __name__ == "__main__":
+    unittest.main()

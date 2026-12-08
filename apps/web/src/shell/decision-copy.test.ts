@@ -32,7 +32,7 @@ const plan = (chatId: string): Decision => ({
   kind: "plan",
   id: "plan",
   createdAtMs: 0,
-  proposal: { id: "p", chat_id: chatId, created_at_ms: 0, plan_id: "plan", title: "Checkout hardening", node_count: 2, project_ids: ["atlas"] },
+  proposal: { id: "p", chat_id: chatId, created_at_ms: 0, plan_id: "plan", title: "Checkout hardening", node_count: 2, project_ids: ["atlas"], state: "pending" },
 });
 const approval: Decision = {
   kind: "approval",

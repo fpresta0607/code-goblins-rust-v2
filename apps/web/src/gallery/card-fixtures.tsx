@@ -7,7 +7,7 @@ import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
 import type { SetupProject } from "../ui/cards/setup-projects-card";
 import type { CeoChoice } from "../ui/cards/setup-ceo-card";
-import type { SlashItem } from "../ui/slash-menu";
+import type { AgentCommand } from "../stream-items";
 
 export const QUESTION_NOTES: readonly QuestionNote[] = [
   { text: "The checkout test fails about 1 run in 12." },
@@ -62,10 +62,17 @@ export const SETUP_AGENTS: readonly SetupAgent[] = [
   { id: "pi", name: "Pi", harness: "pi", status: "signed-in" },
 ];
 
+export const SETUP_AGENTS_EVERY_STATE: readonly SetupAgent[] = [
+  ...SETUP_AGENTS,
+  { id: "lantern", name: "Lantern", harness: "lantern", status: "installed" },
+  { id: "quill", name: "Quill", harness: "quill", status: "failed", reason: "no reply to its probe" },
+  { id: "opencode", name: "OpenCode", harness: "opencode", status: "install-failed", reason: "the download stopped" },
+  { id: "goose", name: "Goose", harness: "goose", status: "unavailable", reason: "no build for this platform" },
+];
+
 export const SETUP_PROJECTS: readonly SetupProject[] = [
-  { id: "atlas", name: "atlas", path: "~/code/atlas", isChecked: true },
-  { id: "shop-api", name: "shop-api", path: "~/code/shop-api", isChecked: true },
-  { id: "notes-site", name: "notes-site", path: "~/code/notes-site", isChecked: false },
+  { id: "atlas", name: "atlas", path: "/home/dana/code/atlas" },
+  { id: "shop-api", name: "shop-api", path: "/home/dana/code/shop-api" },
 ];
 
 export const CEO_CHOICES: readonly CeoChoice[] = [
@@ -151,8 +158,9 @@ export const STAGE_ROUTING: Readonly<Record<string, StageRoutingFixture>> = {
   },
 };
 
-export const SLASH_ITEMS: readonly SlashItem[] = [
-  { id: "review", icon: "spark", name: "/review", detail: "Check the current changes" },
-  { id: "tdd", icon: "spark", name: "/tdd", detail: "Write the failing test first" },
-  { id: "compact", icon: "terminal", name: "/compact", detail: "Free up context" },
+export const SLASH_COMMANDS: readonly AgentCommand[] = [
+  { name: "review", description: "Check the current changes", inputHint: "path" },
+  { name: "tdd", description: "Write the failing test first", inputHint: "" },
+  { name: "compact", description: "Free up context", inputHint: "" },
+  { name: "pr-review", description: "", inputHint: "number" },
 ];

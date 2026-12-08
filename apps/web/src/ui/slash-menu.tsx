@@ -1,17 +1,21 @@
+import type { MouseEvent } from "react";
 import type { IconName } from "../Icon";
 import { ResultRow } from "./result-row";
 
 export type SlashItem = { id: string; icon: IconName; name: string; detail: string };
 
 type SlashMenuProps = {
+  id?: string;
   items: readonly SlashItem[];
   activeId: string;
   onPick: (id: string) => void;
 };
 
-export function SlashMenu({ items, activeId, onPick }: SlashMenuProps) {
+const keepFocusInField = (event: MouseEvent) => event.preventDefault();
+
+export function SlashMenu({ id, items, activeId, onPick }: SlashMenuProps) {
   return (
-    <div role="listbox" aria-label="Skills and commands" className="grid gap-1 rounded-surface bg-surface p-1">
+    <div id={id} role="listbox" aria-label="Skills and commands" className="grid max-h-slash-menu gap-1 overflow-auto rounded-surface bg-surface p-1">
       {items.map((item) => (
         <ResultRow
           key={item.id}
@@ -21,6 +25,7 @@ export function SlashMenu({ items, activeId, onPick }: SlashMenuProps) {
           title={item.name}
           detail={item.detail}
           isActive={item.id === activeId}
+          onMouseDown={keepFocusInField}
           onClick={() => onPick(item.id)}
         />
       ))}

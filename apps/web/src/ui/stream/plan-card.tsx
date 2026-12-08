@@ -1,7 +1,7 @@
 import { Icon } from "../../Icon";
 import { joinClasses } from "../join-classes";
 
-export type PlanStep = { label: string; status: "done" | "current" | "pending" };
+export type PlanStep = { label: string; status: "done" | "current" | "pending"; priority?: "high" | "medium" | "low" };
 
 export function PlanCard({ title, steps }: { title: string; steps: readonly PlanStep[] }) {
   const doneCount = steps.filter((step) => step.status === "done").length;
@@ -33,6 +33,7 @@ export function PlanCard({ title, steps }: { title: string; steps: readonly Plan
               )}
             </span>
             {step.label}
+            {step.priority === "high" && step.status !== "done" && <span className="pl-2 text-xs font-normal text-muted">high priority</span>}
           </li>
         ))}
       </ul>

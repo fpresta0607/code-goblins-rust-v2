@@ -1,11 +1,31 @@
 import { useMemo } from "react";
-import { createSettingsClient } from "../../settings-api";
+import { createSettingsClient, type GoblinContext } from "../../settings-api";
+import { ready } from "../loadable";
 import { UsagePanel } from "./usage-panel";
 import { useUsage } from "./use-usage";
 
+type UsageLiveProps = {
+  token: string;
+  chatContexts?: readonly GoblinContext[];
+  openChatId?: string;
+};
+
 /** The Usage tile's body on the running engine. */
-export function UsageLive({ token }: { token: string }) {
+export function UsageLive({ token, chatContexts, openChatId }: UsageLiveProps) {
   const client = useMemo(() => createSettingsClient(token), [token]);
   const { usage, contexts, failure, now, onCompact, onRetryUsage, onRetryContexts } = useUsage(client);
-  return <UsagePanel usage={usage} contexts={contexts} failure={failure} now={now} onCompact={onCompact} onRetryUsage={onRetryUsage} onRetryContexts={onRetryContexts} />;
+  const fromChats = contexts.status === "unavailable" && chatContexts !== undefined ? chatContexts : null;
+  return (
+    <UsagePanel
+      key={openChatId ?? ""}
+      usage={usage}
+      contexts={fromChats ? ready(fromChats) : contexts}
+      failure={failure}
+      now={now}
+      openChatId={openChatId}
+      onCompact={fromChats ? undefined : onCompact}
+      onRetryUsage={onRetryUsage}
+      onRetryContexts={onRetryContexts}
+    />
+  );
 }
