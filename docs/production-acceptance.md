@@ -45,6 +45,9 @@ Other agents, including Gemini CLI and OpenCode, run through the official ACP v1
 The web UI renders every agent with one stream renderer fed by AG-UI events, using the official AG-UI client and event types.
 Until the server emits tool, permission and sub-agent events over AG-UI, the turn observation journal feeds the same renderer through an adapter.
 A2UI describes the components the CEO generates, within an allowlisted Goblins catalog.
+In 2.0 each machine runs its own controller with its own state.
+Git and the project's host are the only layer an owner's machines share: branches, pull requests and issues.
+Running a task on a paired worker, and keeping two controllers in step, are after 2.0.
 `DESIGN.md` is the single design authority.
 Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
@@ -74,6 +77,7 @@ The CEO starts a task, is woken exactly once when it finishes or asks a question
 Exercise child cap, independent routing, cancellation, priority and resource starvation.
 Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
+A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
 Each goblin gets a stable generated name, shown with its quest, its repository and its harness.
 
 ### B. Universal harness
@@ -138,6 +142,8 @@ V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking
 Acceptance: migrate a copied V1 home losslessly.
 Preserve original ruling bytes, project boundaries, retention and expiry, and pinned authority.
 Return only current authorized durable records.
+Project notes can be kept in an opt-in folder of the repository, so they travel between machines with Git.
+A note an agent wrote is marked as such, the number of notes per project is capped, and the owner is told when the prompt budget dropped any.
 Test single-machine operation without Redis.
 
 ### E. Desktop UI and development tools
@@ -218,6 +224,10 @@ Classification applies to every task a goblin runs, including helper goblins and
 Two tasks ride one merge train, one is made to fail, the train splits, the passing task lands and the failing task returns to its worker.
 A high-risk task stops at the Command Center; an ordinary verified task lands without owner action and appears in the CEO's recap.
 Refuse destructive cleanup of unlanded work.
+Two machines on one repository stay safe through Git alone: before a task branches, the controller fetches and refuses a base that is behind its remote unless the owner chose it.
+A task branch carries the installation's short name, a rejected push says the branch exists on the remote and which installation made it, and the guard against pushing to the default branch uses the repository's real default branch.
+A worktree whose change landed by squash is recognised as landed and cleaned up.
+Every task, branch and receipt records the installation that made it.
 
 - Evidence G02 | PASS | 620102de8e682ee442b528a274fbbb8d159409f0 | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23, two isolated Git projects and one controller concurrency slot | Start a real verification command, wait for the scheduler to report zero slots for a second project and verify that the queued command starts only after capacity is released | Local equipment with slot-based admission and bounded test commands | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47941593353/job/147056374620>
 - Evidence G05 | PASS | f85c511412866b1068c11bf0b91ef8c0555f5a5a | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23 executable and an isolated Git repository | Execute real verification commands and confirm the passing receipt binds the command, Git HEAD, worktree fingerprint and supplied environment digest, then verify that an edit during a successful command prevents a passing receipt | Local controller and Git operations with synthetic inputs | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47940578515/job/147052724605>
@@ -234,6 +244,10 @@ Refuse destructive cleanup of unlanded work.
 Acceptance: install on a clean machine for each supported platform, then connect a real account and project.
 Crash and recover.
 Uninstall while preserving explicitly retained data and unlanded work.
+A snapshot holds the whole state tree and restores on the same machine in a tested step; moving to another machine is a clone that gives the copy a new installation identity, new cache namespaces and new tokens.
+Every table has a version and ordered migrations, and an older build refuses a newer state.
+Finished tasks, sessions, journals and turn folders are archived on a schedule, so the controller's work per tick does not grow with history.
+The database file is owner-only wherever the controller is started.
 No unsupported native Windows or platform claim.
 Require platform-specific signing and release checks for every distributed artifact.
 Publication needs the owner's explicit approval at that time.
