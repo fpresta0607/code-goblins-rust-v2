@@ -62,6 +62,15 @@ A worker listed as running belongs to that session; if the session has ended, re
 8. Release: stable channel, signed and notarised installers on GitHub Releases, one-press updates, the installer for Ubuntu's missing tools.
 9. README with final screenshots, the update note, the website page, then publication on the owner's explicit approval.
 
+On December 8 the owner added a verification standard, to be built into that work as code and not left as prose:
+
+- A feature map: one typed list in the web app of every feature by its product name, how it is reached and what marks it on the page, checked against the tile kinds and launcher tools in code so that it cannot drift.
+- A driver that a worker calls to open a named feature against the fixture controller, run the in-page design checks in `apps/web/tests/inspect-ui.mjs` and save a picture, so that a worker verifies its own UI work without exploring the page each time.
+  Start both after the shell wiring branch merges, because that branch changes the feature set.
+- Each state machine the acceptance document names (agent install, update and rollback; CEO wakes and once-only decisions; the Away switch; the merge train) becomes an explicit transition function with a test that explores every event sequence up to a bound and asserts the contract's invariants.
+- TLA+ models, for the protocols that cross a controller restart or two clients, need Java and the TLC checker.
+  Neither is on this machine, nor is Lean; the owner was asked on December 8 whether to download Java and TLC.
+
 ## How to work here without losing time
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
