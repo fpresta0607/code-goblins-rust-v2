@@ -1,4 +1,5 @@
-import { workingLineText, type WorkingPhase } from "../working-phase";
+import type { GoblinActivity } from "../sprite-layout";
+import { goblinActivity, workingLineText, type WorkingPhase } from "../working-phase";
 import { WorkingGoblin } from "./working-goblin";
 
 const WORD_CLASSES = {
@@ -8,11 +9,12 @@ const WORD_CLASSES = {
   stopping: "text-muted",
 } as const;
 
-export function WorkingLine({ phase }: { phase: WorkingPhase }) {
+/** Without an activity the goblin shows what the phase alone says: it thinks while working. */
+export function WorkingLine({ phase, activity }: { phase: WorkingPhase; activity?: GoblinActivity }) {
   const { word, note } = workingLineText(phase);
   return (
     <div role="status" className="flex min-h-control-md items-center gap-3">
-      <WorkingGoblin />
+      <WorkingGoblin activity={activity ?? goblinActivity(phase.kind)} />
       <span className={`text-sm ${WORD_CLASSES[phase.kind]}`}>{word}</span>
       {note && <span className="text-xs text-muted">{note}</span>}
     </div>

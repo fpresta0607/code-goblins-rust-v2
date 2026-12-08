@@ -48,8 +48,9 @@
   --color-removed: var(--color-removed);
   --color-compacting: var(--color-compacting);
   --color-sprite-skin: var(--color-sprite-skin);
-  --color-sprite-visor: var(--color-sprite-visor);
-  --color-sprite-eye: var(--color-sprite-eye);
+  --color-sprite-shade: var(--color-sprite-shade);
+  --color-sprite-ink: var(--color-sprite-ink);
+  --color-sprite-glow: var(--color-sprite-glow);
 
   --color-background: var(--color-canvas);
   --color-foreground: var(--color-text);
@@ -117,25 +118,28 @@
   --background-image-brand: var(--gradient-brand);
 }
 
+/* One frame of the working goblin: a square window onto its strip of frames. */
 @utility sprite {
   --px: var(--sprite-cell);
-  position: relative;
-  display: inline-grid;
+  --sprite-frame: calc(var(--sprite-grid) * var(--px));
+  display: inline-block;
   flex: none;
-  grid-template-columns: repeat(11, var(--px));
-  grid-auto-rows: var(--px);
+  width: var(--sprite-frame);
+  height: var(--sprite-frame);
+  overflow: hidden;
+  vertical-align: middle;
   &[data-large] {
     --px: calc(2 * var(--sprite-cell));
   }
 }
 
-@utility sprite-eyes {
-  position: absolute;
-  top: calc(5 * var(--px));
-  left: calc(4 * var(--px));
-  display: grid;
-  grid-template-columns: repeat(3, var(--px));
-  grid-auto-rows: var(--px);
+/* The frames side by side. The component steps it a whole frame at a time. */
+@utility sprite-strip {
+  display: block;
+  width: auto;
+  max-width: none;
+  height: 100%;
+  shape-rendering: crispEdges;
 }
 
 @utility pip {
