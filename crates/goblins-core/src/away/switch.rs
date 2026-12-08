@@ -1,20 +1,17 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const MAX_OWNER_WORDS_CHARS: usize = 500;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OwnerSurface {
-    App,
-    Terminal,
-}
+pub const MAX_OWNER_WORDS_CHARS: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Switcher {
-    Owner { from: OwnerSurface },
-    CeoAtOwnersWords { owner_words: String },
+    OwnerApi,
+    CeoAtOwnersMessage {
+        chat_id: String,
+        turn_id: String,
+        owner_words: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,16 +39,9 @@ pub enum Switch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Requester {
-    Owner { from: OwnerSurface },
-    Ceo { owner_words: Option<String> },
-    Goblin,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    TurnOn(Requester),
-    TurnOff(Requester),
+    TurnOn(Switcher),
+    TurnOff(Switcher),
     SaveReport,
 }
 
@@ -73,15 +63,19 @@ pub enum Transition {
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum Refusal {
     #[error(
-        "Away is the owner's switch: he turns it on or off from the app or his own terminal, and the assigned CEO only when it quotes his own words asking for it"
+        "Away is the owner's switch: he turns it on or off through his own app or terminal, and the assigned CEO only at a message he sent it asking for that"
     )]
     NotTheOwnersSwitch,
     #[error(
-        "the CEO switches Away only with the owner's own words asking for it, quoted in 1 to {MAX_OWNER_WORDS_CHARS} characters"
+        "the CEO switches Away only by quoting, in 1 to {MAX_OWNER_WORDS_CHARS} characters, a message the owner sent it asking for that"
     )]
     MissingOwnerWords,
     #[error(
-        "Away's switch cannot be read ({reason}); nothing is decided or landed until the owner resets it by turning Away off from the app or his own terminal"
+        "the quoted words are not the whole of a message the owner sent in the CEO conversation since Away was last switched, or that message already switched it once"
+    )]
+    OwnerWordsNotFound,
+    #[error(
+        "Away's switch cannot be read ({reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal"
     )]
     Unreadable { reason: String },
     #[error(
@@ -92,6 +86,10 @@ pub enum Refusal {
     NotAway,
     #[error("only a stretch of Away that is turning off saves a return report")]
     NothingToReport,
+    #[error(
+        "{step} is the owner's alone, and while Away is on or its switch cannot be read Goblins does not do it; the owner turns Away off first"
+    )]
+    OwnersStep { step: String },
 }
 
 pub fn owner_words(text: &str) -> Result<String, Refusal> {
@@ -102,40 +100,23 @@ pub fn owner_words(text: &str) -> Result<String, Refusal> {
     Ok(words)
 }
 
-fn switcher(requester: Requester) -> Result<Switcher, Refusal> {
-    match requester {
-        Requester::Owner { from } => Ok(Switcher::Owner { from }),
-        Requester::Ceo {
-            owner_words: Some(text),
-        } => Ok(Switcher::CeoAtOwnersWords {
-            owner_words: owner_words(&text)?,
-        }),
-        Requester::Ceo { owner_words: None } => Err(Refusal::MissingOwnerWords),
-        Requester::Goblin => Err(Refusal::NotTheOwnersSwitch),
-    }
-}
-
 pub fn transition(switch: &Switch, event: Event, moment: Moment) -> Result<Transition, Refusal> {
     match event {
-        Event::TurnOn(requester) => {
-            let by = switcher(requester)?;
-            match switch {
-                Switch::Off => Ok(Transition::TurnOn {
-                    stretch: Stretch {
-                        id: moment.new_stretch_id,
-                        since_ms: moment.now_ms,
-                        turned_on_by: by,
-                    },
-                }),
-                Switch::On { .. } => Ok(Transition::Unchanged),
-                Switch::TurningOff { .. } => Err(Refusal::TurningOff),
-                Switch::Unreadable { reason } => Err(Refusal::Unreadable {
-                    reason: reason.clone(),
-                }),
-            }
-        }
-        Event::TurnOff(requester) => {
-            let by = switcher(requester)?;
+        Event::TurnOn(by) => match switch {
+            Switch::Off => Ok(Transition::TurnOn {
+                stretch: Stretch {
+                    id: moment.new_stretch_id,
+                    since_ms: moment.now_ms,
+                    turned_on_by: by,
+                },
+            }),
+            Switch::On { .. } => Ok(Transition::Unchanged),
+            Switch::TurningOff { .. } => Err(Refusal::TurningOff),
+            Switch::Unreadable { reason } => Err(Refusal::Unreadable {
+                reason: reason.clone(),
+            }),
+        },
+        Event::TurnOff(by) => {
             let ending = Ending {
                 ended_at_ms: moment.now_ms,
                 turned_off_by: by,
@@ -146,9 +127,7 @@ pub fn transition(switch: &Switch, event: Event, moment: Moment) -> Result<Trans
                     stretch: stretch.clone(),
                     ending,
                 }),
-                Switch::Unreadable { reason }
-                    if matches!(ending.turned_off_by, Switcher::Owner { .. }) =>
-                {
+                Switch::Unreadable { reason } if ending.turned_off_by == Switcher::OwnerApi => {
                     Ok(Transition::ResetToOff {
                         ending,
                         unreadable: reason.clone(),
@@ -178,9 +157,15 @@ pub fn recovery(switch: &Switch) -> Option<Event> {
 
 fn is_consistent_switcher(switcher: &Switcher) -> bool {
     match switcher {
-        Switcher::Owner { .. } => true,
-        Switcher::CeoAtOwnersWords { owner_words: words } => {
-            owner_words(words).as_deref() == Ok(words.as_str())
+        Switcher::OwnerApi => true,
+        Switcher::CeoAtOwnersMessage {
+            chat_id,
+            turn_id,
+            owner_words: words,
+        } => {
+            !chat_id.is_empty()
+                && !turn_id.is_empty()
+                && owner_words(words).as_deref() == Ok(words.as_str())
         }
     }
 }
@@ -236,6 +221,10 @@ impl Switch {
         }
     }
 
+    pub fn is_silencing_the_owner(&self) -> bool {
+        matches!(self, Switch::On { .. } | Switch::Unreadable { .. })
+    }
+
     pub fn ceo_may_decide(&self) -> Result<&Stretch, Refusal> {
         match self {
             Switch::On { stretch } => Ok(stretch),
@@ -253,5 +242,12 @@ impl Switch {
             }),
             _ => Ok(()),
         }
+    }
+
+    pub fn owners_step(&self, step: &str) -> Result<(), Refusal> {
+        if self.is_silencing_the_owner() {
+            return Err(Refusal::OwnersStep { step: step.into() });
+        }
+        Ok(())
     }
 }

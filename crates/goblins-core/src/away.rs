@@ -7,20 +7,22 @@ pub use record::{
     Subject,
 };
 pub use report::{
-    DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
+    Act, DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
 };
 pub use switch::{
-    Ending, Event, MAX_OWNER_WORDS_CHARS, Moment, OwnerSurface, Refusal, Requester, Stretch,
-    Switch, Switcher, Transition, owner_words, recovery, transition,
+    Ending, Event, MAX_OWNER_WORDS_CHARS, Moment, Refusal, Stretch, Switch, Switcher, Transition,
+    owner_words, recovery, transition,
 };
 
 use crate::{
+    ceo_wake::{CEO_STARTUP_TURN_ID, WAKE_ID_PREFIX},
     portfolio_queue::ProposalDecision,
     questions::{Answer, Question},
     state::{Clock, Result as StateResult, StateError, StateStore},
 };
 use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use thiserror::Error;
 use uuid::Uuid;
@@ -51,10 +53,18 @@ impl From<serde_json::Error> for AwayError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Requester {
+    OwnerApi,
+    Ceo { owner_words: Option<String> },
+    Goblin,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RoutedKind {
     Question,
     Proposal,
+    Held,
 }
 
 impl RoutedKind {
@@ -62,6 +72,7 @@ impl RoutedKind {
         match self {
             RoutedKind::Question => "question",
             RoutedKind::Proposal => "proposal",
+            RoutedKind::Held => "held",
         }
     }
 }
@@ -95,6 +106,14 @@ pub struct Change {
     pub changed_at_ms: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldPermission {
+    pub chat_id: String,
+    pub request_id: String,
+    pub title: String,
+    pub created_at_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Raised {
@@ -120,58 +139,37 @@ pub struct AwayStatus {
     pub last_report: Option<String>,
 }
 
-fn raised(db: &Connection, stretch: &Stretch) -> Result<Vec<Raised>, AwayError> {
-    let mut raised = Vec::new();
-    let mut questions = db.prepare(
-        "SELECT r.task_id,q.question FROM away_routed_v1 r
-         JOIN owner_questions q ON q.project_id=r.project_id AND q.id=r.item_id
-         WHERE r.kind='question' AND r.stretch_id=?1 AND q.answer IS NULL
-         ORDER BY q.created_at_ms,q.project_id,q.id",
-    )?;
-    let rows = questions.query_map([&stretch.id], |row| {
-        Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for row in rows {
-        let (task_id, body) = row?;
-        let question: Question = serde_json::from_str(&body)?;
-        raised.push(Raised::Question {
-            project_id: question.project_id,
-            question_id: question.id,
-            task_id,
-            prompt: question.prompt,
-            choices: question.choices,
-            recommended: question.recommended,
-        });
-    }
-    let mut proposals = db.prepare(
-        "SELECT r.item_id,json_extract(p.body,'$.spec.title') FROM away_routed_v1 r
-         JOIN portfolio_proposals_v1 p ON p.id=r.item_id
-         WHERE r.kind='proposal' AND r.stretch_id=?1
-           AND NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 s WHERE s.proposal_id=p.id)
-         ORDER BY p.rowid",
-    )?;
-    raised.extend(
-        proposals
-            .query_map([&stretch.id], |row| {
-                Ok(Raised::Proposal {
-                    proposal_id: row.get(0)?,
-                    title: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-    );
-    Ok(raised)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProposalRouting {
+    DecideWhileAway,
+    HeldWhileUnreadable,
+    OwnerReview,
+}
+
+enum Switching {
+    On(Requester),
+    Off(Requester),
+    SaveReport,
+}
+
+struct Silence {
+    id: String,
+    since_ms: i64,
 }
 
 pub(crate) fn create_schema(db: &Connection) -> StateResult<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS away_switch_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stored TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS away_switch_log_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,stretch_id TEXT,entry TEXT NOT NULL CHECK(json_valid(entry)),at_ms INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS away_routed_v1(kind TEXT NOT NULL CHECK(kind IN ('question','proposal')),project_id TEXT NOT NULL,item_id TEXT NOT NULL,stretch_id TEXT NOT NULL,task_id TEXT,PRIMARY KEY(kind,project_id,item_id));
-         CREATE INDEX IF NOT EXISTS away_routed_by_stretch_v1 ON away_routed_v1(stretch_id,kind);
+         CREATE TABLE IF NOT EXISTS away_switch_log_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,stretch_id TEXT,entry TEXT NOT NULL CHECK(json_valid(entry)),at_ms INTEGER NOT NULL,turns_seen INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS away_owner_messages_v1(chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,stretch_id TEXT NOT NULL,used_at_ms INTEGER NOT NULL,PRIMARY KEY(chat_id,turn_id));
+         CREATE TABLE IF NOT EXISTS away_routed_v1(kind TEXT NOT NULL CHECK(kind IN ('question','proposal','held')),project_id TEXT NOT NULL,item_id TEXT NOT NULL,silence_id TEXT NOT NULL,task_id TEXT,PRIMARY KEY(kind,project_id,item_id));
+         CREATE INDEX IF NOT EXISTS away_routed_by_silence_v1 ON away_routed_v1(silence_id,kind);
          CREATE TABLE IF NOT EXISTS away_records_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,stretch_id TEXT NOT NULL,request_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),recorded_at_ms INTEGER NOT NULL,UNIQUE(stretch_id,request_id));
          CREATE TABLE IF NOT EXISTS away_reports_v1(stretch_id TEXT PRIMARY KEY,report TEXT NOT NULL CHECK(json_valid(report)),saved_at_ms INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS away_changes_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,record_seq INTEGER NOT NULL UNIQUE REFERENCES away_records_v1(seq),text TEXT NOT NULL,changed_at_ms INTEGER NOT NULL);",
+         CREATE TABLE IF NOT EXISTS away_changes_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,record_seq INTEGER NOT NULL UNIQUE REFERENCES away_records_v1(seq),text TEXT NOT NULL,changed_at_ms INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS away_acts_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,silence_id TEXT NOT NULL,act TEXT NOT NULL CHECK(json_valid(act)),at_ms INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS away_acts_by_silence_v1 ON away_acts_v1(silence_id);
+         CREATE TABLE IF NOT EXISTS away_held_permissions_v1(chat_id TEXT NOT NULL,request_id TEXT NOT NULL,silence_id TEXT NOT NULL,held TEXT NOT NULL CHECK(json_valid(held)),PRIMARY KEY(chat_id,request_id));",
     )?;
     db.execute(
         "INSERT OR IGNORE INTO away_switch_v1(singleton,stored) VALUES(1,?1)",
@@ -199,51 +197,232 @@ pub(crate) fn read_switch(db: &Connection) -> StateResult<Switch> {
     })
 }
 
+fn refused(refusal: Refusal) -> StateError {
+    StateError::InvalidInput(refusal.to_string())
+}
+
 pub(crate) fn require_readable(db: &Connection) -> StateResult<()> {
-    read_switch(db)?
-        .require_readable()
-        .map_err(|refusal| StateError::InvalidInput(refusal.to_string()))
+    read_switch(db)?.require_readable().map_err(refused)
 }
 
-pub(crate) fn refuse_owner_question_while_away(db: &Connection) -> StateResult<()> {
-    if read_switch(db)?.away_stretch().is_some() {
-        return Err(StateError::InvalidInput(
-            "Away is on, so nothing is asked of the owner: decide it yourself with goblins_away_decide, or record a step only he can take with goblins_away_hold".into(),
-        ));
+fn open_stretch(db: &Connection) -> StateResult<Option<Stretch>> {
+    let entry: Option<String> = db
+        .query_row(
+            "SELECT entry FROM away_switch_log_v1 l WHERE json_extract(entry,'$.to')='on'
+               AND NOT EXISTS(SELECT 1 FROM away_reports_v1 r WHERE r.stretch_id=l.stretch_id)
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match entry
+        .as_deref()
+        .map(serde_json::from_str::<SwitchLogEntry>)
+        .transpose()?
+    {
+        Some(SwitchLogEntry::On { stretch }) => Ok(Some(stretch)),
+        Some(_) => Err(StateError::InvalidInput(
+            "the Away switch log holds an unexpected entry".into(),
+        )),
+        None => Ok(None),
     }
-    Ok(())
 }
 
-pub(crate) fn route_if_away(
+fn silence(db: &Connection) -> StateResult<Option<Silence>> {
+    Ok(match read_switch(db)? {
+        Switch::On { stretch } => Some(Silence {
+            id: stretch.id,
+            since_ms: stretch.since_ms,
+        }),
+        Switch::Unreadable { .. } => Some(match open_stretch(db)? {
+            Some(stretch) => Silence {
+                id: stretch.id,
+                since_ms: stretch.since_ms,
+            },
+            None => {
+                let (seq, at_ms): (i64, i64) = db.query_row(
+                    "SELECT COALESCE(MAX(seq),0),COALESCE(MAX(at_ms),0) FROM away_switch_log_v1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                Silence {
+                    id: format!("unreadable-after-{seq}"),
+                    since_ms: at_ms,
+                }
+            }
+        }),
+        Switch::Off | Switch::TurningOff { .. } => None,
+    })
+}
+
+pub(crate) fn silenced_since(db: &Connection) -> StateResult<Option<i64>> {
+    Ok(silence(db)?.map(|silence| silence.since_ms))
+}
+
+pub(crate) fn refuse_owner_question_while_silenced(db: &Connection) -> StateResult<()> {
+    match read_switch(db)? {
+        Switch::On { .. } => Err(StateError::InvalidInput(
+            "Away is on, so nothing is asked of the owner: decide it yourself with goblins_away_decide, or record a step only he can take with goblins_away_hold".into(),
+        )),
+        Switch::Unreadable { reason } => Err(StateError::InvalidInput(format!(
+            "Away's switch cannot be read ({reason}), so nothing is asked of the owner and nothing is decided until he resets it"
+        ))),
+        Switch::Off | Switch::TurningOff { .. } => Ok(()),
+    }
+}
+
+pub(crate) fn route_while_silenced(
     db: &Connection,
     kind: RoutedKind,
     project_id: &str,
     item_id: &str,
     task_id: Option<&str>,
 ) -> StateResult<()> {
-    if let Some(stretch) = read_switch(db)?.away_stretch() {
+    if let Some(silence) = silence(db)? {
         db.execute(
-            "INSERT OR IGNORE INTO away_routed_v1(kind,project_id,item_id,stretch_id,task_id) VALUES(?1,?2,?3,?4,?5)",
-            params![kind.name(), project_id, item_id, stretch.id, task_id],
+            "INSERT OR IGNORE INTO away_routed_v1(kind,project_id,item_id,silence_id,task_id) VALUES(?1,?2,?3,?4,?5)",
+            params![kind.name(), project_id, item_id, silence.id, task_id],
         )?;
     }
     Ok(())
 }
 
-pub(crate) fn routed_while_away(
+pub(crate) fn silenced_items(
     db: &Connection,
-    kind: RoutedKind,
+    kinds: &[RoutedKind],
 ) -> StateResult<BTreeSet<(String, String)>> {
-    let Some(stretch) = read_switch(db)?.away_stretch().cloned() else {
+    let Some(silence) = silence(db)? else {
         return Ok(BTreeSet::new());
     };
+    let mut items = BTreeSet::new();
     let mut statement = db
-        .prepare("SELECT project_id,item_id FROM away_routed_v1 WHERE kind=?1 AND stretch_id=?2")?;
-    Ok(statement
-        .query_map(params![kind.name(), stretch.id], |row| {
+        .prepare("SELECT project_id,item_id FROM away_routed_v1 WHERE kind=?1 AND silence_id=?2")?;
+    for kind in kinds {
+        for row in statement.query_map(params![kind.name(), silence.id], |row| {
             Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+        })? {
+            items.insert(row?);
+        }
+    }
+    Ok(items)
+}
+
+pub(crate) fn record_act(db: &Connection, act: &Act, now: i64) -> StateResult<()> {
+    if let Some(silence) = silence(db)? {
+        db.execute(
+            "INSERT INTO away_acts_v1(silence_id,act,at_ms) VALUES(?1,?2,?3)",
+            params![silence.id, serde_json::to_string(act)?, now],
+        )?;
+    }
+    Ok(())
+}
+
+fn owners_message(db: &Connection, quoted: &str) -> Result<Switcher, AwayError> {
+    let words = owner_words(quoted)?;
+    let chat_id: String = db
+        .query_row(
+            "SELECT chat_id FROM portfolio_ceo_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Refusal::NotTheOwnersSwitch)?;
+    let mut statement = db.prepare(
+        "SELECT t.id,json_extract(t.stored,'$.record.text') FROM harness_turns t WHERE t.chat_id=?1
+           AND t.rowid>COALESCE((SELECT turns_seen FROM away_switch_log_v1 ORDER BY seq DESC LIMIT 1),0)
+           AND NOT EXISTS(SELECT 1 FROM away_owner_messages_v1 m WHERE m.chat_id=t.chat_id AND m.turn_id=t.id)
+         ORDER BY t.rowid DESC",
+    )?;
+    let rows = statement.query_map([&chat_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    for row in rows {
+        let (turn_id, text) = row?;
+        let is_owners = !turn_id.starts_with(WAKE_ID_PREFIX) && turn_id != CEO_STARTUP_TURN_ID;
+        let is_quoted_whole = text
+            .as_deref()
+            .is_some_and(|text| owner_words(text).as_ref() == Ok(&words));
+        if is_owners && is_quoted_whole {
+            return Ok(Switcher::CeoAtOwnersMessage {
+                chat_id,
+                turn_id,
+                owner_words: words,
+            });
+        }
+    }
+    Err(Refusal::OwnerWordsNotFound.into())
+}
+
+fn authorize(db: &Connection, requester: Requester) -> Result<Switcher, AwayError> {
+    match requester {
+        Requester::OwnerApi => Ok(Switcher::OwnerApi),
+        Requester::Ceo {
+            owner_words: Some(words),
+        } => owners_message(db, &words),
+        Requester::Ceo { owner_words: None } => Err(Refusal::MissingOwnerWords.into()),
+        Requester::Goblin => Err(Refusal::NotTheOwnersSwitch.into()),
+    }
+}
+
+fn spend_owners_message(
+    db: &Connection,
+    switcher: &Switcher,
+    stretch: &Stretch,
+    now: i64,
+) -> Result<(), AwayError> {
+    if let Switcher::CeoAtOwnersMessage {
+        chat_id, turn_id, ..
+    } = switcher
+    {
+        db.execute(
+            "INSERT INTO away_owner_messages_v1(chat_id,turn_id,stretch_id,used_at_ms) VALUES(?1,?2,?3,?4)",
+            params![chat_id, turn_id, stretch.id, now],
+        )?;
+    }
+    Ok(())
+}
+
+fn raised(db: &Connection, stretch: &Stretch) -> Result<Vec<Raised>, AwayError> {
+    let mut raised = Vec::new();
+    let mut questions = db.prepare(
+        "SELECT r.task_id,q.question FROM away_routed_v1 r
+         JOIN owner_questions q ON q.project_id=r.project_id AND q.id=r.item_id
+         WHERE r.kind='question' AND r.silence_id=?1 AND q.answer IS NULL
+         ORDER BY q.created_at_ms,q.project_id,q.id",
+    )?;
+    let rows = questions.query_map([&stretch.id], |row| {
+        Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (task_id, body) = row?;
+        let question: Question = serde_json::from_str(&body)?;
+        raised.push(Raised::Question {
+            project_id: question.project_id,
+            question_id: question.id,
+            task_id,
+            prompt: question.prompt,
+            choices: question.choices,
+            recommended: question.recommended,
+        });
+    }
+    let mut proposals = db.prepare(
+        "SELECT r.item_id,json_extract(p.body,'$.spec.title') FROM away_routed_v1 r
+         JOIN portfolio_proposals_v1 p ON p.id=r.item_id
+         WHERE r.kind='proposal' AND r.silence_id=?1
+           AND NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 s WHERE s.proposal_id=p.id)
+         ORDER BY p.rowid",
+    )?;
+    raised.extend(
+        proposals
+            .query_map([&stretch.id], |row| {
+                Ok(Raised::Proposal {
+                    proposal_id: row.get(0)?,
+                    title: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+    );
+    Ok(raised)
 }
 
 fn routed_task(
@@ -255,7 +434,7 @@ fn routed_task(
 ) -> Result<Option<String>, AwayError> {
     let routed: Option<Option<String>> = db
         .query_row(
-            "SELECT task_id FROM away_routed_v1 WHERE kind=?1 AND project_id=?2 AND item_id=?3 AND stretch_id=?4",
+            "SELECT task_id FROM away_routed_v1 WHERE kind=?1 AND project_id=?2 AND item_id=?3 AND silence_id=?4",
             params![kind.name(), project_id, item_id, stretch.id],
             |row| row.get(0),
         )
@@ -285,36 +464,44 @@ fn write_switch(
         SwitchLogEntry::Reset { stretch, .. } => stretch.as_ref().map(|stretch| stretch.id.clone()),
     };
     db.execute(
-        "INSERT INTO away_switch_log_v1(stretch_id,entry,at_ms) VALUES(?1,?2,?3)",
+        "INSERT INTO away_switch_log_v1(stretch_id,entry,at_ms,turns_seen)
+         VALUES(?1,?2,?3,(SELECT COALESCE(MAX(rowid),0) FROM harness_turns))",
         params![stretch_id, serde_json::to_string(entry)?, now],
     )?;
     Ok(())
 }
 
-fn open_stretch(db: &Connection) -> Result<Option<Stretch>, AwayError> {
-    let entry: Option<String> = db
+fn owner_card(
+    db: &Connection,
+    stretch: &Stretch,
+    request_id: &str,
+) -> Result<OwnerCard, AwayError> {
+    let project_id: String = db
         .query_row(
-            "SELECT entry FROM away_switch_log_v1 l WHERE json_extract(entry,'$.to')='on'
-               AND NOT EXISTS(SELECT 1 FROM away_reports_v1 r WHERE r.stretch_id=l.stretch_id)
-             ORDER BY seq DESC LIMIT 1",
+            "SELECT project_id FROM portfolio_ceo_v1 WHERE singleton=1",
             [],
             |row| row.get(0),
         )
-        .optional()?;
-    match entry
-        .as_deref()
-        .map(serde_json::from_str::<SwitchLogEntry>)
-        .transpose()?
-    {
-        Some(SwitchLogEntry::On { stretch }) => Ok(Some(stretch)),
-        Some(_) => Err(AwayError::Invalid(
-            "the switch log holds an unexpected entry".into(),
-        )),
-        None => Ok(None),
-    }
+        .optional()?
+        .ok_or_else(|| AwayError::NotFound("no CEO is assigned".into()))?;
+    Ok(OwnerCard {
+        project_id,
+        question_id: format!(
+            "away-{}",
+            hex::encode(Sha256::digest(serde_json::to_vec(&(
+                &stretch.id,
+                request_id
+            ))?))
+        ),
+    })
 }
 
-fn owner_card_question(record: &Record) -> Option<(Question, &OwnerCard)> {
+fn raise_card(
+    db: &Connection,
+    stretch: &Stretch,
+    record: &Record,
+    now: i64,
+) -> Result<(), AwayError> {
     let Record::LeftForOwner {
         what,
         why,
@@ -325,47 +512,25 @@ fn owner_card_question(record: &Record) -> Option<(Question, &OwnerCard)> {
         ..
     } = record
     else {
-        return None;
+        return Ok(());
     };
-    Some((
-        Question {
-            id: card.question_id.clone(),
-            project_id: card.project_id.clone(),
-            prompt: format!(
-                "{what}\n\nThis waited for you while you were away because {}.\n\nWhat the CEO found: {evidence}",
-                why.plain()
-            ),
-            choices: options.clone(),
-            recommended: options.iter().position(|option| option == recommended),
-        },
-        card,
-    ))
-}
-
-fn save_report(
-    db: &Connection,
-    stretch: &Stretch,
-    ending: &Ending,
-    is_reset: bool,
-    now: i64,
-) -> Result<(), AwayError> {
-    let built = report::build(db, stretch, ending, is_reset, now)?;
+    let question = Question {
+        id: card.question_id.clone(),
+        project_id: card.project_id.clone(),
+        prompt: format!(
+            "{what}\n\nThis waited for you while you were away because {}.\n\nWhat the CEO found: {evidence}",
+            why.plain()
+        ),
+        choices: options.clone(),
+        recommended: options.iter().position(|option| option == recommended),
+    };
+    crate::questions::validate(&question)?;
+    crate::questions::ask_in(db, &question, now)?;
     db.execute(
-        "INSERT INTO away_reports_v1(stretch_id,report,saved_at_ms) VALUES(?1,?2,?3)",
-        params![stretch.id, serde_json::to_string(&built)?, now],
+        "INSERT OR IGNORE INTO away_routed_v1(kind,project_id,item_id,silence_id,task_id) VALUES('held',?1,?2,?3,NULL)",
+        params![card.project_id, card.question_id, stretch.id],
     )?;
-    for stored in report::records(db, &stretch.id)? {
-        if let Some((question, card)) = owner_card_question(&stored.record) {
-            crate::questions::validate(&question)?;
-            crate::questions::ask_in(db, &question, now)?;
-            crate::ceo_wake::track_question(
-                db,
-                &card.project_id,
-                &card.question_id,
-                &card.request_id,
-            )?;
-        }
-    }
+    crate::ceo_wake::track_question(db, &card.project_id, &card.question_id, &card.question_id)?;
     Ok(())
 }
 
@@ -374,9 +539,24 @@ fn existing_record(
     stretch: &Stretch,
     request_id: &str,
 ) -> Result<Option<StoredRecord>, AwayError> {
-    Ok(report::records(db, &stretch.id)?
-        .into_iter()
-        .find(|stored| stored.request_id == request_id))
+    let found: Option<(i64, String, i64)> = db
+        .query_row(
+            "SELECT seq,record,recorded_at_ms FROM away_records_v1 WHERE stretch_id=?1 AND request_id=?2",
+            params![stretch.id, request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    found
+        .map(|(seq, record, recorded_at_ms)| {
+            Ok(StoredRecord {
+                seq,
+                stretch_id: stretch.id.clone(),
+                request_id: request_id.to_owned(),
+                recorded_at_ms,
+                record: serde_json::from_str(&record)?,
+            })
+        })
+        .transpose()
 }
 
 fn insert_record(
@@ -399,13 +579,24 @@ fn insert_record(
     })
 }
 
-fn same_or_refused(existing: StoredRecord, record: &Record) -> Result<StoredRecord, AwayError> {
-    if &existing.record != record {
-        return Err(AwayError::Invalid(
+fn record_once(
+    db: &Connection,
+    stretch: &Stretch,
+    request_id: &str,
+    record: Record,
+    now: i64,
+) -> Result<StoredRecord, AwayError> {
+    match existing_record(db, stretch, request_id)? {
+        Some(existing) if existing.record == record => Ok(existing),
+        Some(_) => Err(AwayError::Invalid(
             "this id already records another decision in this stretch of Away".into(),
-        ));
+        )),
+        None => {
+            let stored = insert_record(db, stretch, request_id, record, now)?;
+            raise_card(db, stretch, &stored.record, now)?;
+            Ok(stored)
+        }
     }
-    Ok(existing)
 }
 
 fn decide_question(
@@ -484,6 +675,22 @@ fn decide_proposal(
     Ok(())
 }
 
+fn save_report(
+    db: &Connection,
+    stretch: &Stretch,
+    ending: &Ending,
+    is_reset: bool,
+    now: i64,
+) -> Result<(), AwayError> {
+    let built = report::build(db, stretch, ending, is_reset, now);
+    db.execute(
+        "INSERT INTO away_reports_v1(stretch_id,report,saved_at_ms) VALUES(?1,?2,?3)
+         ON CONFLICT(stretch_id) DO NOTHING",
+        params![stretch.id, serde_json::to_string(&built)?, now],
+    )?;
+    Ok(())
+}
+
 pub struct Away(StateStore);
 
 impl Away {
@@ -504,6 +711,14 @@ impl Away {
 
     pub async fn switch(&self) -> Result<Switch, AwayError> {
         self.run(|db, _| Ok(read_switch(db)?)).await
+    }
+
+    pub async fn owners_step(&self, step: &'static str) -> Result<(), AwayError> {
+        Ok(self.switch().await?.owners_step(step)?)
+    }
+
+    pub async fn require_readable(&self) -> Result<(), AwayError> {
+        Ok(self.switch().await?.require_readable()?)
     }
 
     pub async fn status(&self) -> Result<AwayStatus, AwayError> {
@@ -536,11 +751,16 @@ impl Away {
         .await
     }
 
-    async fn apply(&self, event: Event) -> Result<Switch, AwayError> {
+    async fn apply(&self, switching: Switching) -> Result<Switch, AwayError> {
         let new_stretch_id = format!("away-{}", Uuid::new_v4().simple());
         self.run(move |db, clock| {
             let tx = db.transaction()?;
             let current = read_switch(&tx)?;
+            let event = match switching {
+                Switching::On(requester) => Event::TurnOn(authorize(&tx, requester)?),
+                Switching::Off(requester) => Event::TurnOff(authorize(&tx, requester)?),
+                Switching::SaveReport => Event::SaveReport,
+            };
             let now = clock.now_ms();
             let moment = Moment {
                 now_ms: now,
@@ -549,6 +769,7 @@ impl Away {
             let next = match transition(&current, event, moment)? {
                 Transition::Unchanged => return Ok(current),
                 Transition::TurnOn { stretch } => {
+                    spend_owners_message(&tx, &stretch.turned_on_by, &stretch, now)?;
                     let next = Switch::On {
                         stretch: stretch.clone(),
                     };
@@ -556,6 +777,7 @@ impl Away {
                     next
                 }
                 Transition::BeginTurningOff { stretch, ending } => {
+                    spend_owners_message(&tx, &ending.turned_off_by, &stretch, now)?;
                     let next = Switch::TurningOff {
                         stretch: stretch.clone(),
                         ending: ending.clone(),
@@ -603,39 +825,38 @@ impl Away {
     }
 
     pub async fn turn_on(&self, requester: Requester) -> Result<Switch, AwayError> {
-        self.apply(Event::TurnOn(requester)).await
+        self.apply(Switching::On(requester)).await
     }
 
     pub async fn turn_off(&self, requester: Requester) -> Result<Switch, AwayError> {
-        match self.apply(Event::TurnOff(requester)).await? {
-            Switch::TurningOff { .. } => self.apply(Event::SaveReport).await,
+        match self.apply(Switching::Off(requester)).await? {
+            Switch::TurningOff { .. } => self.apply(Switching::SaveReport).await,
             switch => Ok(switch),
         }
     }
 
     pub async fn tick(&self) -> Result<(), AwayError> {
-        if let Some(event) = recovery(&self.switch().await?) {
-            self.apply(event).await?;
+        if recovery(&self.switch().await?).is_some() {
+            self.apply(Switching::SaveReport).await?;
         }
         Ok(())
     }
 
-    pub async fn decide(
-        &self,
-        request: DecisionRequest,
-        card: OwnerCard,
-    ) -> Result<StoredRecord, AwayError> {
+    pub async fn decide(&self, request: DecisionRequest) -> Result<StoredRecord, AwayError> {
         request.validate()?;
         self.run(move |db, clock| {
             let tx = db.transaction()?;
             let stretch = read_switch(&tx)?.ceo_may_decide()?.clone();
             let now = clock.now_ms();
             if request.deletes_data {
-                let record = request.left_for_owner(card);
-                let stored = match existing_record(&tx, &stretch, &request.id)? {
-                    Some(existing) => same_or_refused(existing, &record)?,
-                    None => insert_record(&tx, &stretch, &request.id, record, now)?,
-                };
+                let card = owner_card(&tx, &stretch, &request.id)?;
+                let stored = record_once(
+                    &tx,
+                    &stretch,
+                    &request.id,
+                    request.left_for_owner(card),
+                    now,
+                )?;
                 tx.commit()?;
                 return Ok(stored);
             }
@@ -644,7 +865,7 @@ impl Away {
                     Record::Decided { task_id, .. } => task_id.clone(),
                     Record::LeftForOwner { .. } => None,
                 };
-                return same_or_refused(existing, &request.decided(task_id));
+                return record_once(&tx, &stretch, &request.id, request.decided(task_id), now);
             }
             let task_id = match &request.subject {
                 Subject::Choice => None,
@@ -657,27 +878,26 @@ impl Away {
                     None
                 }
             };
-            let stored = insert_record(&tx, &stretch, &request.id, request.decided(task_id), now)?;
+            let stored = record_once(&tx, &stretch, &request.id, request.decided(task_id), now)?;
             tx.commit()?;
             Ok(stored)
         })
         .await
     }
 
-    pub async fn hold(
-        &self,
-        request: HoldRequest,
-        card: OwnerCard,
-    ) -> Result<StoredRecord, AwayError> {
+    pub async fn hold(&self, request: HoldRequest) -> Result<StoredRecord, AwayError> {
         request.validate()?;
         self.run(move |db, clock| {
             let tx = db.transaction()?;
             let stretch = read_switch(&tx)?.ceo_may_decide()?.clone();
-            let record = request.record(card);
-            let stored = match existing_record(&tx, &stretch, &request.id)? {
-                Some(existing) => same_or_refused(existing, &record)?,
-                None => insert_record(&tx, &stretch, &request.id, record, clock.now_ms())?,
-            };
+            let card = owner_card(&tx, &stretch, &request.id)?;
+            let stored = record_once(
+                &tx,
+                &stretch,
+                &request.id,
+                request.record(card),
+                clock.now_ms(),
+            )?;
             tx.commit()?;
             Ok(stored)
         })
@@ -700,12 +920,13 @@ impl Away {
                     |row| row.get(0),
                 )
                 .optional()?;
-            let record: Record = serde_json::from_str(
-                &record.ok_or_else(|| AwayError::NotFound("no Away decision has that number".into()))?,
-            )?;
+            let record: Record = serde_json::from_str(&record.ok_or_else(|| {
+                AwayError::NotFound("no Away decision has that number".into())
+            })?)?;
             if !matches!(record, Record::Decided { .. }) {
                 return Err(AwayError::Invalid(
-                    "only a decision the CEO made is changed here; a step left for you is a card".into(),
+                    "only a decision the CEO made is changed here; a step left for you is a card"
+                        .into(),
                 ));
             }
             let existing: Option<Change> = tx
@@ -772,13 +993,41 @@ impl Away {
         .await
     }
 
-    pub(crate) async fn is_routed(
+    pub async fn note_held_permissions(&self, held: Vec<HeldPermission>) -> Result<(), AwayError> {
+        self.run(move |db, _| {
+            let tx = db.transaction()?;
+            if let Some(silence) = silence(&tx)? {
+                for permission in held {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO away_held_permissions_v1(chat_id,request_id,silence_id,held) VALUES(?1,?2,?3,?4)",
+                        params![
+                            permission.chat_id,
+                            permission.request_id,
+                            silence.id,
+                            serde_json::to_string(&permission)?
+                        ],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn proposal_routing(
         &self,
-        kind: RoutedKind,
-        project_id: String,
-        item_id: String,
-    ) -> Result<bool, AwayError> {
-        self.run(move |db, _| Ok(routed_while_away(db, kind)?.contains(&(project_id, item_id))))
-            .await
+        proposal_id: String,
+    ) -> Result<ProposalRouting, AwayError> {
+        self.run(move |db, _| {
+            let is_routed = silenced_items(db, &[RoutedKind::Proposal])?
+                .contains(&(String::new(), proposal_id));
+            Ok(match read_switch(db)? {
+                Switch::On { .. } if is_routed => ProposalRouting::DecideWhileAway,
+                Switch::Unreadable { .. } if is_routed => ProposalRouting::HeldWhileUnreadable,
+                _ => ProposalRouting::OwnerReview,
+            })
+        })
+        .await
     }
 }

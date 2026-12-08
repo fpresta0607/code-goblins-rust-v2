@@ -1,4 +1,6 @@
-use super::{AwayError, Ending, OwnerCard, OwnersReason, Record, StoredRecord, Stretch};
+use super::{
+    AwayError, Ending, HeldPermission, OwnerCard, OwnersReason, Record, StoredRecord, Stretch,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,24 @@ pub struct DecisionLine {
     #[serde(flatten)]
     pub decision: StoredRecord,
     pub change: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Act {
+    AnsweredQuestion {
+        project_id: String,
+        question_id: String,
+    },
+    ResolvedProposal {
+        proposal_id: String,
+        decision: String,
+    },
+    Delivery {
+        operation: String,
+        project_id: String,
+        operation_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +64,19 @@ pub enum NeedsOwner {
         title: String,
         project_id: String,
     },
+    Permission {
+        chat_id: String,
+        request_id: String,
+        title: String,
+        waiting_since_ms: i64,
+    },
+    ConnectorApproval {
+        project_id: String,
+        server_id: String,
+        operation_id: String,
+        tool: String,
+        waiting_since_ms: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,9 +87,11 @@ pub struct ReturnReport {
     pub finished: Vec<TaskLine>,
     pub decided_for_owner: Vec<DecisionLine>,
     pub decided_for_goblins: Vec<DecisionLine>,
+    pub done_through_owner_api: Vec<Act>,
     pub spent: String,
     pub needs_owner: Vec<NeedsOwner>,
     pub under_way: Vec<TaskLine>,
+    pub notes: Vec<String>,
     pub saved_at_ms: i64,
 }
 
@@ -101,15 +136,21 @@ fn task_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskLine> {
     })
 }
 
-pub(super) fn build(
+fn section<T>(
+    notes: &mut Vec<String>,
+    what: &str,
+    read: impl FnOnce() -> Result<T, AwayError>,
+) -> Option<T> {
+    read()
+        .inspect_err(|error| notes.push(format!("{what} could not be read: {error}")))
+        .ok()
+}
+
+fn finished(
     db: &Connection,
     stretch: &Stretch,
     ending: &Ending,
-    is_reset: bool,
-    now: i64,
-) -> Result<ReturnReport, AwayError> {
-    let mut finished = Vec::new();
-    let mut landings = Vec::new();
+) -> Result<Vec<(TaskLine, bool)>, AwayError> {
     let mut statement = db.prepare(&format!(
         "SELECT t.id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id'),
             json_extract(t.stored,'$.record.state'),
@@ -122,21 +163,15 @@ pub(super) fn build(
          WHERE json_extract(t.stored,'$.record.state') IN ('ready','cancelled') AND {NOT_ARCHIVED}
          ORDER BY t.id"
     ))?;
-    let rows = statement.query_map(params![stretch.since_ms, ending.ended_at_ms], |row| {
-        Ok((task_line(row)?, row.get::<_, bool>(4)?))
-    })?;
-    for row in rows {
-        let (line, is_landed) = row?;
-        if line.state == "ready" && !is_landed {
-            landings.push(NeedsOwner::Landing {
-                task_id: line.task_id.clone(),
-                title: line.title.clone(),
-                project_id: line.project_id.clone(),
-            });
-        }
-        finished.push(line);
-    }
-    let under_way = db
+    Ok(statement
+        .query_map(params![stretch.since_ms, ending.ended_at_ms], |row| {
+            Ok((task_line(row)?, row.get::<_, bool>(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn under_way(db: &Connection) -> Result<Vec<TaskLine>, AwayError> {
+    Ok(db
         .prepare(&format!(
             "SELECT t.id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id'),
                 json_extract(t.stored,'$.record.state')
@@ -145,11 +180,125 @@ pub(super) fn build(
              ORDER BY t.id"
         ))?
         .query_map([], task_line)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn acts(db: &Connection, stretch: &Stretch) -> Result<Vec<Act>, AwayError> {
+    let mut statement =
+        db.prepare("SELECT act FROM away_acts_v1 WHERE silence_id=?1 ORDER BY seq")?;
+    let rows = statement.query_map([&stretch.id], |row| row.get::<_, String>(0))?;
+    let mut acts = Vec::new();
+    for row in rows {
+        acts.push(serde_json::from_str(&row?)?);
+    }
+    Ok(acts)
+}
+
+fn waiting_questions(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
+    Ok(db
+        .prepare(
+            "SELECT q.project_id,q.id,json_extract(q.question,'$.prompt'),q.created_at_ms FROM owner_questions q
+             WHERE q.answer IS NULL
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=q.project_id)
+               AND NOT EXISTS(SELECT 1 FROM away_routed_v1 r
+                              WHERE r.kind='held' AND r.project_id=q.project_id AND r.item_id=q.id)
+             ORDER BY q.created_at_ms,q.project_id,q.id",
+        )?
+        .query_map([], |row| {
+            Ok(NeedsOwner::Question {
+                project_id: row.get(0)?,
+                question_id: row.get(1)?,
+                prompt: row.get(2)?,
+                waiting_since_ms: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn waiting_proposals(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
+    Ok(db
+        .prepare(
+            "SELECT p.id,json_extract(p.body,'$.spec.title'),json_extract(p.body,'$.created_at_ms')
+             FROM portfolio_proposals_v1 p
+             WHERE NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 r WHERE r.proposal_id=p.id)
+             ORDER BY 3,p.id",
+        )?
+        .query_map([], |row| {
+            Ok(NeedsOwner::Proposal {
+                proposal_id: row.get(0)?,
+                title: row.get(1)?,
+                waiting_since_ms: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn held_permissions(db: &Connection, stretch: &Stretch) -> Result<Vec<NeedsOwner>, AwayError> {
+    let mut statement =
+        db.prepare("SELECT held FROM away_held_permissions_v1 WHERE silence_id=?1 ORDER BY rowid")?;
+    let rows = statement.query_map([&stretch.id], |row| row.get::<_, String>(0))?;
+    let mut held = Vec::new();
+    for row in rows {
+        let permission: HeldPermission = serde_json::from_str(&row?)?;
+        held.push(NeedsOwner::Permission {
+            chat_id: permission.chat_id,
+            request_id: permission.request_id,
+            title: permission.title,
+            waiting_since_ms: permission.created_at_ms,
+        });
+    }
+    Ok(held)
+}
+
+fn waiting_connector_approvals(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
+    Ok(db
+        .prepare(
+            "SELECT project_id,server_id,operation_id,json_extract(data,'$.record.tool'),json_extract(data,'$.record.created_at_ms')
+             FROM mcp_operations_v1 WHERE json_extract(data,'$.record.state')='awaiting_approval'
+             ORDER BY project_id,server_id,operation_id",
+        )?
+        .query_map([], |row| {
+            Ok(NeedsOwner::ConnectorApproval {
+                project_id: row.get(0)?,
+                server_id: row.get(1)?,
+                operation_id: row.get(2)?,
+                tool: row.get(3)?,
+                waiting_since_ms: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn build(
+    db: &Connection,
+    stretch: &Stretch,
+    ending: &Ending,
+    is_reset: bool,
+    now: i64,
+) -> ReturnReport {
+    let mut notes = Vec::new();
+    let mut finished_lines = Vec::new();
+    let mut needs_owner = Vec::new();
+    let mut landings = Vec::new();
+    for (line, is_landed) in section(&mut notes, "finished work", || {
+        finished(db, stretch, ending)
+    })
+    .unwrap_or_default()
+    {
+        if line.state == "ready" && !is_landed {
+            landings.push(NeedsOwner::Landing {
+                task_id: line.task_id.clone(),
+                title: line.title.clone(),
+                project_id: line.project_id.clone(),
+            });
+        }
+        finished_lines.push(line);
+    }
     let mut decided_for_owner = Vec::new();
     let mut decided_for_goblins = Vec::new();
-    let mut needs_owner = Vec::new();
-    for stored in records(db, &stretch.id)? {
+    for stored in
+        section(&mut notes, "the CEO's records", || records(db, &stretch.id)).unwrap_or_default()
+    {
         match &stored.record {
             Record::Decided { .. } => {
                 let line = DecisionLine {
@@ -173,49 +322,47 @@ pub(super) fn build(
         }
     }
     needs_owner.extend(
-        db.prepare(
-            "SELECT q.project_id,q.id,json_extract(q.question,'$.prompt'),q.created_at_ms FROM owner_questions q
-             WHERE q.answer IS NULL
-               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=q.project_id)
-             ORDER BY q.created_at_ms,q.project_id,q.id",
-        )?
-        .query_map([], |row| {
-            Ok(NeedsOwner::Question {
-                project_id: row.get(0)?,
-                question_id: row.get(1)?,
-                prompt: row.get(2)?,
-                waiting_since_ms: row.get(3)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?,
+        section(&mut notes, "questions waiting for the owner", || {
+            waiting_questions(db)
+        })
+        .unwrap_or_default(),
     );
     needs_owner.extend(
-        db.prepare(
-            "SELECT p.id,json_extract(p.body,'$.spec.title'),json_extract(p.body,'$.created_at_ms')
-             FROM portfolio_proposals_v1 p
-             WHERE NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 r WHERE r.proposal_id=p.id)
-             ORDER BY 3,p.id",
-        )?
-        .query_map([], |row| {
-            Ok(NeedsOwner::Proposal {
-                proposal_id: row.get(0)?,
-                title: row.get(1)?,
-                waiting_since_ms: row.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?,
+        section(&mut notes, "proposals waiting for the owner", || {
+            waiting_proposals(db)
+        })
+        .unwrap_or_default(),
+    );
+    needs_owner.extend(
+        section(&mut notes, "connector calls waiting for approval", || {
+            waiting_connector_approvals(db)
+        })
+        .unwrap_or_default(),
+    );
+    needs_owner.extend(
+        section(&mut notes, "permission requests held", || {
+            held_permissions(db, stretch)
+        })
+        .unwrap_or_default(),
     );
     needs_owner.extend(landings);
-    Ok(ReturnReport {
+    ReturnReport {
         stretch: stretch.clone(),
         ending: ending.clone(),
         is_reset,
-        finished,
+        finished: finished_lines,
         decided_for_owner,
         decided_for_goblins,
+        done_through_owner_api: section(
+            &mut notes,
+            "what was done through the owner's API",
+            || acts(db, stretch),
+        )
+        .unwrap_or_default(),
         spent: SPENT_NOT_REPORTED.into(),
         needs_owner,
-        under_way,
+        under_way: section(&mut notes, "work under way", || under_way(db)).unwrap_or_default(),
+        notes,
         saved_at_ms: now,
-    })
+    }
 }

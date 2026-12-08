@@ -80,7 +80,6 @@ pub struct HoldRequest {
 pub struct OwnerCard {
     pub project_id: String,
     pub question_id: String,
-    pub request_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

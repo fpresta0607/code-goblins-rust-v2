@@ -159,9 +159,7 @@ pub enum AwayCommand {
         #[arg(long)]
         stretch: Option<String>,
     },
-    #[command(
-        about = "Change a decision the CEO made while Away was on; the change reaches the CEO once"
-    )]
+    #[command(about = "Ask the CEO, once, to reconsider a decision it made while Away was on")]
     Change {
         decision: i64,
         #[arg(long)]
@@ -170,11 +168,10 @@ pub enum AwayCommand {
 }
 
 pub async fn away(state: &Path, command: AwayCommand) -> Result<()> {
-    let from_terminal = || Some(json!({"from":"terminal"}));
     let value = match command {
         AwayCommand::Status => call(state, "GET", "/v2/away", None).await?,
-        AwayCommand::On => call(state, "POST", "/v2/away/on", from_terminal()).await?,
-        AwayCommand::Off => call(state, "POST", "/v2/away/off", from_terminal()).await?,
+        AwayCommand::On => call(state, "POST", "/v2/away/on", None).await?,
+        AwayCommand::Off => call(state, "POST", "/v2/away/off", None).await?,
         AwayCommand::Report { stretch: None } => {
             call(state, "GET", "/v2/away/report", None).await?
         }

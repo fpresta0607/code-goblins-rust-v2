@@ -101,7 +101,7 @@ pub(crate) fn answer_in(
     id: &str,
     answer: &Answer,
     now: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let (question, prior): (String, Option<String>) = db
         .query_row(
             "SELECT question,answer FROM owner_questions WHERE project_id=?1 AND id=?2",
@@ -149,11 +149,11 @@ pub(crate) fn answer_in(
         if prior != encoded {
             return Err(invalid("another decision was already recorded"));
         }
-        return Ok(());
+        return Ok(false);
     }
     db.execute("UPDATE owner_questions SET answer=?3,answered_at_ms=?4 WHERE project_id=?1 AND id=?2 AND answer IS NULL",
         params![project,id,encoded,now])?;
-    Ok(())
+    Ok(true)
 }
 
 impl QuestionInbox {
@@ -198,7 +198,16 @@ impl QuestionInbox {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
-                answer_in(&tx, &project, &id, &answer, clock.now_ms())?;
+                if answer_in(&tx, &project, &id, &answer, clock.now_ms())? {
+                    crate::away::record_act(
+                        &tx,
+                        &crate::away::Act::AnsweredQuestion {
+                            project_id: project,
+                            question_id: id,
+                        },
+                        clock.now_ms(),
+                    )?;
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -223,7 +232,10 @@ impl QuestionInbox {
 
     pub async fn cards(&self) -> Result<Vec<Card>> {
         self.0.call(|db, _| {
-            let routed_to_ceo = crate::away::routed_while_away(db, crate::away::RoutedKind::Question)?;
+            let routed_to_ceo = crate::away::silenced_items(
+                db,
+                &[crate::away::RoutedKind::Question, crate::away::RoutedKind::Held],
+            )?;
             let mut stmt = db.prepare("SELECT question,answer,created_at_ms,answered_at_ms FROM owner_questions ORDER BY (answer IS NOT NULL),created_at_ms DESC,project_id,id")?;
             let mut rows = stmt.query([])?;
             let mut cards = Vec::new();

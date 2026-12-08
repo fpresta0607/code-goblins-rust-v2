@@ -599,7 +599,7 @@ impl PortfolioQueue {
                     "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
                     params![stored.id, serde_json::to_string(&stored)?],
                 )?;
-                crate::away::route_if_away(
+                crate::away::route_while_silenced(
                     &tx,
                     crate::away::RoutedKind::Proposal,
                     "",
@@ -635,7 +635,22 @@ impl PortfolioQueue {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
+                let was_pending = load_proposal(&tx, &id)?
+                    .is_some_and(|proposal| proposal.status == ProposalStatus::Pending);
                 let outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
+                if was_pending {
+                    crate::away::record_act(
+                        &tx,
+                        &crate::away::Act::ResolvedProposal {
+                            proposal_id: id,
+                            decision: match decision {
+                                ProposalDecision::Approve => "approved".into(),
+                                ProposalDecision::Decline { .. } => "declined".into(),
+                            },
+                        },
+                        clock.now_ms(),
+                    )?;
+                }
                 tx.commit()?;
                 Ok(outcome)
             })
@@ -656,7 +671,7 @@ impl PortfolioQueue {
                         ORDER BY r.seq DESC LIMIT {MAX_LISTED_HISTORY})"
                 ))?;
                 let routed_to_ceo =
-                    crate::away::routed_while_away(db, crate::away::RoutedKind::Proposal)?;
+                    crate::away::silenced_items(db, &[crate::away::RoutedKind::Proposal])?;
                 let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
                 while let Some(row) = rows.next()? {
