@@ -12,6 +12,14 @@ export const RESULT_WORDS: Readonly<Record<CheckResult, string>> = { passed: "pa
 
 const RESULT_ORDER: readonly CheckResult[] = ["passed", "failed", "not_run"];
 
+export function resultsTally(checks: readonly { result: CheckResult }[]): string {
+  if (checks.length === 0) return "No checks";
+  return RESULT_ORDER.flatMap((result) => {
+    const matching = checks.filter((check) => check.result === result).length;
+    return matching > 0 ? [`${matching} ${RESULT_WORDS[result]}`] : [];
+  }).join(", ");
+}
+
 export function checksLabel(checks: Loadable<readonly { result: CheckResult }[]>): string {
   switch (checks.status) {
     case "loading":
@@ -22,12 +30,7 @@ export function checksLabel(checks: Loadable<readonly { result: CheckResult }[]>
       return "Checks not read";
     case "ready": {
       const count = checks.data.length;
-      if (count === 0) return "No checks";
-      const tally = RESULT_ORDER.flatMap((result) => {
-        const matching = checks.data.filter((check) => check.result === result).length;
-        return matching > 0 ? [`${matching} ${RESULT_WORDS[result]}`] : [];
-      });
-      return `${count} ${count === 1 ? "check" : "checks"}: ${tally.join(", ")}`;
+      return count === 0 ? "No checks" : `${count} ${count === 1 ? "check" : "checks"}: ${resultsTally(checks.data)}`;
     }
   }
 }

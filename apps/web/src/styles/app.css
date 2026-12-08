@@ -177,6 +177,18 @@
   }
 }
 
+@utility stage-rail {
+  width: var(--stage-line);
+  background: var(--color-divider);
+  transition: background-color var(--dur-base);
+  &[data-reached="true"] {
+    background: var(--color-action);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
 @utility stage-across-node-before {
   top: calc(var(--stage-axis) - var(--stage-line) / 2);
   right: calc(50% + var(--stage-axis) + var(--space-1));
