@@ -1714,7 +1714,7 @@ async fn a_task_waiting_for_capacity_says_why_until_it_is_admitted() {
         fixture.tick().await;
     }
     let waiting = fixture.active().await;
-    let listed = fixture.tasks.held_work().await.unwrap();
+    let listed = fixture.tasks.held_work(None).await.unwrap();
     let busy = fixture.sessions.status("busy-1").await.unwrap();
     fixture.finish_session(busy.address.as_deref().unwrap(), 0);
     let admitted = fixture.wait_running(TaskStepKind::Plan).await;
@@ -2114,4 +2114,60 @@ async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
         .unwrap();
     assert_eq!(proposals.len(), 1);
     assert_eq!(fixture.active().await.steps.len(), task.steps.len());
+}
+
+fn insert_tasks(fixture: &Fixture, state: &str, prefix: &str, count: usize) {
+    let mut database = Connection::open(&fixture.database).unwrap();
+    let tx = database.transaction().unwrap();
+    for number in 0..count {
+        let stored = json!({"record":{
+            "id":format!("{prefix}-{number}"),"project_id":"source","title":format!("{prefix} {number}"),
+            "state":state,"worktree":null,"worktree_project_id":format!("worktree-{prefix}-{number}"),
+            "steps":[],"repairs_used":0,"repairs_by_signature":{},"freshness_restarts":0,
+            "gate_id":null,"verified_fingerprint":null,"plan":null,"review":null,"cleanup":"retained",
+            "last_error":null,"created_at_ms":number,"updated_at_ms":number}});
+        tx.execute(
+            "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+            rusqlite::params![format!("{prefix}-{number}"), stored.to_string()],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+#[tokio::test]
+async fn the_ceo_sees_every_unlanded_ready_task_and_is_told_how_much_of_a_long_list_is_left_out() {
+    let fixture = Fixture::new().await;
+    insert_tasks(&fixture, "ready", "ready", 40);
+    insert_tasks(&fixture, "implementing", "live", 130);
+
+    let everything = fixture.tasks.held_work(None).await.unwrap();
+    let by_project = fixture
+        .tasks
+        .held_work(Some("source".into()))
+        .await
+        .unwrap();
+    let elsewhere = fixture
+        .tasks
+        .held_work(Some("elsewhere".into()))
+        .await
+        .unwrap();
+
+    let listed = |state: TaskState| {
+        everything
+            .work
+            .iter()
+            .filter(|work| work.state == state)
+            .map(|work| work.task_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(TaskState::Ready).len(), 40);
+    let live = listed(TaskState::Implementing);
+    assert_eq!(live.len(), 128);
+    assert_eq!(live[0], "live-129");
+    assert_eq!(everything.not_listed.live, 2);
+    assert_eq!(everything.not_listed.ready, 0);
+    assert_eq!(by_project.work.len(), everything.work.len());
+    assert!(elsewhere.work.is_empty());
+    assert_eq!(elsewhere.not_listed.live, 0);
 }

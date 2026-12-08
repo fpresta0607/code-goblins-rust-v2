@@ -588,8 +588,14 @@ impl BridgeService {
                 struct Args {
                     #[serde(default)]
                     portfolio: bool,
+                    #[serde(default)]
+                    work_project_id: Option<String>,
                 }
                 let a: Args = serde_json::from_value(args)?;
+                ensure!(
+                    a.portfolio || a.work_project_id.is_none(),
+                    "work_project_id selects portfolio work and needs portfolio=true"
+                );
                 let project = self.observation_scope(scope, a.portfolio).await?;
                 let orchestration = self
                     .orchestration
@@ -598,9 +604,9 @@ impl BridgeService {
                 let mut current =
                     serde_json::to_value(orchestration.current(&self.projects, project).await?)?;
                 if a.portfolio {
-                    let held = self.tasks()?.held_work().await?;
+                    let held = self.tasks()?.held_work(a.work_project_id).await?;
                     current["work"] = serde_json::to_value(held.work)?;
-                    current["is_work_truncated"] = held.is_truncated.into();
+                    current["work_not_listed"] = serde_json::to_value(held.not_listed)?;
                     let queue =
                         crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
                     current["queued"] = serde_json::to_value(queue.waiting().await?)?;
@@ -892,8 +898,8 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_orchestration_current",
-            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, every live task and the most recently finished ones with project, title, state, branch, last activity time, why it waits for capacity and the session a follow-up would continue with the context its agent last reported, and queued, the plan nodes not yet claimed with the reason each one waits. Results are observations, not permission or execution authority.",
-            json!({"portfolio":{"type":"boolean"}}),
+            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, the live, ready and cancelled tasks newest first with project, title, state, branch, last activity time, why it waits for capacity and the session a follow-up would continue with the context its agent last reported; work_not_listed, how many of each kind the list left out; and queued, the plan nodes not yet claimed with the reason each one waits. Pass work_project_id to list only one project's work. Results are observations, not permission or execution authority.",
+            json!({"portfolio":{"type":"boolean"},"work_project_id":{"type":"string"}}),
             vec![],
         ),
         (
