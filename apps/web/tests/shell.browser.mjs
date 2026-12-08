@@ -336,6 +336,68 @@ try {
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
   await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
 
+  // A plan the CEO proposes is a card that fills the tile. Approve and Decline record the owner's answer through the proposal routes.
+  const propose = (id, title, createdAtMs) => {
+    const task = (project_id, taskTitle, instruction) => ({ project_id, title: taskTitle, instruction, base: "HEAD", worker: { selection: { mode: "auto" } }, reviewer: { selection: { mode: "auto" } }, gate: { argv: ["cargo", "test"] }, repair_budget: { total: 3, per_signature: 3 } });
+    fixture.proposalSpecs.set(id, {
+      id: `plan-${id}`,
+      title,
+      max_active: 1,
+      nodes: [
+        { id: "charge", task: task("atlas", "Retry failed charges", "Retry a failed charge twice, then hand the order to support.") },
+        { id: "banner", depends_on: ["charge"], task: task("studio", "Show the retry banner", "Tell the customer the charge is being retried.") },
+      ],
+    });
+    fixture.proposals.push({ id, chat_id: ceoChat.id, created_at_ms: createdAtMs, plan_id: `plan-${id}`, title, node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
+  };
+  propose("retry", "Checkout retry", Date.now() - 2000);
+  propose("receipt", "Receipt banner", Date.now() - 1000);
+  await crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true }).waitFor();
+  await commandCenter.getByRole("heading", { name: "Checkout retry", exact: true }).waitFor();
+  await commandCenter.getByText("The CEO proposes this plan", { exact: true }).waitFor();
+  await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: /^Retry failed charges/ })).toContainText("Atlas");
+  await expect(commandCenter.getByRole("button", { name: /^Show the retry banner/ })).toContainText("Studio");
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
+  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
+  await expect(commandCenter.getByRole("button", { name: "Send notes", exact: true })).toBeDisabled();
+  await page.mouse.move(0, 0);
+  await review("plan-card");
+  await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
+  // The card stays where the owner answered it and shows the recorded answer; it no longer waits.
+  await commandCenter.getByRole("status").filter({ hasText: "Approved" }).waitFor();
+  await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toHaveCount(0);
+  assert.deepEqual(posts("/portfolio/proposals/retry/approve").map((request) => request.body), [{}]);
+  assert.equal(posts("/portfolio/plans").length, 0, "an approval is recorded on the proposal, never as a separately submitted plan");
+  assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "approved");
+  assert.deepEqual(fixture.plans.map((plan) => plan.id), ["plan-retry"]);
+  await page.mouse.move(0, 0);
+  await review("plan-approved");
+
+  // Decline asks for a short note first. Back leaves the plan waiting; Decline sends the note with the answer.
+  await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
+  await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
+  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  const declineNote = commandCenter.getByRole("textbox", { name: "Decline note", exact: true });
+  await declineNote.waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await commandCenter.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  assert.equal(posts("/decline").length, 0, "Back declines nothing");
+  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await declineNote.fill("Put the banner above the totals.");
+  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await commandCenter.getByRole("status").filter({ hasText: "Declined" }).waitFor();
+  await commandCenter.getByText("Put the banner above the totals.", { exact: true }).waitFor();
+  assert.deepEqual(posts("/portfolio/proposals/receipt/decline").map((request) => request.body), [{ note: "Put the banner above the totals." }]);
+  assert.equal(fixture.proposals.find((proposal) => proposal.id === "receipt").note, "Put the banner above the totals.");
+  assert.deepEqual(fixture.plans.map((plan) => plan.id), ["plan-retry"], "a decline admits nothing");
+  await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
+  await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
+
   // Esc in a goblin's field stops its turn through the cancel API.
   await pipTile.getByRole("textbox", { name: "Message Builder", exact: true }).focus();
   await page.keyboard.press("Escape");
