@@ -13,9 +13,10 @@ type FirstRunSources = {
   projects: readonly Project[];
   isNeeded: boolean;
   refresh: () => void;
+  onFinish: () => void;
 };
 
-export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh }: FirstRunSources) {
+export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, onFinish }: FirstRunSources) {
   const client = useMemo(() => createSettingsClient(token), [token]);
   const [step, setStep] = useState<FirstRunStep>("agents");
   const [chosenProjectId, setChosenProjectId] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh }: Fi
       void operation.press({ key: `start:${ceo.chat_id}`, scope: "ceo" }, async () => {
         await api.startCeo(ceo);
         refresh();
+        onFinish();
       });
       return;
     }
@@ -63,6 +65,7 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh }: Fi
       refresh();
       await api.startCeo(binding);
       refresh();
+      onFinish();
     });
   };
 
