@@ -1,5 +1,5 @@
 use super::{
-    Keyring, KeyringFuture, KeyringState, Result, SecretAddress, SecretError, SecretValue,
+    Keyring, KeyringFuture, KeyringState, Result, SERVICE, SecretAddress, SecretError, SecretValue,
     StoredSecret,
 };
 use secret_service::{EncryptionType, Error as ServiceError, Item, SecretService};
@@ -171,6 +171,27 @@ impl Keyring for SecretServiceKeyring {
                 item.delete().await.map_err(failure)?;
             }
             Ok(deleted)
+        })
+    }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async {
+            let service = connect().await?;
+            let found = service
+                .search_items(HashMap::from([("service", SERVICE)]))
+                .await
+                .map_err(failure)?;
+            if !found.locked.is_empty() {
+                return Err(SecretError::Locked);
+            }
+            let mut addresses = Vec::new();
+            for item in found.unlocked {
+                let attributes = item.get_attributes().await.map_err(failure)?;
+                addresses.extend(SecretAddress::recognised(|name| {
+                    attributes.get(name).map(String::as_str)
+                }));
+            }
+            Ok(addresses)
         })
     }
 }

@@ -220,9 +220,11 @@ async fn take_key_away(
 
 async fn switch_store(State(c): State<Control>, bytes: Bytes) -> ApiResult<Json<Value>> {
     let request: SwitchStore = body(&bytes)?;
-    c.app.environment.move_secrets(request.store).await?;
+    let switched = c.app.environment.move_secrets(request.store).await?;
     Ok(Json(json!({
         "keyring": c.app.environment.keyring_state().await?,
-        "store": c.app.environment.store_kind().await?
+        "store": c.app.environment.store_kind().await?,
+        "moved": switched.moved,
+        "left_in_previous_store": switched.left_in_previous_store
     })))
 }

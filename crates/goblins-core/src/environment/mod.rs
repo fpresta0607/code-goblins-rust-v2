@@ -11,7 +11,7 @@ pub use variables::{Scope, Variable, VariableKind, VariableWrite, WrittenValue};
 use crate::{
     controller::private_dir,
     projects::ProjectService,
-    secrets::{KeyringState, SecretAddress, SecretError, SecretStore, StoreKind},
+    secrets::{KeyringState, SecretError, SecretStore, StoreKind, Switched},
     state::{StateError, StateStore},
 };
 use rusqlite::params;
@@ -126,24 +126,22 @@ impl EnvironmentService {
         Ok(self.secrets.kind().await?)
     }
 
-    pub async fn move_secrets(&self, to: StoreKind) -> Result<()> {
+    pub async fn move_secrets(&self, to: StoreKind) -> Result<Switched> {
         let _writing = self.writes.lock().await;
-        let mut addresses: Vec<SecretAddress> = self
-            .providers
-            .iter()
-            .map(|provider| SecretAddress::provider(&provider.id))
-            .collect();
-        addresses.extend(self.secret_addresses().await?);
-        self.secrets.switch(to, &addresses).await?;
+        let switched = self.secrets.switch(to).await?;
         self.journal(
             "store.switched",
             match to {
                 StoreKind::System => "system".to_owned(),
                 StoreKind::File => "file".to_owned(),
             },
-            serde_json::json!({"secrets": addresses.len()}),
+            serde_json::json!({
+                "secrets": switched.moved,
+                "left_in_previous_store": switched.left_in_previous_store.len(),
+            }),
         )
-        .await
+        .await?;
+        Ok(switched)
     }
 
     pub fn providers(&self) -> &[Provider] {
