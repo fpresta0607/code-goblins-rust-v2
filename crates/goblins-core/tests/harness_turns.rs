@@ -1047,12 +1047,15 @@ if mode == 'usage':
 
 if mode in ('resume', 'config-resume'):
     load = read('session/load')
+    Path('mcp-servers.json').write_text(json.dumps(load['params']['mcpServers']))
     assert load['params']['sessionId'] == 'saved-acp'
     update('saved-acp', 'old history')
     reply(load, **({'configOptions': options()} if configured else {}))
 else:
     initial = {'configOptions': options()} if configured and mode != 'config-missing' else {}
-    reply(read('session/new'), sessionId='saved-acp', **initial)
+    new = read('session/new')
+    Path('mcp-servers.json').write_text(json.dumps(new['params']['mcpServers']))
+    reply(new, sessionId='saved-acp', **initial)
 
 if mode == 'config-missing':
     assert sys.stdin.readline() == ''
@@ -1134,6 +1137,14 @@ else:
 "#;
 
 async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
+    acp_fixture_with(mode, resume, |_| {}).await
+}
+
+async fn acp_fixture_with(
+    mode: &str,
+    resume: bool,
+    configure: impl FnOnce(&mut Value),
+) -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let path = descriptor(root.path(), "acp", json!({}));
     // The script outgrew the per-argument bound, so the adapter reads it from a file.
@@ -1150,6 +1161,7 @@ async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
         if resume {
             value["resume_id"] = json!("saved-acp");
         }
+        configure(value);
     });
     run_wrapper(&path).await.unwrap();
     (root, path)
@@ -1171,6 +1183,61 @@ async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
         assert!(!journal.contains("foreign plan"));
         assert!(!journal.contains("old history"));
         assert!(!journal.contains("foreign output"));
+    }
+}
+
+#[tokio::test]
+async fn acp_sessions_receive_the_same_scoped_bridge_as_native_drivers() {
+    let bridge = json!({
+        "command": executables().0,
+        "args": ["mcp", "--bridge", "/run/goblins/chat/bridge.json"]
+    });
+    let root = tempfile::tempdir().unwrap();
+    let native = descriptor(root.path(), "claude_code", json!({}));
+    modify(&native, |value| {
+        value["options"]["mcp_bridge"] = bridge.clone()
+    });
+    run_wrapper(&native).await.unwrap();
+    let config: Value =
+        serde_json::from_slice(&fs::read(native.parent().unwrap().join("mcp.json")).unwrap())
+            .unwrap();
+    let native_servers: Vec<_> = config["mcpServers"].as_object().unwrap().values().collect();
+    assert_eq!(native_servers.len(), 1);
+
+    let secret = root.path().join("secret");
+    fs::write(
+        &secret,
+        "example-private-token
+",
+    )
+    .unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    for (mode, resume) in [("new", false), ("resume", true)] {
+        let (root, path) = acp_fixture_with(mode, resume, |value| {
+            value["options"]["mcp_bridge"] = bridge.clone();
+            value["environment"] = json!({"secret_files":{"TASK_SECRET":secret}});
+        })
+        .await;
+        assert_eq!(result(&path)["state"], "completed");
+        let offered: Value =
+            serde_json::from_slice(&fs::read(root.path().join("mcp-servers.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            offered,
+            json!([{
+                "name": "goblins",
+                "command": native_servers[0]["command"],
+                "args": native_servers[0]["args"],
+                "env": []
+            }])
+        );
+        let written = format!(
+            "{offered}{}{}{}",
+            fs::read_to_string(&path).unwrap(),
+            events(&path),
+            result(&path)
+        );
+        assert!(!written.contains("example-private-token"));
     }
 }
 

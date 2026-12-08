@@ -84,8 +84,12 @@ conversations on their original driver.
 Each turn uses the existing Herdr wrapper, resource reservation and journal.
 The saved provider session is loaded only when the adapter advertises
 `loadSession`. Replayed history from loading does not become output of the new
-turn. The session receives the existing project-scoped MCP bridge and projects
-text and tool updates into the Goblins conversation. A timeout sends
+turn. `session/new` and `session/load` receive the one MCP server a native
+driver receives: the conversation's scoped Goblins bridge. Catalog MCP servers
+selected for the conversation are reached through that bridge, where their
+tool allowlist and owner approval apply, so no server credential is sent to
+the adapter. Handing a catalog server to the adapter directly would bypass
+those rules and is not done. A timeout sends
 `session/cancel` and waits briefly for a final reply. A lost prompt reply
 records uncertainty and blocks another prompt until the invocation is
 reconciled.
