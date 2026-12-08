@@ -17,3 +17,13 @@ for(const item of registry.items){
   else {await mkdir(dirname(output),{recursive:true});await writeFile(output,content);}
   console.log((check?"Verified ":"Built ")+item.name);
 }
+
+const art=JSON.parse(await readFile(resolve(root,"src/design-system/art/catalog.json"),"utf8"));
+if(!art.packs.some(pack=>pack.id===art.defaultPack))throw Error("Missing default character pack");
+const assets=[...art.packs.flatMap(pack=>pack.files),...art.typography.map(font=>font.file),...art.providers.files.map(provider=>provider.path)];
+for(const file of assets){
+  const path=resolve(root,file),rel=relative(root,path);
+  if(!rel.startsWith("src/assets/")&&!rel.startsWith("src/design-system/"))throw Error("Asset outside reviewed roots: "+file);
+  if(!(await readFile(path)).length)throw Error("Empty design asset: "+file);
+}
+console.log("Verified "+assets.length+" catalog asset references");

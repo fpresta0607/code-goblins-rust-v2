@@ -42,6 +42,9 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
   const plan = latest("agent_plan");
   const context = latest("context_usage");
   const capability = latest("acp_capabilities");
+  const confirmedConfig = latest("configuration");
+  const confirmedModel = typeof confirmedConfig?.model === "string" ? confirmedConfig.model.slice(0,128) : undefined;
+  const confirmedEffort = typeof confirmedConfig?.effort === "string" ? confirmedConfig.effort.slice(0,128) : undefined;
   const entries = Array.isArray(plan?.entries) ? plan.entries.slice(0, 32).filter((entry): entry is { content: string; status: string } =>
     !!entry && typeof entry === "object" && typeof entry.content === "string" &&
     ["pending", "in_progress", "completed"].includes(entry.status)) : [];
@@ -83,6 +86,7 @@ function Turn({ chatId, turn, agent, role, fresh, onChoice }: { chatId: string; 
         {capability && (
           <details className="tool-activity">
             <summary>ACP connection · v1</summary>
+            {(confirmedModel || confirmedEffort) && <p><MetadataLine items={["Confirmed for this turn",confirmedModel,confirmedEffort]}/></p>}
             <p>Session loading: {capability.load_session === true ? "Advertised" : "Not advertised"}.</p>
             <p>Permission callbacks: {capability.permission_policy === "owner_once" ? "Single-use owner decision in Command Center" : "Cancelled"}. Direct filesystem and terminal callbacks: disabled.</p>
             {capability.permission_policy === "owner_once" && <button type="button" onClick={() => open("command-center")}>Open Command Center</button>}
@@ -410,6 +414,14 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       </Toolbar>
       {options && (
         <div className="routing-options">
+          {chat ? <>
+            <dl className="compact-definition">
+              <div><dt>Agent</dt><dd>{providerLabel(chat.kind)}</dd></div>
+              <div><dt>Recorded model</dt><dd>{chat.model || "Not reported"}</dd></div>
+              <div><dt>Session configuration</dt><dd>Controller-managed</dd></div>
+            </dl>
+            <p className="muted small">The saved session's full profile is not exposed here.</p>
+          </> : <>
           <label>
             Model
             <input
@@ -445,6 +457,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </dd>
             </div>
           </dl>
+          </>}
           <button onClick={() => open("connections")}>
             Manage connections
           </button>
@@ -564,16 +577,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             )}
           </div>
           <ProviderMark name={chat?.kind || String(profile?.vendor || profile?.id || "")}/>
-          <select
+          {chat ? <span className="agent-provider" title="Recorded agent harness">{agentLabel}</span> : <select
             aria-label="Coding agent"
-            value={
-              chat
-                ? harnesses.find((item) => item.vendor === chat.kind)?.id ||
-                  harness
-                : harness
-            }
+            value={harness}
             onChange={(event) => patch({ harness: event.target.value })}
-            disabled={!!chat || busy}
+            disabled={busy}
           >
             {!harness && !!harnesses.length && <option value="">Select an agent</option>}
             {harnesses.length ? (
@@ -585,7 +593,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             ) : (
               <option value="">Configure an agent</option>
             )}
-          </select>
+          </select>}
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
           <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={project.id} disabled={busy || !connected} input={messageInput}

@@ -37,3 +37,18 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .preview-tools{display:flex;justify-content:center;gap:6px;padding-top:12px}
 footer{font-size:11px;padding:4px 12px;border-top:1px solid var(--workshop-divider)}
 @media(max-width:600px){.preview-nav{flex-wrap:wrap}.preview-layout.is-split>.preview-chat:first-child{display:none}.preview-layout.is-split>.preview-chat+.preview-chat{border:0}}
+
+/* Isolated fixture shares the actual local art pack; no remote assets. */
+.preview-nav select,.preview-art select {background:var(--workshop-surface);color:var(--workshop-text);border:1px solid var(--workshop-divider);border-radius:6px;padding:4px 7px;font:inherit;}
+.goblin-portrait {display:inline-block;flex:none;aspect-ratio:1;background-image:url("../assets/goblin-personas.webp");background-size:300% 200%;background-repeat:no-repeat;}
+.goblin-ceo{background-position:0 0}.goblin-builder{background-position:50% 0}.goblin-reviewer{background-position:100% 0}.goblin-tester{background-position:0 100%}.goblin-planner{background-position:50% 100%}.goblin-finisher{background-position:100% 100%}
+.goblin-portrait[data-art-pack="workshop"]{background:none}
+.goblin-welcome{display:block;object-fit:contain;aspect-ratio:1}
+.goblin-welcome>.goblin-portrait,.goblin-welcome>.workshop-character{width:100%;height:100%;display:block}
+.preview-chat>header .goblin-welcome,.preview-agent .goblin-welcome{width:30px;height:30px}
+.preview-session .goblin-portrait{width:46px;height:46px}
+.preview-welcome .goblin-welcome{width:110px;height:110px}
+.preview-art figure .goblin-welcome,.preview-art figure .goblin-portrait{width:112px;height:112px;max-width:100%;margin:auto}
+.goblin-motion-working{animation:preview-goblin-working 800ms steps(3,end) 3}
+@keyframes preview-goblin-working{50%{transform:translateY(-2px)}}
+@media(prefers-reduced-motion:reduce){.goblin-motion-working{animation:none}}

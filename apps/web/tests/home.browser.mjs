@@ -920,8 +920,10 @@ try {
   await expect(characterPack).toHaveValue("classic");
   await characterPack.selectOption("workshop");
   assert.equal(await page.evaluate(()=>localStorage.getItem("goblins.preferences.art-pack.v1")),"workshop");
+  await expect(page.locator(".chat-welcome .goblin-welcome")).toHaveAttribute("data-art-pack","workshop");
   await characterPack.selectOption("classic");
   assert.equal(await page.evaluate(()=>localStorage.getItem("goblins.preferences.art-pack.v1")),"classic");
+  await expect(page.locator(".chat-welcome .goblin-welcome")).toHaveAttribute("data-art-pack","classic");
   const restore = settings.getByRole("checkbox", { name: /Open CEO conversation on startup/ });
   assert.equal(await restore.isChecked(), true);
   await restore.uncheck();
