@@ -31,7 +31,7 @@ export function HomeStage({ session, ceoState, blocker, connectionError, focusRe
       <div className="grid grid-cols-1 justify-items-center gap-2">
         <Goblin persona="ceo" state={ceoState} size="hero" isLive />
         <PixelHeading as="h1" size="hero" className="text-center">
-          What are we building?
+          {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
         </PixelHeading>
       </div>
       <HomeComposer session={session} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />

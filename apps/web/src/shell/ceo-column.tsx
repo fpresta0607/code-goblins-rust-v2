@@ -4,6 +4,7 @@ import { joinClasses } from "../ui/join-classes";
 import { Keycap } from "../ui/keycap";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
+import { FirstRun } from "./first-run";
 import type { HomeBlocker } from "./home-composer";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
@@ -28,8 +29,8 @@ export function CeoColumn({ chat, session, blocker, connectionError, focusRevisi
 
   if (!chat) {
     return (
-      <section aria-label="CEO" className="wall-chat h-full min-h-0 min-w-0 p-6">
-        <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />
+      <section aria-label="CEO" className={joinClasses("wall-chat h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid place-content-center justify-items-center")}>
+        {blocker?.isFirstRun ? <FirstRun /> : <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />}
       </section>
     );
   }

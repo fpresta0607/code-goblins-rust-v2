@@ -27,22 +27,26 @@ fixture.isScriptingTurns = true;
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 // The fixture origin has no server behind it, so the offline worker cannot be fetched; tests/offline.browser.mjs covers it.
-const page = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
-page.on("pageerror", (error) => errors.push(error.message));
-page.on("console", (message) => {
-  if (message.type() !== "error") return;
-  // The browser logs every 404. A route the contract proposes and the engine does not serve answers 404 by design; any other error counts.
-  if (isUnservedRoute(message.location().url)) return;
-  errors.push(message.text());
-});
-await fixture.install(page);
+const openPage = async (controller) => {
+  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+  opened.on("pageerror", (error) => errors.push(error.message));
+  opened.on("console", (message) => {
+    if (message.type() !== "error") return;
+    // The browser logs every 404. A route the contract proposes and the engine does not serve answers 404 by design; any other error counts.
+    if (isUnservedRoute(message.location().url)) return;
+    errors.push(message.text());
+  });
+  await controller.install(opened);
+  return opened;
+};
+const page = await openPage(fixture);
 
 const crew = page.getByRole("complementary", { name: "Crew" });
 const ceo = page.getByRole("region", { name: "CEO", exact: true });
 const posts = (suffix) => requests.filter((request) => request.path.endsWith(suffix));
-const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const settle = () =>
-  page.evaluate(async () => {
+const setTheme = (theme, on = page) => on.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+const settle = (on) =>
+  on.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     // A hover that just ended is still fading: wait for it so a screenshot shows the resting state.
@@ -58,26 +62,27 @@ function outsideViewport() {
 }
 
 // One state in both themes at desktop and phone width: saved when a folder is given, checked against the design rules always.
-const review = async (name) => {
+const review = async (name, on = page) => {
+  const sidebar = on.getByRole("complementary", { name: "Crew" });
   for (const theme of ["night", "light"]) {
-    await setTheme(theme);
+    await setTheme(theme, on);
     for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
-      await page.setViewportSize(viewport);
-      await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
-      await settle();
-      const found = await page.evaluate(inspectUi);
+      await on.setViewportSize(viewport);
+      await expect(sidebar).toHaveCount(label === "phone" ? 0 : 1);
+      await settle(on);
+      const found = await on.evaluate(inspectUi);
       for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${name} ${theme} ${label}: ${rule}`);
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${theme} ${label}: no sideways scroll`);
-      assert.deepEqual(await page.evaluate(outsideViewport), [], `${name} ${theme} ${label}: every control is on screen`);
+      assert.ok(await on.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${theme} ${label}: no sideways scroll`);
+      assert.deepEqual(await on.evaluate(outsideViewport), [], `${name} ${theme} ${label}: every control is on screen`);
       if (output) {
         await mkdir(output, { recursive: true });
-        await page.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
+        await on.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
       }
     }
   }
-  await setTheme("night");
-  await page.setViewportSize(DESKTOP);
-  await expect(crew).toHaveCount(1);
+  await setTheme("night", on);
+  await on.setViewportSize(DESKTOP);
+  await expect(sidebar).toHaveCount(1);
 };
 
 const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
@@ -92,16 +97,88 @@ const placement = async (subject, anchor) => {
 };
 
 try {
-  // First open with no CEO and no chat: an honest Home, nothing invented.
+  // First run, against its own controller: with no CEO and no project, the CEO greets the owner and walks three cards, and Home then has a CEO.
+  const setup = createFixtureController();
+  setup.permissions = [];
+  setup.question.answer = { kind: "skip" };
+  setup.projects.length = 0;
+  setup.agents = {
+    agents: [
+      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null },
+      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null },
+    ],
+    available: [
+      { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
+      { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },
+    ],
+  };
+  const setupPage = await openPage(setup);
+  const setupPosts = (suffix) => setup.requests.filter((request) => request.path.endsWith(suffix));
+  await setupPage.goto(origin);
+  await setupPage.getByRole("heading", { name: "Welcome to the workshop", exact: true }).waitFor();
+  await setupPage.getByText("First, your agents", { exact: true }).waitFor();
+  await setupPage.getByText("found on this computer", { exact: true }).waitFor();
+  await setupPage.getByText("not available here, no build for this platform", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("button", { name: /Goose/ })).toHaveCount(0);
+  await expect(setupPage.getByRole("textbox")).toHaveCount(0);
+  assert.equal(setup.requests.length, 0, "the first run reads before the owner presses anything");
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-agents", setupPage);
+  await setupPage.getByRole("button", { name: "Install OpenCode", exact: true }).click();
+  await setupPage.getByText("installed, not checked yet", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("button", { name: "Install OpenCode", exact: true })).toHaveCount(0);
+  await setupPage.getByRole("button", { name: "Sign in Codex", exact: true }).click();
+  await expect.poll(() => setupPosts("/agents/codex/sign-in").length).toBe(1);
+  assert.equal(setupPosts("/agents/opencode/install").length, 1, "an install is sent once");
+  await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
+
+  // Projects: the CEO works from a project, so Continue waits for one. A folder is added by its whole path.
+  await setupPage.getByText("Next, your projects", { exact: true }).waitFor();
+  await setupPage.getByText("No projects yet", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await setupPage.getByRole("button", { name: "Add a folder", exact: true }).click();
+  const folderField = setupPage.getByRole("textbox", { name: "Folder path", exact: true });
+  await folderField.fill("projects/atlas");
+  await folderField.press("Enter");
+  await setupPage.getByText("Type the folder's whole path", { exact: true }).waitFor();
+  assert.equal(setupPosts("/projects").length, 0, "a folder that is not a whole path is not sent");
+  await folderField.fill("/projects/atlas");
+  await folderField.press("Enter");
+  await setupPage.getByText("/projects/atlas", { exact: true }).waitFor();
+  const [registered] = setupPosts("/projects").map((request) => request.body);
+  assert.deepEqual({ name: registered.name, cwd: registered.cwd }, { name: "atlas", cwd: "/projects/atlas" });
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-projects", setupPage);
+  await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
+
+  // Who runs the CEO: the catalog's agents that can hold a chat, nothing chosen and nothing recommended until the engine says so.
+  await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
+  const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
+  await expect(runners.getByRole("radio")).toHaveText(["Claude Code", "Codex"]);
+  await expect(runners.getByRole("radio", { checked: true })).toHaveCount(0);
+  const start = setupPage.getByRole("button", { name: "Start", exact: true });
+  await expect(start).toBeDisabled();
+  await runners.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await expect(start).toBeEnabled();
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-ceo", setupPage);
+  await start.click();
+  await setupPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
+  await setupPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-code" }]);
+  assert.equal(setupPosts("/portfolio/ceo/start").length, 1, "the CEO is started once");
+  await setupPage.close();
+
+  // First open with no CEO and nothing the engine reports about agents: the first run says so in one line, nothing invented.
   await page.goto(origin);
-  await page.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
-  await page.getByText("No CEO yet", { exact: true }).waitFor();
-  await expect(page.getByRole("button", { name: "Set up", exact: true })).toBeVisible();
+  await page.getByRole("heading", { name: "Welcome to the workshop", exact: true }).waitFor();
+  await page.getByText("Agents are not reported yet", { exact: true }).waitFor();
   await expect(page.getByRole("textbox")).toHaveCount(0);
   await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("not set up");
   await crew.getByText("No goblins at work", { exact: true }).waitFor();
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
-  await expect(page.locator("[data-keycap]")).toHaveCount(0);
+  await expect(page.locator("[data-keycap]")).toHaveText(["Continue"]);
   assert.equal(await page.locator("html").getAttribute("data-theme"), null, "night is the default theme");
   assert.equal(await page.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), NIGHT_CANVAS);
   assert.equal(requests.length, 0, "opening the shell reads and never writes");

@@ -62,10 +62,18 @@ export const SETUP_AGENTS: readonly SetupAgent[] = [
   { id: "pi", name: "Pi", harness: "pi", status: "signed-in" },
 ];
 
+/** Every state an agent can show on the first run's card. */
+export const SETUP_AGENTS_EVERY_STATE: readonly SetupAgent[] = [
+  ...SETUP_AGENTS,
+  { id: "lantern", name: "Lantern", harness: "lantern", status: "installed" },
+  { id: "quill", name: "Quill", harness: "quill", status: "failed", reason: "no reply to its probe" },
+  { id: "opencode", name: "OpenCode", harness: "opencode", status: "install-failed", reason: "the download stopped" },
+  { id: "goose", name: "Goose", harness: "goose", status: "unavailable", reason: "no build for this platform" },
+];
+
 export const SETUP_PROJECTS: readonly SetupProject[] = [
-  { id: "atlas", name: "atlas", path: "~/code/atlas", isChecked: true },
-  { id: "shop-api", name: "shop-api", path: "~/code/shop-api", isChecked: true },
-  { id: "notes-site", name: "notes-site", path: "~/code/notes-site", isChecked: false },
+  { id: "atlas", name: "atlas", path: "/home/dana/code/atlas" },
+  { id: "shop-api", name: "shop-api", path: "/home/dana/code/shop-api" },
 ];
 
 export const CEO_CHOICES: readonly CeoChoice[] = [

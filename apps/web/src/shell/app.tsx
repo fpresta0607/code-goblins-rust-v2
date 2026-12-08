@@ -12,6 +12,7 @@ import { CeoArea } from "./ceo-area";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
+import type { FirstRunState } from "./first-run-cards";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
@@ -28,9 +29,9 @@ function readInstanceToken(): string {
 
 /** Why the CEO cannot be talked to yet, as the one line Home shows. */
 function homeBlocker(data: ShellData, hasConversation: boolean): HomeBlocker | null {
-  if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", hasSetup: false } : { text: "Opening the workshop", tone: "muted", hasSetup: false };
-  if (!data.ceo) return { text: "No CEO yet", tone: "muted", hasSetup: true };
-  if (!hasConversation) return { text: "The CEO's conversation is missing", tone: "danger", hasSetup: false };
+  if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", isFirstRun: false } : { text: "Opening the workshop", tone: "muted", isFirstRun: false };
+  if (!data.ceo) return { text: "No CEO yet", tone: "muted", isFirstRun: true };
+  if (!hasConversation) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
   return null;
 }
 
@@ -56,6 +57,7 @@ export function ShellApp() {
   const [view, setView] = useState<"home" | "ceo" | "tile">("home");
   const [focusRevision, setFocusRevision] = useState(0);
   const [acknowledgedIds, setAcknowledgedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [firstRun, setFirstRun] = useState<FirstRunState>({ step: "agents", profileId: null });
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
@@ -115,6 +117,7 @@ export function ShellApp() {
     isFresh,
     refresh: data.refresh,
     chats,
+    projects,
     ceoChat,
     crew,
     crewSources,
@@ -132,6 +135,8 @@ export function ShellApp() {
     },
     isPhone,
     tiles,
+    firstRun,
+    setFirstRun,
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
     openCommandCenter: () => tiles.open({ kind: "command-center" }),
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),

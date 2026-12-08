@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "react";
 import { Composer } from "../ui/composer";
-import { TextButton } from "../ui/text-button";
 import type { ChatSession } from "../use-chat-session";
+import { FirstRun } from "./first-run";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 
-export type HomeBlocker = { text: string; tone: "muted" | "danger"; hasSetup: boolean };
+/** Why the CEO cannot be talked to yet. With no CEO assigned, the first run takes the composer's place. */
+export type HomeBlocker = { text: string; tone: "muted" | "danger"; isFirstRun: boolean };
 
 type HomeComposerProps = {
   session: ChatSession;
@@ -23,22 +24,8 @@ export function HomeComposer({ session, blocker, connectionError, focusRevision 
     if (isReady && !isPhone) frameRef.current?.querySelector("textarea")?.focus();
   }, [focusRevision, isPhone, isReady]);
 
-  if (blocker) {
-    return (
-      <div className="grid justify-items-center gap-2">
-        <StatusLine text={blocker.text} tone={blocker.tone} />
-        {blocker.hasSetup && (
-          <TextButton
-            onClick={() => {
-              window.location.hash = "#legacy";
-            }}
-          >
-            Set up
-          </TextButton>
-        )}
-      </div>
-    );
-  }
+  if (blocker?.isFirstRun) return <FirstRun />;
+  if (blocker) return <StatusLine text={blocker.text} tone={blocker.tone} />;
   const failure = session.error || connectionError;
   return (
     <div ref={frameRef} className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
