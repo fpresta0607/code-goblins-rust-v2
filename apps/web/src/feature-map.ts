@@ -23,6 +23,8 @@ export type FixtureState =
   | "reviewing-long-plan"
   | "quests"
   | "overlaps"
+  | "merge-train"
+  | "merge-train-away"
   | "terminals"
   | "connectors"
   | "files"
@@ -99,6 +101,14 @@ export type FeatureId =
   | "quest-overlap-overrule"
   | "quest-overlap-refused"
   | "quest-owner-decision"
+  | "merge-train"
+  | "merge-train-possible-merge"
+  | "merge-train-remove"
+  | "merge-train-removed"
+  | "merge-train-refused"
+  | "landing-card-waiting"
+  | "landing-card-uncertain"
+  | "landing-card-failed"
   | "terminal-screen"
   | "connection-detail"
   | "file-view"
@@ -193,6 +203,10 @@ const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", 
 const openQuest = (title: string): readonly Step[] => [...OPEN_QUESTS, press(title, { isNamePrefix: true, within: "quests" })];
 const decideOverlap = (title: string, path: string, choice: string): Reach =>
   everywhere([...openQuest(title), { kind: "type", field: `Reason for ${path}`, text: "The sign-in form needs the session first" }, press(choice, { within: "quest-overlaps" })]);
+const OPEN_TRAIN_ON_DESKTOP = press("Command Center, 4 waiting", { within: "crew-sidebar" });
+const OPEN_TRAIN_ON_PHONE = press("Command Center, 4 waiting");
+const inTrain = (...steps: readonly Step[]): Reach => ({ desktop: [OPEN_TRAIN_ON_DESKTOP, ...steps], phone: [OPEN_TRAIN_ON_PHONE, ...steps] });
+const NEXT_LANDING = press("Next card", { within: "landing-card" });
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
 const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launcher" })];
@@ -337,6 +351,28 @@ export const FEATURES = {
   },
   "quest-overlap-refused": { name: "Refused decision", mark: "quest-overlap-refused", state: "overlaps", reach: decideOverlap("Token cleanup", "src/auth/schema.rs", "Token cleanup continues") },
   "quest-owner-decision": { name: "Owner decided", mark: "quest-owner-decision", state: "overlaps", reach: everywhere(openQuest("Token cleanup")) },
+  "merge-train": { name: "Merge train", mark: "merge-train", state: "merge-train", reach: inTrain() },
+  "merge-train-possible-merge": { name: "Possibly merged removal", mark: "merge-train-possible-merge", state: "merge-train", reach: inTrain() },
+  "merge-train-remove": { name: "Removing from the train", mark: "merge-train", state: "merge-train", reach: inTrain(press("Remove Docs update", { within: "merge-train" })) },
+  "merge-train-removed": {
+    name: "Removal that may have merged",
+    mark: "merge-train-possible-merge",
+    state: "merge-train",
+    reach: inTrain(press("Remove Search ranking", { within: "merge-train" }), press("Remove Search ranking", { within: "merge-train" })),
+  },
+  "merge-train-refused": {
+    name: "Refused removal",
+    mark: "merge-train-refused",
+    state: "merge-train-away",
+    reach: {
+      desktop: [press("Command Center", { within: "crew-sidebar" }), press("Remove Docs update", { within: "merge-train" }), press("Remove Docs update", { within: "merge-train" })],
+      phone: [press("Command Center"), press("Remove Docs update", { within: "merge-train" }), press("Remove Docs update", { within: "merge-train" })],
+    },
+  },
+  "landing-card": { name: "Landing card", mark: "landing-card", state: "merge-train", reach: inTrain() },
+  "landing-card-waiting": { name: "Landing waiting for you", mark: "landing-card", state: "merge-train", reach: inTrain(NEXT_LANDING) },
+  "landing-card-uncertain": { name: "Uncertain landing", mark: "landing-card", state: "merge-train", reach: inTrain(NEXT_LANDING, NEXT_LANDING) },
+  "landing-card-failed": { name: "Failed landing", mark: "landing-card", state: "merge-train", reach: inTrain(NEXT_LANDING, NEXT_LANDING, NEXT_LANDING) },
   terminal: { name: "Terminal", mark: "terminal", state: "terminals", reach: everywhere(OPEN_TERMINAL) },
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
   connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },

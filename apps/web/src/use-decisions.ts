@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
+import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { errorMessage, usePolled } from "./use-polled";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
@@ -11,7 +12,7 @@ const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
 /** Everything waiting on the owner, read from the controller, and the calls
  * that answer it. An answer is sent once; the card leaves when the controller
  * stops reporting it, not when the request returns. */
-export function useDecisions(api: WorkspaceClient, intents: OperationIntents) {
+export function useDecisions(api: WorkspaceClient, intents: OperationIntents, landings: readonly LandingNeed[]) {
   const sources = usePolled(async (signal) => {
     const [permissions, questions, approvals, proposals, plans] = await Promise.all([
       api.acpPermissions(signal),
@@ -27,7 +28,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents) {
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue(value, Date.now()) : []), [value]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, landings }, Date.now()) : []), [value, landings]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
