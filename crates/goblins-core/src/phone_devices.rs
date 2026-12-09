@@ -132,12 +132,22 @@ fn entered_code(entered: &str) -> Option<String> {
     is_code.then_some(code)
 }
 
-type DeviceRow = (String, String, i64, i64, String, Option<i64>, bool);
+type DeviceRow = (
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    Option<i64>,
+    bool,
+    Option<i64>,
+);
 
 fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<PhoneDevice>> {
     let row: Option<DeviceRow> = db
         .query_row(
-            "SELECT id,label,created_at_ms,expires_at_ms,status,last_seen_at_ms,push_subscription IS NOT NULL
+            "SELECT id,label,created_at_ms,expires_at_ms,status,last_seen_at_ms,push_subscription IS NOT NULL,
+                    voided_at_ms
              FROM mobile_devices_v1 WHERE id=?1 AND kind='owner_phone'",
             [id],
             |r| {
@@ -149,17 +159,19 @@ fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<PhoneDevice
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )
         .optional()?;
     row.map(
-        |(id, label, created_at_ms, expires_at_ms, stored, last_seen_at_ms, push)| {
+        |(id, label, created_at_ms, expires_at_ms, stored, last_seen_at_ms, push, voided_at_ms)| {
             let idle_expires_at_ms =
                 last_seen_at_ms.map(|seen| seen.saturating_add(IDLE_LIFETIME_MS));
             let is_over =
                 expires_at_ms <= now || idle_expires_at_ms.is_some_and(|idle| idle <= now);
             let status = match stored.as_str() {
+                "revoked" if voided_at_ms.is_some() => PhoneStatus::Expired,
                 "revoked" => PhoneStatus::Revoked,
                 _ if is_over => PhoneStatus::Expired,
                 "pending" => PhoneStatus::Pending,
@@ -184,7 +196,9 @@ fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<PhoneDevice
 
 fn void_every_pending_code(db: &Connection, now: i64) -> Result<()> {
     db.execute(
-        "UPDATE mobile_devices_v1 SET expires_at_ms=min(expires_at_ms,?1),pair_selector=NULL
+        "UPDATE mobile_devices_v1
+         SET status='revoked',pair_hash=NULL,pair_selector=NULL,voided_at_ms=?1,
+             expires_at_ms=min(expires_at_ms,?1)
          WHERE kind='owner_phone' AND status='pending'",
         [now],
     )?;
@@ -195,10 +209,16 @@ fn wrong_try(db: &Connection, id: &str, now: i64) -> Result<()> {
     db.execute(
         &format!(
             "UPDATE mobile_devices_v1 SET failures=failures+1,
-                 expires_at_ms=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
-                     THEN min(expires_at_ms,?2) ELSE expires_at_ms END,
+                 status=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
+                     THEN 'revoked' ELSE status END,
+                 pair_hash=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
+                     THEN NULL ELSE pair_hash END,
                  pair_selector=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
-                     THEN NULL ELSE pair_selector END
+                     THEN NULL ELSE pair_selector END,
+                 voided_at_ms=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
+                     THEN ?2 ELSE voided_at_ms END,
+                 expires_at_ms=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
+                     THEN min(expires_at_ms,?2) ELSE expires_at_ms END
              WHERE id=?1"
         ),
         params![id, now],
@@ -404,7 +424,8 @@ impl PhoneDevices {
                 let tx = db.transaction()?;
                 tx.execute(
                     "UPDATE mobile_devices_v1
-                     SET status='revoked',pair_hash=NULL,token_hash=NULL,key_hash=NULL,push_subscription=NULL
+                     SET status='revoked',pair_hash=NULL,pair_selector=NULL,token_hash=NULL,key_hash=NULL,
+                         push_subscription=NULL
                      WHERE id=?1 AND kind='owner_phone'",
                     [&id],
                 )?;

@@ -32,13 +32,14 @@ pub(crate) const SCHEMA: Schema = Schema {
             ALTER TABLE mobile_devices_v1 ADD COLUMN key_hash TEXT;
             ALTER TABLE mobile_devices_v1 ADD COLUMN push_subscription TEXT
                 CHECK(push_subscription IS NULL OR json_valid(push_subscription));
-            ALTER TABLE mobile_devices_v1 ADD COLUMN pair_selector TEXT;
             CREATE UNIQUE INDEX IF NOT EXISTS mobile_devices_key_hash_v1 ON mobile_devices_v1(key_hash);
-            CREATE UNIQUE INDEX IF NOT EXISTS mobile_devices_pair_selector_v1
-                ON mobile_devices_v1(pair_selector) WHERE pair_selector IS NOT NULL;
             CREATE TABLE IF NOT EXISTS phone_pairing_failures_v1 (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL
             );",
+        "ALTER TABLE mobile_devices_v1 ADD COLUMN pair_selector TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS mobile_devices_pair_selector_v1
+                ON mobile_devices_v1(pair_selector) WHERE pair_selector IS NOT NULL;
+            ALTER TABLE mobile_devices_v1 ADD COLUMN voided_at_ms INTEGER;",
     ],
 };
 

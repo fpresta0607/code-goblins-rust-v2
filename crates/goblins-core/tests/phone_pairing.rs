@@ -336,3 +336,81 @@ async fn a_revoked_phone_is_refused_and_an_owner_phone_is_not_a_project_device()
     assert!(after.is_none());
     assert!(unknown.is_none());
 }
+
+#[tokio::test]
+async fn a_voided_or_used_code_keeps_neither_its_hash_nor_its_selector() {
+    let f = Fixture::new();
+    let voided = f.phones.issue("Phone".into()).await.unwrap();
+    for _ in 0..5 {
+        assert!(f.pair(&wrong_remainder(&voided.code)).await.is_none());
+    }
+    let used = f.phones.issue("Phone".into()).await.unwrap();
+    assert!(f.pair(&used.code).await.is_some());
+    let replaced = f.phones.issue("Phone".into()).await.unwrap();
+    let live = f.phones.issue("Phone".into()).await.unwrap();
+
+    let cleared: Vec<_> = [&voided, &used, &replaced]
+        .iter()
+        .map(|issued| {
+            (
+                f.stored(&issued.device.id, "pair_hash"),
+                f.stored(&issued.device.id, "pair_selector"),
+            )
+        })
+        .collect();
+    let kept = (
+        f.stored(&live.device.id, "pair_hash"),
+        f.stored(&live.device.id, "pair_selector"),
+    );
+
+    for (hash, selector) in cleared {
+        assert_eq!(hash, rusqlite::types::Value::Null);
+        assert_eq!(selector, rusqlite::types::Value::Null);
+    }
+    assert!(matches!(kept.0, rusqlite::types::Value::Text(_)));
+    assert!(matches!(kept.1, rusqlite::types::Value::Text(_)));
+    assert_eq!(f.status(&voided.device.id).await, PhoneStatus::Expired);
+    assert_eq!(f.status(&replaced.device.id).await, PhoneStatus::Expired);
+    assert_eq!(f.status(&used.device.id).await, PhoneStatus::Paired);
+    assert_eq!(f.status(&live.device.id).await, PhoneStatus::Pending);
+}
+
+#[tokio::test]
+async fn a_state_written_before_the_selector_gains_it_when_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.sqlite3");
+    drop(StateStore::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let columns: Vec<String> = db
+        .prepare("SELECT name FROM pragma_table_info('mobile_devices_v1')")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    db.execute_batch("DROP INDEX mobile_devices_pair_selector_v1;")
+        .unwrap();
+    for column in ["pair_selector", "voided_at_ms"] {
+        if columns.iter().any(|name| name == column) {
+            db.execute_batch(&format!(
+                "ALTER TABLE mobile_devices_v1 DROP COLUMN {column};"
+            ))
+            .unwrap();
+        }
+    }
+    db.execute_batch("UPDATE mobile_schema SET version=2;")
+        .unwrap();
+    drop(db);
+
+    let phones = PhoneDevices::new(StateStore::open(&path).unwrap());
+    let issued = phones.issue("Phone".into()).await;
+    let paired = match issued {
+        Ok(issued) => Some(phones.pair(issued.code).await),
+        Err(_) => None,
+    };
+
+    assert!(
+        matches!(paired, Some(Ok(Pairing::Paired(_)))),
+        "{paired:?}"
+    );
+}
