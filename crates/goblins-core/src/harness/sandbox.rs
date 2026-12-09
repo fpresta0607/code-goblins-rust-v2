@@ -73,11 +73,16 @@ impl Sandbox {
                 let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
                 let display = std::env::var("DISPLAY").ok();
                 let sockets = std::fs::read_to_string("/proc/net/unix");
+                let listeners = ["/proc/net/tcp", "/proc/net/tcp6"]
+                    .into_iter()
+                    .filter_map(|table| std::fs::read_to_string(table).ok())
+                    .collect::<String>();
                 match check(
                     bwrap,
                     session_bus.as_deref(),
                     display.as_deref(),
                     sockets.as_deref().ok(),
+                    &listeners,
                 )
                 .await
                 {
@@ -139,15 +144,33 @@ fn bus_is_reachable(address: Option<&str>, sockets: &str) -> bool {
         .any(|name| name.starts_with('@') && name.contains("dbus"))
 }
 
-fn display_is_reachable(display: Option<&str>, sockets: &str) -> bool {
+const X_DISPLAY_PORTS: std::ops::RangeInclusive<u16> = 6000..=6063;
+const LISTENING: &str = "0A";
+const ACCEPTS_CONNECTIONS: u32 = 0x10000;
+
+fn display_is_reachable(display: Option<&str>, sockets: &str, listeners: &str) -> bool {
     display.is_some_and(|display| {
         display
             .rsplit_once(':')
             .is_some_and(|(host, _)| !host.is_empty() && host != "unix")
-    }) || sockets
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(7))
-        .any(|name| name.starts_with("@/tmp/.X11-unix/"))
+    }) || sockets.lines().any(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        let is_listening = fields
+            .get(3)
+            .and_then(|flags| u32::from_str_radix(flags, 16).ok())
+            .is_some_and(|flags| flags & ACCEPTS_CONNECTIONS != 0);
+        is_listening
+            && fields
+                .get(7)
+                .is_some_and(|name| name.starts_with("@/tmp/.X11-unix/"))
+    }) || listeners.lines().any(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let port = fields
+            .next()
+            .and_then(|local| local.rsplit_once(':'))
+            .and_then(|(_, port)| u16::from_str_radix(port, 16).ok());
+        fields.nth(1) == Some(LISTENING) && port.is_some_and(|port| X_DISPLAY_PORTS.contains(&port))
+    })
 }
 
 fn only_root_can_replace(program: &Path) -> bool {
@@ -162,6 +185,7 @@ async fn check(
     session_bus: Option<&str>,
     display: Option<&str>,
     sockets: Option<&str>,
+    listeners: &str,
 ) -> std::result::Result<PathBuf, SandboxStatus> {
     let Some(sockets) = sockets else {
         return Err(unavailable(
@@ -175,10 +199,10 @@ async fn check(
             "Run the session bus on a socket file, as a systemd user session does, then restart Goblins",
         ));
     }
-    if display_is_reachable(display, sockets) {
+    if display_is_reachable(display, sockets, listeners) {
         return Err(unavailable(
-            "An X display listens where a sandboxed agent could reach it, which would let an agent see and drive your screen",
-            "Start the X server with -nolisten local and -nolisten tcp so it listens only on its socket file, then restart Goblins",
+            "An X display listens on an abstract socket or a TCP port, where a sandboxed agent could reach it and see or drive your screen",
+            "Agents start on a desktop like this one once each sandbox has a network of its own, which Goblins is building; until then they start only where no display listens there, such as WSL on Windows or a machine without a desktop session",
         ));
     }
     let Ok(program) = executable_path(bwrap, Path::new("/")) else {
@@ -913,7 +937,7 @@ mod tests {
     #[tokio::test]
     async fn the_start_check_passes_where_the_profile_runs() {
         for session_bus in [None, Some("unix:path=/run/user/1000/bus")] {
-            let found = check(Path::new("bwrap"), session_bus, Some(":0"), Some("")).await;
+            let found = check(Path::new("bwrap"), session_bus, Some(":0"), Some(""), "").await;
 
             assert!(found.is_ok(), "{session_bus:?}: {found:?}");
         }
@@ -982,7 +1006,7 @@ mod tests {
             ),
             (Path::new("bwrap"), None, None, "/proc/net/unix", "/proc"),
         ] {
-            let found = check(program, session_bus, None, sockets).await;
+            let found = check(program, session_bus, None, sockets, "").await;
 
             let Err(SandboxStatus::Unavailable {
                 reason: said,
@@ -1004,7 +1028,7 @@ mod tests {
             "--".into(),
             "/bin/sh".into(),
             "-c".into(),
-            "mkfifo /tmp/ready && { Xvfb :7 -nolisten tcp -displayfd 3 3>/tmp/ready >/dev/null 2>&1 & read -r shown < /tmp/ready; } && cat /proc/net/unix".into(),
+            "mkfifo /tmp/ready && { Xvfb :7 -listen tcp -displayfd 3 3>/tmp/ready >/dev/null 2>&1 & read -r shown < /tmp/ready; } && cat /proc/net/unix && echo TCP && cat /proc/net/tcp /proc/net/tcp6".into(),
         ]);
         let listed = tokio::time::timeout(
             START_CHECK_TIMEOUT,
@@ -1017,28 +1041,55 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        let sockets = String::from_utf8(listed.stdout).unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        let (sockets, listeners) = listed.split_once("TCP\n").unwrap();
         assert!(
             sockets.contains("@/tmp/.X11-unix/X7"),
             "the probe display made no abstract socket: {sockets}"
         );
+        assert!(
+            listeners.contains(":1777 "),
+            "the probe display listens on no TCP port: {listeners}"
+        );
+        let database =
+            "  sl  local_address rem_address   st\n   0: 0100007F:1538 00000000:0000 0A\n";
 
         let reached_through_the_socket =
-            check(Path::new("bwrap"), None, Some(":7"), Some(&sockets)).await;
-        let reached_through_the_network =
-            check(Path::new("bwrap"), None, Some("localhost:10.0"), Some("")).await;
+            check(Path::new("bwrap"), None, Some(":7"), Some(sockets), "").await;
+        let reached_through_a_port =
+            check(Path::new("bwrap"), None, Some(":7"), Some(""), listeners).await;
+        let reached_through_the_network = check(
+            Path::new("bwrap"),
+            None,
+            Some("localhost:10.0"),
+            Some(""),
+            "",
+        )
+        .await;
 
-        for found in [reached_through_the_socket, reached_through_the_network] {
+        for found in [
+            reached_through_the_socket,
+            reached_through_a_port,
+            reached_through_the_network,
+        ] {
             let Err(SandboxStatus::Unavailable { reason, step }) = found else {
                 panic!("the start check let agents start beside a reachable display");
             };
             assert!(reason.contains("X display"), "{reason}");
-            assert!(step.contains("-nolisten local"), "{step}");
+            assert!(step.contains("network of its own"), "{step}");
+            assert!(!step.contains("-nolisten"), "{step}");
         }
+        let held_without_listening = "Num RefCount Protocol Flags Type St Inode Path\n0000000000000000: 00000002 00000000 00000000 0001 01 4242 @/tmp/.X11-unix/X47\n";
         assert!(
-            check(Path::new("bwrap"), None, Some(":7"), Some(""))
-                .await
-                .is_ok()
+            check(
+                Path::new("bwrap"),
+                None,
+                Some(":7"),
+                Some(held_without_listening),
+                database
+            )
+            .await
+            .is_ok()
         );
     }
 
