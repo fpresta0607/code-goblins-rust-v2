@@ -1,6 +1,6 @@
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use goblins_core::driving::DriverState;
+use goblins_core::driving::{DriverState, TAKE_CONTROL};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -98,6 +98,7 @@ pub enum Outbound {
         width: u16,
         height: u16,
         media_type: String,
+        take_control: String,
     },
     Driver(DriverState),
     Closed {
@@ -195,6 +196,7 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
         width,
         height,
         media_type: source.media_type().into(),
+        take_control: TAKE_CONTROL.into(),
     };
     let first_driver = text(&Outbound::Driver(driver.borrow_and_update().clone()));
     let reason = 'session: {
@@ -293,6 +295,7 @@ mod tests {
                     width: 1280,
                     height: 800,
                     media_type: "image/png".into(),
+                    take_control: TAKE_CONTROL.into(),
                 },
             ),
             (

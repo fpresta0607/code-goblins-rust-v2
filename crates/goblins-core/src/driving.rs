@@ -2,6 +2,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use tokio::sync::{Mutex, MutexGuard, watch};
 
+pub const TAKE_CONTROL: &str = "Taking control stops the goblin's goblins_computer actions until you release it. Programs the goblin already started keep running and can still draw on this screen and act on it.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Driver {

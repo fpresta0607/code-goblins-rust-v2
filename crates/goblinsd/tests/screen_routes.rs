@@ -237,6 +237,7 @@ async fn test_screen_ticket_works_once_with_owner_token() {
     assert_eq!(ready["width"], 1280);
     assert_eq!(ready["height"], 800);
     assert_eq!(ready["media_type"], "image/png");
+    assert_eq!(ready["take_control"], goblins_core::driving::TAKE_CONTROL);
     assert!(frame.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert!(again.is_err(), "a used ticket opened the screen again");
     assert!(

@@ -10,7 +10,13 @@
   },
   "frame": { "kind": "binary", "media_type": "image/png" },
   "outbound": {
-    "ready": { "type": "ready", "width": 1280, "height": 800, "media_type": "image/png" },
+    "ready": {
+      "type": "ready",
+      "width": 1280,
+      "height": 800,
+      "media_type": "image/png",
+      "take_control": "Taking control stops the goblin's goblins_computer actions until you release it. Programs the goblin already started keep running and can still draw on this screen and act on it."
+    },
     "driver_goblin": {
       "type": "driver",
       "who": "goblin",
