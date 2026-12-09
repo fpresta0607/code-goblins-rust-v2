@@ -33,7 +33,7 @@ use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
     menu::{MenuBuilder, SubmenuBuilder},
     tray::TrayIconBuilder,
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
 };
 
 struct Shell {
@@ -213,19 +213,34 @@ fn main() {
                     .build(app);
             }
             let retry = app.handle().clone();
+            let current_page: Arc<Mutex<Option<Url>>> = Arc::new(Mutex::new(None));
+            let loaded_page = current_page.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(680.0, 480.0)
                 .on_navigation(move |url| {
                     if connection::is_retry(url) {
-                        refresh(&retry, true);
+                        if current_page
+                            .lock()
+                            .ok()
+                            .is_some_and(|current| connection::is_press(url, current.as_ref()))
+                        {
+                            refresh(&retry, true);
+                        }
                         return false;
                     }
                     navigation
                         .lock()
                         .ok()
                         .is_some_and(|origin| connection::allowed_navigation(url, origin.as_ref()))
+                })
+                .on_page_load(move |_, payload| {
+                    if payload.event() == PageLoadEvent::Started
+                        && let Ok(mut current) = loaded_page.lock()
+                    {
+                        *current = Some(payload.url().clone());
+                    }
                 })
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;

@@ -1360,7 +1360,7 @@ mod tests {
     fn the_linux_user_name_follows_the_windows_one_within_linux_rules() {
         let none = BTreeSet::new();
         for (windows, linux) in [
-            ("Franco", "franco"),
+            ("Avery", "avery"),
             ("Ada Lovelace", "ada_lovelace"),
             ("José", "jos"),
             ("1st.user", "stuser"),
@@ -1382,7 +1382,7 @@ mod tests {
             assert_eq!(linux_user_name(windows, &none), "goblin", "{windows}");
         }
         let taken = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-        assert_eq!(linux_user_name("Franco", &taken(&["franco"])), "goblin");
+        assert_eq!(linux_user_name("Avery", &taken(&["avery"])), "goblin");
         assert_eq!(linux_user_name("root", &taken(&["goblin"])), "goblin2");
         assert_eq!(
             linux_user_name("Goblin", &taken(&["goblin", "goblin2"])),
@@ -1415,7 +1415,7 @@ mod tests {
         );
         let his = Proposal {
             distribution: "Ubuntu".into(),
-            user: "franco".into(),
+            user: "avery".into(),
             packages: vec![&TOOLS[2], &TOOLS[3]],
             is_new_distribution: false,
         };
