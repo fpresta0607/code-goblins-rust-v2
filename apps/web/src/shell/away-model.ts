@@ -54,6 +54,11 @@ const NOTICES: Readonly<Partial<Record<ComposerMode, AwayNotice>>> = {
 };
 
 const FINISHED_WORDS: Readonly<Record<string, string>> = { ready: "done", cancelled: "cancelled" };
+const TRAIN_WORDS: Readonly<Record<Extract<AwayNeed, { kind: "merge_train" }>["state"], string>> = {
+  uncertain: "landing to inspect",
+  awaiting_owner: "waiting for your approval to merge",
+  failed: "did not land",
+};
 
 const MERGE_LOOKS: Readonly<Record<AwayMerge, { icon: IconName; words: string }>> = {
   merged: { icon: "merge", words: "merged" },
@@ -168,6 +173,10 @@ function needLine(need: AwayNeed, index: number, names: ReportNames): ReportLine
     }
     case "connector_approval":
       return { id, icon: "plug", title: toWords(need.tool), detail: said(null, toWords(need.server_id), "call to approve"), goblin: null };
+    case "merge_train": {
+      const goblin = names.goblinForTask(need.task_id);
+      return { id, icon: "merge", title: need.title || need.task_id, detail: said(goblin, names.project(need.project_id), TRAIN_WORDS[need.state]), goblin };
+    }
   }
 }
 

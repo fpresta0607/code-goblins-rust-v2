@@ -49,7 +49,17 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE TABLE IF NOT EXISTS shows_quiet_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             quiet INTEGER NOT NULL CHECK(quiet IN (0,1)));
-        INSERT OR IGNORE INTO shows_quiet_v1(singleton,quiet) VALUES(1,0);"],
+        INSERT OR IGNORE INTO shows_quiet_v1(singleton,quiet) VALUES(1,0);",
+        "ALTER TABLE shows_v1 ADD COLUMN body_bytes INTEGER NOT NULL DEFAULT 0;
+        UPDATE shows_v1 SET body_bytes=length(CAST(body AS BLOB));
+        CREATE INDEX IF NOT EXISTS shows_bytes_by_chat_v1 ON shows_v1(chat_id,body_bytes);",
+        "ALTER TABLE show_pictures_v1 ADD COLUMN chat_id TEXT NOT NULL DEFAULT '';
+        UPDATE show_pictures_v1 SET chat_id=COALESCE((SELECT s.chat_id FROM show_picture_uses_v1 u
+            JOIN shows_v1 s ON s.seq=u.show_seq
+            WHERE u.sha256=show_pictures_v1.sha256 AND u.project_id=show_pictures_v1.project_id
+            ORDER BY s.seq LIMIT 1),'');
+        CREATE INDEX IF NOT EXISTS show_pictures_by_chat_v1 ON show_pictures_v1(project_id,chat_id,created_at_ms);",
+    ],
 };
 
 pub struct Window {
@@ -59,12 +69,16 @@ pub struct Window {
 
 pub struct ShowPolicy {
     pub placed_kinds: [ShowKind; 5],
-    pub per_goblin: Window,
+    pub per_goblin: [Window; 2],
     pub in_chat: Window,
+    pub kept_for_ceo: i64,
     pub made_by_goblin: Window,
+    pub show_bytes: usize,
+    pub goblin_show_bytes: i64,
     pub picture_bytes: usize,
     pub turn_pictures: usize,
     pub project_picture_bytes: i64,
+    pub chat_picture_bytes: i64,
     pub widget_bytes: usize,
     pub page: usize,
     pub listed_for_ceo: usize,
@@ -79,21 +93,31 @@ pub const POLICY: ShowPolicy = ShowPolicy {
         ShowKind::Explain,
         ShowKind::Route,
     ],
-    per_goblin: Window {
-        shows: 1,
-        within_ms: 3 * 60 * 1000,
-    },
+    per_goblin: [
+        Window {
+            shows: 1,
+            within_ms: 3 * 60 * 1000,
+        },
+        Window {
+            shows: 2,
+            within_ms: 10 * 60 * 1000,
+        },
+    ],
     in_chat: Window {
         shows: 8,
         within_ms: 10 * 60 * 1000,
     },
+    kept_for_ceo: 2,
     made_by_goblin: Window {
         shows: 60,
         within_ms: 60 * 60 * 1000,
     },
+    show_bytes: 64 * 1024,
+    goblin_show_bytes: 4 * 1024 * 1024,
     picture_bytes: 4 * 1024 * 1024,
     turn_pictures: 8,
     project_picture_bytes: 64 * 1024 * 1024,
+    chat_picture_bytes: 16 * 1024 * 1024,
     widget_bytes: 24 * 1024,
     page: 200,
     listed_for_ceo: 24,
@@ -103,6 +127,22 @@ pub const POLICY: ShowPolicy = ShowPolicy {
 pub(crate) const MAX_CAPTION: usize = 180;
 const MAX_LINE: usize = 240;
 const ENGINE_PICTURE_CAPTION: &str = "A picture this goblin's agent made while it worked";
+const PICTURE_NOT_KEPT: &str = "A picture this goblin's agent made could not be kept";
+const PLAN_NOT_SHOWN: &str = "This goblin's plan could not be shown";
+const NOT_A_PICTURE: &str =
+    "the agent sent a picture that is not a PNG or JPEG of a size the screen can show";
+pub const MADE_ROOM: &str = "this picture made room for newer ones and is no longer kept";
+const ROOM_ORDER: &str = "SELECT p.sha256,p.size FROM show_pictures_v1 p
+    WHERE p.project_id=?1 AND (?2 IS NULL OR p.chat_id=?2)
+      AND p.sha256 NOT IN (SELECT value FROM json_each(?3))
+    ORDER BY CASE
+        WHEN EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
+            WHERE u.sha256=p.sha256 AND u.project_id=p.project_id
+              AND s.withheld_in IS NOT NULL AND s.presented_as IS NULL) THEN 2
+        WHEN EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
+            WHERE u.sha256=p.sha256 AND u.project_id=p.project_id AND s.in_chat=1) THEN 1
+        ELSE 0 END,
+      p.created_at_ms,p.rowid";
 const MAX_EXPLAIN_TITLE: usize = 80;
 const MAX_EXPLAIN_BODY: usize = 600;
 const MAX_STEPS: u32 = 24;
@@ -401,8 +441,8 @@ enum Placer {
 enum Unplaced {
     Kind,
     Quiet,
-    Goblin,
-    Chat,
+    Goblin { shows: i64, minutes: i64 },
+    Chat { shows: i64, minutes: i64 },
 }
 
 impl Unplaced {
@@ -410,14 +450,16 @@ impl Unplaced {
         match self {
             Self::Kind => "this kind of show stays on the goblin's square".into(),
             Self::Quiet => "the owner has quieted shows, so nothing is placed in his chat".into(),
-            Self::Goblin => format!(
-                "{goblin} already has a show in the owner's chat from the last {} minutes; present it later",
-                POLICY.per_goblin.within_ms / 60_000
+            Self::Goblin { shows, minutes } => format!(
+                "{goblin} already has {} in the owner's chat from the last {minutes} minutes; present it later",
+                if shows == 1 {
+                    "a show".to_owned()
+                } else {
+                    format!("{shows} shows")
+                }
             ),
-            Self::Chat => format!(
-                "the owner's chat already holds {} shows from the last {} minutes; present it later",
-                POLICY.in_chat.shows,
-                POLICY.in_chat.within_ms / 60_000
+            Self::Chat { shows, minutes } => format!(
+                "the owner's chat already holds {shows} shows from the last {minutes} minutes; present it later"
             ),
         }
     }
@@ -432,7 +474,7 @@ enum Placement {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Recent {
-    by_goblin: i64,
+    by_goblin: [i64; 2],
     in_chat: i64,
 }
 
@@ -444,28 +486,47 @@ fn placement(
     recent: Recent,
     policy: &ShowPolicy,
 ) -> Placement {
+    let places = match placer {
+        Placer::Ceo => policy.in_chat.shows,
+        Placer::Kind => policy.in_chat.shows - policy.kept_for_ceo,
+    };
+    let crowded = policy
+        .per_goblin
+        .iter()
+        .zip(recent.by_goblin)
+        .find(|(window, shown)| *shown >= window.shows);
     if placer == Placer::Kind && !policy.placed_kinds.contains(&kind) {
         Placement::Unplaced(Unplaced::Kind)
     } else if is_quiet {
         Placement::Unplaced(Unplaced::Quiet)
     } else if is_away {
         Placement::Withheld
-    } else if recent.by_goblin >= policy.per_goblin.shows {
-        Placement::Unplaced(Unplaced::Goblin)
-    } else if recent.in_chat >= policy.in_chat.shows {
-        Placement::Unplaced(Unplaced::Chat)
+    } else if let Some((window, _)) = crowded {
+        Placement::Unplaced(Unplaced::Goblin {
+            shows: window.shows,
+            minutes: window.within_ms / 60_000,
+        })
+    } else if recent.in_chat >= places {
+        Placement::Unplaced(Unplaced::Chat {
+            shows: places,
+            minutes: policy.in_chat.within_ms / 60_000,
+        })
     } else {
         Placement::Placed
     }
 }
 
 fn recent(db: &Connection, chat_id: &str, now: i64) -> StateResult<Recent> {
-    Ok(Recent {
-        by_goblin: db.query_row(
+    let mut by_goblin = [0; 2];
+    for (shown, window) in by_goblin.iter_mut().zip(&POLICY.per_goblin) {
+        *shown = db.query_row(
             "SELECT COUNT(*) FROM shows_v1 WHERE in_chat=1 AND chat_id=?1 AND created_at_ms>?2",
-            params![chat_id, now - POLICY.per_goblin.within_ms],
+            params![chat_id, now - window.within_ms],
             |row| row.get(0),
-        )?,
+        )?;
+    }
+    Ok(Recent {
+        by_goblin,
         in_chat: db.query_row(
             "SELECT COUNT(*) FROM shows_v1 WHERE in_chat=1 AND created_at_ms>?1",
             [now - POLICY.in_chat.within_ms],
@@ -500,12 +561,12 @@ impl ShowsService {
             request.id.clone(),
             request_digest.clone(),
         );
-        if let Some(repeated) = self
+        if let Some(answer) = self
             .store
-            .call(move |db, _| existing(db, &chat, Maker::Goblin, &id, &digest))
+            .call(move |db, clock| before_the_work(db, clock.now_ms(), &chat, &id, &digest))
             .await?
         {
-            return repeated.map_err(|reason| anyhow!(reason));
+            return answer.map_err(|reason| anyhow!(reason));
         }
         one_line(&request.caption, MAX_CAPTION, "a caption")?;
         let widget = request.widget.as_ref().map(widget_kind).transpose()?;
@@ -560,11 +621,11 @@ impl ShowsService {
             units(path) <= MAX_CHANGE_PATH
                 && !path.trim().is_empty()
                 && !path.contains(['\\', ':'])
-                && !path.chars().any(char::is_control)
+                && !path.chars().any(is_hidden)
                 && path
                     .split('/')
                     .all(|part| !part.is_empty() && part != "." && part != ".."),
-            "a change names a file inside the worktree by a relative path with forward slashes and no control characters"
+            "a change names a file inside the worktree by a relative path with forward slashes and no control, format or separator characters"
         );
         let found = self
             .projects
@@ -578,9 +639,8 @@ impl ShowsService {
                 let lines = text
                     .lines()
                     .take(MAX_CHANGE_LINES)
-                    .enumerate()
-                    .map(|(index, line)| change_line(index, Tone::Add, line))
-                    .collect::<Result<Vec<_>>>()?;
+                    .map(|line| change_line(Tone::Add, line))
+                    .collect();
                 (added, 0, lines)
             }
         };
@@ -600,12 +660,17 @@ impl ShowsService {
         Ok(self
             .store
             .call(move |db, _| {
+                let is_away = crate::away::silence_id(db)?.is_some();
                 let mut statement = db.prepare(
                     "SELECT seq,chat_id,body,in_chat,created_at_ms FROM shows_v1 WHERE seq>?1 ORDER BY seq LIMIT ?2",
                 )?;
                 let shows = statement
                     .query_map(params![after_seq, POLICY.page as i64], show_row)?
-                    .map(|row| row?)
+                    .map(|row| {
+                        let mut show = row??;
+                        show.in_chat &= !is_away;
+                        Ok(show)
+                    })
                     .collect::<StateResult<Vec<_>>>()?;
                 Ok(ShowsPage {
                     shows,
@@ -634,6 +699,21 @@ impl ShowsService {
                         },
                     )
                     .optional()?)
+            })
+            .await?)
+    }
+
+    pub async fn made_room(&self, sha256: &str) -> Result<bool> {
+        let sha256 = sha256.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM show_picture_uses_v1 WHERE sha256=?1)
+                        AND NOT EXISTS(SELECT 1 FROM show_pictures_v1 WHERE sha256=?1)",
+                    [sha256],
+                    |row| row.get(0),
+                )?)
             })
             .await?)
     }
@@ -738,13 +818,15 @@ fn present_show(
         Placement::Unplaced(unplaced) => return Ok(Err(unplaced.reason(&body.goblin))),
     }
     body.line = line;
+    let body = serde_json::to_string(&body)?;
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms) VALUES(?1,?2,?3,?3,?4,1,?5)",
+        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,body_bytes,in_chat,created_at_ms) VALUES(?1,?2,?3,?3,?4,?5,1,?6)",
         params![
             chat_id,
             Maker::Ceo.name(),
             format!("presented-{seq}"),
-            serde_json::to_string(&body)?,
+            body,
+            body.len() as i64,
             now
         ],
     )?;
@@ -794,53 +876,114 @@ pub(crate) async fn show_picture(
     number: usize,
     bytes: Vec<u8>,
 ) -> Result<bool> {
-    let Ok((media_type, width, height)) = raster(&bytes) else {
-        return Ok(false);
-    };
     let sha256 = hex::encode(Sha256::digest(&bytes));
-    let new = NewShow {
-        chat_id: chat_id.to_owned(),
-        request_id: format!("picture-{turn_id}-{number}"),
-        request_digest: sha256.clone(),
-        quest: None,
-        origin: Origin::Picture,
-        kind: ShowKind::Picture,
-        caption: Some(ENGINE_PICTURE_CAPTION.into()),
-        pictures: vec![Raster {
-            sha256,
-            media_type,
-            width,
-            height,
-            bytes,
-        }],
-        widget: None,
-        change: None,
-        explain: None,
-        progress: None,
+    let request_id = format!("picture-{turn_id}-{number}");
+    let kept = match raster(&bytes) {
+        Ok((media_type, width, height)) => {
+            let new = NewShow {
+                chat_id: chat_id.to_owned(),
+                request_id: request_id.clone(),
+                request_digest: sha256.clone(),
+                quest: None,
+                origin: Origin::Picture,
+                kind: ShowKind::Picture,
+                caption: Some(ENGINE_PICTURE_CAPTION.into()),
+                pictures: vec![Raster {
+                    sha256: sha256.clone(),
+                    media_type,
+                    width,
+                    height,
+                    bytes,
+                }],
+                widget: None,
+                change: None,
+                explain: None,
+                progress: None,
+            };
+            store
+                .call(move |db, clock| store_show(db, clock.now_ms(), new))
+                .await?
+        }
+        Err(_) => Err(NOT_A_PICTURE.to_owned()),
     };
+    let Err(reason) = kept else {
+        return Ok(true);
+    };
+    let note = not_shown(
+        chat_id,
+        request_id,
+        &sha256,
+        Origin::Picture,
+        PICTURE_NOT_KEPT,
+        &reason,
+    );
     Ok(store
-        .call(move |db, clock| store_show(db, clock.now_ms(), new))
+        .call(move |db, clock| store_show(db, clock.now_ms(), note))
         .await?
         .is_ok())
 }
 
+fn not_shown(
+    chat_id: &str,
+    request_id: String,
+    digest: &str,
+    origin: Origin,
+    caption: &str,
+    reason: &str,
+) -> NewShow {
+    let mut used = 0;
+    let happened = reason
+        .chars()
+        .take_while(|character| {
+            used += character.len_utf16();
+            used <= MAX_CAPTION
+        })
+        .collect();
+    NewShow {
+        chat_id: chat_id.to_owned(),
+        request_id,
+        request_digest: format!("not-shown-{digest}"),
+        quest: None,
+        origin,
+        kind: ShowKind::Progress,
+        caption: Some(caption.into()),
+        pictures: Vec::new(),
+        widget: None,
+        change: None,
+        explain: None,
+        progress: Some(Progress {
+            steps_done: None,
+            steps_total: None,
+            happened,
+            next: None,
+        }),
+    }
+}
+
 pub(crate) async fn show_plan(store: &StateStore, chat_id: &str, plan: PlanReport) -> Result<bool> {
     let is_counted = (1..=MAX_STEPS as usize).contains(&plan.entries);
-    let new = engine_show(
-        chat_id,
-        format!("plan-{}", plan.turn_id),
-        None,
-        Progress {
-            steps_done: is_counted.then_some(plan.done as u32),
-            steps_total: is_counted.then_some(plan.entries as u32),
-            happened: format!(
-                "Made a plan of {} step{}",
-                plan.entries,
-                if plan.entries == 1 { "" } else { "s" }
-            ),
-            next: plan.next,
-        },
-    );
+    let request_id = format!("plan-{}", plan.turn_id);
+    let progress = Progress {
+        steps_done: is_counted.then_some(plan.done as u32),
+        steps_total: is_counted.then_some(plan.entries as u32),
+        happened: format!(
+            "Made a plan of {} step{}",
+            plan.entries,
+            if plan.entries == 1 { "" } else { "s" }
+        ),
+        next: plan.next,
+    };
+    let new = match checked_progress(&progress) {
+        Ok(()) => engine_show(chat_id, request_id, None, progress),
+        Err(reason) => not_shown(
+            chat_id,
+            request_id,
+            &plan.turn_id,
+            Origin::Progress,
+            PLAN_NOT_SHOWN,
+            &reason.to_string(),
+        ),
+    };
     Ok(store
         .call(move |db, clock| store_show(db, clock.now_ms(), new))
         .await?
@@ -917,10 +1060,42 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+const FORMAT_CHARACTERS: [(char, char); 21] = [
+    ('\u{ad}', '\u{ad}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61c}', '\u{61c}'),
+    ('\u{6dd}', '\u{6dd}'),
+    ('\u{70f}', '\u{70f}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8e2}', '\u{8e2}'),
+    ('\u{180e}', '\u{180e}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{fff9}', '\u{fffb}'),
+    ('\u{110bd}', '\u{110bd}'),
+    ('\u{110cd}', '\u{110cd}'),
+    ('\u{13430}', '\u{1343f}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0001}', '\u{e0001}'),
+    ('\u{e0020}', '\u{e007f}'),
+];
+
+pub(crate) fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(character, '\u{2028}' | '\u{2029}')
+        || FORMAT_CHARACTERS
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&character))
+}
+
 fn one_line(text: &str, max: usize, what: &str) -> Result<()> {
     ensure!(
-        !text.is_empty() && units(text) <= max && !text.chars().any(|c| c.is_ascii_control()),
-        "{what} is one line of 1 to {max} characters with no control characters"
+        !text.is_empty() && units(text) <= max && !text.chars().any(is_hidden),
+        "{what} is one line of 1 to {max} characters with no control, format or separator characters"
     );
     Ok(())
 }
@@ -930,11 +1105,8 @@ fn checked_explain(explain: &Explain) -> Result<()> {
     ensure!(
         !explain.body.is_empty()
             && units(&explain.body) <= MAX_EXPLAIN_BODY
-            && !explain
-                .body
-                .chars()
-                .any(|c| c.is_ascii_control() && c != '\n'),
-        "an explanation's body is 1 to {MAX_EXPLAIN_BODY} characters of plain text, with line breaks and no other control characters"
+            && !explain.body.chars().any(|c| c != '\n' && is_hidden(c)),
+        "an explanation's body is 1 to {MAX_EXPLAIN_BODY} characters of plain text, with line breaks and no other control, format or separator characters"
     );
     Ok(())
 }
@@ -988,8 +1160,8 @@ fn widget_text(value: &Value, max: usize, what: &str) -> Result<()> {
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
             .is_empty()
             && units(text) <= max
-            && !text.chars().any(|c| c.is_ascii_control()),
-        "the widget's {what} is text of 1 to {max} characters on one line"
+            && !text.chars().any(is_hidden),
+        "the widget's {what} is text of 1 to {max} characters on one line with no control, format or separator characters"
     );
     Ok(())
 }
@@ -1103,24 +1275,22 @@ fn widget_id(value: &Value) -> Result<&str> {
     Ok(id)
 }
 
-fn change_line(index: usize, tone: Tone, text: &str) -> Result<ChangeLine> {
-    ensure!(
-        !text.chars().any(|c| c.is_ascii_control() && c != '\t'),
-        "line {} of the change holds a control character the screen cannot show",
-        index + 1
-    );
+fn change_line(tone: Tone, text: &str) -> ChangeLine {
+    let mut shown = String::new();
     let mut used = 0;
-    let end = text
-        .char_indices()
-        .find_map(|(at, character)| {
-            used += character.len_utf16();
-            (used > MAX_CHANGE_TEXT).then_some(at)
-        })
-        .unwrap_or(text.len());
-    Ok(ChangeLine {
-        tone,
-        text: text[..end].to_owned(),
-    })
+    for character in text.chars() {
+        let piece = if character != '\t' && is_hidden(character) {
+            format!("\\u{{{:X}}}", u32::from(character))
+        } else {
+            character.to_string()
+        };
+        used += units(&piece);
+        if used > MAX_CHANGE_TEXT {
+            break;
+        }
+        shown.push_str(&piece);
+    }
+    ChangeLine { tone, text: shown }
 }
 
 fn diff_lines(diff: &str) -> Result<(u64, u64, Vec<ChangeLine>)> {
@@ -1147,7 +1317,7 @@ fn diff_lines(diff: &str) -> Result<(u64, u64, Vec<ChangeLine>)> {
             _ => continue,
         };
         if lines.len() < MAX_CHANGE_LINES {
-            lines.push(change_line(lines.len(), tone, &line[1..])?);
+            lines.push(change_line(tone, &line[1..]));
         }
     }
     Ok((added, removed, lines))
@@ -1179,6 +1349,61 @@ fn existing(
             ))
         }
     }))
+}
+
+fn goblin_over_cap(
+    db: &Connection,
+    chat_id: &str,
+    goblin: &str,
+    now: i64,
+) -> StateResult<Option<String>> {
+    let made: i64 = db.query_row(
+        "SELECT COUNT(*) FROM shows_v1 WHERE maker='goblin' AND chat_id=?1 AND created_at_ms>?2",
+        params![chat_id, now - POLICY.made_by_goblin.within_ms],
+        |row| row.get(0),
+    )?;
+    Ok((made >= POLICY.made_by_goblin.shows).then(|| {
+        format!(
+            "{goblin} has made {} shows in the last {} minutes, the most one goblin makes; keep shows for what someone overseeing the work would want to see",
+            POLICY.made_by_goblin.shows,
+            POLICY.made_by_goblin.within_ms / 60_000
+        )
+    }))
+}
+
+fn before_the_work(
+    db: &Connection,
+    now: i64,
+    chat_id: &str,
+    request_id: &str,
+    digest: &str,
+) -> StateResult<Option<std::result::Result<ShowReceipt, String>>> {
+    if let Some(repeated) = existing(db, chat_id, Maker::Goblin, request_id, digest)? {
+        return Ok(Some(repeated));
+    }
+    let Some(goblin) = goblin_of(db, chat_id)? else {
+        return Ok(None);
+    };
+    if let Some(reason) = goblin_over_cap(db, chat_id, &goblin.name, now)? {
+        return Ok(Some(Err(reason)));
+    }
+    let used = goblin_bytes(db, chat_id)?;
+    Ok((used >= POLICY.goblin_show_bytes).then(|| Err(bytes_full(&goblin.name, used))))
+}
+
+fn goblin_bytes(db: &Connection, chat_id: &str) -> StateResult<i64> {
+    Ok(db.query_row(
+        "SELECT COALESCE(SUM(body_bytes),0) FROM shows_v1 WHERE chat_id=?1",
+        [chat_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn bytes_full(goblin: &str, used: i64) -> String {
+    format!(
+        "{goblin}'s shows already take {used} bytes, and one goblin's shows take at most {} bytes until its chat is archived",
+        POLICY.goblin_show_bytes
+    )
 }
 
 fn goblin_of(db: &Connection, chat_id: &str) -> StateResult<Option<Goblin>> {
@@ -1228,7 +1453,10 @@ fn goblin_of(db: &Connection, chat_id: &str) -> StateResult<Option<Goblin>> {
 fn keep_picture(
     db: &Connection,
     project_id: &str,
+    chat_id: &str,
+    goblin: &str,
     picture: &Raster,
+    together: &str,
     now: i64,
 ) -> StateResult<std::result::Result<(), String>> {
     let is_kept: bool = db.query_row(
@@ -1240,46 +1468,41 @@ fn keep_picture(
         return Ok(Ok(()));
     }
     let size = picture.bytes.len() as i64;
-    let mut used: i64 = db.query_row(
+    let held_by_chat: i64 = db.query_row(
+        "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1 AND chat_id=?2",
+        params![project_id, chat_id],
+        |row| row.get(0),
+    )?;
+    let share = held_by_chat + size - POLICY.chat_picture_bytes;
+    if !make_room(db, project_id, Some(chat_id), together, share)? {
+        return Ok(Err(format!(
+            "{goblin}'s pictures fill its share of {} bytes of this project's show pictures, and none can make room for this one",
+            POLICY.chat_picture_bytes
+        )));
+    }
+    let held: i64 = db.query_row(
         "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1",
         [project_id],
         |row| row.get(0),
     )?;
-    if used + size > POLICY.project_picture_bytes {
-        let mut statement = db.prepare(
-            "SELECT p.sha256,p.size FROM show_pictures_v1 p
-             WHERE p.project_id=?1 AND p.created_at_ms<?2 AND NOT EXISTS(
-                SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
-                WHERE u.sha256=p.sha256 AND u.project_id=p.project_id AND s.in_chat=1)
-             ORDER BY p.created_at_ms,p.sha256",
-        )?;
-        let unplaced = statement
-            .query_map(params![project_id, now], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (sha256, freed) in unplaced {
-            if used + size <= POLICY.project_picture_bytes {
-                break;
-            }
-            db.execute(
-                "DELETE FROM show_pictures_v1 WHERE sha256=?1 AND project_id=?2",
-                params![sha256, project_id],
-            )?;
-            used -= freed;
-        }
-    }
-    if used + size > POLICY.project_picture_bytes {
+    if !make_room(
+        db,
+        project_id,
+        None,
+        together,
+        held + size - POLICY.project_picture_bytes,
+    )? {
         return Ok(Err(format!(
-            "this project's show pictures fill their {} bytes and every one is in the owner's chat, so none can make room",
+            "this project's show pictures fill their {} bytes, and none can make room for this one",
             POLICY.project_picture_bytes
         )));
     }
     db.execute(
-        "INSERT INTO show_pictures_v1(sha256,project_id,media_type,width,height,size,bytes,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO show_pictures_v1(sha256,project_id,chat_id,media_type,width,height,size,bytes,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             picture.sha256,
             project_id,
+            chat_id,
             picture.media_type,
             picture.width,
             picture.height,
@@ -1289,6 +1512,35 @@ fn keep_picture(
         ],
     )?;
     Ok(Ok(()))
+}
+
+fn make_room(
+    db: &Connection,
+    project_id: &str,
+    chat_id: Option<&str>,
+    together: &str,
+    mut excess: i64,
+) -> StateResult<bool> {
+    if excess <= 0 {
+        return Ok(true);
+    }
+    let candidates = db
+        .prepare(ROOM_ORDER)?
+        .query_map(params![project_id, chat_id, together], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (sha256, size) in candidates {
+        if excess <= 0 {
+            break;
+        }
+        db.execute(
+            "DELETE FROM show_pictures_v1 WHERE sha256=?1 AND project_id=?2",
+            params![sha256, project_id],
+        )?;
+        excess -= size;
+    }
+    Ok(excess <= 0)
 }
 
 fn store_show(
@@ -1324,20 +1576,10 @@ fn record(
             "only a goblin makes shows, and this chat has no goblin name".into(),
         ));
     };
-    if maker == Maker::Goblin {
-        let made: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM shows_v1 WHERE maker='goblin' AND chat_id=?1 AND created_at_ms>?2",
-            params![new.chat_id, now - POLICY.made_by_goblin.within_ms],
-            |row| row.get(0),
-        )?;
-        if made >= POLICY.made_by_goblin.shows {
-            return Ok(Err(format!(
-                "{} has made {} shows in the last {} minutes, the most one goblin makes; keep shows for what someone overseeing the work would want to see",
-                goblin.name,
-                POLICY.made_by_goblin.shows,
-                POLICY.made_by_goblin.within_ms / 60_000
-            )));
-        }
+    if maker == Maker::Goblin
+        && let Some(reason) = goblin_over_cap(tx, &new.chat_id, &goblin.name, now)?
+    {
+        return Ok(Err(reason));
     }
     let project_id = match (&goblin.project_id, new.pictures.is_empty()) {
         (Some(project_id), _) => project_id.clone(),
@@ -1349,30 +1591,14 @@ fn record(
             ));
         }
     };
-    for picture in &new.pictures {
-        if let Err(reason) = keep_picture(tx, &project_id, picture, now)? {
-            return Ok(Err(reason));
-        }
-    }
     if let Some((quest_id, stage)) = new.quest {
         goblin.quest_id = Some(quest_id);
         goblin.stage = Some(stage.to_owned());
     }
-    let silence = crate::away::silence_id(tx)?;
-    let placed = placement(
-        new.kind,
-        Placer::Kind,
-        is_quiet(tx)?,
-        silence.is_some(),
-        recent(tx, &new.chat_id, now)?,
-        &POLICY,
-    );
-    let in_chat = placed == Placement::Placed;
-    let withheld_in = silence.filter(|_| placed == Placement::Withheld);
-    let body = ShowBody {
+    let body = serde_json::to_string(&ShowBody {
         quest_id: goblin.quest_id,
         stage: goblin.stage,
-        goblin: goblin.name,
+        goblin: goblin.name.clone(),
         origin: new.origin,
         kind: new.kind,
         line: new.kind.line().to_owned(),
@@ -1390,15 +1616,63 @@ fn record(
         change: new.change,
         explain: new.explain,
         progress: new.progress,
-    };
+    })?;
+    if maker == Maker::Goblin {
+        if body.len() > POLICY.show_bytes {
+            return Ok(Err(format!(
+                "this show takes {} bytes stored, more than the {} bytes one show may take; show a smaller piece of the work",
+                body.len(),
+                POLICY.show_bytes
+            )));
+        }
+        let used = goblin_bytes(tx, &new.chat_id)?;
+        if used + body.len() as i64 > POLICY.goblin_show_bytes {
+            return Ok(Err(format!(
+                "{}; this show of {} bytes does not fit",
+                bytes_full(&goblin.name, used),
+                body.len()
+            )));
+        }
+    }
+    let together = serde_json::to_string(
+        &new.pictures
+            .iter()
+            .map(|picture| picture.sha256.as_str())
+            .collect::<Vec<_>>(),
+    )?;
+    for picture in &new.pictures {
+        if let Err(reason) = keep_picture(
+            tx,
+            &project_id,
+            &new.chat_id,
+            &goblin.name,
+            picture,
+            &together,
+            now,
+        )? {
+            return Ok(Err(reason));
+        }
+    }
+    let silence = crate::away::silence_id(tx)?;
+    let placed = placement(
+        new.kind,
+        Placer::Kind,
+        is_quiet(tx)?,
+        silence.is_some(),
+        recent(tx, &new.chat_id, now)?,
+        &POLICY,
+    );
+    let in_chat = placed == Placement::Placed;
+    let withheld_in = silence.filter(|_| placed == Placement::Withheld);
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,body_bytes,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             new.chat_id,
             maker.name(),
             new.request_id,
             new.request_digest,
-            serde_json::to_string(&body)?,
+            body,
+            body.len() as i64,
             in_chat,
             withheld_in,
             now
@@ -1460,46 +1734,285 @@ mod tests {
     ];
 
     #[test]
-    fn placement_follows_kind_quiet_away_and_both_limits_in_every_combination() {
+    fn placement_follows_kind_quiet_away_both_goblin_windows_and_the_places_kept_for_the_ceo() {
         let mut placed = 0;
         for (kind, is_important) in KINDS {
             for placer in [Placer::Kind, Placer::Ceo] {
                 for is_quiet in [false, true] {
                     for is_away in [false, true] {
-                        for by_goblin in [0, 1, 2] {
-                            for in_chat in [0, 7, 8, 9] {
-                                let expected = match () {
-                                    _ if placer == Placer::Kind && !is_important => {
-                                        Placement::Unplaced(Unplaced::Kind)
+                        for in_three_minutes in [0, 1, 2] {
+                            for in_ten_minutes in [0, 1, 2, 3] {
+                                for in_chat in [0, 5, 6, 7, 8, 9] {
+                                    let places = if placer == Placer::Ceo { 8 } else { 6 };
+                                    let expected = match () {
+                                        _ if placer == Placer::Kind && !is_important => {
+                                            Placement::Unplaced(Unplaced::Kind)
+                                        }
+                                        _ if is_quiet => Placement::Unplaced(Unplaced::Quiet),
+                                        _ if is_away => Placement::Withheld,
+                                        _ if in_three_minutes >= 1 => {
+                                            Placement::Unplaced(Unplaced::Goblin {
+                                                shows: 1,
+                                                minutes: 3,
+                                            })
+                                        }
+                                        _ if in_ten_minutes >= 2 => {
+                                            Placement::Unplaced(Unplaced::Goblin {
+                                                shows: 2,
+                                                minutes: 10,
+                                            })
+                                        }
+                                        _ if in_chat >= places => {
+                                            Placement::Unplaced(Unplaced::Chat {
+                                                shows: places,
+                                                minutes: 10,
+                                            })
+                                        }
+                                        _ => Placement::Placed,
+                                    };
+
+                                    let found = placement(
+                                        kind,
+                                        placer,
+                                        is_quiet,
+                                        is_away,
+                                        Recent {
+                                            by_goblin: [in_three_minutes, in_ten_minutes],
+                                            in_chat,
+                                        },
+                                        &POLICY,
+                                    );
+
+                                    let case = format!(
+                                        "{kind:?} {placer:?} quiet={is_quiet} away={is_away} goblin={in_three_minutes}/{in_ten_minutes} chat={in_chat}"
+                                    );
+                                    assert_eq!(found, expected, "{case}");
+                                    if found == Placement::Placed {
+                                        placed += 1;
+                                        assert!(in_chat < 8, "the chat passes eight: {case}");
+                                        assert!(
+                                            in_ten_minutes < 2,
+                                            "a goblin passes two in ten minutes: {case}"
+                                        );
+                                        assert!(
+                                            placer == Placer::Ceo || in_chat < 6,
+                                            "a goblin takes a place kept for the CEO: {case}"
+                                        );
                                     }
-                                    _ if is_quiet => Placement::Unplaced(Unplaced::Quiet),
-                                    _ if is_away => Placement::Withheld,
-                                    _ if by_goblin >= 1 => Placement::Unplaced(Unplaced::Goblin),
-                                    _ if in_chat >= 8 => Placement::Unplaced(Unplaced::Chat),
-                                    _ => Placement::Placed,
-                                };
-
-                                let found = placement(
-                                    kind,
-                                    placer,
-                                    is_quiet,
-                                    is_away,
-                                    Recent { by_goblin, in_chat },
-                                    &POLICY,
-                                );
-
-                                assert_eq!(
-                                    found, expected,
-                                    "{kind:?} {placer:?} quiet={is_quiet} away={is_away} goblin={by_goblin} chat={in_chat}"
-                                );
-                                placed += usize::from(found == Placement::Placed);
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        assert_eq!(placed, 5 * 2 + 8 * 2);
+        assert_eq!(placed, 5 * 2 * 2 + 8 * 2 * 4);
+    }
+
+    #[test]
+    fn controls_formats_and_line_and_paragraph_separators_are_hidden_and_other_text_is_not() {
+        let mut hidden: Vec<char> = Vec::new();
+        for range in [
+            '\u{0}'..='\u{1f}',
+            '\u{7f}'..='\u{9f}',
+            '\u{200b}'..='\u{200f}',
+            '\u{202a}'..='\u{202e}',
+            '\u{2060}'..='\u{2064}',
+            '\u{2066}'..='\u{206f}',
+            '\u{2028}'..='\u{2029}',
+            '\u{fff9}'..='\u{fffb}',
+            '\u{e0020}'..='\u{e007f}',
+        ] {
+            hidden.extend(range);
+        }
+        hidden.extend([
+            '\u{ad}',
+            '\u{600}',
+            '\u{61c}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{890}',
+            '\u{8e2}',
+            '\u{180e}',
+            '\u{feff}',
+            '\u{110bd}',
+            '\u{110cd}',
+            '\u{13430}',
+            '\u{1343f}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{e0001}',
+        ]);
+
+        for character in hidden {
+            assert!(is_hidden(character), "{:X}", character as u32);
+        }
+        for character in [
+            'a',
+            ' ',
+            '\u{a0}',
+            '\u{e9}',
+            '\u{300}',
+            '\u{4e2d}',
+            '\u{1f600}',
+            '\u{2065}',
+            '\u{2070}',
+            '\u{fffc}',
+            '\u{2027}',
+            '\u{202f}',
+        ] {
+            assert!(!is_hidden(character), "{:X}", character as u32);
+        }
+    }
+
+    #[test]
+    fn a_hidden_character_in_a_changed_line_is_shown_as_its_escape() {
+        for (line, shown) in [
+            ("let a = 1;\tlet b = 2;", "let a = 1;\tlet b = 2;"),
+            (
+                "if is_admin \u{202e}{ return }\u{2066}",
+                "if is_admin \\u{202E}{ return }\\u{2066}",
+            ),
+            ("one\u{2028}two\rthree", "one\\u{2028}two\\u{D}three"),
+            ("\u{feff}fn main() {}", "\\u{FEFF}fn main() {}"),
+            ("zero\u{200b}width", "zero\\u{200B}width"),
+        ] {
+            assert_eq!(change_line(Tone::Add, line).text, shown, "{line:?}");
+        }
+        let long = format!("{}\u{202e}", "x".repeat(MAX_CHANGE_TEXT - 2));
+        assert_eq!(
+            change_line(Tone::Context, &long).text,
+            "x".repeat(MAX_CHANGE_TEXT - 2)
+        );
+        let fits = format!("{}\u{202e}", "x".repeat(MAX_CHANGE_TEXT - 8));
+        assert_eq!(
+            change_line(Tone::Remove, &fits).text,
+            format!("{}\\u{{202E}}", "x".repeat(MAX_CHANGE_TEXT - 8))
+        );
+    }
+
+    #[test]
+    fn a_show_stored_before_sizes_were_kept_is_counted_at_its_stored_size() {
+        let body = "{\"caption\":\"Steady \u{4e2d}\"}";
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA.migrations[0]).unwrap();
+        db.execute(
+            "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms) VALUES('pip','goblin','one','one',?1,0,1)",
+            [body],
+        )
+        .unwrap();
+
+        db.execute_batch(SCHEMA.migrations[1]).unwrap();
+
+        let counted: i64 = db
+            .query_row("SELECT body_bytes FROM shows_v1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(counted, body.len() as i64);
+    }
+
+    #[test]
+    fn a_picture_kept_before_shares_existed_belongs_to_the_chat_that_first_showed_it() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA.migrations[0]).unwrap();
+        db.execute_batch(SCHEMA.migrations[1]).unwrap();
+        db.execute_batch(
+            "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms)
+                VALUES('pip','goblin','one','one','{}',0,1),('moss','goblin','two','two','{}',0,2);
+             INSERT INTO show_pictures_v1(sha256,project_id,media_type,width,height,size,bytes,created_at_ms)
+                VALUES('aa','p','image/png',1,1,1,x'00',1),('bb','p','image/png',1,1,1,x'00',2);
+             INSERT INTO show_picture_uses_v1(sha256,project_id,show_seq)
+                VALUES('aa','p',2),('aa','p',1),('bb','p',2);",
+        )
+        .unwrap();
+
+        db.execute_batch(SCHEMA.migrations[2]).unwrap();
+
+        let owners = db
+            .prepare("SELECT sha256,chat_id FROM show_pictures_v1 ORDER BY sha256")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            owners,
+            [
+                ("aa".to_owned(), "pip".to_owned()),
+                ("bb".to_owned(), "moss".to_owned())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plan_whose_next_step_fails_the_text_check_becomes_a_note_that_says_why() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("state.sqlite3")).unwrap();
+        store
+            .call(|db, _| {
+                db.execute(
+                    "INSERT INTO harness_chats(id,stored) VALUES('pip',json_object('name','Pip','spec',json_object('cwd','/work/pip')))",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        for (turn_id, next) in [
+            ("one", "Draw the sign-in page"),
+            ("two", "Draw the \u{202e}egap"),
+        ] {
+            let plan = PlanReport {
+                turn_id: turn_id.into(),
+                entries: 3,
+                done: 1,
+                next: Some(next.into()),
+            };
+            assert!(show_plan(&store, "pip", plan).await.unwrap());
+        }
+
+        let bodies: Vec<ShowBody> = store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT body FROM shows_v1 ORDER BY seq")?;
+                let bodies = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .map(|body| Ok(serde_json::from_str(&body?)?))
+                    .collect::<StateResult<Vec<_>>>()?;
+                Ok(bodies)
+            })
+            .await
+            .unwrap();
+        let shown: Vec<(Origin, Option<&str>, &str, Option<&str>)> = bodies
+            .iter()
+            .map(|body| {
+                let progress = body.progress.as_ref().unwrap();
+                (
+                    body.origin,
+                    body.caption.as_deref(),
+                    progress.happened.as_str(),
+                    progress.next.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    Origin::Progress,
+                    None,
+                    "Made a plan of 3 steps",
+                    Some("Draw the sign-in page")
+                ),
+                (
+                    Origin::Progress,
+                    Some("This goblin's plan could not be shown"),
+                    "what comes next is one line of 1 to 180 characters with no control, format or separator characters",
+                    None
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -1507,11 +2020,24 @@ mod tests {
         for (unplaced, reason) in [
             (Unplaced::Quiet, "the owner has quieted shows"),
             (
-                Unplaced::Goblin,
+                Unplaced::Goblin {
+                    shows: 1,
+                    minutes: 3,
+                },
                 "Moss already has a show in the owner's chat from the last 3 minutes",
             ),
             (
-                Unplaced::Chat,
+                Unplaced::Goblin {
+                    shows: 2,
+                    minutes: 10,
+                },
+                "Moss already has 2 shows in the owner's chat from the last 10 minutes",
+            ),
+            (
+                Unplaced::Chat {
+                    shows: 8,
+                    minutes: 10,
+                },
                 "the owner's chat already holds 8 shows from the last 10 minutes",
             ),
         ] {

@@ -40,8 +40,8 @@ use uuid::Uuid;
 mod landing;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
 pub use landing::{
-    Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, due,
-    next as next_landing,
+    Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, Train,
+    TrainEntry, due, next as next_landing,
 };
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -839,7 +839,11 @@ impl TaskService {
         Ok(task.record)
     }
 
-    pub async fn cleanup(&self, id: &str) -> Result<TaskRecord> {
+    pub async fn cleanup(
+        &self,
+        id: &str,
+        discard_ignored_files_of: Option<&str>,
+    ) -> Result<TaskRecord> {
         let _guard = self.operations.lock().await;
         let mut task = self.load(id).await?;
         ensure!(
@@ -860,7 +864,11 @@ impl TaskService {
         self.save(&task, "task.cleanup_requested").await?;
         let result = self
             .projects
-            .remove_worktree(&task.record.project_id, &worktree.id)
+            .remove_worktree(
+                &task.record.project_id,
+                &worktree.id,
+                discard_ignored_files_of,
+            )
             .await;
         match result {
             Ok(worktree) => {
@@ -875,6 +883,11 @@ impl TaskService {
                     Some("Git retained this worktree. Integrate any task commits into the source checkout and resolve local changes or locks before retrying cleanup.".into())
                 };
                 task.record.worktree = Some(worktree);
+            }
+            Err(error) if error.is::<crate::projects::IgnoredFilesKept>() => {
+                task.record.cleanup = CleanupState::Retained;
+                self.save(&task, "task.cleanup_refused").await?;
+                return Err(error);
             }
             Err(_) => task.record.last_error = Some(
                 "worktree cleanup did not complete; the task result and worktree remain recorded"

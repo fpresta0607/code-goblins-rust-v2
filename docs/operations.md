@@ -231,10 +231,17 @@ The landing id is the entry's id: repeating the same call returns the same entry
 Each controller tick starts the first queued entry of a project when the project has no active entry, and drives it one step: commit the verified fingerprint on the branch `goblins/<task id>`, run the task's gate again on the new head, ship a pull request that is not a draft, merge it with the exact head, and read the merge status while a merge queue holds it.
 Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-verify`, `<id>-ship`, `<id>-merge`), so a restart repeats a lookup and never a push or a merge.
 A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
-A failed step makes the entry `failed` and frees the train; the task keeps its work and can be landed again with a new landing id.
+A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`; such an error never fails the entry, and one project's errors never hold another project's train.
+Each step records its `deadline_ms`: an hour for the commit, ship and merge steps, twelve hours for verification and a day in a host's merge queue; an entry still in that step past its deadline becomes `uncertain`.
+The owner removes a queued, verifying, merge-queued, uncertain or parked entry; an entry in its commit, ship or merge step cannot be removed, since that step may be acting.
+A failed step makes the entry `failed` and frees the train, and the task keeps its work.
+It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
+While a merge of the task's pull request may have happened, only the owner lands it again.
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
-A landed task's worktree is cleaned up on a later tick while Away is off, once, and the entry ends as `cleaned_up` with any cleanup note.
+Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
+`GET /v2/merge-train?project=<id>` lists the project's train: every entry that has not ended and its twenty latest ended ones, each with its state, reason, last error and deadline.
+The Away return report lists, under what needs the owner, every entry that is uncertain or parked and every failed entry that is its task's latest landing.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
@@ -284,6 +291,9 @@ goblins task cleanup fix-parser
 ```
 
 Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
+Removing a worktree deletes the files Git ignores in it, such as a local environment file or a local database, and Goblins keeps no backup of them.
+So cleanup, `goblins task cleanup` and `POST /v2/projects/{id}/worktrees/{worktree}/remove` refuse with 409 while such files exist, naming some of them and the worktree id.
+Removal goes ahead only when the owner confirms it for that worktree, with `goblins task cleanup fix-parser --discard-ignored <worktree id>` or `?discard_ignored=<worktree id>` on either route.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
 
@@ -453,11 +463,11 @@ These are installation instructions and a template; the build does not install s
 Goblins show the owner their work with the bridge tool `goblins_show`, and Home reads the shows from `GET /v2/shows?after_seq=`, which takes the owner's instance token like every other owner route.
 Each reply holds at most 200 shows after the given sequence and the quiet switch; ask again from the last sequence until a reply is empty.
 A picture is fetched by its digest from `/v2/shows/pictures/{sha256}` with its type, digest, width and height in `x-goblins-*` headers, and `PUT /v2/shows/quiet` with `{"quiet":true}` quiets the shows.
-Each show's `in_chat` says whether the engine placed it in the CEO's chat; the limits of one show per goblin in three minutes and eight in ten minutes are in `crates/goblins-core/src/shows.rs` as `POLICY`.
+Each show's `in_chat` says whether the engine placed it in the CEO's chat; the limits of one show per goblin in three minutes and two in ten, and eight in ten minutes of which the last two are kept for the CEO's presentations, are in `crates/goblins-core/src/shows.rs` as `POLICY`.
 While Away is on nothing is placed, and the return report's `shows_withheld` says how many shows were held back.
 The engine also shows each passed stage and each check result as a progress update, an ACP agent's first plan and the pictures it sends, and every chat record carries `activity`, the step its agent last reported.
 The CEO answers questions about the crew from `goblins_crew` and `goblins_quest`, and only `goblins_present` puts a show that the engine left on the squares into the chat.
-Show pictures live in the state database, at most 64 MiB a project, and a show whose picture made room for a newer one says the picture is no longer served.
+Show pictures live in the state database, at most 64 MiB a project and 16 MiB a chat, and the picture of a show that made room for a newer one is answered with 410 and that reason.
 
 ## What Away mode cannot check
 

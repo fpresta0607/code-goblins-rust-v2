@@ -1,9 +1,10 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { Icon, type IconName } from "../Icon";
 import { joinClasses } from "./join-classes";
 
 type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "className" | "children" | "aria-label" | "title"> & {
   label: string;
+  ref?: Ref<HTMLButtonElement>;
   isStrong?: boolean;
   isLarge?: boolean;
 } & ({ icon: IconName; mark?: never } | { icon?: never; mark: ReactNode });

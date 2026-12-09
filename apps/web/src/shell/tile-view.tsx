@@ -39,7 +39,7 @@ export function TileView({ tile }: { tile: Tile }) {
     case "connections":
       return <ConnectionsTile tileId={tile.id} connectorId={content.connectorId} />;
     case "browser":
-      return <BrowserTile key={content.projectId} tileId={tile.id} projectId={content.projectId} />;
+      return <BrowserTile tileId={tile.id} projectId={content.projectId} />;
     case "files":
       return <FilesTile key={content.projectId} tileId={tile.id} projectId={content.projectId} path={content.path} />;
     case "git":

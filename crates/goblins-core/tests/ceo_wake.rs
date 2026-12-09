@@ -880,7 +880,7 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     let wakes = f.wakes().await;
     assert_eq!(wakes.len(), 1);
     for line in [
-        r#"- Task notes "Title of notes" in project source landed: its pull request merged on the verified head. Its worktree is cleaned up while Away is off."#,
+        r#"- Task notes "Title of notes" in project source landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."#,
         r#"- Task merge "Title of merge" in project source has a landing outcome that could not be confirmed: "the merge outcome could not be confirmed". Nothing is retried, and its project's merge train holds until the owner inspects and removes the entry."#,
     ] {
         assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
