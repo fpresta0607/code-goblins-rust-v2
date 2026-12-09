@@ -4,6 +4,8 @@ import { IconButton } from "../ui/icon-button";
 import { Tile } from "../ui/tile";
 import { PhoneTopBar } from "./phone-top-bar";
 import { useShell } from "./shell-context";
+import { SWAP_KEYSHORTCUTS } from "./tile-swap";
+import { useTileSwap } from "./use-tile-swap";
 
 type TileFrameProps = {
   tileId: string;
@@ -21,6 +23,7 @@ type TileFrameProps = {
 /** A tile's one thin title line on the desktop, and the top bar of the focused pane on a phone. */
 export function TileFrame({ tileId, "data-feature": feature, lead, name, detail, meter, action, hasNewTile = true, children, footer }: TileFrameProps) {
   const { isPhone, tiles, showHome } = useShell();
+  const swap = useTileSwap(tileId, tiles);
   if (isPhone) {
     return (
       <>
@@ -36,7 +39,12 @@ export function TileFrame({ tileId, "data-feature": feature, lead, name, detail,
   );
   return (
     <Tile
+      tileId={tileId}
       data-feature={feature}
+      aria-keyshortcuts={tiles.canSwap ? SWAP_KEYSHORTCUTS : undefined}
+      titleDrag={swap.titleDrag}
+      isDropTarget={swap.isDropTarget}
+      onKeyDown={swap.onKeyDown}
       lead={lead}
       name={name}
       detail={detail}

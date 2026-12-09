@@ -38,6 +38,18 @@ export function TileSection() {
         </div>
       </GalleryGroup>
 
+      <GalleryGroup title="A tile another tile is dragged over by its title: dropping swaps their places">
+        <div className="flex flex-wrap items-start gap-6">
+          <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+            <Tile lead={<Icon name="inbox" />} name="Command Center" isDropTarget onNewTile={noop} onClose={noop}>
+              <CommandCenterPanel isWaiting={false}>
+                <p className="text-muted">Nothing needs you</p>
+              </CommandCenterPanel>
+            </Tile>
+          </div>
+        </div>
+      </GalleryGroup>
+
       <GalleryGroup title="Nothing waiting, tools not available yet, and a field with nothing to send">
         <div className="flex flex-wrap items-start gap-6">
           <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">

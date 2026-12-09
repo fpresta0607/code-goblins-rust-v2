@@ -13,6 +13,7 @@ import {
   removeTile,
   replaceTileContent,
   serializeTileLayout,
+  swapTiles,
   toggleMaximized,
   type GitSelection,
   type LayoutNode,
@@ -97,6 +98,54 @@ test("a tile moves below its anchor and back to its right", () => {
   const below = moveTile(layout, goblin("b"), "a", "down", ids());
   assert.equal(sketch(below.root), "[a b]");
   assert.equal(sketch(moveTile(below, goblin("b"), "a", "right", ids()).root), "(a b)");
+});
+
+function splitIds(node: LayoutNode | null): string[] {
+  if (!node || node.type === "tile") return [];
+  return [node.id, ...node.children.flatMap(splitIds)];
+}
+
+const exchanged = (text: string, first: string, second: string) => [...text].map((letter) => (letter === first ? second : letter === second ? first : letter)).join("");
+
+const SWAP_LAYOUTS: readonly { name: string; steps: readonly (readonly [string, string | null, "right" | "down"])[]; expected: string }[] = [
+  { name: "two", steps: [["a", null, "right"], ["b", "a", "right"]], expected: "(a b)" },
+  { name: "three", steps: [["a", null, "right"], ["b", "a", "right"], ["c", "b", "down"]], expected: "(a [b c])" },
+  { name: "four", steps: [["a", null, "right"], ["b", "a", "right"], ["c", "a", "down"], ["d", "b", "down"]], expected: "([a c] [b d])" },
+];
+
+for (const { name, steps, expected } of SWAP_LAYOUTS) {
+  const layout = build(steps);
+  const tileIds = listTiles(layout).map((tile) => tile.id);
+  for (const dragged of tileIds) {
+    for (const target of tileIds.filter((id) => id !== dragged)) {
+      test(`in the ${name} tile layout ${expected}, dropping ${dragged} on ${target} swaps their places and nothing else`, () => {
+        const swapped = swapTiles(layout, dragged, target);
+        assert.equal(sketch(swapped.root), exchanged(expected, dragged, target));
+        assert.deepEqual(splitIds(swapped.root), splitIds(layout.root));
+        assert.deepEqual(findTile(swapped, (tile) => tile.id === dragged), goblin(dragged));
+        assert.deepEqual(findTile(swapped, (tile) => tile.id === target), goblin(target));
+        assert.equal(sketch(swapTiles(swapped, dragged, target).root), expected);
+      });
+    }
+  }
+}
+
+test("a tile dropped on itself, or on a tile that is gone, leaves the layout as it was", () => {
+  const layout = build([["a", null, "right"], ["b", "a", "right"]]);
+  assert.equal(swapTiles(layout, "a", "a"), layout);
+  assert.equal(swapTiles(layout, "a", "missing"), layout);
+  assert.equal(swapTiles(EMPTY_LAYOUT, "a", "b"), EMPTY_LAYOUT);
+});
+
+test("while a tile is maximized nothing beside it is shown, so a swap leaves the layout as it was", () => {
+  const maximized = toggleMaximized(build([["a", null, "right"], ["b", "a", "right"], ["c", "b", "down"]]), "b");
+  assert.equal(swapTiles(maximized, "b", "c"), maximized);
+  assert.equal(swapTiles(maximized, "a", "c"), maximized);
+});
+
+test("a swapped layout survives a round trip through storage", () => {
+  const swapped = swapTiles(build([["a", null, "right"], ["b", "a", "right"], ["c", "b", "down"]]), "a", "c");
+  assert.deepEqual(readTileLayout(serializeTileLayout(swapped)), swapped);
 });
 
 test("past the tile budget a new tile takes the launcher's place, or the last tile's", () => {

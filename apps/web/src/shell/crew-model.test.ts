@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCrew, ceoState, chatState, crewLabel, memberForChat, nameOrRole, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
+import { buildCrew, ceoState, chatState, crewLabel, memberForChat, mentionGoblins, nameOrRole, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
 import type { Chat, ChatTurn, Project, TaskRecord } from "../workspace-api";
 
 const NOW = 10 * RECENT_WINDOW_MS;
@@ -204,6 +204,28 @@ test("a conversation reads as its quest when it is that quest's latest goblin, a
   assert.equal(memberForChat("planner", subject)?.id, "goblin:planner");
   assert.equal(memberForChat("planner", subject)?.roleName, "Planner");
   assert.equal(memberForChat("gone", subject), null);
+});
+
+test("the goblins a message can mention are the named goblins in play, each with its quest and portrait", () => {
+  const crew = buildCrew(
+    sources({
+      tasks: [
+        task("Login tests", { created_at_ms: 3, steps: [{ id: "build", kind: "implement", state: "running", chat_id: "pip" }] }),
+        task("Queued quest", { created_at_ms: 2, state: "preparing" }),
+      ],
+      chats: [
+        chat("ceo-chat", { turns: [turn("running")] }),
+        chat("pip", { name: "Pip", turns: [turn("running")] }),
+        chat("fern", { name: "Fern", title: "Tidy the docs", created_at_ms: 1, turns: [turn("running")] }),
+        chat("unnamed", { title: "Older session", turns: [turn("running")] }),
+      ],
+      ceo: { project_id: "atlas", chat_id: "ceo-chat" },
+    }),
+  );
+  assert.deepEqual(mentionGoblins(crew), [
+    { chatId: "pip", name: "Pip", quest: "Login tests", persona: "builder" },
+    { chatId: "fern", name: "Fern", quest: "Tidy the docs", persona: "general" },
+  ]);
 });
 
 test("the CEO rests on idle after a reply and reports work and waiting", () => {
