@@ -202,7 +202,7 @@ export const FEATURES = {
       phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_PIP],
     },
   },
-  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },
+  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: { phone: [] } },
   alert: { name: "Alert", mark: "alert", state: "waiting-question", reach: ON_DESKTOP },
   "crew-faces": { name: "Crew faces", mark: "crew-faces", state: "crew", reach: { phone: [] } },
   "crew-sidebar": { name: "Crew sidebar", mark: "crew-sidebar", state: "crew", reach: ON_DESKTOP },

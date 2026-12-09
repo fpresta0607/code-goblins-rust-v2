@@ -376,6 +376,28 @@ try {
   await expect(workingCeo.locator("[data-feature='message-foot']")).toHaveCount(2);
   await workPage.close();
 
+  const asking = fixtureFor("waiting-question");
+  const askingPage = await openPage(asking);
+  await askingPage.goto(origin);
+  const askingHome = askingPage.locator("[data-feature='home']");
+  const askingField = askingHome.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  await askingField.waitFor();
+  const sidebarEntry = askingPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Command Center, 1 waiting", exact: true });
+  await expect(sidebarEntry, "a waiting card shows on the sidebar entry, green with its count").toHaveAttribute("data-keycap", "");
+  await expect(askingHome.getByRole("button", { name: /^Command Center/ }), "nothing sits under Home's composer").toHaveCount(0);
+  await askingField.focus();
+  for (let presses = 0; presses < 40 && !(await sidebarEntry.evaluate((node) => node === document.activeElement)); presses++) await askingPage.keyboard.press("Tab");
+  await expect(sidebarEntry, "the keyboard reaches the waiting card from Home").toBeFocused();
+  await askingPage.keyboard.press("Enter");
+  await askingPage.getByRole("region", { name: "Command Center", exact: true }).getByText("Which task should run first?", { exact: true }).waitFor();
+  await askingPage.setViewportSize(PHONE);
+  await askingPage.goto(origin);
+  await askingHome.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
+  await expect(askingHome.getByRole("button", { name: /^Command Center/ }), "nothing sits under Home's composer on a phone").toHaveCount(0);
+  await askingPage.getByRole("banner").getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
+  await askingPage.getByText("Which task should run first?", { exact: true }).waitFor();
+  await askingPage.close();
+
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
   const pipChat = { id: "pip-chat", name: "Pip", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [pipTurn], takeovers: [] };

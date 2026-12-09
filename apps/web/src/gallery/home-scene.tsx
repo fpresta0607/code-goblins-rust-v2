@@ -1,7 +1,6 @@
 import { AlertToast } from "../ui/alert-toast";
 import { Goblin } from "../ui/goblin";
 import { IconButton } from "../ui/icon-button";
-import { Keycap } from "../ui/keycap";
 import { PixelHeading } from "../ui/pixel-heading";
 import { AppWindow } from "./app-window";
 import { ComposerFixture } from "./composer-fixture";
@@ -27,11 +26,6 @@ export function HomeScene({ waitingCount }: { waitingCount: number }) {
           </PixelHeading>
         </div>
         <ComposerFixture variant="hero" initialMode="ask" placeholder="Tell the CEO what to build" />
-        {isWaiting && (
-          <Keycap isLarge icon="inbox" count={waitingCount} aria-label={`Command Center, ${waitingCount} waiting`} onClick={noop}>
-            Command Center
-          </Keycap>
-        )}
       </div>
     </AppWindow>
   );
