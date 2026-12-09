@@ -98,7 +98,8 @@ try {
   await review("git-chooser", () => tile.getByRole("group", { name: "Quests", exact: true }));
   await tile.getByRole("group", { name: "Quests", exact: true }).getByRole("button", { name: "Login timeout fix Atlas", exact: true }).click();
 
-  await expect(changes.getByRole("button")).toHaveText(["Msession.rssrc/auth+2-1", "Nrefresh.rssrc/auth", "Dlegacy.rssrc+0-2"]);
+  const changeRow = (letter, name, folder, counts = "") => `${letter}${name}${folder}${counts}`;
+  await expect(changes.getByRole("button")).toHaveText([changeRow("M", "session.rs", "src/auth", "+2-1"), changeRow("N", "refresh.rs", "src/auth"), changeRow("D", "legacy.rs", "src", "+0-2")]);
   await changes.getByRole("button", { name: "session.rs, modified, 2 added, 1 removed", exact: true }).waitFor();
   await expect(tile.getByText("Login timeout fix", { exact: true }).first()).toBeVisible();
   await history.getByText("History is not reported yet", { exact: true }).waitFor();

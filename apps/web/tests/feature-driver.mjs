@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -52,6 +52,8 @@ const QUEST_DIFF = [
   "-pub fn old_expiry() {}",
   "",
 ].join("\n");
+
+const AWAY_FOR_MS = (3 * 60 + 12) * 60_000;
 
 const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
 
@@ -358,6 +360,23 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addConnectors(fixture);
   },
+  "away-saving": (fixture) => {
+    addCeo(fixture);
+    const stretch = awayStretch("away-1", Date.now() - AWAY_FOR_MS);
+    fixture.away.switch = { state: "turning_off", stretch, ending: { ended_at_ms: Date.now(), turned_off_by: { by: "owner_api" } } };
+  },
+  "away-unreadable": (fixture) => {
+    addCeo(fixture);
+    fixture.away.openStretch = awayStretch("away-1", Date.now() - AWAY_FOR_MS);
+    fixture.away.switch = { state: "unreadable", reason: "its stored record is not a known switch state" };
+  },
+  "away-report": (fixture) => {
+    addCeo(fixture);
+    addGoblin(fixture);
+    fixture.away.nextReport = sampleAwayReport();
+    fixture.away.awayForMs = AWAY_FOR_MS;
+    fixture.away.save(awayStretch("away-1", Date.now() - AWAY_FOR_MS), false);
+  },
   files: (fixture) => {
     const ceo = addCeo(fixture);
     addProjectFiles(fixture);
@@ -390,6 +409,14 @@ async function perform(page, step) {
     await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
     return;
   }
+  if (step.kind === "drag") {
+    const title = await page.getByRole("region", { name: step.tile, exact: true }).locator("header").getByRole("heading", { name: step.tile, exact: true }).boundingBox();
+    const over = await page.getByRole("region", { name: step.over, exact: true }).boundingBox();
+    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(over.x + over.width / 2, over.y + over.height / 2, { steps: 8 });
+    return;
+  }
   const scope = step.within ? page.locator(`[data-feature="${step.within}"]`) : page;
   const name = step.isNamePrefix ? new RegExp(`^${escapeForPattern(step.name)}`) : step.name;
   await scope.getByRole(step.role, { name, exact: true }).click();
@@ -398,6 +425,7 @@ async function perform(page, step) {
 function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
   if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
+  if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
 }
 
@@ -451,7 +479,7 @@ export async function driveFeature(browser, id, { theme, width, out }) {
     if (feature.state !== null) await page.waitForFunction(hasLoaded);
     report.reached = true;
     activity = "running the design checks";
-    await page.mouse.move(0, 0);
+    if (steps.at(-1)?.kind !== "drag") await page.mouse.move(0, 0);
     await settle(page);
     report.checks = await page.evaluate(inspectUi);
   } catch (error) {

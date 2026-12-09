@@ -10,6 +10,7 @@ use goblins_core::{
     projects::{ProjectService, RegisterProject},
     resources::{EnforcementMode, ResourcePolicy, ResourceRequest},
     session::SessionService,
+    workspace::{Repo, fingerprint},
 };
 use serde_json::{Value, json};
 use std::{
@@ -130,6 +131,7 @@ fn isolated_case(name: &str) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     fs::create_dir(&home).unwrap();
+    let global = home.join(".gitconfig");
     let path = std::env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
@@ -141,7 +143,7 @@ fn isolated_case(name: &str) {
         .env("GOBLINS_DELIVERY_ROOT", root.path())
         .env("GOBLINS_DELIVERY_BIN", bin)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", global)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "file")
         .env("LC_ALL", "C")
@@ -707,8 +709,83 @@ async fn run_case(name: &str, root: PathBuf) {
             assert_eq!(retry.state, "failed");
             assert_eq!(fixture.effects(), before);
         }
+        "the_owners_global_git_filter_applies_in_a_managed_worktree" => {
+            for (key, value) in [
+                ("filter.upper.clean", "tr a-z A-Z"),
+                ("filter.upper.smudge", "tr A-Z a-z"),
+                ("filter.upper.required", "true"),
+            ] {
+                git(&fixture.repo, &["config", "--global", key, value]);
+            }
+            fs::write(
+                fixture.repo.join(".gitattributes"),
+                "notes.txt filter=upper\n",
+            )
+            .unwrap();
+            fs::write(fixture.repo.join("notes.txt"), "hello\n").unwrap();
+            git(&fixture.repo, &["add", ".gitattributes", "notes.txt"]);
+            git(
+                &fixture.repo,
+                &["commit", "--quiet", "-m", "Filtered notes"],
+            );
+            assert_eq!(
+                git(&fixture.repo, &["cat-file", "blob", "HEAD:notes.txt"]),
+                "HELLO"
+            );
+            let worktree = fixture
+                .projects
+                .create_worktree("project", "task", "HEAD")
+                .await
+                .unwrap();
+            fixture
+                .projects
+                .register(RegisterProject {
+                    id: "task".into(),
+                    name: "Task".into(),
+                    cwd: worktree.path.clone(),
+                })
+                .await
+                .unwrap();
+            let notes = worktree.path.join("notes.txt");
+            assert_eq!(fs::read_to_string(&notes).unwrap(), "hello\n");
+            fs::write(&notes, "hello\n").unwrap();
+
+            let untouched = fixture.projects.changes("task").await.unwrap();
+
+            assert_eq!(untouched.summary, "", "{untouched:?}");
+            fs::write(&notes, "changed\n").unwrap();
+            let expected = fingerprint(&Repo::checkout(&worktree.path)).unwrap().digest;
+
+            let committed = fixture
+                .gates
+                .commit(
+                    "task",
+                    CommitRequest {
+                        operation_id: "commit".into(),
+                        branch: "goblins/upper".into(),
+                        message: "Change the notes".into(),
+                        expected_fingerprint: expected,
+                    },
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(committed.state, "committed", "{committed:?}");
+            assert_eq!(
+                git(
+                    &fixture.repo,
+                    &["cat-file", "blob", "goblins/upper:notes.txt"]
+                ),
+                "CHANGED"
+            );
+        }
         _ => panic!("unknown isolated delivery case"),
     }
+}
+
+#[test]
+fn the_owners_global_git_filter_applies_in_a_managed_worktree() {
+    isolated_case("the_owners_global_git_filter_applies_in_a_managed_worktree");
 }
 
 #[test]

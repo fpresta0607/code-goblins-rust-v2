@@ -23,7 +23,10 @@ export type FixtureState =
   | "terminals"
   | "connectors"
   | "files"
-  | "git";
+  | "git"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report";
 
 type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
 
@@ -31,9 +34,15 @@ export type FeatureId =
   | "home"
   | "composer"
   | "away"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report"
+  | "away-report-again"
+  | "away-change"
   | "ceo"
   | "slash-menu"
   | "mention-menu"
+  | "goblin-mentions"
   | "send-now"
   | "command-center-button"
   | "alert"
@@ -49,6 +58,7 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | TileContent["kind"]
+  | "tile-swap"
   | "quest-project"
   | "quest-stage-map"
   | "quest-stage"
@@ -81,7 +91,7 @@ export type FeatureId =
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
-export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string };
+export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string } | { kind: "drag"; tile: string; over: string };
 
 export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
 
@@ -125,9 +135,20 @@ export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
+  "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
+  "away-unreadable": { name: "Away unreadable", mark: "home", state: "away-unreadable", reach: ON_HOME },
+  "away-report": { name: "Return report", mark: "away-report", state: "away-report", reach: ON_HOME },
+  "away-change": { name: "Decision change", mark: "away-report", state: "away-report", reach: everywhere([press("Change: Which schema?", { within: "away-report" })]) },
+  "away-report-again": {
+    name: "Return report again",
+    mark: "away-report",
+    state: "away-report",
+    reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
+  },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
+  "goblin-mentions": { name: "Goblin mentions", mark: "goblin-mentions", state: "crew", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Ask @" }]) },
   "send-now": {
     name: "Send now",
     mark: "send-now",
@@ -155,6 +176,14 @@ export const FEATURES = {
     mark: "goblin",
     state: "crew",
     reach: { desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" })] },
+  },
+  "tile-swap": {
+    name: "Tile swap",
+    mark: "tile-swap",
+    state: "crew",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), NEW_TILE, press("Command Center", { within: "launcher" }), { kind: "drag", tile: "Command Center", over: "Login tests" }],
+    },
   },
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
   settings: {

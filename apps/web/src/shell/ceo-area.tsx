@@ -7,6 +7,7 @@ import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
 import type { Chat } from "../workspace-api";
 import { CeoColumn } from "./ceo-column";
+import { mentionGoblins } from "./crew-model";
 import type { HomeBlocker } from "./home-composer";
 import { HomeStage } from "./home-stage";
 import { PhoneHome } from "./phone-home";
@@ -28,10 +29,10 @@ type CeoAreaProps = {
 
 /** The CEO's one conversation in whichever view shows it: Home, the column beside the tiles, or the phone. */
 export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusRevision, alert, onSent, onOpenConversation }: CeoAreaProps) {
-  const { api, token, projects, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
+  const { api, token, projects, crew, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
-  const mention = useMentionFiles(token, projectOfChat(chat, projects), session.draft);
+  const mention = { ...useMentionFiles(token, projectOfChat(chat, projects), session.draft), goblins: mentionGoblins(crew) };
   const homeSession = {
     ...session,
     send: () => {

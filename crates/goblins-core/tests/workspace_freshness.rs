@@ -1,6 +1,16 @@
-use goblins_core::workspace::{GateIdentity, GateReceipt, fingerprint, inspect};
+use goblins_core::workspace::{
+    self, GateIdentity, GateReceipt, Repo, WorkspaceFingerprint, WorkspaceInfo,
+};
 use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
+
+fn fingerprint(path: &Path) -> anyhow::Result<WorkspaceFingerprint> {
+    workspace::fingerprint(&Repo::checkout(path))
+}
+
+fn inspect(path: &Path) -> anyhow::Result<WorkspaceInfo> {
+    workspace::inspect(&Repo::checkout(path))
+}
 
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -102,16 +112,17 @@ fn detached_head_and_linked_worktrees_resolve_without_branch_failure() {
 fn receipt_invalidates_after_repair_policy_or_toolchain_changes() {
     let temp = repo();
     let id = identity();
-    let receipt = GateReceipt::capture(temp.path(), id.clone()).unwrap();
-    assert!(receipt.is_fresh(temp.path(), &id).unwrap());
+    let repo = Repo::checkout(temp.path());
+    let receipt = GateReceipt::capture(&repo, id.clone()).unwrap();
+    assert!(receipt.is_fresh(&repo, &id).unwrap());
     let mut changed = id.clone();
     changed.environment_digest = "another-compiler".into();
-    assert!(!receipt.is_fresh(temp.path(), &changed).unwrap());
+    assert!(!receipt.is_fresh(&repo, &changed).unwrap());
     changed = id.clone();
     changed.command.push("--release".into());
-    assert!(!receipt.is_fresh(temp.path(), &changed).unwrap());
+    assert!(!receipt.is_fresh(&repo, &changed).unwrap());
     fs::write(temp.path().join("source.txt"), "repair changed this file\n").unwrap();
-    assert!(!receipt.is_fresh(temp.path(), &id).unwrap());
+    assert!(!receipt.is_fresh(&repo, &id).unwrap());
 }
 
 #[test]

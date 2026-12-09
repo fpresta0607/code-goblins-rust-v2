@@ -1,21 +1,35 @@
 import type { HTMLAttributes, ReactNode } from "react";
 import { IconButton } from "./icon-button";
+import { joinClasses } from "./join-classes";
 
-type TileProps = Pick<HTMLAttributes<HTMLElement>, "data-feature"> & {
+type TitleDrag = Pick<HTMLAttributes<HTMLElement>, "onMouseDown" | "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel">;
+
+type TileProps = Pick<HTMLAttributes<HTMLElement>, "data-feature" | "onKeyDown" | "aria-keyshortcuts"> & {
+  tileId?: string;
   lead: ReactNode;
   name: string;
   detail?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  titleDrag?: TitleDrag;
+  isDropTarget?: boolean;
   onNewTile?: () => void;
   onClose: () => void;
 };
 
-export function Tile({ lead, name, detail, action, children, footer, onNewTile, onClose, "data-feature": feature }: TileProps) {
+export function Tile({ tileId, lead, name, detail, action, children, footer, titleDrag, isDropTarget = false, onNewTile, onClose, onKeyDown, "aria-keyshortcuts": keyShortcuts, "data-feature": feature }: TileProps) {
   return (
-    <section aria-label={name} data-feature={feature} className="wall-tile grid grid-tile min-h-0 min-w-tile">
-      <header className="flex items-center gap-2 pr-2 pl-3">
+    <section
+      aria-label={name}
+      aria-keyshortcuts={keyShortcuts}
+      data-feature={feature}
+      data-tile-id={tileId}
+      tabIndex={tileId === undefined ? undefined : -1}
+      onKeyDown={onKeyDown}
+      className="wall-tile tile-focus relative grid grid-tile min-h-0 min-w-tile"
+    >
+      <header {...titleDrag} className={joinClasses("flex items-center gap-2 pr-2 pl-3", titleDrag && "cursor-grab touch-none")}>
         <span className="grid flex-none place-items-center text-muted">{lead}</span>
         <h2 className="font-semibold">{name}</h2>
         <span className="tile-detail text-xs text-muted">{detail}</span>
@@ -25,6 +39,7 @@ export function Tile({ lead, name, detail, action, children, footer, onNewTile, 
       </header>
       <div className="min-h-0 overflow-auto">{children}</div>
       {footer}
+      {isDropTarget && <div data-feature="tile-swap" aria-hidden="true" className="tile-drop pointer-events-none absolute inset-0" />}
     </section>
   );
 }

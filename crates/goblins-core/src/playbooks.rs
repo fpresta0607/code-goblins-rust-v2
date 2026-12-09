@@ -318,6 +318,8 @@ pub fn instantiate(
                 "reviewer": {},
                 "gate": {"argv": DEFAULT_GATE_ARGV},
                 "skills": stage.skills,
+                "class": stage.task_class,
+                "tier_floor": playbook.default_tier,
             }),
             follows: None,
         })
@@ -593,6 +595,8 @@ mod tests {
             assert_eq!(task["project_id"], "site");
             assert_eq!(task["title"], stage.title.as_str());
             assert_eq!(task["skills"], json!(stage.skills));
+            assert_eq!(task["class"], json!(stage.task_class));
+            assert_eq!(task["tier_floor"], json!(design.default_tier));
             assert!(!task["gate"]["argv"].as_array().unwrap().is_empty());
             let instruction = task["instruction"].as_str().unwrap();
             assert!(instruction.contains("Rework the pricing page"));

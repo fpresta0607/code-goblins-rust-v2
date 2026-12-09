@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PREFERENCES } from "./preferences";
 import {
   findTile,
@@ -10,6 +10,7 @@ import {
   removeTile,
   replaceTileContent,
   serializeTileLayout,
+  swapTiles,
   TILE_LAYOUT_STORAGE_KEY,
   toggleMaximized,
   type SplitDirection,
@@ -40,8 +41,22 @@ export function useTileArea() {
   const [layout, setLayout] = useState(() => readTileLayout(PREFERENCES.getItem(TILE_LAYOUT_STORAGE_KEY)));
   // The tile last asked for, and a count that moves even when the same tile is asked for again.
   const [focus, setFocus] = useState<{ tileId: string | null; revision: number }>({ tileId: null, revision: 0 });
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const focusBeforeSwap = useRef<{ element: HTMLElement; tileId: string; label: string | null } | null>(null);
   useEffect(() => {
     PREFERENCES.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
+  }, [layout]);
+  useLayoutEffect(() => {
+    const kept = focusBeforeSwap.current;
+    focusBeforeSwap.current = null;
+    if (!kept || document.activeElement === kept.element) return;
+    if (kept.element.isConnected) {
+      kept.element.focus({ preventScroll: true });
+      return;
+    }
+    const remounted = document.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(kept.tileId)}"]`);
+    const sameControl = kept.label === null ? null : remounted?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(kept.label)}"]`);
+    (sameControl ?? remounted)?.focus({ preventScroll: true });
   }, [layout]);
 
   const tiles = listTiles(layout);
@@ -70,6 +85,17 @@ export function useTileArea() {
     openLauncher: (anchorId: string | null) => open({ kind: "launcher", anchorId, placement: "right" }, anchorId),
     close: (tileId: string) => setLayout(removeTile(layout, tileId)),
     toggleMaximized: (tileId: string) => setLayout(toggleMaximized(layout, tileId)),
+    canSwap: tiles.length > 1 && layout.maximizedId === null,
+    dropTargetId,
+    setDropTarget: setDropTargetId,
+    swap: (firstId: string, secondId: string) => {
+      const swapped = swapTiles(layout, firstId, secondId);
+      if (swapped === layout) return;
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const holderId = focused?.closest<HTMLElement>("[data-tile-id]")?.dataset.tileId;
+      focusBeforeSwap.current = focused && holderId ? { element: focused, tileId: holderId, label: focused.getAttribute("aria-label") } : null;
+      setLayout(swapped);
+    },
     /** Turns a launcher into the tool chosen in it, or shows that tool's tile if it is already open. */
     choose: (launcherId: string, content: TileContent) => {
       const existing = findTile(layout, (tile) => isSameContent(tile.content, content));

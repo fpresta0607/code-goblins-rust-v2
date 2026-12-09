@@ -1,8 +1,9 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { escapeAction, isSendNowKey } from "./composer-keys";
-import { isModeShortcut, nextMode, type ComposerMode } from "./composer-mode";
+import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
 import { GlyphKey } from "./glyph-key";
+import { goblinMentionItems, type MentionGoblin } from "./goblin-mentions";
 import { recall, type RecallWalk } from "./history-recall";
 import { IconButton } from "./icon-button";
 import { joinClasses } from "./join-classes";
@@ -14,9 +15,17 @@ import { SEND_KEY_LABELS, sendKeyKind } from "./send-key-kind";
 import { SlashMenu, type SlashItem } from "./slash-menu";
 
 export type ComposerSlash = { items: readonly SlashItem[]; onPick: (id: string) => void };
-export type ComposerMention = { files: Loadable<readonly string[]>; onRetry: () => void };
+export type ComposerMention = { files: Loadable<readonly string[]>; goblins: readonly MentionGoblin[]; onRetry: () => void };
 
-type OpenMenu = { kind: "slash"; items: readonly SlashItem[] } | { kind: "mention"; items: readonly SlashItem[]; token: MentionToken; mention: ComposerMention };
+type OpenMenu =
+  | { kind: "slash"; items: readonly SlashItem[] }
+  | { kind: "mention"; goblins: readonly SlashItem[]; files: readonly SlashItem[]; items: readonly SlashItem[]; token: MentionToken; mention: ComposerMention };
+
+function mentionMenu(mention: ComposerMention, token: MentionToken): OpenMenu {
+  const goblins = goblinMentionItems(mention.goblins, token.query);
+  const files = mention.files.status === "ready" ? mentionItems(mention.files.data, token.query) : [];
+  return { kind: "mention", goblins, files, items: [...goblins, ...files], token, mention };
+}
 
 type ComposerProps = {
   variant: "hero" | "dock";
@@ -28,7 +37,7 @@ type ComposerProps = {
   mention?: ComposerMention;
   history?: readonly string[];
   onDraftChange: (draft: string) => void;
-  onModeChange: (mode: ComposerMode) => void;
+  onModeSwitch?: () => void;
   onAttach?: () => void;
   onDictate?: () => void;
   onSend: () => void;
@@ -38,6 +47,24 @@ type ComposerProps = {
 };
 
 const NO_HISTORY: readonly string[] = [];
+
+const DOCK_EDGES: Readonly<Record<ComposerMode, string>> = {
+  checking: "border-edge",
+  ask: "border-edge",
+  away: "border-waiting",
+  saving: "border-edge",
+  unreadable: "border-danger",
+  unknown: "border-edge",
+};
+
+const HERO_EDGES: Readonly<Record<ComposerMode, string>> = {
+  checking: "border-edge bg-surface",
+  ask: "composer-hero",
+  away: "composer-hero-away",
+  saving: "border-edge bg-surface",
+  unreadable: "border-danger bg-surface",
+  unknown: "border-edge bg-surface",
+};
 
 const hasModifier = (event: KeyboardEvent) => event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
 
@@ -51,7 +78,7 @@ export function Composer({
   mention,
   history = NO_HISTORY,
   onDraftChange,
-  onModeChange,
+  onModeSwitch,
   onAttach,
   onDictate,
   onSend,
@@ -83,13 +110,15 @@ export function Composer({
       : slashItems.length > 0
         ? { kind: "slash", items: slashItems }
         : token && mention
-          ? { kind: "mention", items: mention.files.status === "ready" ? mentionItems(mention.files.data, token.query) : [], token, mention }
+          ? mentionMenu(mention, token)
           : null;
   const menuItems = menu?.items ?? [];
+  const goblinsMenuId = `${menuId}-goblins`;
+  const listIds = menu?.kind === "mention" ? [menu.goblins.length > 0 && goblinsMenuId, menu.files.length > 0 && menuId] : [menuItems.length > 0 && menuId];
+  const controlledIds = listIds.filter((listId) => listId !== false).join(" ");
   const active = menuItems.at(Math.min(activeIndex, menuItems.length - 1));
   const isHero = variant === "hero";
   const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined);
-  const switchMode = () => onModeChange(nextMode(mode));
 
   const pick = (id: string) => {
     setActiveIndex(0);
@@ -97,7 +126,7 @@ export function Composer({
       slash?.onPick(id);
       return;
     }
-    const placed = insertMention(draft, menu.token, id);
+    const placed = insertMention(draft, menu.token, menu.goblins.find((goblin) => goblin.id === id)?.name ?? id);
     caretAfterDraft.current = placed.caret;
     setCaret(placed.caret);
     onDraftChange(placed.text);
@@ -135,7 +164,7 @@ export function Composer({
       event.preventDefault();
     } else if (isModeShortcut(event)) {
       event.preventDefault();
-      switchMode();
+      onModeSwitch?.();
     } else if (isSendNowKey(event) && onSendNow) {
       event.preventDefault();
       onSendNow();
@@ -150,7 +179,7 @@ export function Composer({
     <textarea
       ref={fieldRef}
       aria-label={placeholder}
-      aria-controls={menuItems.length > 0 ? menuId : undefined}
+      aria-controls={controlledIds || undefined}
       aria-expanded={slash || mention ? menu !== null : undefined}
       aria-keyshortcuts={onSendNow ? "Control+Enter Meta+Enter" : undefined}
       value={draft}
@@ -174,7 +203,16 @@ export function Composer({
       {menu.kind === "slash" ? (
         <SlashMenu id={menuId} items={menu.items} activeId={active?.id ?? ""} onPick={pick} />
       ) : (
-        <MentionMenu id={menuId} files={menu.mention.files} items={menu.items} activeId={active?.id ?? ""} onPick={pick} onRetry={menu.mention.onRetry} />
+        <MentionMenu
+          id={menuId}
+          goblinsId={goblinsMenuId}
+          files={menu.mention.files}
+          goblins={menu.goblins}
+          items={menu.files}
+          activeId={active?.id ?? ""}
+          onPick={pick}
+          onRetry={menu.mention.onRetry}
+        />
       )}
     </div>
   );
@@ -183,7 +221,7 @@ export function Composer({
     return (
       <div
         data-mode={mode}
-        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", mode === "away" ? "border-waiting" : "border-edge")}
+        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}
       >
         {menuPanel}
         <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
@@ -204,19 +242,22 @@ export function Composer({
       data-mode={mode}
       className={joinClasses(
         "relative grid w-composer max-w-full gap-2 rounded-surface border-2 px-4 pt-4 pb-3",
-        mode === "away" ? "composer-hero-away" : "composer-hero",
+        HERO_EDGES[mode],
       )}
     >
       {menuPanel}
       {field}
-      <div className="flex items-center gap-2">
-        <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
-        <ModeButton isLarge mode={mode} onClick={switchMode} />
-        <span className="flex-1" />
-        <IconButton isLarge isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
-        <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
-          {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
-        </Keycap>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+          <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
+        </span>
+        <span className="flex flex-none items-center gap-2">
+          <IconButton isLarge isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
+          <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
+            {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
+          </Keycap>
+        </span>
       </div>
     </div>
   );
