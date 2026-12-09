@@ -24,6 +24,7 @@ function isSameContent(a: TileContent, b: TileContent): boolean {
   if (a.kind === "goblin" && b.kind === "goblin") return a.chatId === b.chatId;
   if (a.kind === "terminal" && b.kind === "terminal") return a.sessionId === b.sessionId;
   if (a.kind === "files" && b.kind === "files") return a.projectId === b.projectId && a.path === b.path;
+  if (a.kind === "browser" && b.kind === "browser") return a.projectId === b.projectId;
   if (a.kind === "git" && b.kind === "git") return a.projectId === b.projectId;
   return a.kind === b.kind;
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createRequester } from "./client.ts";
+import { createRequester, SOCKET_TICKET } from "./client.ts";
 
 export const TERMINAL_PROTOCOL = "goblins-terminal";
 const MAX_INPUT_BYTES = 64 * 1024;
@@ -19,7 +19,7 @@ const sessionSchema = z.object({
 export type TerminalSession = z.infer<typeof sessionSchema>;
 
 const ticketSchema = z.object({
-  ticket: z.string().regex(/^[A-Za-z0-9._~-]+$/),
+  ticket: z.string().regex(SOCKET_TICKET),
   protocol: z.literal(TERMINAL_PROTOCOL),
   path: z.string(),
   observe: z.boolean(),
@@ -67,12 +67,6 @@ export function createTerminalClient(token: string) {
   };
 }
 export type TerminalClient = ReturnType<typeof createTerminalClient>;
-
-export function terminalSocketUrl(path: string, pageAddress: string): string {
-  const url = new URL(path, pageAddress);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.href;
-}
 
 export function readNotice(text: string): TerminalNotice | null {
   let value: unknown;
