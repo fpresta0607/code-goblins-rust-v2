@@ -525,98 +525,126 @@ On December 8 the owner added a verification standard, to be built into that wor
   A model does not check the code: after a fix, a regression test must drive the real controller through the trace.
   Lean is not installed and nothing here needs it yet.
 
-## Gate audit of December 8
+## Gate audit of December 9 at `1012dcb`
 
-A read-only audit of `00953f6` against the acceptance document, from the code and test names with nothing run, found 5 of the 49 open gates built against stand-in agents, 36 partly built and 8 not started.
-Built, each still needing its live or clean-machine proof: A02, B01, C04, C07 and G04.
-Not started: A05 (Away, in flight), A08 (a root-issue fingerprint and issue filing), C05 (uploads), D01 (V1 import), E03 (the review record), F06 (shared caches and a disk view), H09 (the migration rehearsal) and H12 (publication).
-The largest missing piece of each partly built gate:
+A read-only audit of every open gate against the tree of `main` at `1012dcb`, from the code and test names with nothing run; it replaces the two audits of December 8 for planning.
+Totals: 1 ready (D04), 56 partly built, 7 with nothing substantial (B11, C05, D01, E06, E12, E13, H09), and 4 closed.
+"In flight" below means a worker or a cloud session held it on December 9; "queued" means designed and not started.
 
-- A01 shared instructions across agents; A03 parent and child tasks with a child cap; A04 code carried between stages, tiers wired in, an owner's edit of a playbook, claims and the overlap wake; A06 scheduled asks and missed-run recovery; A07 switching a stalled task to another agent in the same worktree.
-- B02 a full qualification run of the five starter agents; B03 the older `wrapper.rs` and `pi_rpc.rs` drivers remain; B04 isolated homes per account and the default sandbox; B05 collecting provider usage and reset times; B06 and B07 the V1 classification set and decide block; B08 model lists per account and effort routing; B09 answering a permission with the UI closed, where requests expire at 300 seconds; B10 the Plan, Standard and Full mapping with an owner grant.
-- C01 tool, permission and sub-agent events in AG-UI and the official client in the web app; C03 diagrams, drawings and notes on parts; C06 `@` file mentions; C08 the `!` shell mode; C09 drafts that survive a reload and search over conversations.
-- D07 budgets, stow, compaction recovery and the notes folder in the repository.
-- E01 a Windows and a clean-install run; E02 swap by drag; E05 the Git tile; E07 the Browser tile; E08 a return path other than decline; E09 files and pictures in a tile; E10 a recorded contrast check in both themes; E11 the accounts, usage, updates, storage and compact routes.
-- G01 tiers used by tasks, risk paths and rule kinds; G06 the merge train and hold; G09 disk limits.
-- H05 an installer run on each platform; H06 WSL preparation; H07 the app updater and its notice; H08 restore, a clone with a new identity, uninstall and archiving; H11 final screenshots.
+What each open gate still lacks:
 
-Required by the acceptance text with no work found: generated goblin names, the looping stage with a pass limit, the turn record with tokens, cost and stall marking, the per-use price ceiling and price catalog, the MCP registry format with OAuth and keychain tokens, the "Compact now" command, desktop notifications, scheduled archiving and the update checker.
+- A01: no owner rules or skills folder is bound into any agent's session; no test hands the CEO role to a successor on a different agent (cloud session `wip/shared-rules-skills`).
+- A02: the wake is one line per task, not grouped by project (`ceo_wake.rs` `compose()`); no test holds the single builder slot behind a goblin's open question; then a live CEO.
+- A03: no parent and child task record, no bridge tool for a goblin to start a child, no child cap, and no test that drives one parent through cap, routing, cancellation, priority and starvation.
+- A04: a dependent stage starts from the frozen base, not its predecessors' verified head; connectors and lane are instruction text only; no owner edit or save of a playbook; no stop for the direction the owner approves as pictures; no loop stage at all.
+- A05: deleting steps are refused, not run after a restorable backup (needs H08); the report's spend is not reported (needs the turn record); the CEO cannot land Deep or Critical work.
+- A06: start time and repeat exist on a plan, but no tool or screen sets them and missed runs are skipped silently (cloud session `wip/scheduled-asks`).
+- A07: a stalled task cannot move to another agent; the only pause is native takeover, which is refused for ACP (cloud session `wip/task-takeover`).
+- A08: no fingerprint and no issue filing; the turn record has no tokens, cost, tool errors or stall mark; `/v2/usage` is unserved (cloud session `wip/root-issues`; the turn ledger with accounts and usage).
+- B01: the client sends no capabilities at initialize; the role rides in the prompt text; no reader for the MCP registry format, OAuth callback or keychain token store; the ratchet does not count `HarnessVendor` branches; no task-level test of a registry agent.
+- B02: the qualification run sends one prompt and cancels all permissions, with no cancel step, second turn or connector call; routing gates on the probe and there is no qualified state or "not yet qualified" word; `README.md` claims turns for agents with no recorded run; then live runs of Claude Code, OpenCode and Pi.
+- B03: `wrapper.rs`, `pi_rpc.rs`, `steering.rs` and the native profiles are still live; nothing moves a native session id to session load.
+- B04: one home per agent and no `/v2/accounts` (in flight); no callback forwarded into WSL; no "needs a forwarded connection" state.
+- B05: a usage limit takes the whole agent out of routing; `/v2/usage` and the per-use warning are missing (in flight).
+- B06, B07, B08: the decision model, the eleven classes, the price catalog, the ceiling and the owner's controls (in flight, engine and web).
+- B09: outside Away a request expires after 300 seconds; no test answers a request after a restart (cloud session `wip/lasting-permissions`).
+- B10: the macOS sandbox returns unavailable; then live runs on WSL2 and a Linux desktop.
+- B11: nothing built; the design is in this file (queued).
+- C01: tool, permission and sub-agent events ride inside one custom event; no official AG-UI client in the web app; one assistant id per run; no pinned version; no HTTP reconnect test.
+- C03: only the plan card takes notes; a line chart is a static bar list; no run with the engine feeding two browsers.
+- C04, C05, C06: timestamps, copy, logos, the picture viewer, attachments and the skill list (cloud session `wip/v1-parity-web`); tool rows cannot show terminal output because the client sets no terminal callbacks; the upload route (in flight on `wip/web-routes`); file mention search runs in the page over a list cut at 10,000 paths.
+- C07: the queued row has no Edit; the composer has no line saying a message is queued; no test drives a queued message through an uncertain, failed or cancelled turn.
+- C08: no engine route runs one command under the chat's sandbox and records it.
+- C09: drafts live in one browser's storage; no engine draft record with a revision; search (cloud session `wip/conversation-search`).
+- D01, H09: no importer for rulings, memory files, lessons or the startup catalog, and no rehearsal script.
+- D02 to D09: the context layer (in flight; pull request 48 holds steps 1 to 4).
+- D04: ready, from the evidence line on `84b11c1`, if the owner accepts environment variables as "configurable model"; repeat the run after the context layer merges.
+- E01: closing the last window ends the app and the tray; Restart UI equals Reconnect, with no Restart controller and no Stop engine; drafts and layout sit in storage tied to an origin that changes with the engine's port; then installed runs on Windows and macOS.
+- E02: one assertion away, counting requests in the crew suite.
+- E03: no review record exists.
+- E05: file save, permissions, history and notes routes (in flight); single-line comments only; unified view only; no opener for the editor or file manager; only the pull request link.
+- E06, E07: the browser engine (queued); the web lacks a site approval card kind and ignores the reloaded message.
+- E08: no revise route (in flight); the question card sends no annotation; no number keys; only four card kinds where V1 had eleven; no answer history; no native notifier.
+- E09: charts and tables have no open action and no tile kind.
+- E10: the light theme has no scenes; rendered contrast is measured in the night theme only; no suite emulates touch.
+- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics only on the legacy page; no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show the last four characters.
+- E12, E13: the goblin screen and computer use (engine in flight, tile queued).
+- F06: each worktree builds its own target folder and no package store is shared or linked at worktree creation.
+- G01: size limits, repair budgets and the model for each role are constants, not policy; no contract template per tier; helpers get no tier.
+- G04: a reviewer equal to the worker is accepted on direct creation; every tier stage runs on one reviewer; the tester's sandbox holds the source and attachments are text only.
+- G06: Deep and Critical landing, the hold and the train (in flight, engine and web); no installation name on branches or receipts; the default branch comes from a cached ref; a squash landing is recognised only from this engine's own receipt.
+- G09: the storage view, the limit and housekeeping (in flight on `wip/retention`).
+- H01 to H04: the phone's engine side (pull request 47), its web side (queued), push and the Tailscale reader (not started).
+- H05: the Debian package carries no Herdr Core and declares no dependency, so a clean Linux install stops at the first launch; the release workflow has never run signed; then clean installs.
+- H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
+- H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
+- H08: restore, clone with a new identity, scheduled archiving and uninstall (cloud session `wip/backup-uninstall`).
+- H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
 
-## Gate audit of December 8, evening
+Work nobody holds yet, one branch each, in the order it should start:
 
-A second read-only audit, of `feat/v2-integration` between `2013994` and `d6cb17e`, from the code and test names with nothing run and no CI result read; it replaces the audit above for planning.
-Totals: 10 built, 38 partly built, 5 not started.
-Built means tested against stand-in agents, a fake Herdr or the fixture controller; no live provider result is recorded, macOS has only compiled in CI, and Windows has only recorded-output tests.
-Four boxes are checked in the acceptance document (C02, F05, G02, G05), and they rest on commits that are not on `main`.
+1. Qualification and one driver (B02, B03, B01): the six-step run, a qualified state that gates routing, the "not yet qualified" word, rollback keyed on qualification, then deleting the older drivers and moving native session ids to session load.
+2. Connectors from the MCP registry (B01): a `server.json` reader, an allowlist, an OAuth callback and keychain tokens.
+3. AG-UI conformance (C01): standard events, an id per text segment, a pinned version, the official web client and an HTTP reconnect test.
+4. The V1 importer and its rehearsal (D01, H09).
+5. Delegation and code between stages (A03, A04), after the branches that change `tasks.rs` have merged.
+6. The engine-run loop stage (A04), beside `task_checks.rs`.
+7. Playbook editing, the wake grouped by project and the blocked-question test (A04, A02).
+8. Stream and queue completion (C03, C04, C07, E09), after the parity branch merges.
+9. Engine-kept drafts and the `!` route (C08, C09, E01).
+10. Command Center cards (E08, E11): number keys, the seven missing card kinds with engine sources, step cards, annotations and answer history, after pull requests 45 and 46 merge.
+11. Git tile remainder (E05), after `wip/web-routes` merges.
+12. Settings remainder (E11): diagnostics, host-managed controls, removing the declared sign-in state, the project environment file.
+13. Design proof (E02, E03, E10): the one-poll assertion, daylight scenes, light-theme contrast on every tile, touch emulation, then the review record.
+14. Delivery hardening (G01, G04, G06), after the landing train merges.
+15. Shared caches (F06); needs a Linux host with user namespaces.
+16. Phone push and the Tailscale reader (H03, H04), after pull request 47 merges.
+17. Install path (H05, H06, H07): Herdr Core in the Debian package, setup steps on Unix, the three-part agent update.
+18. Desktop lifecycle and the app updater (E01, E08, H07); needs Windows and macOS runs and a signed release.
+19. The macOS sandbox (B10); needs a Mac.
+20. The WSL sign-in callback (B04); needs Windows.
+21. Browser web pieces (E06, E07): the site approval card and the reloaded message.
+22. Release documents (H11, H12).
 
-- A01 partly: CEO binding and successor work; no shared rules or skills folder.
-- A02 built: `portfolio_queue.rs`, `ceo_wake.rs`, with the fifty-request test.
-- A03 partly: only plan `max_active` and resource admission; no parent and child record or child cap.
-- A04 partly: four playbooks with leading rules; no code carried between stages, claims, overlap wake or owner edit of a playbook.
-- A05 partly: Away is built; the CEO cannot land work, and there is no restorable backup or spend figure.
-- A06 partly: the queue has a start time and repeat; no CEO tool or screen sets them.
-- A07 partly: resume, cancel and takeover exist; a stalled task cannot move to another agent.
-- A08 partly: stalls wake the CEO once; no root-issue fingerprint or issue filing.
-- B01 built: `harness/acp.rs` journals every session update as a typed event.
-- B02 partly: five agents in the registry seed; the six-step qualification run does not exist.
-- B03 partly: session load works; the native driver in `wrapper.rs`, `pi_rpc.rs` and `steering.rs` remains.
-- B04 partly: guided sign-in and a policy account pool; no isolated homes or `/v2/accounts`.
-- B05 partly: a reached limit and its retry time are recorded; `/v2/usage` is unserved.
-- B06 partly: four keyword classes in `delivery_policy.rs`; V1 has eleven.
-- B07 partly: `decision_model.rs` has the daily cap and fallback; the decide block is not imported.
-- B08 partly: models and effort come from the agent; no per-account route, price catalog or ceiling.
-- B09 partly: a permission request expires after 300 seconds unless Away holds it.
-- B10 partly: read-only and write profiles exist; the sandbox is off by default and no full-access grant is recorded.
-- C01 partly: `agui.rs` emits run, text and state; tools, permissions and helpers ride a custom event; the web has no AG-UI client.
-- C02 built and checked, but only the `#legacy` page renders it: the default shell draws an A2UI part as a note.
-- C03 partly: charts and tables draw; a diagram is a note line; shows are on neither side until the web half merges.
-- C04 partly: tool rows, folds and the working goblin; no message timestamp, copy button or text zoom.
-- C05 not started: no upload route and no attach control.
-- C06 partly: slash menu and mentions; no Goblins skill list.
-- C07 built: `harness/message_queue.rs`.
-- C08 partly: the Terminal tile; no `!` shell mode.
-- C09 partly: drafts in one browser's storage; no conversation search.
-- D01 not started: `scripts/dispatch-policy.py` carries routing and skills only.
-- D07 partly: context used and size per chat; notes are cut silently at 32 KiB; no cap, stow or repository folder.
-- E01 built: the tray, and the Linux smoke in CI; macOS never launched.
-- E02 partly: split, resize, maximize and swap; the Crew tile is unmerged.
-- E03 partly: `DESIGN.md` names the Mobbin screens; no review of the built screens is recorded.
-- E05 partly: the web Git tile is complete on the fixture; the engine lacks file save, history, permissions and review notes.
-- E07 partly: the web tile is built; the engine service and routes are missing.
-- E08 partly: web notes and questions are built; the engine lacks revise, revisions and questions.
-- E09 partly: a stream picture is a file row; nothing is drawn inline until shows merge.
-- E10 built: the contrast test, the gallery and the feature walk.
-- E11 partly: first run, agents, keys and environment are live; accounts, usage, updates, storage and compact are unserved; What's New is legacy only.
-- F05 built and checked.
-- F06 not started: no shared cache or store.
-- G01 partly: tiers, risk paths and rule kinds work; Deep and Critical stages are reported `not_run`.
-- G02 built and checked.
-- G04 built: the independent review graph.
-- G05 built and checked.
-- G06 partly: exact-head merge; no merge train or hold.
-- G09 partly: cleanup refuses unlanded work and a disk floor holds; no limit, clearing or storage view.
-- H05 partly: deb, dmg and MSI build in CI; `release.yml` has never run signed.
-- H06 partly: `/v2/setup`, first-run cards and the Windows state machine; no clean-machine run and no sign-in step card.
-- H07 partly: agent update and rollback; the app updater is a test-only function with no checker.
-- H08 partly: `scripts/state-snapshot.py` creates and verifies; no restore, clone, uninstall or archive.
-- H09 not started.
-- H11 partly: the README shows the older Home.
-- H12 not started.
+What only the owner can supply: a Claude Code sign-in, an OpenCode key and the OpenRouter key saved again through the engine; a second account of one provider; a token that reads Actions billing; a clean Windows 11 machine without WSL, a clean Linux desktop on X11 and on Wayland, a Mac, and a real phone on Tailscale; the company's Apple membership; a copied V1 home with its project mapping; Mobbin access and the E03 waivers.
 
-Still to build, grouped by who can build it and ordered by what unblocks most.
-Engine, which needs a build slot: (a) owner session step 3 and the sandbox on by default with agent homes (B04, B10, E07); (b) the six-step qualification, then deleting the older drivers (B02, B03, A07); (c) the turn ledger, prices, accounts, usage, compact and storage routes (B05, B08, D07, E11, G09); (d) routes the web already calls: plan revise and questions, file save and history, the browser service, shows, uploads, updates (E05, E07, E08, C03, C05, H07); (e) the edit record, claims, overlap wake, child cap, code between stages and the loop stage (A03, A04); (f) tier stages that run, the Critical stop, landing and the merge train (G01, G06, A05); (g) shared rules and skills and note budgets (A01, D07); (h) housekeeping, shared caches and restore (F06, H08); (i) V1 classes, the decide block, the importer and its rehearsal (B06, B07, D01, H09); (j) the scheduling tool, root-issue filing, lasting permissions and search (A06, A08, B09, C09).
-Web on existing routes: message timestamp, copy and zoom; pictures and diagrams drawn in the stream; the `!` shell mode; the title count and notifications; What's New; the AG-UI client.
-Web waiting on the engine: the attach control and the skill list.
-Desktop: the updater plugin wired to `update.rs`; a versioned engine on Unix; the macOS sandbox.
-Release: the first signed pre-release, final screenshots and the website.
-Only the owner or a real machine: the merge to `main` and the tag; the company Apple certificate; provider sign-ins and an OpenRouter key; clean installs on three platforms; the V1 project mapping; the approval to publish.
+Contract wording the audit could not test or found in conflict, each with the wording proposed to the owner; none is applied until he says so:
 
-Closable today: strictly none, because the contract wants evidence reachable from `main` and the tip is 641 commits ahead of it.
-Once merged, with fixture labels: A02, E10 and one Linux line for E01; G04, B01 and C07 need a live reviewer or real ACP turns.
-
-Acceptance sentences that no gate line covers and no code implements: the engine-run loop stage; the per-turn record with tokens, dated cost, a stall mark and OpenTelemetry names; the per-use price ceiling and catalog pick; connectors from the MCP registry format with OAuth and keychain tokens; the macOS sandbox; the installation name on branches, receipts and a rejected push; desktop notifications and the title count; scheduled archiving and a version on every table.
-
-Contradictions between the code and the contract, each a defect to fix: `checking::requires_owner` is never called, so Critical work is not stopped before merge; `steer` requires `pi_rpc` while Help lists Ctrl Enter as Send now; `decision_model.rs` line 21 names one provider's address in engine code; the web expects `{card_id}` from agent sign-in while the engine answers `{agent, sign_in}`, so Sign in fails to parse; and the page still carries the instance token until owner session step 3.
+1. H05 and H12 form a cycle: no stable build until every gate closes, yet H12 closes only by publishing it. Proposed: H05 closes on a signed stable candidate draft from `main`, H12 on its publication, and the stable build requires every gate except H12.
+2. The drivers are removed "once Claude Code and Codex pass", but Codex is not qualified in 2.0. Proposed: once Claude Code, OpenCode and Pi pass.
+3. Two conditions for being given work. Proposed: a new or updated version is probed, then qualified, and only a passing run makes it eligible.
+4. B09 "persistent" is ambiguous. Proposed: a request stays open with no client connected and across a restart until its turn ends, answerable from any paired client, with no lasting grants in 2.0.
+5. No interface reports what fills a context. Proposed: shown where the agent reports it, and said so where it does not.
+6. The protocol may define no system prompt field. Proposed: where the pinned version defines one, otherwise as the first block of the first prompt.
+7. "The engine never opens a browser" against the pinned Chromium. Proposed: never for a sign-in.
+8. A saved Anthropic key would sign a subscription agent in per use. Proposed: except an agent signed in to a subscription, unless the owner picks the key for it.
+9. Send now: no protocol field advertises input during a turn. Proposed: a message sent during a turn queues and the composer says so, and Send now returns when a pinned protocol version defines it.
+10. C08 names PowerShell though every agent runs inside WSL2. Proposed: drop it, or limit it to the owner's own terminal.
+11. "Harness-specific image transport". Proposed: the image transport each agent advertises over the protocol.
+12. D02 "the same hits from Redis and from SQLite" contradicts D06's semantic hits. Proposed: every hit carries its provenance with or without Redis, and without it the call answers keyword-only and says so.
+13. The latency bound will flake on shared runners. Proposed: a dispatched live run fails below the recorded recall floor or above one and a half times the recorded p90, with eight clients searching while one index rebuilds.
+14. "No approval is decided from the cache" is a property, not a test. Proposed: a test fails the build when a module other than the cache readers uses the Redis client.
+15. "The CEO starts a task". Proposed: a task the CEO proposes starts on the owner's approval, or on the CEO's decision while Away.
+16. Away "including landing verified work" against the Critical row. Proposed: Mechanical and Standard land, Deep and Critical wait for the owner.
+17. "A test merge": the engine uses line proximity. Proposed: change lines within three unchanged lines of each other against their base.
+18. Work per tick. Proposed: does not grow with waiting plan nodes or history, and at most linearly with queued sessions.
+19. A root issue on a public host. Proposed: the filed issue holds only the fingerprint, the failing check and file paths.
+20. A tier "frozen" yet raised. Proposed: set at creation and recorded, afterwards only raised, each raise recorded.
+21. Risk by "path and size". Proposed: risk paths match by path; size and spread choose among Mechanical, Standard and Deep.
+22. "Without reading the code" and "strongest model". Proposed: a tester whose sandbox holds the built product and not the source; the model the policy names for the adversary role.
+23. "The train splits". Proposed: the second entry, verified again on the new tip, fails and returns to its worker, and the next entry lands.
+24. A squash by another installation. Proposed: recognised when the host reports its pull request merged at that head, or the engine holds a merge receipt.
+25. Pre-release Macs are signed under a person. Proposed: every stable installer carries the company's name, and a pre-release Mac signed by a person is labelled so.
+26. "Changed from history" against once-only decisions. Proposed: a changed answer is a new decision linked to the first, refused once the asker has acted.
+27. A06, H01 and H02 have no acceptance sentence and A07's move appears only in its title. Proposed: one testable sentence for each.
+28. The required E09 and the deferred image editing share an id. Proposed: rename the deferred one.
+29. "The browser installed once" and "Chrome". Proposed: the pinned Chromium in both.
+30. Seven sentences are repeated across sections. Proposed: keep each once.
+31. "Not redesigned" and "V1 directives" cannot be tested. Proposed: Away passes a V2 test mapped to each V1 test, and the directive list is named.
+32. "System tray" names no behaviour. Proposed: a tray icon that keeps the app running after its last window closes and reopens it.
+33. "V1 delivery modes" is undefined. Proposed: name the four tiers.
+34. E03's evidence cannot be a CI artifact that expires. Proposed: the review and its captures are committed.
+35. `docs/capabilities.md` still says a native desktop wrapper is outside this build; that is a document fix.
 
 ## Engine design for checks, rules, assignment and overlap
 
