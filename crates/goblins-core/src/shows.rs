@@ -907,6 +907,9 @@ pub(crate) fn stage_name(kind: TaskStepKind) -> &'static str {
         TaskStepKind::Verify => "Test",
         TaskStepKind::Repair => "Repair",
         TaskStepKind::Review => "Review",
+        TaskStepKind::ProductTest => "Product test",
+        TaskStepKind::SecurityReview => "Security review",
+        TaskStepKind::AdversarialTest => "Adversarial test",
     }
 }
 

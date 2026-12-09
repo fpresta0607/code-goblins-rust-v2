@@ -20,6 +20,13 @@ Do not reuse V1's binaries as a V2 installer or overwrite V1's release assets. P
 ## Other platforms
 
 - macOS: Apple Developer ID identity, hardened runtime, correct entitlements, signing of the bundled Rust engine and app, notarization and stapling, Gatekeeper verification and real clean-machine install. Azure Windows signing is not an Apple identity.
+  Every pre-release carries the Mac installer.
+  A stable release carries it only when the Developer ID certificate names the same organisation as `SIGNING_PUBLISHER`; otherwise it ships for Windows and Linux alone, signs nothing with that certificate, and lists no Mac file in `SHA256SUMS` or the update manifest.
+  Once a published stable release carries the Mac app, a stable release without it is refused, because installed Mac apps would stop receiving updates.
+  A stable release needs the full set of Apple credentials even when it leaves the Mac out, by design, because the identity check that decides reads the certificate.
+  A stable draft that carries the Mac counts for that refusal only once it is published, so no second stable tag is started while a stable draft waits.
+  The app is signed with exactly the entitlements the signing step of `release.yml` writes itself, never with a file from the build, and the engine with none.
+  Changing that set on purpose means changing `apps/desktop/src-tauri/Entitlements.plist`, that inline copy and its read-back, and `PINNED_MAC_ENTITLEMENTS` in `scripts/test_repo_rules.py` together.
 - Linux: exact-revision native packages and runtime archives, independently trusted release-manifest signing key, checksum/signature verification and clean installation. A disposable CI Ed25519 key is not production provenance.
 - All: use pinned build inputs, third-party notices, exact platform/architecture, source revision, post-signing artifact hashes, actual installer and recovery evidence, and independent security review. Do not expose signing credentials to build jobs or execute arbitrary repository/package code in a signing-only job.
 

@@ -337,6 +337,7 @@ const questCheckSchema = z.discriminatedUnion("result", [
       output: z.string().optional(),
       findings: z.array(z.string().min(1)),
       decisions_needed: z.array(z.object({ kind: z.enum(["rules_file", "fixed_file"]), path: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) })).optional(),
+      attachments: z.array(z.object({ name: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) })).optional(),
     }),
   }),
   z.object({ ...checkFields, result: z.literal("not_run") }),
@@ -350,7 +351,7 @@ export const questChecksSchema = z
     stages: z.array(
       z.object({
         step_id: id,
-        kind: z.enum(["plan", "implement", "verify", "repair", "review"]),
+        kind: z.enum(["plan", "implement", "verify", "repair", "review", "product_test", "security_review", "adversarial_test"]),
         depends_on: z.array(id),
         checks: z.array(questCheckSchema),
       }),
@@ -469,7 +470,7 @@ const awayDecisionSchema = z.object({
     options: z.array(z.string()),
     decided: z.string().min(1),
     evidence: z.string(),
-    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal"]) }),
+    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal", "landing"]) }),
     task_id: id.nullable(),
   }),
 });

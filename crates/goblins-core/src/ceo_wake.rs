@@ -46,6 +46,9 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS ceo_wake_shows_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             seq INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS ceo_wake_landing_v1(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            seq INTEGER NOT NULL);",
     ],
 };
 
@@ -101,6 +104,15 @@ struct Cursor {
     worker_question_seq: i64,
     away_switch_seq: i64,
     away_change_seq: i64,
+    landing_seq: i64,
+}
+
+struct LandingEnd {
+    task_id: String,
+    title: String,
+    project_id: String,
+    state: String,
+    reason: Option<String>,
 }
 
 struct TaskChange {
@@ -157,6 +169,7 @@ struct Changes {
     worker_questions: Vec<WorkerQuestion>,
     away_switches: Vec<SwitchLogEntry>,
     away_changes: Vec<AwayChange>,
+    landings: Vec<LandingEnd>,
     away: Option<Stretch>,
     is_silenced: bool,
     overlaps: Vec<String>,
@@ -388,6 +401,11 @@ fn start_cursor(db: &Connection) -> StateResult<()> {
             (SELECT COALESCE(MAX(seq),0) FROM shows_v1))",
         [],
     )?;
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_landing_v1(singleton,seq) VALUES(1,
+            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1))",
+        [],
+    )?;
     Ok(())
 }
 
@@ -416,13 +434,15 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             (SELECT seq FROM ceo_wake_cursors_v1 WHERE source='worker_question'),
             (SELECT switch_seq FROM ceo_wake_away_v1 WHERE singleton=1),
             (SELECT change_seq FROM ceo_wake_away_v1 WHERE singleton=1),
+            (SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1),
             (SELECT COALESCE(MAX(seq),0) FROM orchestration_events_v1),
             (SELECT COALESCE(MAX(seq),0) FROM task_messages_v1),
             (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1),
             (SELECT COALESCE(MAX(seq),0) FROM portfolio_stalls_v1),
             (SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_switch_log_v1),
-            (SELECT COALESCE(MAX(seq),0) FROM away_changes_v1)
+            (SELECT COALESCE(MAX(seq),0) FROM away_changes_v1),
+            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1)
          FROM ceo_wake_v1 WHERE singleton=1",
         [],
         |row| {
@@ -435,15 +455,17 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
                     worker_question_seq: row.get(4)?,
                     away_switch_seq: row.get(5)?,
                     away_change_seq: row.get(6)?,
+                    landing_seq: row.get(7)?,
                 },
                 Cursor {
-                    observation_seq: row.get(7)?,
-                    message_seq: row.get(8)?,
-                    resolution_seq: row.get(9)?,
-                    stall_seq: row.get(10)?,
-                    worker_question_seq: row.get(11)?,
-                    away_switch_seq: row.get(12)?,
-                    away_change_seq: row.get(13)?,
+                    observation_seq: row.get(8)?,
+                    message_seq: row.get(9)?,
+                    resolution_seq: row.get(10)?,
+                    stall_seq: row.get(11)?,
+                    worker_question_seq: row.get(12)?,
+                    away_switch_seq: row.get(13)?,
+                    away_change_seq: row.get(14)?,
+                    landing_seq: row.get(15)?,
                 },
             ))
         },
@@ -504,6 +526,10 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
         "UPDATE ceo_wake_away_v1 SET switch_seq=?1,change_seq=?2 WHERE singleton=1",
         params![to.away_switch_seq, to.away_change_seq],
     )?;
+    tx.execute(
+        "UPDATE ceo_wake_landing_v1 SET seq=?1 WHERE singleton=1",
+        [to.landing_seq],
+    )?;
     tx.commit()?;
     Ok(wake)
 }
@@ -518,6 +544,7 @@ impl Changes {
             && self.worker_questions.is_empty()
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
+            && self.landings.is_empty()
             && self.overlaps.is_empty()
     }
 }
@@ -619,6 +646,24 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let landings = db
+        .prepare(
+            "SELECT e.task_id,json_extract(t.stored,'$.record.title'),e.project_id,e.state,e.reason
+             FROM merge_train_ends_v1 e JOIN autonomous_tasks_v1 t ON t.id=e.task_id
+             WHERE e.seq>?1 AND e.seq<=?2
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=e.project_id)
+             ORDER BY e.seq",
+        )?
+        .query_map(params![from.landing_seq, to.landing_seq], |row| {
+            Ok(LandingEnd {
+                task_id: row.get(0)?,
+                title: row.get(1)?,
+                project_id: row.get(2)?,
+                state: row.get(3)?,
+                reason: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let switch = crate::away::read_switch(db)?;
     let routing = |silence: Option<String>| match (&switch, silence) {
         (Switch::On { stretch }, Some(silence)) if stretch.id == silence => {
@@ -701,6 +746,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         worker_questions,
         away_switches,
         away_changes,
+        landings,
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
         overlaps: Vec::new(),
@@ -942,6 +988,16 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
                 .collect(),
         );
     }
+    if !changes.landings.is_empty() {
+        list(
+            &mut lines,
+            changes.landings.iter().map(landing_end).collect(),
+        );
+        tools.push(
+            "goblins_orchestration_current for the task, and goblins_ceo_playbook with topic ceo-delivery for what to do next."
+                .to_owned(),
+        );
+    }
     if !changes.overlaps.is_empty() {
         list(&mut lines, changes.overlaps.clone());
         tools.push(
@@ -982,6 +1038,31 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
     lines.push("Read the detail before you act:".into());
     lines.extend(tools.into_iter().map(|tool| format!("- {tool}")));
     Ok(lines.join("\n"))
+}
+
+fn landing_end(end: &LandingEnd) -> String {
+    let task = format!(
+        "Task {} {} in project {}",
+        end.task_id,
+        quoted(&end.title),
+        end.project_id
+    );
+    let reason = end.reason.as_deref().map(quoted).unwrap_or_default();
+    match end.state.as_str() {
+        "landed" => format!(
+            "{task} landed: its pull request merged on the verified head. Its worktree is cleaned up while Away is off."
+        ),
+        "awaiting_owner" => format!(
+            "{task} waits for the owner's decision before it merges: {reason}. Its place in the merge train is free for the next task."
+        ),
+        "uncertain" => format!(
+            "{task} has a landing outcome that could not be confirmed: {reason}. Nothing is retried, and its project's merge train holds until the owner inspects and removes the entry."
+        ),
+        "removed" => format!("{task} was removed from the merge train by the owner."),
+        _ => format!(
+            "{task} did not land: {reason}. Its work stays in its worktree; land it again once the cause is dealt with."
+        ),
+    }
 }
 
 fn list(lines: &mut Vec<String>, items: Vec<String>) {

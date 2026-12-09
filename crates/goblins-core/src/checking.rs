@@ -1,11 +1,12 @@
 //! Checking tiers: how much verification a change earns. The tier is derived
 //! from the task class, the changed paths and size, and can only be raised.
 
-use crate::delivery_policy::TaskClass;
+use crate::{delivery_policy::TaskClass, tasks::TaskStepKind};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::{cell::Cell, ops::RangeInclusive};
 
 pub const MECHANICAL_MAX_LINES: u32 = 50;
+pub const MAX_ACCEPTANCE_CHECKS: usize = 32;
 const GLOBSTAR: &[u8] = b"**";
 pub const LARGE_DIFF_LINES: u32 = 400;
 
@@ -39,6 +40,7 @@ pub enum CheckStage {
     IndependentReview,
     ProductTest,
     SecurityReview,
+    AdversarialTest,
     MergeTrain,
     OwnerApproval,
 }
@@ -504,9 +506,37 @@ pub fn stages(tier: CheckingTier) -> &'static [CheckStage] {
             IndependentReview,
             ProductTest,
             SecurityReview,
+            AdversarialTest,
             MergeTrain,
             OwnerApproval,
         ],
+    }
+}
+
+fn agent_stage(stage: CheckStage) -> Option<TaskStepKind> {
+    match stage {
+        CheckStage::IndependentReview => Some(TaskStepKind::Review),
+        CheckStage::ProductTest => Some(TaskStepKind::ProductTest),
+        CheckStage::SecurityReview => Some(TaskStepKind::SecurityReview),
+        CheckStage::AdversarialTest => Some(TaskStepKind::AdversarialTest),
+        CheckStage::ProjectChecks
+        | CheckStage::AcceptanceFirst
+        | CheckStage::MergeTrain
+        | CheckStage::OwnerApproval => None,
+    }
+}
+
+pub fn next_tier_stage(tier: CheckingTier, passed: &[TaskStepKind]) -> Option<TaskStepKind> {
+    std::iter::once(TaskStepKind::Review)
+        .chain(stages(tier).iter().copied().filter_map(agent_stage))
+        .find(|kind| !passed.contains(kind))
+}
+
+pub fn acceptance_checks_wanted(tier: CheckingTier) -> Option<RangeInclusive<usize>> {
+    match tier {
+        CheckingTier::Mechanical => None,
+        CheckingTier::Standard => Some(3..=5),
+        CheckingTier::Deep | CheckingTier::Critical => Some(3..=MAX_ACCEPTANCE_CHECKS),
     }
 }
 
@@ -1039,6 +1069,7 @@ mod tests {
                     IndependentReview,
                     ProductTest,
                     SecurityReview,
+                    AdversarialTest,
                     MergeTrain,
                     OwnerApproval,
                 ],
@@ -1050,6 +1081,51 @@ mod tests {
             assert_eq!(stages(tier), expected_stages, "{tier:?}");
             assert_eq!(repair_budget(tier), budget, "{tier:?}");
             assert_eq!(requires_owner(tier), owner, "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn test_next_tier_stage_never_reaches_ready_with_a_required_stage_missing() {
+        use TaskStepKind::*;
+        let agent_stages = [Review, ProductTest, SecurityReview, AdversarialTest];
+        let cases: [(CheckingTier, &[TaskStepKind]); 4] = [
+            (CheckingTier::Mechanical, &[Review]),
+            (CheckingTier::Standard, &[Review]),
+            (CheckingTier::Deep, &[Review, ProductTest]),
+            (
+                CheckingTier::Critical,
+                &[Review, ProductTest, SecurityReview, AdversarialTest],
+            ),
+        ];
+        for (tier, required) in cases {
+            for subset in 0..1_u32 << agent_stages.len() {
+                let passed: Vec<TaskStepKind> = agent_stages
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| subset & (1 << bit) != 0)
+                    .map(|(_, kind)| *kind)
+                    .chain([Plan, Implement, Verify, Repair])
+                    .collect();
+
+                let next = next_tier_stage(tier, &passed);
+
+                match next {
+                    None => assert!(
+                        required.iter().all(|kind| passed.contains(kind)),
+                        "{tier:?} is ready after {passed:?}"
+                    ),
+                    Some(kind) => assert!(
+                        required.contains(&kind) && !passed.contains(&kind),
+                        "{tier:?} runs {kind:?} after {passed:?}"
+                    ),
+                }
+            }
+            let mut ran = Vec::new();
+            while let Some(kind) = next_tier_stage(tier, &ran) {
+                assert!(ran.len() < agent_stages.len(), "{tier:?} never ends");
+                ran.push(kind);
+            }
+            assert_eq!(ran, required, "{tier:?}");
         }
     }
 }

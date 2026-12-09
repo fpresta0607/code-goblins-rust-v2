@@ -14,22 +14,15 @@ use crate::{
 use anyhow::Result;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const GATE_CHECK_NAME: &str = "Project checks";
 const MAX_STATUS_BYTES: usize = 8 * 1024 * 1024;
-const TIER_CHECKS: [(CheckStage, &str, &str); 5] = [
-    (
-        CheckStage::AcceptanceFirst,
-        "acceptance-first",
-        "Acceptance checks written first",
-    ),
-    (CheckStage::ProductTest, "product-test", "Product test"),
-    (
-        CheckStage::SecurityReview,
-        "security-review",
-        "Security review",
-    ),
+const ACCEPTANCE_CHECK_ID: &str = "acceptance-first";
+const ACCEPTANCE_CHECK_NAME: &str = "Acceptance checks written first";
+const ACCEPTANCE_HEADING: &str = "acceptance checks";
+const TIER_CHECKS: [(CheckStage, &str, &str); 2] = [
     (CheckStage::MergeTrain, "merge-train", "Merge train"),
     (
         CheckStage::OwnerApproval,
@@ -57,7 +50,7 @@ enum CheckSource<'a> {
     Rule(&'a str),
     Engine(&'a str),
     Tier(&'a str),
-    Review,
+    Review(TaskStepKind),
 }
 
 impl CheckSource<'_> {
@@ -67,7 +60,10 @@ impl CheckSource<'_> {
             Self::Rule(id) => format!("rule:{id}"),
             Self::Engine(id) => format!("engine:{id}"),
             Self::Tier(id) => format!("tier:{id}"),
-            Self::Review => "review:independent-review".into(),
+            Self::Review(kind) => format!(
+                "review:{}",
+                kind.name().to_ascii_lowercase().replace(' ', "-")
+            ),
         }
     }
 }
@@ -89,6 +85,14 @@ pub struct Evidence {
     pub findings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions_needed: Vec<DecisionNeeded>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDigest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentDigest {
+    pub name: String,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +261,7 @@ impl Recorder<'_> {
                 output: None,
                 findings,
                 decisions_needed,
+                attachments: Vec::new(),
             },
         }
     }
@@ -425,6 +430,109 @@ pub(crate) fn tier_checks(tier: CheckingTier) -> Vec<QuestCheck> {
         .collect()
 }
 
+fn heading_words(line: &str) -> String {
+    line.chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn list_item(line: &str) -> Option<&str> {
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let text = match line.strip_prefix(['-', '*']) {
+        Some(text) => text,
+        None if digits > 0 => line[digits..].strip_prefix(['.', ')'])?,
+        None => return None,
+    };
+    text.starts_with(' ')
+        .then(|| text.trim())
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn acceptance_checks(plan: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = plan.lines().map(str::trim).collect();
+    let heading = lines
+        .iter()
+        .rposition(|line| heading_words(line) == ACCEPTANCE_HEADING)?;
+    Some(
+        lines[heading + 1..]
+            .iter()
+            .filter(|line| !line.is_empty())
+            .map_while(|line| list_item(line))
+            .take(checking::MAX_ACCEPTANCE_CHECKS + 1)
+            .map(str::to_owned)
+            .collect(),
+    )
+    .filter(|checks: &Vec<String>| !checks.is_empty())
+}
+
+fn acceptance_check(tier: CheckingTier, step: &TaskStepRecord) -> Option<QuestCheck> {
+    let wanted = checking::acceptance_checks_wanted(tier)?;
+    let check = |summary: String, outcome: CheckOutcome| QuestCheck {
+        id: CheckSource::Tier(ACCEPTANCE_CHECK_ID).id(),
+        name: ACCEPTANCE_CHECK_NAME.into(),
+        summary: Some(summary),
+        ran_by: RanBy::Goblin {
+            step_id: step.id.clone(),
+        },
+        outcome,
+    };
+    let Some(plan) = step
+        .summary
+        .as_deref()
+        .filter(|_| step.state == TaskStepState::Completed)
+    else {
+        return Some(check(
+            "The plan has not finished".into(),
+            CheckOutcome::NotRun,
+        ));
+    };
+    let Some(written) = acceptance_checks(plan) else {
+        return Some(check(
+            "The plan wrote no acceptance checks".into(),
+            CheckOutcome::NotRun,
+        ));
+    };
+    let count = written.len();
+    let is_passed = wanted.contains(&count);
+    let ran = Ran {
+        commit: None,
+        evidence: Evidence {
+            receipt_id: step.id.clone(),
+            command: None,
+            output: Some(written.join("\n")),
+            findings: if is_passed {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "The plan wrote {count} acceptance checks where the {} tier asks for {} to {}",
+                    tier.name(),
+                    wanted.start(),
+                    wanted.end()
+                )]
+            },
+            decisions_needed: Vec::new(),
+            attachments: Vec::new(),
+        },
+    };
+    Some(check(
+        format!("The plan wrote {count} acceptance checks before implementation"),
+        if is_passed {
+            CheckOutcome::Passed(ran)
+        } else {
+            CheckOutcome::Failed(ran)
+        },
+    ))
+}
+
 fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord>) -> QuestCheck {
     let id = CheckSource::Gate(step.gate_id.as_deref().unwrap_or(&step.id)).id();
     let not_run = |summary: String| QuestCheck {
@@ -445,6 +553,7 @@ fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord
             output: gate.error.clone(),
             findings: Vec::new(),
             decisions_needed: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     let outcome = match gate.status.as_str() {
@@ -490,8 +599,8 @@ fn review_check(
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
     let check = |summary: String, outcome: CheckOutcome| QuestCheck {
-        id: CheckSource::Review.id(),
-        name: "Independent review".into(),
+        id: CheckSource::Review(step.kind).id(),
+        name: step.kind.name().into(),
         summary: Some(summary),
         ran_by: RanBy::Goblin {
             step_id: step.id.clone(),
@@ -499,6 +608,16 @@ fn review_check(
         outcome,
     };
     match (review, receipt) {
+        (Some(review), Some(_))
+            if step.kind == TaskStepKind::ProductTest
+                && review.verdict == ReviewVerdict::Approved
+                && review.attachments.is_empty() =>
+        {
+            check(
+                "The product test passed without attachments, so it counts as not run".into(),
+                CheckOutcome::NotRun,
+            )
+        }
         (Some(review), Some(receipt_id)) => {
             let ran = Ran {
                 commit,
@@ -508,6 +627,14 @@ fn review_check(
                     output: None,
                     findings: review.findings,
                     decisions_needed: Vec::new(),
+                    attachments: review
+                        .attachments
+                        .into_iter()
+                        .map(|attachment| AttachmentDigest {
+                            sha256: hex::encode(Sha256::digest(attachment.text.as_bytes())),
+                            name: attachment.name,
+                        })
+                        .collect(),
                 },
             };
             check(
@@ -545,8 +672,12 @@ pub(crate) fn report(
                     .get(&step.id)
                     .cloned()
                     .unwrap_or_else(|| vec![derived_gate_check(step, gates)]),
-                TaskStepKind::Review => vec![review_check(&steps[..index], step, written)],
-                TaskStepKind::Plan | TaskStepKind::Implement | TaskStepKind::Repair => Vec::new(),
+                kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
+                TaskStepKind::Plan => tier
+                    .and_then(|tier| acceptance_check(tier, step))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
             },
         })
         .collect();
@@ -584,7 +715,12 @@ mod tests {
                 .filter(|stage| {
                     !matches!(
                         stage,
-                        CheckStage::ProjectChecks | CheckStage::IndependentReview
+                        CheckStage::ProjectChecks
+                            | CheckStage::AcceptanceFirst
+                            | CheckStage::IndependentReview
+                            | CheckStage::ProductTest
+                            | CheckStage::SecurityReview
+                            | CheckStage::AdversarialTest
                     )
                 })
                 .count();
@@ -595,21 +731,117 @@ mod tests {
                     .all(|check| check.outcome == CheckOutcome::NotRun
                         && check.summary.as_deref().unwrap().contains(tier.name()))
             );
+            assert_eq!(
+                checking::acceptance_checks_wanted(tier).is_some(),
+                checking::stages(tier).contains(&CheckStage::AcceptanceFirst),
+                "{tier:?}"
+            );
         }
         assert!(tier_checks(CheckingTier::Mechanical).is_empty());
+        assert!(tier_checks(CheckingTier::Standard).is_empty());
         assert_eq!(
             tier_checks(CheckingTier::Critical)
                 .iter()
                 .map(|check| check.id.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "tier:acceptance-first",
-                "tier:product-test",
-                "tier:security-review",
-                "tier:merge-train",
-                "tier:owner-approval"
-            ]
+            ["tier:merge-train", "tier:owner-approval"]
         );
+    }
+
+    fn completed_plan(text: &str) -> TaskStepRecord {
+        TaskStepRecord {
+            summary: Some(text.into()),
+            ..step("plan", TaskStepKind::Plan, TaskStepState::Completed)
+        }
+    }
+
+    #[test]
+    fn acceptance_checks_are_read_from_the_last_heading_of_the_plan_as_a_list() {
+        let cases: [(&str, Option<&[&str]>); 8] = [
+            ("Change the parser.", None),
+            ("Acceptance checks:\n\nNone yet.", None),
+            (
+                "Plan.\n\n## Acceptance checks\n- empty input answers 400\n* a long input is cut\n3. the log names the file\nLater prose.\n- not a check",
+                Some(&[
+                    "empty input answers 400",
+                    "a long input is cut",
+                    "the log names the file",
+                ]),
+            ),
+            (
+                "**Acceptance checks:**\n1) one\n2) two",
+                Some(&["one", "two"]),
+            ),
+            (
+                "Acceptance checks:\n- draft\nAcceptance checks:\n- final",
+                Some(&["final"]),
+            ),
+            ("Acceptance checks:\n-tight\n- loose", None),
+            ("Acceptance checks:\n-   \n- real", None),
+            (
+                "ACCEPTANCE   CHECKS\n\n- spaced\n\n- apart",
+                Some(&["spaced", "apart"]),
+            ),
+        ];
+        for (plan, expected) in cases {
+            let found = acceptance_checks(plan);
+
+            assert_eq!(
+                found,
+                expected.map(|checks| checks.iter().map(|check| (*check).to_owned()).collect()),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_acceptance_check_on_the_plan_counts_what_the_tier_asks_for() {
+        let listed = |count: usize| {
+            let lines: Vec<String> = (0..count).map(|n| format!("- check {n}")).collect();
+            format!("Plan.\nAcceptance checks:\n{}", lines.join("\n"))
+        };
+        let cases = [
+            (CheckingTier::Standard, 2, "failed"),
+            (CheckingTier::Standard, 3, "passed"),
+            (CheckingTier::Standard, 5, "passed"),
+            (CheckingTier::Standard, 6, "failed"),
+            (CheckingTier::Deep, 2, "failed"),
+            (CheckingTier::Deep, 12, "passed"),
+            (
+                CheckingTier::Critical,
+                checking::MAX_ACCEPTANCE_CHECKS,
+                "passed",
+            ),
+            (
+                CheckingTier::Critical,
+                checking::MAX_ACCEPTANCE_CHECKS + 5,
+                "failed",
+            ),
+        ];
+        for (tier, count, result) in cases {
+            let check = acceptance_check(tier, &completed_plan(&listed(count))).unwrap();
+
+            let value = serde_json::to_value(&check).unwrap();
+            assert_eq!(value["result"], result, "{tier:?} {count}: {value}");
+            assert_eq!(value["id"], "tier:acceptance-first");
+            assert_eq!(value["ran_by"]["step_id"], "plan");
+            assert_eq!(value["evidence"]["receipt_id"], "plan");
+        }
+        assert!(acceptance_check(CheckingTier::Mechanical, &completed_plan(&listed(4))).is_none());
+        for (plan, summary) in [
+            (
+                step("plan", TaskStepKind::Plan, TaskStepState::Running),
+                "The plan has not finished",
+            ),
+            (
+                completed_plan("Just do it."),
+                "The plan wrote no acceptance checks",
+            ),
+        ] {
+            let check = acceptance_check(CheckingTier::Standard, &plan).unwrap();
+            assert_eq!(check.outcome, CheckOutcome::NotRun);
+            assert_eq!(check.summary.as_deref(), Some(summary));
+        }
     }
 
     #[test]
@@ -619,9 +851,13 @@ mod tests {
             CheckSource::Rule("same").id(),
             CheckSource::Engine("same").id(),
             CheckSource::Tier("same").id(),
-            CheckSource::Review.id(),
+            CheckSource::Review(TaskStepKind::Review).id(),
+            CheckSource::Review(TaskStepKind::ProductTest).id(),
+            CheckSource::Review(TaskStepKind::SecurityReview).id(),
+            CheckSource::Review(TaskStepKind::AdversarialTest).id(),
         ];
         assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+        assert_eq!(ids[4], "review:independent-review");
     }
 
     #[test]
@@ -641,6 +877,7 @@ mod tests {
                     output: None,
                     findings: vec!["note".into()],
                     decisions_needed: Vec::new(),
+                    attachments: Vec::new(),
                 },
             }),
         };
