@@ -636,6 +636,34 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_noisy_zoom_at_half_size_says_its_offset_applies() {
+    let f = Fixture::new().await;
+    let socket = f.display_socket();
+    tokio::task::spawn_blocking(move || paint_noise(&socket))
+        .await
+        .unwrap();
+    let mut arguments = Map::new();
+    arguments.insert("operation_id".into(), "noisy-zoom".into());
+    arguments.insert("target".into(), json!({"screen": true}));
+    for (name, value) in [("x", 100), ("y", 100), ("width", 1180), ("height", 700)] {
+        arguments.insert(name.into(), value.into());
+    }
+    arguments.insert("action".into(), "zoom".into());
+
+    let zoomed = f
+        .application
+        .computer
+        .act("quest-1", "chat-1", arguments)
+        .await
+        .unwrap();
+
+    assert_eq!(zoomed["picture"]["width"], 590, "{zoomed}");
+    let note = zoomed["note"].as_str().unwrap_or_default();
+    assert!(note.contains("zoom"), "{zoomed}");
+    assert!(note.contains("twice"), "{zoomed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_the_owner_ends_one_quests_screen() {
     let f = Fixture::new().await;
     let screens = f.application.computer.screens();

@@ -29,6 +29,7 @@ pub const PICTURE_RETENTION_MS: i64 = PICTURE_RETENTION_DAYS * 24 * 60 * 60 * 10
 pub const MAX_PICTURE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TOOL_PICTURE_SIDE: u32 = 4096;
 pub const MAX_TOOL_PICTURE_PIXELS: u64 = 3840 * 2160;
+pub const MAX_ANCILLARY_INFLATED: u64 = 1024 * 1024;
 const ADAM7: [(u64, u64, u64, u64); 7] = [
     (0, 0, 8, 8),
     (4, 0, 8, 8),
@@ -345,7 +346,9 @@ fn png_holds_its_pixels(bytes: &[u8], width: u32, height: u32) -> Result<()> {
     let mut at = 8;
     let mut header = None;
     let mut packed = Vec::new();
+    let mut has_end = false;
     while at < bytes.len() {
+        ensure!(!has_end, "a PNG has data after its end");
         let length = bytes.get(at..at + 4).context("a PNG chunk is cut short")?;
         let length = usize::try_from(u32::from_be_bytes(length.try_into()?))?;
         let kind = bytes
@@ -355,13 +358,44 @@ fn png_holds_its_pixels(bytes: &[u8], width: u32, height: u32) -> Result<()> {
             .get(at + 8..at + 8 + length)
             .context("a PNG chunk is cut short")?;
         match kind {
-            b"IHDR" => header = Some(data),
+            b"IHDR" => {
+                ensure!(header.is_none(), "a PNG has a second header");
+                header = Some(data);
+            }
             b"IDAT" => packed.extend_from_slice(data),
-            b"IEND" => break,
+            b"IEND" => has_end = true,
+            b"acTL" | b"fcTL" | b"fdAT" => bail!("an animated PNG is not a tool picture"),
+            b"zTXt" | b"iCCP" => {
+                let named = data
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .context("a compressed PNG chunk has no name")?;
+                inflates_within(data.get(named + 2..).unwrap_or_default())?;
+            }
+            b"iTXt" => {
+                let named = data
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .context("a PNG text chunk has no name")?;
+                if data.get(named + 1) == Some(&1) {
+                    let rest = data.get(named + 3..).unwrap_or_default();
+                    let language = rest
+                        .iter()
+                        .position(|byte| *byte == 0)
+                        .context("a PNG text chunk has no language")?;
+                    let rest = &rest[language + 1..];
+                    let translated = rest
+                        .iter()
+                        .position(|byte| *byte == 0)
+                        .context("a PNG text chunk has no translated name")?;
+                    inflates_within(&rest[translated + 1..])?;
+                }
+            }
             _ => {}
         }
         at += length + 12;
     }
+    ensure!(has_end, "a PNG has no end");
     let header = header.context("a PNG has no header")?;
     ensure!(header.len() == 13, "a PNG header has the wrong length");
     let channels = match (header[9], header[8]) {
@@ -400,6 +434,19 @@ fn png_holds_its_pixels(bytes: &[u8], width: u32, height: u32) -> Result<()> {
     ensure!(
         unpacked == expected,
         "a PNG's pixel data does not match the size its header gives"
+    );
+    Ok(())
+}
+
+fn inflates_within(packed: &[u8]) -> Result<()> {
+    let unpacked = std::io::copy(
+        &mut flate2::read::ZlibDecoder::new(packed).take(MAX_ANCILLARY_INFLATED + 1),
+        &mut std::io::sink(),
+    )?;
+    ensure!(
+        unpacked <= MAX_ANCILLARY_INFLATED,
+        "a compressed PNG text or colour profile unpacks to more than {} KiB",
+        MAX_ANCILLARY_INFLATED / 1024
     );
     Ok(())
 }
@@ -640,6 +687,53 @@ mod tests {
         for refused in [flood, short, interlaced_flood] {
             let said = check_picture(&refused).unwrap_err().to_string();
             assert!(said.contains("does not match"), "{said}");
+        }
+    }
+
+    fn with_chunk_before_end(picture: &[u8], kind: &[u8], data: &[u8]) -> Vec<u8> {
+        let end = picture.len() - 12;
+        let mut changed = picture[..end].to_vec();
+        changed.extend(chunk(kind, data));
+        changed.extend_from_slice(&picture[end..]);
+        changed
+    }
+
+    fn compressed(bytes: &[u8]) -> Vec<u8> {
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        packed.write_all(bytes).unwrap();
+        packed.finish().unwrap()
+    }
+
+    #[test]
+    fn a_png_with_a_second_header_animation_or_trailing_data_is_refused() {
+        let plain = handmade_png(4, 4, 0, &[0; 4 * 13]);
+        let header = plain[16..29].to_vec();
+        let mut trailing = plain.clone();
+        trailing.extend(chunk(b"tEXt", b"after\0the end"));
+        let mut trailing_bytes = plain.clone();
+        trailing_bytes.extend_from_slice(b"junk");
+        let mut text_bomb = b"Comment\0\0".to_vec();
+        text_bomb.extend(compressed(&vec![b'a'; 8 * 1024 * 1024]));
+        let mut profile_bomb = b"icc\0\0".to_vec();
+        profile_bomb.extend(compressed(&vec![0; 8 * 1024 * 1024]));
+        let mut small_profile = b"icc\0\0".to_vec();
+        small_profile.extend(compressed(&[0; 512]));
+
+        let refused = [
+            with_chunk_before_end(&plain, b"IHDR", &header),
+            with_chunk_before_end(&plain, b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]),
+            with_chunk_before_end(&plain, b"fcTL", &[0; 26]),
+            with_chunk_before_end(&plain, b"fdAT", &[0; 8]),
+            trailing,
+            trailing_bytes,
+            with_chunk_before_end(&plain, b"zTXt", &text_bomb),
+            with_chunk_before_end(&plain, b"iCCP", &profile_bomb),
+        ];
+
+        assert!(check_picture(&plain).is_ok());
+        assert!(check_picture(&with_chunk_before_end(&plain, b"iCCP", &small_profile)).is_ok());
+        for (index, picture) in refused.iter().enumerate() {
+            assert!(check_picture(picture).is_err(), "case {index} was kept");
         }
     }
 

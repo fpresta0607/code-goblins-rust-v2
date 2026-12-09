@@ -36,6 +36,7 @@ pub const ACTIONS_KEPT_PER_PROJECT: i64 = 5_000;
 pub const EVICTED_KEPT_PER_PROJECT: i64 = 20_000;
 pub const NO_LONGER_KEPT: &str = "detail no longer kept";
 pub const HALF_SIZE: &str = "the full-size picture was over 2 MiB, so this one is half size; x and y stay in screen pixels, twice the picture's own";
+pub const HALF_SIZE_ZOOMED: &str = "the zoomed picture was over 2 MiB, so this one is half size; a point at x and y in it is on the screen at the zoom's x plus twice x and the zoom's y plus twice y";
 pub const ACTION_RETENTION_MS: i64 = PICTURE_RETENTION_MS;
 pub const MAX_TYPED_CHARACTERS: usize = 2048;
 const MAX_KEYS: usize = 128;
@@ -667,7 +668,11 @@ impl ComputerService {
             "error": record.error,
         });
         if record.is_halved {
-            value["note"] = HALF_SIZE.into();
+            value["note"] = match record.action {
+                ScreenAction::Zoom { .. } => HALF_SIZE_ZOOMED,
+                _ => HALF_SIZE,
+            }
+            .into();
         }
         let shown = record.picture.into_iter().collect::<Vec<_>>();
         self.pictures
