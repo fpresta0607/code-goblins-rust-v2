@@ -455,6 +455,9 @@ Not established: whether a browser's stored history keeps the first address afte
   On December 8 round four of agent install added a test line with a flag `--password` followed by a made-up value, round five replaced it, and the two were pushed as two commits; the scanner reported the first as incident `42897292`, a "Generic CLI Secret".
   When a worker's later commit cleans up secret-looking test values from its earlier unpublished commit, pick them as one commit.
   The rules test now also fails on a flag such as `--password` or `--token` followed by a literal value, and on a random-looking literal beside a secret-like name; the scan before a push counts both across every commit.
+  Later that day the scanner reported a Git tile test line as incident `42898350`, a "Generic High Entropy Secret": a row of file names in which a word ending in auth was followed by the next row's text, in commits `c5fa7f9` and `4383b29`.
+  `d76c2c0` widens the rule to auth and bearer, names inside longer names, any quoted literal and a pair split across two quotes; run over the pushed range it reports exactly those two commits and nothing else.
+  That incident is a false positive that only the owner can mark in his GitGuardian dashboard, and the pull request's scanner check stays red until he does.
   These rules only approximate the scanner. The same engine can be run before a push with GitGuardian's own command line tool, `ggshield`, which needs the owner to sign it in to his GitGuardian account himself; that was proposed to him on December 8 and is not set up.
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
