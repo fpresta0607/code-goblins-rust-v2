@@ -78,6 +78,14 @@ struct HeldShape {
     why: String,
 }
 
+#[derive(Deserialize, PartialEq, Eq, Debug)]
+struct RemovedShape {
+    what: String,
+    why: String,
+    bytes: Option<u64>,
+    at_ms: u64,
+}
+
 #[derive(Deserialize)]
 struct StorageShape {
     kinds: Vec<KindShape>,
@@ -88,6 +96,7 @@ struct StorageShape {
     projects: Vec<ProjectShape>,
     trend: Vec<DayShape>,
     held: Vec<HeldShape>,
+    removed: Vec<RemovedShape>,
 }
 
 #[derive(Deserialize, PartialEq, Eq, Debug)]
@@ -162,6 +171,11 @@ fn storage_report(value: &Value) -> StorageShape {
             .held
             .iter()
             .all(|held| !held.what.is_empty() && !held.why.is_empty())
+    );
+    assert!(
+        report.removed.iter().all(|removed| !removed.what.is_empty()
+            && !removed.why.is_empty()
+            && removed.at_ms > 0)
     );
     report
 }
@@ -441,6 +455,7 @@ async fn storage_routes_refuse_a_caller_without_the_owner_token() {
         ("GET", "/v2/storage"),
         ("GET", "/v2/storage/retention"),
         ("POST", "/v2/storage/retention"),
+        ("POST", "/v2/storage/clear"),
     ] {
         let body = (method == "POST")
             .then(|| json!({"operation_id": "x", "regenerable_limit_bytes": 30 * GIGABYTE}));
@@ -448,5 +463,105 @@ async fn storage_routes_refuse_a_caller_without_the_owner_token() {
         let (status, _) = fixture.send(method, path, body, false).await;
 
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+}
+
+fn settled(path: &std::path::Path, bytes: usize, age_ms: i64) {
+    write(path, bytes);
+    let at = std::time::SystemTime::now() - std::time::Duration::from_millis(age_ms as u64);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+#[tokio::test]
+async fn clear_removes_settled_leftovers_once_records_each_and_keeps_fresh_ones() {
+    let fixture = Fixture::new().await;
+    let state = &fixture.state;
+    settled(&state.join("chats/c1/.write-old"), 100, 2 * DAY_MS);
+    settled(&state.join("agents/.registry-old"), 50, 3 * DAY_MS);
+    settled(&state.join("shipping/fresh.md"), 20, 0);
+    fixture
+        .application
+        .storage
+        .tick(goblins_core::state::now_ms())
+        .await
+        .unwrap();
+    let (_, before) = fixture.call("GET", "/v2/storage", None).await;
+
+    let (status, value) = fixture
+        .call(
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "clear-1"})),
+        )
+        .await;
+    settled(&state.join("chats/c2/.write-later"), 10, 2 * DAY_MS);
+    let (again_status, again) = fixture
+        .call(
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "clear-1"})),
+        )
+        .await;
+
+    assert_eq!(storage_report(&before).reclaimable_bytes, 150);
+    assert_eq!(
+        (status, again_status),
+        (StatusCode::OK, StatusCode::OK),
+        "{value}"
+    );
+    let report = storage_report(&value);
+    let mut removed: Vec<(String, Option<u64>)> = report
+        .removed
+        .iter()
+        .map(|removed| (removed.what.clone(), removed.bytes))
+        .collect();
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            ("agents/.registry-old".to_owned(), Some(50)),
+            ("chats/c1/.write-old".to_owned(), Some(100)),
+        ]
+    );
+    assert_eq!(report.reclaimable_bytes, 0);
+    assert!(!state.join("chats/c1/.write-old").exists());
+    assert!(!state.join("agents/.registry-old").exists());
+    assert!(state.join("shipping/fresh.md").exists());
+    assert!(state.join("chats/c2/.write-later").exists());
+    assert_eq!(fs::read_dir(state.join(".trash")).unwrap().count(), 0);
+    assert_eq!(storage_report(&again).removed.len(), 2);
+}
+
+#[tokio::test]
+async fn clear_refuses_a_request_it_does_not_take() {
+    let fixture = Fixture::new().await;
+
+    for (case, body) in [
+        ("nothing", json!({})),
+        (
+            "an operation that is not an identifier",
+            json!({"operation_id": "../clear"}),
+        ),
+        (
+            "a field the route does not take",
+            json!({"operation_id": "clear-2", "everything": true}),
+        ),
+    ] {
+        let (status, value) = fixture.call("POST", "/v2/storage/clear", Some(body)).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {value}");
+        assert!(
+            value["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty()),
+            "{case}"
+        );
     }
 }

@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 29] = [
+const SCHEMAS: [&Schema; 30] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -99,6 +99,7 @@ const SCHEMAS: [&Schema; 29] = [
     &crate::workflow::SCHEMA,
     &crate::retention::SCHEMA,
     &crate::storage::SCHEMA,
+    &crate::housekeeping::SCHEMA,
 ];
 
 pub type Result<T> = std::result::Result<T, StateError>;
@@ -388,7 +389,7 @@ mod tests {
         "rule_changes",
         "task_checks",
     ];
-    const ADDED_AFTER_THE_REGISTRY: [&str; 2] = ["owner_settings", "storage"];
+    const ADDED_AFTER_THE_REGISTRY: [&str; 3] = ["owner_settings", "storage", "housekeeping"];
     const TABLES_MIGRATE_CREATES_FOR_VERSIONS: usize = 1;
 
     fn every_schema() -> impl Iterator<Item = &'static Schema> {

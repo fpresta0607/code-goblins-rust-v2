@@ -262,6 +262,7 @@ export const storageReportSchema = z.object({
   projects: z.array(z.object({ project_id: id, bytes })),
   trend: z.array(z.object({ at_ms: timestamp, bytes })),
   held: z.array(z.object({ what: z.string().min(1), why: z.string().min(1) })),
+  removed: z.array(z.object({ what: z.string().min(1), why: z.string().min(1), bytes: bytes.nullable(), at_ms: timestamp })),
 });
 export type StorageReport = z.infer<typeof storageReportSchema>;
 
@@ -600,7 +601,7 @@ export function createSettingsClient(token: string) {
       await write(retentionPolicySchema, "/storage/retention", { operation_id, regenerable_limit_bytes });
       return read(storageReportSchema, "/storage");
     },
-    /** Proposed. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
+    /** Exists. POST /v2/storage/clear {operation_id}. Runs housekeeping now; it removes only what the retention policy lets go. */
     clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
 
     /** Proposed. GET /v2/environment, or GET /v2/projects/{id}/environment */

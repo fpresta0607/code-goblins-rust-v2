@@ -728,6 +728,16 @@ impl IntoResponse for ApiError {
                 RetentionError::Conflict(_) => StatusCode::CONFLICT,
                 RetentionError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
             }
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::housekeeping::HousekeepingError>()
+        {
+            match error {
+                goblins_core::housekeeping::HousekeepingError::Invalid(_) => {
+                    StatusCode::BAD_REQUEST
+                }
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
         } else if self.0.is::<goblins_core::storage::StorageError>() {
             StatusCode::INTERNAL_SERVER_ERROR
         } else {

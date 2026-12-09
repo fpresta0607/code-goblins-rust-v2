@@ -45,6 +45,7 @@ pub const ENTRIES_PER_TICK: usize = 2_000;
 pub const WALK_EVERY_MS: i64 = 6 * 60 * 60 * 1000;
 const TREND_DAYS: i64 = 30;
 const LISTED_PROJECTS: usize = 64;
+const LISTED_REMOVALS: i64 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,7 +143,7 @@ pub fn leftover_unit(relative: &str) -> Option<String> {
         ["agents", registry] if registry.starts_with(".registry-") => Some(relative.to_owned()),
         ["shipping", note] if note.ends_with(".md") => Some(relative.to_owned()),
         ["speech-tmp", scratch, ..] => Some(format!("speech-tmp/{scratch}")),
-        ["worktrees" | "secrets" | "worker-client", ..] | ["agents", _, _, _, ..] => None,
+        ["worktrees" | "secrets" | "worker-client" | ".trash", ..] | ["agents", _, _, _, ..] => None,
         [.., name] if name.starts_with(".write-") => Some(relative.to_owned()),
         _ => None,
     }
@@ -184,6 +185,7 @@ fn kind_of(relative: &str, unit: Option<UnitKind>) -> (StorageKind, &str) {
         (_, ["worktrees", project, _]) => (StorageKind::Worktrees, project),
         (_, ["worktrees", ..]) => (StorageKind::Worktrees, ""),
         (_, ["agents", ..]) => (StorageKind::Agents, ""),
+        (_, [".trash", ..]) => (StorageKind::Temporary, ""),
         (_, ["chats", ..] | ["state.sqlite3" | "state.sqlite3-wal" | "state.sqlite3-shm"]) => {
             (StorageKind::History, "")
         }
@@ -409,7 +411,8 @@ struct Install {
     newer_of_its_kind: u32,
 }
 
-pub(crate) struct Judgement {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Judgement {
     pub facts: Facts,
     pub is_kept: bool,
     pub protected_because: Option<&'static str>,
@@ -624,6 +627,14 @@ pub struct Held {
     pub why: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Removed {
+    pub what: String,
+    pub why: String,
+    pub bytes: Option<u64>,
+    pub at_ms: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct StorageReport {
     pub kinds: Vec<KindReport>,
@@ -634,6 +645,7 @@ pub struct StorageReport {
     pub projects: Vec<ProjectReport>,
     pub trend: Vec<DayReport>,
     pub held: Vec<Held>,
+    pub removed: Vec<Removed>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -738,7 +750,8 @@ impl Storage {
                     disk,
                     projects,
                     trend,
-                    held: held(&units, &known, &policy, now_ms, unreadable),
+                    held: held(db, &units, &known, &policy, now_ms, unreadable)?,
+                    removed: removed(db)?,
                 }))
             })
             .await?
@@ -831,43 +844,110 @@ fn with_agent_versions(
     kinds
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Remove,
+    Hold(&'static str),
+    Keep,
+}
+
+pub(crate) fn verdict(
+    kind: UnitKind,
+    judgement: &Judgement,
+    policy: &Policy,
+    now_ms: i64,
+) -> Verdict {
+    if may_remove(kind.name(), &judgement.facts, policy, now_ms) {
+        return Verdict::Remove;
+    }
+    let unprotected = Facts {
+        is_unlanded_or_dirty: false,
+        is_referenced: false,
+        is_uncertain: false,
+        ..judgement.facts
+    };
+    match judgement.protected_because {
+        Some(because)
+            if !judgement.is_kept && may_remove(kind.name(), &unprotected, policy, now_ms) =>
+        {
+            Verdict::Hold(because)
+        }
+        _ => Verdict::Keep,
+    }
+}
+
 fn reclaimable(units: &[Unit], known: &Known, policy: &Policy, now_ms: i64) -> u64 {
     units
         .iter()
         .filter(|unit| {
             known.judge(unit).is_some_and(|judgement| {
-                may_remove(unit.kind.name(), &judgement.facts, policy, now_ms)
+                verdict(unit.kind, &judgement, policy, now_ms) == Verdict::Remove
             })
         })
         .map(|unit| unit.bytes)
         .sum()
 }
 
-fn held(units: &[Unit], known: &Known, policy: &Policy, now_ms: i64, unreadable: i64) -> Vec<Held> {
+fn held(
+    db: &Connection,
+    units: &[Unit],
+    known: &Known,
+    policy: &Policy,
+    now_ms: i64,
+    unreadable: i64,
+) -> crate::state::Result<Vec<Held>> {
     let mut held: Vec<Held> = units
         .iter()
-        .filter_map(|unit| {
-            let judgement = known.judge(unit)?;
-            let because = judgement.protected_because.filter(|_| !judgement.is_kept)?;
-            let unprotected = Facts {
-                is_unlanded_or_dirty: false,
-                is_referenced: false,
-                is_uncertain: false,
-                ..judgement.facts
-            };
-            may_remove(unit.kind.name(), &unprotected, policy, now_ms).then(|| Held {
-                what: unit.path.clone(),
-                why: because.to_owned(),
-            })
-        })
+        .filter_map(
+            |unit| match verdict(unit.kind, &known.judge(unit)?, policy, now_ms) {
+                Verdict::Hold(why) => Some(Held {
+                    what: unit.path.clone(),
+                    why: why.to_owned(),
+                }),
+                Verdict::Remove | Verdict::Keep => None,
+            },
+        )
         .collect();
+    let mut statement = db.prepare(
+        "SELECT unit,why FROM housekeeping_log_v1 WHERE outcome='held' ORDER BY unit,seq DESC",
+    )?;
+    let recorded = statement
+        .query_map([], |row| {
+            Ok(Held {
+                what: row.get(0)?,
+                why: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for entry in recorded {
+        if !held.iter().any(|known| known.what == entry.what) {
+            held.push(entry);
+        }
+    }
     if unreadable > 0 {
         held.push(Held {
             what: format!("{unreadable} entries of the state directory"),
             why: "they could not be read, so they are not measured or cleared".into(),
         });
     }
-    held
+    Ok(held)
+}
+
+fn removed(db: &Connection) -> crate::state::Result<Vec<Removed>> {
+    let mut statement = db.prepare(
+        "SELECT unit,why,bytes,at_ms FROM housekeeping_log_v1 WHERE outcome='removed' ORDER BY seq DESC LIMIT ?1",
+    )?;
+    let rows = statement
+        .query_map([LISTED_REMOVALS], |row| {
+            Ok(Removed {
+                what: row.get(0)?,
+                why: row.get(1)?,
+                bytes: row.get::<_, Option<i64>>(2)?.map(|bytes| bytes as u64),
+                at_ms: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -939,6 +1019,7 @@ mod tests {
             ("agents/codex/logins/.write-11", None),
             ("shipping/sub/12.md", None),
             ("chats/c1/turn.json", None),
+            (".trash/0123/.write-13", None),
         ] {
             let unit = leftover_unit(relative);
 

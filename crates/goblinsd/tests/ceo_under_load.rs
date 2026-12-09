@@ -11,6 +11,7 @@ use goblins_core::{
     portfolio_queue::Phase,
     resources::ResourcePolicy,
     session::SessionService,
+    storage::DiskReport,
     tasks::{TaskState, TaskStepKind, TaskStepState},
     workflow::WorkflowService,
 };
@@ -274,6 +275,37 @@ impl Fixture {
         let store = &self.service.store;
         let (steps, rows_written) = (store.steps(), store.rows_written());
         self.tick().await;
+        Work {
+            steps: store.steps() - steps,
+            rows_written: store.rows_written() - rows_written,
+        }
+    }
+
+    async fn finish_upkeep(&self) {
+        let now = goblins_core::state::now_ms();
+        let storage = &self.application.storage;
+        while storage
+            .report(DiskReport::new(None, 0))
+            .await
+            .unwrap()
+            .measured_at_ms
+            .is_none()
+        {
+            storage.tick(now).await.unwrap();
+        }
+        self.application
+            .housekeeping
+            .clear("finish-upkeep", now)
+            .await
+            .unwrap();
+    }
+
+    async fn work_of_idle_upkeep(&self) -> Work {
+        let now = goblins_core::state::now_ms();
+        let store = &self.service.store;
+        let (steps, rows_written) = (store.steps(), store.rows_written());
+        self.application.storage.tick(now).await.unwrap();
+        self.application.housekeeping.tick(now).await.unwrap();
         Work {
             steps: store.steps() - steps,
             rows_written: store.rows_written() - rows_written,
@@ -564,6 +596,7 @@ fn reported_changes(wake: &str) -> usize {
 }
 
 struct PassesBehindHistory {
+    idle_upkeep: Work,
     quiet: Work,
     finishing_a_turn: Work,
 }
@@ -597,17 +630,22 @@ async fn passes_behind_history(history: usize) -> PassesBehindHistory {
     .await;
     assert_eq!(f.live_terminals(), 2);
     f.seed_history(history);
+    f.finish_upkeep().await;
 
+    let idle_upkeep = f.work_of_idle_upkeep().await;
     let quiet = f.work_of_one_pass().await;
     assert_eq!(f.live_terminals(), 2);
     f.agents_act(|_, step| matches!(step, Step::Turn(_)));
     let finishing_a_turn = f.work_of_one_pass().await;
 
     PassesBehindHistory {
+        idle_upkeep,
         quiet,
         finishing_a_turn,
     }
 }
+
+const QUIET_PASS_STEPS: u64 = 1_992;
 
 const STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS: u64 = 64;
 
@@ -640,6 +678,17 @@ async fn a_pass_does_the_same_work_behind_a_hundred_or_five_thousand_finished_it
         assert_eq!(long.rows_written, short.rows_written, "{pass} pass");
     }
     assert_eq!(short_history.quiet.rows_written, 0);
+    for history in [&short_history, &long_history] {
+        assert_eq!(
+            (history.idle_upkeep.steps, history.idle_upkeep.rows_written),
+            (0, 0)
+        );
+        assert!(
+            history.quiet.steps <= QUIET_PASS_STEPS + STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+            "a quiet pass took {} SQLite steps",
+            history.quiet.steps
+        );
+    }
 }
 
 const MACHINE_FULL: &str =

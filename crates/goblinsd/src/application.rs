@@ -67,6 +67,7 @@ pub struct Application {
     pub speech: goblins_core::speech::SpeechService,
     pub retention: goblins_core::retention::Retention,
     pub storage: goblins_core::storage::Storage,
+    pub housekeeping: goblins_core::housekeeping::Housekeeping,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
@@ -393,6 +394,12 @@ impl Application {
         let storage =
             goblins_core::storage::Storage::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
+        let housekeeping = goblins_core::housekeeping::Housekeeping::open(
+            sessions.store.clone(),
+            &sessions.state_dir,
+            tasks.clone(),
+        )
+        .await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -416,6 +423,7 @@ impl Application {
             speech,
             retention,
             storage,
+            housekeeping,
             executable,
             dispatch_policy_path,
             decision_model,
@@ -542,6 +550,13 @@ impl Application {
             (
                 "storage",
                 self.storage
+                    .tick(goblins_core::state::now_ms())
+                    .await
+                    .map_err(anyhow::Error::from),
+            ),
+            (
+                "housekeeping",
+                self.housekeeping
                     .tick(goblins_core::state::now_ms())
                     .await
                     .map_err(anyhow::Error::from),

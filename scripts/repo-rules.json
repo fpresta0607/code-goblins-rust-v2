@@ -238,7 +238,7 @@
     "crates/goblins-core/src/redis_cache.rs": 3,
     "crates/goblins-core/src/repository_index.rs": 7,
     "crates/goblins-core/src/resources.rs": 37,
-    "crates/goblins-core/src/semantic_index.rs": 11,
+    "crates/goblins-core/src/semantic_index.rs": 10,
     "crates/goblins-core/src/session/mod.rs": 37,
     "crates/goblins-core/src/session/store.rs": 6,
     "crates/goblins-core/src/session/types.rs": 2,

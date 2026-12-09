@@ -4,7 +4,7 @@ use crate::{
     projects::{ProjectService, bounded_text},
     redis_cache::Redis,
     repository_index::{MAX_HITS, RepositoryHit, RepositorySearch, head},
-    state::Schema,
+    state::{Schema, StateStore},
 };
 use anyhow::{Context, Result, ensure};
 use redis::Value as RedisValue;
@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 const MAX_CHUNKS: usize = 512;
 const CHUNK_BYTES: usize = 1600;
-const TTL: &str = "3600";
+const TTL: std::num::NonZeroU32 = std::num::NonZeroU32::new(3600).unwrap();
+const TIDIED_MANIFESTS: i64 = 64;
 const MAX_REPLY: usize = 8 * 1024 * 1024;
 const SEMANTIC_RESERVE: usize = 5;
 static REBUILDS: Semaphore = Semaphore::const_new(1);
@@ -275,21 +276,29 @@ impl Index {
         ensure!(is_digest(id) && is_digest(scope), "invalid vector identity");
         let key = format!("{}{scope}:{id}", self.prefix);
         let bytes = vector_bytes(vector)?;
-        // One atomic operation ensures a crash cannot leave a permanent hash.
-        let script = "redis.call('HSET',KEYS[1],'scope',ARGV[1],'embedding',ARGV[3]); return redis.call('EXPIRE',KEYS[1],ARGV[2])";
-        let reply: i64 = redis
+        redis
+            .hash_expiring(
+                &key,
+                &[("scope", scope.as_bytes()), ("embedding", &bytes)],
+                TTL,
+            )
+            .await
+    }
+
+    async fn holds(&self, redis: &Redis, scope: &str) -> Result<bool> {
+        ensure!(is_digest(scope), "invalid vector scope");
+        let reply: Vec<RedisValue> = redis
             .request(
-                redis::cmd("EVAL")
-                    .arg(script)
-                    .arg(1)
-                    .arg(key)
-                    .arg(scope)
-                    .arg(TTL)
-                    .arg(bytes),
+                redis::cmd("FT.SEARCH")
+                    .arg(&self.name)
+                    .arg(format!("@scope:{{{scope}}}"))
+                    .arg(&["LIMIT", "0", "0"]),
             )
             .await?;
-        ensure!(reply == 1, "Redis did not set vector expiry");
-        Ok(())
+        match reply.first() {
+            Some(RedisValue::Int(count)) => Ok(*count > 0),
+            _ => anyhow::bail!("invalid Redis count reply"),
+        }
     }
 
     async fn nearest(&self, redis: &Redis, scope: &str, vector: &[f32]) -> Result<Vec<String>> {
@@ -340,6 +349,65 @@ fn parse_candidates(reply: &[RedisValue], prefix: &str) -> Result<Vec<String>> {
         }
     }
     Ok(result)
+}
+
+pub(crate) async fn tidy(store: &StateStore, redis: &Redis) -> Result<()> {
+    let Ok(_permit) = REBUILDS.try_acquire() else {
+        return Ok(());
+    };
+    let (namespace, manifests) = store
+        .call(|db, _| {
+            let namespace: String = db.query_row(
+                "SELECT namespace FROM semantic_namespace_v1 WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?;
+            let mut statement = db.prepare(
+                "SELECT project_id,model,dimension,generation FROM semantic_manifest_v1 ORDER BY project_id LIMIT ?1",
+            )?;
+            let manifests = statement
+                .query_map([TIDIED_MANIFESTS], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u32>(2)? as usize,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((namespace, manifests))
+        })
+        .await?;
+    let own = format!("goblins:vec:v1:{namespace}:");
+    let used: BTreeSet<String> = manifests
+        .iter()
+        .map(|(_, model, dimension, _)| Index::new(&namespace, model, *dimension).name)
+        .collect();
+    let names: Vec<String> = redis.request(&redis::cmd("FT._LIST")).await?;
+    for name in names
+        .iter()
+        .filter(|name| name.starts_with(&own) && name.ends_with(":idx") && !used.contains(*name))
+    {
+        redis
+            .request::<()>(redis::cmd("FT.DROPINDEX").arg(name))
+            .await?;
+    }
+    for (project_id, model, dimension, generation) in manifests {
+        let index = Index::new(&namespace, &model, dimension);
+        if !names.contains(&index.name) || index.holds(redis, &generation).await? {
+            continue;
+        }
+        store
+            .call(move |db, _| {
+                db.execute(
+                    "DELETE FROM semantic_manifest_v1 WHERE project_id=?1 AND generation=?2",
+                    params![project_id, generation],
+                )?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]

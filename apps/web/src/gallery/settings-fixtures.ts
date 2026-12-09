@@ -327,6 +327,7 @@ export const STORAGE: StorageReport = {
     { at_ms: FIXTURE_NOW, bytes: 22_150_000_000 },
   ],
   held: [{ what: "agents/codex/0.9.1", why: "a turn that has not finished runs it" }],
+  removed: [{ what: "agents/codex/0.8.0", why: "the agent no longer runs, ran or tries this version", bytes: 380_000_000, at_ms: FIXTURE_NOW - 3_600_000 }],
 };
 
 export const STORAGE_UNMEASURED: StorageReport = {
@@ -338,6 +339,7 @@ export const STORAGE_UNMEASURED: StorageReport = {
   projects: [],
   trend: [],
   held: [],
+  removed: [],
 };
 
 const WORKTREE_RETENTION = { kind: "worktrees", class: "regenerable", keep_days: 3, keep_count: 0, action: "delete" } as const;

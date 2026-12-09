@@ -258,7 +258,9 @@ goblins task cancel fix-parser
 goblins task cleanup fix-parser
 ```
 
-Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
+Cleanup waits for owned processes and uncertain operations to be resolved.
+Housekeeping runs the same cleanup for a ready or cancelled task's worktree three days after the task settles, unless an open plan, the CEO or unfinished work still refers to it; Git keeps a worktree whose work has not landed or is dirty, and the storage view lists it as held.
+Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
 

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const LIMIT: usize = 256;
-const TTL_SECONDS: &str = "15";
+const TTL: std::num::NonZeroU32 = std::num::NonZeroU32::new(15).unwrap();
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -237,12 +237,7 @@ impl Orchestration {
         let snapshot = &result.snapshot;
         let bytes = serde_json::to_vec(snapshot)?;
         if bytes.len() <= MAX_BYTES {
-            let command = redis::cmd("SETEX")
-                .arg(&key)
-                .arg(TTL_SECONDS)
-                .arg(&bytes)
-                .to_owned();
-            if redis.request::<()>(&command).await.is_ok() {
+            if redis.set_expiring(&key, &bytes, TTL).await.is_ok() {
                 let rev = snapshot.revision;
                 let hash = digest(&bytes);
                 self.store.call(move |db, _| {
@@ -449,15 +444,7 @@ mod tests {
             assert_eq!(current.snapshot, first.snapshot);
         }
 
-        redis
-            .request::<()>(
-                redis::cmd("SETEX")
-                    .arg(&key)
-                    .arg(TTL_SECONDS)
-                    .arg(b"wrong scope".as_slice()),
-            )
-            .await
-            .unwrap();
+        redis.set_expiring(&key, b"wrong scope", TTL).await.unwrap();
         let safe = observations
             .current(&projects, Some("alpha"))
             .await

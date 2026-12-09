@@ -4,10 +4,14 @@ use redis::{
     Cmd, FromRedisValue, IntoConnectionInfo, ProtocolVersion, RedisConnectionInfo,
     aio::{ConnectionManager, ConnectionManagerConfig},
 };
-use std::{path::PathBuf, time::Duration};
+use std::{num::NonZeroU32, path::PathBuf, time::Duration};
 use tokio::{io::AsyncReadExt, sync::OnceCell};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(350);
+const HASH_WITH_EXPIRY: &str =
+    "redis.call('HSET',KEYS[1],unpack(ARGV,2)); return redis.call('EXPIRE',KEYS[1],ARGV[1])";
+pub(crate) const SCAN_KEYS: usize = 100;
+const STRAY_TTL: NonZeroU32 = NonZeroU32::new(3600).unwrap();
 
 pub(crate) struct Redis {
     port: u16,
@@ -96,5 +100,66 @@ impl Redis {
         })
         .await
         .context("Redis operation timed out")?
+    }
+
+    pub(crate) async fn set_expiring(
+        &self,
+        key: &str,
+        value: &[u8],
+        ttl: NonZeroU32,
+    ) -> Result<()> {
+        self.request(
+            redis::cmd("SET")
+                .arg(key)
+                .arg(value)
+                .arg("EX")
+                .arg(ttl.get()),
+        )
+        .await
+    }
+
+    pub(crate) async fn hash_expiring(
+        &self,
+        key: &str,
+        fields: &[(&str, &[u8])],
+        ttl: NonZeroU32,
+    ) -> Result<()> {
+        let mut command = redis::cmd("EVAL");
+        command.arg(HASH_WITH_EXPIRY).arg(1).arg(key).arg(ttl.get());
+        for (name, value) in fields {
+            command.arg(*name).arg(*value);
+        }
+        let reply: i64 = self.request(&command).await?;
+        ensure!(reply == 1, "Redis did not set the expiry");
+        Ok(())
+    }
+
+    pub(crate) async fn give_strays_a_ttl(
+        &self,
+        cursor: &str,
+        prefixes: &[String],
+    ) -> Result<Option<String>> {
+        let (next, keys): (String, Vec<String>) = self
+            .request(
+                redis::cmd("SCAN")
+                    .arg(cursor)
+                    .arg("MATCH")
+                    .arg("goblins:*")
+                    .arg("COUNT")
+                    .arg(SCAN_KEYS),
+            )
+            .await?;
+        for key in keys
+            .iter()
+            .take(SCAN_KEYS)
+            .filter(|key| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+        {
+            let remaining: i64 = self.request(redis::cmd("PTTL").arg(key)).await?;
+            if remaining == -1 {
+                self.request::<()>(redis::cmd("EXPIRE").arg(key).arg(STRAY_TTL.get()).arg("NX"))
+                    .await?;
+            }
+        }
+        Ok((next != "0").then_some(next))
     }
 }

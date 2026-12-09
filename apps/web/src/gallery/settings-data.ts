@@ -75,7 +75,7 @@ export const SETTINGS_EMPTY: SettingsData = {
   environment: ready({ variables: [], requests: [] }),
   connectors: ready([]),
   playbooks: ready([]),
-  storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0, regenerable_bytes: 0 })), reclaimable_bytes: 0, projects: [], trend: [], held: [] }),
+  storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0, regenerable_bytes: 0 })), reclaimable_bytes: 0, projects: [], trend: [], held: [], removed: [] }),
 };
 
 export const SETTINGS_LOADING: SettingsData = everySection(LOADING);
