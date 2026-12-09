@@ -217,9 +217,11 @@ impl GateService {
                 record.state = "committed".into();
                 record.head = Some(head);
             }
-            Err(_) => {
+            Err(error) => {
                 record.state = "uncertain".into();
-                record.error=Some("commit stopped after durable intent; inspect Git status and log before another commit".into());
+                record.error = Some(format!(
+                    "commit stopped after durable intent; inspect Git status and log before another commit: {error:#}"
+                ));
             }
         }
         self.save_delivery(

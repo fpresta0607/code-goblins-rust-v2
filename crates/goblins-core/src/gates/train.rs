@@ -347,9 +347,11 @@ impl GateService {
                 record.state = "failed".into();
                 record.error = Some(reason);
             }
-            Err(_) => {
+            Err(error) => {
                 record.state = "uncertain".into();
-                record.error = Some("the merge of the default branch into the task worktree stopped after durable intent; inspect the worktree before another action".into());
+                record.error = Some(format!(
+                    "the merge of the default branch into the task worktree stopped after durable intent; inspect the worktree before another action: {error:#}"
+                ));
             }
         }
         self.save_delivery(
