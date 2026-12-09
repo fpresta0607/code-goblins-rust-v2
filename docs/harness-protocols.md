@@ -56,8 +56,11 @@ Every other variable meant for the program, including a registry distribution's 
 A variable that steers the loader or the resolver (`LD_*`, `DYLD_*`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RESOLV_HOST_CONF`) is refused everywhere, and no caller sets `PATH`.
 A key that a provider reads from your shell's environment must therefore be saved as a secret before a sandboxed session can see it.
 The provider keys and variables the owner saved live in the secret store: the system keyring (Secret Service on Linux, Keychain on macOS) or, when none can be reached, an owner-only encrypted file in the controller's state.
-Under WSL, which is how Goblins runs on Windows, the store is always that file: the engine tells WSL from the kernel's release name, never opens, asks or writes the Linux keyring even when one answers, and refuses `POST /v2/secret-store` to the system keyring with a plain sentence.
+Under WSL, which is how Goblins runs on Windows, the store is always that file: the engine never opens, asks or writes the Linux keyring even when one answers, and refuses `POST /v2/secret-store` to the system keyring with a plain sentence.
 A record left by an earlier run that names the keyring is not followed: `GET /v2/keys` says in `notice` that keys saved there must be entered again, until the next secret is saved, and nothing is read from the keyring to move them.
+The engine tells WSL from either signal: the kernel's release name, or the `/run/WSL` folder that WSL's init creates, and no environment variable is consulted.
+The encrypted file's key is a random key stored beside the data in the same owner-only folder, so anyone who can read that folder can read the keys: the same user, an administrator, a backup, or a copy of the WSL disk file.
+The encryption protects only against a stray copy of the data file on its own, and it detects tampering.
 An agent started over ACP, and its sign-in terminal, receive the saved values only through that child's own environment, read from the store when it starts; nothing stores them in the session's command or descriptor.
 A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
 `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
@@ -192,7 +195,7 @@ The registry is fetched at most every fifteen minutes; when it cannot be fetched
 It carries no price or context size, because an agent does not report them.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
-Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it.
+Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.
 The older registry listing at `GET /v2/acp/registry` is still sorted by name.
 
 A failure is told in plain words.

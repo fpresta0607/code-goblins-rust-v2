@@ -114,8 +114,12 @@ A newer version that refuses a session for want of sign-in does not take over: t
 Provider keys and secret variables are kept in the system keyring, or in an owner-only encrypted file in the state folder where no keyring can be reached.
 Under WSL, which is how Goblins runs on Windows, they are always kept in that file and the Linux keyring is never opened, so nothing asks for a keyring password when WSL starts, and a move to the system keyring is refused.
 A key an earlier version saved in the Linux keyring is not used under WSL: `GET /v2/keys` says so until a secret is saved again, and each such key is entered once more.
+The encrypted file's key is a random key stored beside the data in the same owner-only folder, so anyone who can read that folder can read the keys: the same user, an administrator, a backup, or a copy of the WSL disk file.
+The encryption protects only against a stray copy of the data file on its own, and it detects tampering.
 `goblins key save <provider>` saves a provider key from a terminal without opening Home: it reads the key at a prompt that hides the typing, never from an argument or the environment, refuses to run when its input is not a terminal, and sends it to the running engine's `POST /v2/keys/{provider}`, so it is checked, probed and recorded as in Settings.
 It prints whether the key was saved and which agents it signs in, never the key, its length or any part of it, and with no engine running it says so in one line.
+A key typed at a terminal can be at most 4094 bytes on Linux, because the terminal cuts a longer line short, and a longer one is refused with nothing saved.
+Every command that talks to the running engine, this one included, sends nothing unless `connection.json` is a regular file owned by you with mode 0600, read without following a link, inside a state folder owned by you that nobody else can open.
 
 For example, save the following as `route.json`:
 
