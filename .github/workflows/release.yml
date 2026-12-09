@@ -1,0 +1,1291 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+  NODE_VERSION: '24.13.0'
+  HERDR_URL: https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz
+  HERDR_SHA256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
+  MINISIGN_URL: https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-linux.tar.gz
+  MINISIGN_SHA256: 4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f
+
+jobs:
+  gate:
+    name: Check the version tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      manifest: ${{ steps.tag.outputs.manifest }}
+      msi_version: ${{ steps.tag.outputs.msi_version }}
+      identity_check_sha256: ${{ steps.identity-check.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the version tag and require its commit to be on main
+        id: tag
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            echo "::error::Run this workflow from a version tag: under 'Use workflow from' choose the tag, not a branch."
+            exit 1
+          fi
+          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([1-9][0-9]{0,4}))?$'
+          if [[ ! "$RELEASE_TAG" =~ $pattern ]] || (( ${BASH_REMATCH[5]:-0} > 65535 )); then
+            echo "::error::The tag must be a version such as v2.0.0, or v2.0.0-1 for a pre-release: the Windows MSI takes only a number from 1 to 65535 after the hyphen."
+            exit 1
+          fi
+          commit="$(git rev-parse HEAD)"
+          if [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$commit" ]]; then
+            echo "::error::The tag no longer names the commit this run started from; run the workflow again from the tag."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$RELEASE_TAG names a commit that main does not hold; every release tag, pre-release or stable, must be on main."
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          app_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' apps/desktop/src-tauri/tauri.conf.json)"
+          if [[ "$app_version" != "$version" ]]; then
+            echo "::error::The tag is $RELEASE_TAG but apps/desktop/src-tauri/tauri.conf.json gives version $app_version; tag a commit whose app version is $version."
+            exit 1
+          fi
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+            manifest=preview.json
+          else
+            prerelease=false
+            manifest=latest.json
+          fi
+          {
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "manifest=$manifest"
+            echo "msi_version=${version/-/.}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Hand over the Mac signing identity check and its SHA-256 for the macOS signing job
+        id: identity-check
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/signing-identity"
+          cp scripts/signing-identity.py "$RUNNER_TEMP/signing-identity/"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/signing-identity/signing-identity.py" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the Mac signing identity check
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signing-identity
+          path: ${{ runner.temp }}/signing-identity/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Require every v2.0 gate to be closed for a stable tag
+        if: steps.tag.outputs.prerelease == 'false'
+        run: |
+          set -euo pipefail
+          if ! python3 scripts/production-preflight.py --require-complete; then
+            echo "::error::A v2.0 gate is open or lacks evidence (report above), so no stable release is built."
+            exit 1
+          fi
+
+  engine:
+    name: Build and check the Linux engine and Home, and write the manifest to sign
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    outputs:
+      archive: ${{ steps.manifest.outputs.archive }}
+      archive_sha256: ${{ steps.manifest.outputs.archive_sha256 }}
+      manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Isolated keyring test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin
+      - name: Run every source check and package the engine archive from the tagged commit
+        run: sh scripts/package-dev.sh "$RUNNER_TEMP/engine-archive"
+      - name: Write the engine manifest the signing job signs, and hand over both hashes
+        id: manifest
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          archive="$(find "$RUNNER_TEMP/engine-archive" -maxdepth 1 -name 'code-goblins-v2-dev-*.tar.gz' -type f -print)"
+          test -f "$archive"
+          mkdir "$RUNNER_TEMP/engine-manifest"
+          manifest="$RUNNER_TEMP/engine-manifest/manifest.json"
+          python3 scripts/release-manifest.py manifest --archive "$archive" --commit "$COMMIT" --platform linux-x86_64 --manifest "$manifest"
+          {
+            echo "archive=$(basename "$archive")"
+            echo "archive_sha256=$(sha256sum "$archive" | cut -d ' ' -f 1)"
+            echo "manifest_sha256=$(sha256sum "$manifest" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Keep the engine archive for the installers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine-archive/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the engine manifest for signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-manifest
+          path: ${{ runner.temp }}/engine-manifest/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  engine-sign:
+    name: Sign the engine manifest
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    outputs:
+      signature_sha256: ${{ steps.verify.outputs.signature_sha256 }}
+    steps:
+      - name: Require the engine signing key
+        env:
+          ENGINE_SIGNING_KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+        run: |
+          missing=()
+          for name in ENGINE_SIGNING_KEY ENGINE_SIGNING_PUBLIC_KEY; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment is missing ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-manifest
+          path: ${{ runner.temp }}/engine-manifest
+      - name: Check the manifest is exactly the one the engine job wrote
+        env:
+          MANIFEST_SHA256: ${{ needs.engine.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::MANIFEST_SHA256 is not a SHA-256."
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/engine-manifest"
+          test "$(ls -A)" = manifest.json
+          printf '%s  manifest.json\n' "$MANIFEST_SHA256" | sha256sum --check --strict
+      - name: Sign the manifest with OpenSSL and the engine signing key
+        env:
+          ENGINE_SIGNING_KEY: ${{ secrets.ENGINE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          (umask 077 && printf '%s\n' "$ENGINE_SIGNING_KEY" > "$private/engine.pem")
+          mkdir "$RUNNER_TEMP/engine-signature"
+          openssl pkeyutl -sign -rawin -inkey "$private/engine.pem" \
+            -in "$RUNNER_TEMP/engine-manifest/manifest.json" -out "$RUNNER_TEMP/engine-signature/manifest.sig"
+      - name: Verify the signature with the engine public key and hand over its SHA-256
+        id: verify
+        env:
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          public="$RUNNER_TEMP/engine-public.pem"
+          printf '%s\n' "$ENGINE_SIGNING_PUBLIC_KEY" > "$public"
+          description="$(openssl pkey -pubin -in "$public" -noout -text)"
+          if ! grep -q '^ED25519 Public-Key' <<< "$description"; then
+            echo "::error::ENGINE_SIGNING_PUBLIC_KEY is not an Ed25519 public key."
+            exit 1
+          fi
+          signature="$RUNNER_TEMP/engine-signature/manifest.sig"
+          test "$(stat -c %s "$signature")" -eq 64
+          openssl pkeyutl -verify -pubin -inkey "$public" -rawin \
+            -in "$RUNNER_TEMP/engine-manifest/manifest.json" -sigfile "$signature"
+          echo "signature_sha256=$(sha256sum "$signature" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the engine signature for the Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-signature
+          path: ${{ runner.temp }}/engine-signature/manifest.sig
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Build the Linux package
+    needs: [gate, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      package_sha256: ${{ steps.package.outputs.package_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Linux webview build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the locked Tauri CLI
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine-archive
+      - name: Check the engine archive and carry the engine and Home into the package
+        env:
+          ARCHIVE: ${{ needs.engine.outputs.archive }}
+          ARCHIVE_SHA256: ${{ needs.engine.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ARCHIVE" =~ ^code-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz$ || ! "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The engine job handed over a malformed archive name or SHA-256."
+            exit 1
+          fi
+          test "$(ls -A "$RUNNER_TEMP/engine-archive")" = "$ARCHIVE"
+          (cd "$RUNNER_TEMP/engine-archive" && printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict && tar -xzf "$ARCHIVE")
+          unpacked="$RUNNER_TEMP/engine-archive/${ARCHIVE%.tar.gz}"
+          runtime=apps/desktop/src-tauri/runtime
+          mkdir -p "$runtime/web"
+          cp "$unpacked/bin/goblinsd" "$runtime/goblinsd"
+          cp -R "$unpacked/web/." "$runtime/web/"
+          cp LICENSE "$runtime/LICENSE"
+          cp apps/web/NOTICE.md "$runtime/NOTICE.md"
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt "$runtime/"
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+      - name: Native icons
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+      - name: Build the Debian package
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri build --ci --bundles deb -- --locked
+      - name: Name the package for the release and hand over its SHA-256
+        id: package
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -type f -print)"
+          test -f "$package"
+          mkdir "$RUNNER_TEMP/linux-package"
+          named="$RUNNER_TEMP/linux-package/Code-Goblins_${VERSION}_amd64.deb"
+          cp "$package" "$named"
+          echo "package_sha256=$(sha256sum "$named" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the Linux package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-package
+          path: ${{ runner.temp }}/linux-package/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-build:
+    name: Build the Windows program
+    needs: gate
+    runs-on: windows-2022
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      program_sha256: ${{ steps.program.outputs.program_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the locked Tauri CLI
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare what the program embeds and needs to build
+        run: |
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          mkdir -p apps/desktop/src-tauri/runtime
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cd apps/desktop
+          ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+      - name: Build the Windows program without an installer
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri build --ci --no-bundle -- --locked
+      - name: Mark the program as installed from an MSI, as Tauri does when it bundles, and hand over its SHA-256
+        id: program
+        run: |
+          set -euo pipefail
+          mkdir windows-program
+          cp apps/desktop/src-tauri/target/release/goblins-desktop.exe windows-program/
+          python scripts/mark-msi-program.py windows-program/goblins-desktop.exe
+          echo "program_sha256=$(sha256sum windows-program/goblins-desktop.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the unsigned program for signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-program
+          path: windows-program/goblins-desktop.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-sign-program:
+    name: Sign the Windows program
+    needs: windows-build
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/sign-windows-file.yml
+    with:
+      artifact: windows-program
+      file: goblins-desktop.exe
+      sha256: ${{ needs.windows-build.outputs.program_sha256 }}
+      signed-artifact: windows-program-signed
+
+  windows-bundle:
+    name: Bundle the signed program into the Windows installer
+    needs: [gate, engine, engine-sign, windows-sign-program]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      installer_sha256: ${{ steps.installer.outputs.installer_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out files with the line endings git stores, so the installer carries the tracked bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the locked Tauri CLI
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-program-signed
+          path: program
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: engine-archive
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-manifest
+          path: engine-manifest
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-signature
+          path: engine-signature
+      - name: Check every handed-over file and the engine signature, and fetch the pinned Herdr Core
+        env:
+          PROGRAM_SHA256: ${{ needs.windows-sign-program.outputs.sha256 }}
+          ARCHIVE: ${{ needs.engine.outputs.archive }}
+          ARCHIVE_SHA256: ${{ needs.engine.outputs.archive_sha256 }}
+          MANIFEST_SHA256: ${{ needs.engine.outputs.manifest_sha256 }}
+          SIGNATURE_SHA256: ${{ needs.engine-sign.outputs.signature_sha256 }}
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          for name in PROGRAM_SHA256 ARCHIVE_SHA256 MANIFEST_SHA256 SIGNATURE_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
+          if [[ ! "$ARCHIVE" =~ ^code-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz$ ]]; then
+            echo "::error::ARCHIVE is not an engine archive name."
+            exit 1
+          fi
+          test "$(ls -A program)" = goblins-desktop.exe
+          test "$(ls -A engine-archive)" = "$ARCHIVE"
+          test "$(ls -A engine-manifest)" = manifest.json
+          test "$(ls -A engine-signature)" = manifest.sig
+          sha256sum --check --strict <<EOF
+          $PROGRAM_SHA256  program/goblins-desktop.exe
+          $ARCHIVE_SHA256  engine-archive/$ARCHIVE
+          $MANIFEST_SHA256  engine-manifest/manifest.json
+          $SIGNATURE_SHA256  engine-signature/manifest.sig
+          EOF
+          if [[ -z "$ENGINE_SIGNING_PUBLIC_KEY" ]]; then
+            echo "::error::The repository variable ENGINE_SIGNING_PUBLIC_KEY is missing."
+            exit 1
+          fi
+          mkdir engine
+          printf '%s\n' "$ENGINE_SIGNING_PUBLIC_KEY" > engine/release-key.pem
+          openssl pkeyutl -verify -pubin -inkey engine/release-key.pem -rawin -in engine-manifest/manifest.json -sigfile engine-signature/manifest.sig
+          curl --fail --silent --show-error --location --max-time 60 "$HERDR_URL" -o engine/herdr-core-linux-x86_64.tar.gz
+          printf '%s  %s\n' "$HERDR_SHA256" engine/herdr-core-linux-x86_64.tar.gz | sha256sum --check --strict
+      - name: Place the signed program, its icons and the signed engine where Tauri bundles them
+        env:
+          ARCHIVE: ${{ needs.engine.outputs.archive }}
+        run: |
+          set -euo pipefail
+          tauri=apps/desktop/src-tauri
+          mkdir -p "$tauri/target/release" "$tauri/runtime"
+          cp program/goblins-desktop.exe "$tauri/target/release/"
+          cp LICENSE "$tauri/runtime/LICENSE"
+          cp -R engine "$tauri/runtime/engine"
+          cp "engine-archive/$ARCHIVE" engine-manifest/manifest.json engine-signature/manifest.sig \
+            scripts/install-development.py scripts/release-manifest.py "$tauri/runtime/engine/"
+          cd apps/desktop
+          ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+      - name: Bundle the MSI around the signed program without changing it
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri bundle --ci --bundles msi --no-sign --no-binary-patching
+      - name: Name the MSI for the release and hand over its SHA-256
+        id: installer
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          installer="$(find apps/desktop/src-tauri/target/release/bundle/msi -maxdepth 1 -name '*.msi' -type f -print)"
+          test -f "$installer"
+          mkdir windows-installer
+          named="windows-installer/Code-Goblins_${VERSION}_x64.msi"
+          cp "$installer" "$named"
+          echo "installer_sha256=$(sha256sum "$named" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the unsigned MSI for checking and signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-installer-unsigned
+          path: windows-installer/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-expectations:
+    name: Work out the hashes of the tracked files and the key the Windows installer carries
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      license_sha256: ${{ steps.expected.outputs.license_sha256 }}
+      install_script_sha256: ${{ steps.expected.outputs.install_script_sha256 }}
+      manifest_script_sha256: ${{ steps.expected.outputs.manifest_script_sha256 }}
+      release_key_sha256: ${{ steps.expected.outputs.release_key_sha256 }}
+      herdr_sha256: ${{ steps.expected.outputs.herdr_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: |
+            LICENSE
+            scripts/install-development.py
+            scripts/release-manifest.py
+          sparse-checkout-cone-mode: false
+      - name: Hash the tracked files at the tagged commit and the engine public key, running nothing from the repository
+        id: expected
+        env:
+          ENGINE_SIGNING_PUBLIC_KEY: ${{ vars.ENGINE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ENGINE_SIGNING_PUBLIC_KEY" ]]; then
+            echo "::error::The repository variable ENGINE_SIGNING_PUBLIC_KEY is missing."
+            exit 1
+          fi
+          {
+            echo "license_sha256=$(sha256sum LICENSE | cut -d ' ' -f 1)"
+            echo "install_script_sha256=$(sha256sum scripts/install-development.py | cut -d ' ' -f 1)"
+            echo "manifest_script_sha256=$(sha256sum scripts/release-manifest.py | cut -d ' ' -f 1)"
+            echo "release_key_sha256=$(printf '%s\n' "$ENGINE_SIGNING_PUBLIC_KEY" | sha256sum | cut -d ' ' -f 1)"
+            echo "herdr_sha256=$HERDR_SHA256"
+          } >> "$GITHUB_OUTPUT"
+
+  windows-check:
+    name: Check the unsigned Windows installer holds exactly the expected content
+    needs: [gate, engine, engine-sign, windows-sign-program, windows-bundle, windows-expectations]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-windows-installer-content.yml
+    with:
+      ref: ${{ needs.gate.outputs.commit }}
+      artifact: windows-installer-unsigned
+      file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-bundle.outputs.installer_sha256 }}
+      signed: false
+      msi-version: ${{ needs.gate.outputs.msi_version }}
+      program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
+      archive: ${{ needs.engine.outputs.archive }}
+      archive-sha256: ${{ needs.engine.outputs.archive_sha256 }}
+      manifest-sha256: ${{ needs.engine.outputs.manifest_sha256 }}
+      signature-sha256: ${{ needs.engine-sign.outputs.signature_sha256 }}
+      license-sha256: ${{ needs.windows-expectations.outputs.license_sha256 }}
+      install-script-sha256: ${{ needs.windows-expectations.outputs.install_script_sha256 }}
+      manifest-script-sha256: ${{ needs.windows-expectations.outputs.manifest_script_sha256 }}
+      release-key-sha256: ${{ needs.windows-expectations.outputs.release_key_sha256 }}
+      herdr-sha256: ${{ needs.windows-expectations.outputs.herdr_sha256 }}
+
+  windows-sign-installer:
+    name: Sign the Windows installer
+    needs: [gate, windows-check]
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/sign-windows-file.yml
+    with:
+      artifact: windows-installer-unsigned
+      file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-check.outputs.sha256 }}
+      signed-artifact: windows-installer
+
+  windows-verify:
+    name: Check the signed Windows installer still holds exactly the expected content
+    needs: [gate, engine, engine-sign, windows-sign-program, windows-expectations, windows-sign-installer]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-windows-installer-content.yml
+    with:
+      ref: ${{ needs.gate.outputs.commit }}
+      artifact: windows-installer
+      file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-sign-installer.outputs.sha256 }}
+      signed: true
+      msi-version: ${{ needs.gate.outputs.msi_version }}
+      program-sha256: ${{ needs.windows-sign-program.outputs.sha256 }}
+      archive: ${{ needs.engine.outputs.archive }}
+      archive-sha256: ${{ needs.engine.outputs.archive_sha256 }}
+      manifest-sha256: ${{ needs.engine.outputs.manifest_sha256 }}
+      signature-sha256: ${{ needs.engine-sign.outputs.signature_sha256 }}
+      license-sha256: ${{ needs.windows-expectations.outputs.license_sha256 }}
+      install-script-sha256: ${{ needs.windows-expectations.outputs.install_script_sha256 }}
+      manifest-script-sha256: ${{ needs.windows-expectations.outputs.manifest_script_sha256 }}
+      release-key-sha256: ${{ needs.windows-expectations.outputs.release_key_sha256 }}
+      herdr-sha256: ${{ needs.windows-expectations.outputs.herdr_sha256 }}
+
+  windows-verify-signature:
+    name: Check the signed Windows installer carries the publisher's timestamped signature
+    needs: [gate, windows-verify]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions: {}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: installer
+      - name: Check the installer is the inspected one and the publisher signed it with a timestamp
+        env:
+          INSTALLER_SHA256: ${{ needs.windows-verify.outputs.sha256 }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+        run: |
+          if ($env:INSTALLER_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'The inspected installer hash is malformed.' }
+          if (-not $env:SIGNING_PUBLISHER) { throw 'The repository variable SIGNING_PUBLISHER is missing.' }
+          $name = "Code-Goblins_$($env:VERSION)_x64.msi"
+          $files = @(Get-ChildItem -LiteralPath installer -Recurse -File)
+          if ($files.Count -ne 1 -or $files[0].Name -cne $name) { throw "The artifact must hold only $name." }
+          $actual = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $env:INSTALLER_SHA256) { throw "$name has SHA-256 $actual, not the inspected $env:INSTALLER_SHA256." }
+          $signature = Get-AuthenticodeSignature -FilePath $files[0].FullName
+          if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) { throw "$name is not validly signed with a timestamp: $($signature.Status)." }
+          $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ($publisher -cne $env:SIGNING_PUBLISHER) { throw "$name is signed by '$publisher', not '$env:SIGNING_PUBLISHER'." }
+
+  macos-build:
+    name: Build the macOS app
+    needs: [gate, engine]
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      app_sha256: ${{ steps.app.outputs.app_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the locked Tauri CLI
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-archive
+          path: ${{ runner.temp }}/engine-archive
+      - name: Check the engine archive, build the macOS engine and carry it and Home into the app
+        env:
+          ARCHIVE: ${{ needs.engine.outputs.archive }}
+          ARCHIVE_SHA256: ${{ needs.engine.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ARCHIVE" =~ ^code-goblins-v2-dev-linux-x86_64-[0-9a-f]{12}\.tar\.gz$ || ! "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The engine job handed over a malformed archive name or SHA-256."
+            exit 1
+          fi
+          test "$(ls -A "$RUNNER_TEMP/engine-archive")" = "$ARCHIVE"
+          actual="$(shasum -a 256 "$RUNNER_TEMP/engine-archive/$ARCHIVE" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$ARCHIVE_SHA256" ]]; then
+            echo "::error::$ARCHIVE has SHA-256 $actual, not the handed-over $ARCHIVE_SHA256."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/engine-archive/$ARCHIVE" -C "$RUNNER_TEMP/engine-archive"
+          unpacked="$RUNNER_TEMP/engine-archive/${ARCHIVE%.tar.gz}"
+          cargo build --locked --release -p goblinsd
+          runtime=apps/desktop/src-tauri/runtime
+          mkdir -p "$runtime/web"
+          cp target/release/goblinsd "$runtime/goblinsd"
+          "$runtime/goblinsd" --version
+          cp -R "$unpacked/web/." "$runtime/web/"
+          cp LICENSE "$runtime/LICENSE"
+          cp apps/web/NOTICE.md "$runtime/NOTICE.md"
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt "$runtime/"
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+      - name: Native icons
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+      - name: Build the app without signing it
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri build --ci --bundles app --no-sign -- --locked
+      - name: Pack the app with its permissions for the signing job and hand over its SHA-256
+        id: app
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/macos-app"
+          tar -C apps/desktop/src-tauri/target/release/bundle/macos -cf "$RUNNER_TEMP/macos-app/macos-app.tar" "Code Goblins.app"
+          echo "app_sha256=$(shasum -a 256 "$RUNNER_TEMP/macos-app/macos-app.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the unsigned app for signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-app
+          path: ${{ runner.temp }}/macos-app/macos-app.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-sign:
+    name: Sign, notarise and staple the macOS app and disk image
+    needs: [gate, macos-build]
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    permissions: {}
+    outputs:
+      disk_image_sha256: ${{ steps.notarise.outputs.disk_image_sha256 }}
+      update_sha256: ${{ steps.notarise.outputs.update_sha256 }}
+      signer: ${{ steps.keychain.outputs.signer }}
+    steps:
+      - name: Require the Apple certificate, the notarisation key and the publisher name
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+        run: |
+          missing=()
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER SIGNING_PUBLISHER; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment's secrets or the repository variables lack ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signing-identity
+          path: ${{ runner.temp }}/signing-identity
+      - name: Check the identity check is the one the gate handed over
+        env:
+          IDENTITY_CHECK_SHA256: ${{ needs.gate.outputs.identity_check_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$IDENTITY_CHECK_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::IDENTITY_CHECK_SHA256 is not a SHA-256."
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/signing-identity"
+          test "$(ls -A)" = signing-identity.py
+          actual="$(shasum -a 256 signing-identity.py | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$IDENTITY_CHECK_SHA256" ]]; then
+            echo "::error::signing-identity.py has SHA-256 $actual, not the handed-over $IDENTITY_CHECK_SHA256."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-app
+          path: ${{ runner.temp }}/macos
+      - name: Check the app is the one the build handed over, then unpack it
+        env:
+          APP_SHA256: ${{ needs.macos-build.outputs.app_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$APP_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::APP_SHA256 is not a SHA-256."
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/macos"
+          test "$(ls -A)" = macos-app.tar
+          actual="$(shasum -a 256 macos-app.tar | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$APP_SHA256" ]]; then
+            echo "::error::macos-app.tar has SHA-256 $actual, not the handed-over $APP_SHA256."
+            exit 1
+          fi
+          tar -xf macos-app.tar
+          test -d "Code Goblins.app"
+      - name: Import the Developer ID certificate into a temporary keychain, mask its name, and require the company's name for a stable release
+        id: keychain
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+          PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          certificate="$(mktemp)"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security import "$certificate" -k "$keychain" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          read -r -a existing <<< "$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          listing="$(security find-identity -v -p codesigning "$keychain")"
+          pattern='^ *[0-9]+\) ([0-9A-F]{40}) "(.+)"$'
+          hashes=()
+          identities=()
+          while IFS= read -r line; do
+            if [[ "$line" =~ $pattern ]]; then
+              hashes+=("${BASH_REMATCH[1]}")
+              identities+=("${BASH_REMATCH[2]}")
+            fi
+          done <<< "$listing"
+          if (( ${#identities[@]} != 1 )); then
+            echo "::error::The certificate in APPLE_CERTIFICATE must hold exactly one valid code signing identity; it holds ${#identities[@]}."
+            exit 1
+          fi
+          identity="${identities[0]}"
+          name="${identity#Developer ID Application: }"
+          name="${name% (*}"
+          echo "::add-mask::$identity"
+          if [[ -n "$name" ]]; then echo "::add-mask::$name"; fi
+          if ! signer="$(python3 -I "$RUNNER_TEMP/signing-identity/signing-identity.py" --identity "$identity" --publisher "$SIGNING_PUBLISHER")"; then
+            echo "::error::The certificate's identity must read 'Developer ID Application: <name> (<team ID>)'."
+            exit 1
+          fi
+          if [[ "$signer" != company ]]; then
+            if [[ "$PRERELEASE" != true ]]; then
+              echo "::error::The Mac certificate does not name SIGNING_PUBLISHER exactly, so this stable release is not signed: every installer carries the company's name."
+              exit 1
+            fi
+            echo "::warning title=Mac app signed under an individual name::This pre-release's Mac app is signed under an individual's name, not the company's. It proves the pipeline only and must not be published."
+          fi
+          {
+            echo "SIGNING_HASH=${hashes[0]}"
+            echo "SIGNING_IDENTITY=$identity"
+          } >> "$GITHUB_ENV"
+          echo "signer=$signer" >> "$GITHUB_OUTPUT"
+      - name: Sign the engine and the app with the hardened runtime and a secure timestamp, and require the certificate's identity in the signature
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/macos/Code Goblins.app"
+          engine="$app/Contents/Resources/runtime/goblinsd"
+          xattr -cr "$app"
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$SIGNING_HASH" "$engine"
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$SIGNING_HASH" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          for code in "$engine" "$app"; do
+            details="$(codesign --display --verbose=4 "$code" 2>&1)"
+            leaf="$(grep -m 1 '^Authority=' <<< "$details" || true)"
+            if [[ "${leaf#Authority=}" != "$SIGNING_IDENTITY" ]]; then
+              echo "::error::$code is signed by a certificate other than the one checked above."
+              exit 1
+            fi
+            if ! grep -q '^Timestamp=' <<< "$details"; then
+              echo "::error::$code carries no secure timestamp."
+              exit 1
+            fi
+            if ! grep -Fq '(runtime)' <<< "$details"; then
+              echo "::error::$code is not signed with the hardened runtime."
+              exit 1
+            fi
+          done
+      - name: Notarise and staple the app and the disk image, pack the app as the update bundle, and hand over both hashes
+        id: notarise
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          printf '%s\n' "$APPLE_API_KEY" > "$private/notary.p8"
+          notary=(--key "$private/notary.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          answer() {
+            python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$private/notarisation.json" "$1" 2>/dev/null || true
+          }
+          notarise() {
+            xcrun notarytool submit "$1" "${notary[@]}" --wait --timeout 1h --output-format json > "$private/notarisation.json" || true
+            status="$(answer status)"
+            if [[ "$status" != Accepted ]]; then
+              id="$(answer id)"
+              if [[ -n "$id" ]]; then xcrun notarytool log "$id" "${notary[@]}" || true; fi
+              echo "::error::Apple did not accept $(basename "$1") for notarisation (status: ${status:-no answer})."
+              exit 1
+            fi
+          }
+          gatekeeper() {
+            target="$1"
+            shift
+            if ! verdict="$(spctl --assess --verbose=4 "$@" "$target" 2>&1)"; then
+              echo "$verdict"
+              echo "::error::Gatekeeper rejects $(basename "$target")."
+              exit 1
+            fi
+            echo "$verdict"
+            if ! grep -Fq 'source=Notarized Developer ID' <<< "$verdict"; then
+              echo "::error::Gatekeeper does not see $(basename "$target") as notarised Developer ID code."
+              exit 1
+            fi
+          }
+          work="$RUNNER_TEMP/macos"
+          app="$work/Code Goblins.app"
+          mkdir "$RUNNER_TEMP/macos-update" "$RUNNER_TEMP/macos-disk-image"
+          update="$RUNNER_TEMP/macos-update/Code-Goblins_${VERSION}_aarch64.app.tar.gz"
+          disk="$RUNNER_TEMP/macos-disk-image/Code-Goblins_${VERSION}_aarch64.dmg"
+          ditto -c -k --keepParent "$app" "$private/app.zip"
+          notarise "$private/app.zip"
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          gatekeeper "$app" --type execute
+          COPYFILE_DISABLE=1 tar -C "$work" -czf "$update" "Code Goblins.app"
+          mkdir "$private/disk"
+          ditto "$app" "$private/disk/Code Goblins.app"
+          ln -s /Applications "$private/disk/Applications"
+          hdiutil create -volname "Code Goblins" -srcfolder "$private/disk" -format UDZO "$disk"
+          codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$SIGNING_HASH" "$disk"
+          notarise "$disk"
+          xcrun stapler staple "$disk"
+          xcrun stapler validate "$disk"
+          gatekeeper "$disk" --type open --context context:primary-signature
+          {
+            echo "disk_image_sha256=$(shasum -a 256 "$disk" | cut -d ' ' -f 1)"
+            echo "update_sha256=$(shasum -a 256 "$update" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Remove the temporary keychain
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN:-}" ]]; then security delete-keychain "$KEYCHAIN"; fi
+      - name: Keep the signed update bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-update
+          path: ${{ runner.temp }}/macos-update/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the signed disk image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-disk-image
+          path: ${{ runner.temp }}/macos-disk-image/
+          if-no-files-found: error
+          retention-days: 7
+
+  update-sign:
+    name: Sign the update bundles with minisign
+    needs: [gate, linux, windows-sign-installer, windows-verify, windows-verify-signature, macos-sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions: {}
+    outputs:
+      linux_signature_sha256: ${{ steps.verify.outputs.linux_signature_sha256 }}
+      windows_signature_sha256: ${{ steps.verify.outputs.windows_signature_sha256 }}
+      macos_signature_sha256: ${{ steps.verify.outputs.macos_signature_sha256 }}
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - name: Require the update signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          missing=()
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBLIC_KEY; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::The release environment is missing ${missing[*]}, so nothing is signed."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-package
+          path: ${{ runner.temp }}/linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: ${{ runner.temp }}/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-update
+          path: ${{ runner.temp }}/macos
+      - name: Check every update bundle is the one its job handed over, and fetch minisign at its pinned SHA-256
+        env:
+          LINUX_SHA256: ${{ needs.linux.outputs.package_sha256 }}
+          WINDOWS_SHA256: ${{ needs.windows-sign-installer.outputs.sha256 }}
+          MACOS_SHA256: ${{ needs.macos-sign.outputs.update_sha256 }}
+        run: |
+          set -euo pipefail
+          for name in LINUX_SHA256 WINDOWS_SHA256 MACOS_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
+          cd "$RUNNER_TEMP"
+          test "$(ls -A linux)" = "Code-Goblins_${VERSION}_amd64.deb"
+          test "$(ls -A windows)" = "Code-Goblins_${VERSION}_x64.msi"
+          test "$(ls -A macos)" = "Code-Goblins_${VERSION}_aarch64.app.tar.gz"
+          sha256sum --check --strict <<EOF
+          $LINUX_SHA256  linux/Code-Goblins_${VERSION}_amd64.deb
+          $WINDOWS_SHA256  windows/Code-Goblins_${VERSION}_x64.msi
+          $MACOS_SHA256  macos/Code-Goblins_${VERSION}_aarch64.app.tar.gz
+          EOF
+          curl --fail --silent --show-error --location --max-time 60 "$MINISIGN_URL" -o minisign.tar.gz
+          printf '%s  minisign.tar.gz\n' "$MINISIGN_SHA256" | sha256sum --check --strict
+          mkdir minisign
+          tar -xzf minisign.tar.gz -C minisign
+          binary="$(find minisign -type f -name minisign -path '*x86_64*' -print)"
+          test -f "$binary"
+          echo "MINISIGN=$RUNNER_TEMP/$binary" >> "$GITHUB_ENV"
+      - name: Sign each update bundle, bound to its file name and this version
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          (umask 077 && printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | base64 --decode > "$private/update.key")
+          mkdir signatures
+          for bundle in "linux/Code-Goblins_${VERSION}_amd64.deb" "windows/Code-Goblins_${VERSION}_x64.msi" "macos/Code-Goblins_${VERSION}_aarch64.app.tar.gz"; do
+            name="$(basename "$bundle")"
+            comment="timestamp:$(date +%s)"$'\t'"file:$name"$'\t'"version:$VERSION"
+            printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" |
+              "$MINISIGN" -S -s "$private/update.key" -m "$bundle" -x "signatures/$name.minisig" -t "$comment"
+          done
+      - name: Verify every signature with the update public key, write the Tauri signature files and hand over their SHA-256
+        id: verify
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          printf '%s' "$TAURI_UPDATER_PUBLIC_KEY" | base64 --decode > update.pub
+          for bundle in "linux/Code-Goblins_${VERSION}_amd64.deb" "windows/Code-Goblins_${VERSION}_x64.msi" "macos/Code-Goblins_${VERSION}_aarch64.app.tar.gz"; do
+            name="$(basename "$bundle")"
+            "$MINISIGN" -V -p update.pub -m "$bundle" -x "signatures/$name.minisig"
+            base64 --wrap=0 "signatures/$name.minisig" > "signatures/$name.sig"
+            rm "signatures/$name.minisig"
+          done
+          {
+            echo "linux_signature_sha256=$(sha256sum "signatures/Code-Goblins_${VERSION}_amd64.deb.sig" | cut -d ' ' -f 1)"
+            echo "windows_signature_sha256=$(sha256sum "signatures/Code-Goblins_${VERSION}_x64.msi.sig" | cut -d ' ' -f 1)"
+            echo "macos_signature_sha256=$(sha256sum "signatures/Code-Goblins_${VERSION}_aarch64.app.tar.gz.sig" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Keep the update signatures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: update-signatures
+          path: ${{ runner.temp }}/signatures/
+          if-no-files-found: error
+          retention-days: 7
+
+  manifest:
+    name: Verify the update signatures again without the key and write the update manifest
+    needs: [gate, linux, windows-sign-installer, macos-sign, update-sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/update-manifest.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-package
+          path: ${{ runner.temp }}/linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: ${{ runner.temp }}/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-update
+          path: ${{ runner.temp }}/macos
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: update-signatures
+          path: ${{ runner.temp }}/signatures
+      - name: Check every file is the one its job handed over
+        env:
+          LINUX_SHA256: ${{ needs.linux.outputs.package_sha256 }}
+          WINDOWS_SHA256: ${{ needs.windows-sign-installer.outputs.sha256 }}
+          MACOS_SHA256: ${{ needs.macos-sign.outputs.update_sha256 }}
+          LINUX_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.linux_signature_sha256 }}
+          WINDOWS_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.windows_signature_sha256 }}
+          MACOS_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.macos_signature_sha256 }}
+        run: |
+          set -euo pipefail
+          for name in LINUX_SHA256 WINDOWS_SHA256 MACOS_SHA256 LINUX_SIGNATURE_SHA256 WINDOWS_SIGNATURE_SHA256 MACOS_SIGNATURE_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
+          cd "$RUNNER_TEMP"
+          test "$(ls -A linux)" = "Code-Goblins_${VERSION}_amd64.deb"
+          test "$(ls -A windows)" = "Code-Goblins_${VERSION}_x64.msi"
+          test "$(ls -A macos)" = "Code-Goblins_${VERSION}_aarch64.app.tar.gz"
+          test "$(ls -A signatures | wc -l)" -eq 3
+          sha256sum --check --strict <<EOF
+          $LINUX_SHA256  linux/Code-Goblins_${VERSION}_amd64.deb
+          $WINDOWS_SHA256  windows/Code-Goblins_${VERSION}_x64.msi
+          $MACOS_SHA256  macos/Code-Goblins_${VERSION}_aarch64.app.tar.gz
+          $LINUX_SIGNATURE_SHA256  signatures/Code-Goblins_${VERSION}_amd64.deb.sig
+          $WINDOWS_SIGNATURE_SHA256  signatures/Code-Goblins_${VERSION}_x64.msi.sig
+          $MACOS_SIGNATURE_SHA256  signatures/Code-Goblins_${VERSION}_aarch64.app.tar.gz.sig
+          EOF
+      - name: Verify every update signature with the update public key, write the manifest and hand over its SHA-256
+        id: manifest
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          MANIFEST: ${{ needs.gate.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          bundles="$RUNNER_TEMP/bundles"
+          mkdir "$bundles" "$RUNNER_TEMP/update-manifest"
+          cp "$RUNNER_TEMP"/linux/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/signatures/* "$bundles/"
+          python3 scripts/update-manifest.py --folder "$bundles" --version "$VERSION" --tag "$RELEASE_TAG" \
+            --repository "$GITHUB_REPOSITORY" --public-key "$TAURI_UPDATER_PUBLIC_KEY"
+          mv "$bundles/$MANIFEST" "$RUNNER_TEMP/update-manifest/"
+          echo "manifest_sha256=$(sha256sum "$RUNNER_TEMP/update-manifest/$MANIFEST" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the update manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: update-manifest
+          path: ${{ runner.temp }}/update-manifest/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Create the draft release for the owner to publish
+    needs: [gate, linux, windows-sign-installer, macos-sign, update-sign, manifest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      COMMIT: ${{ needs.gate.outputs.commit }}
+      PRERELEASE: ${{ needs.gate.outputs.prerelease }}
+      MANIFEST: ${{ needs.gate.outputs.manifest }}
+    steps:
+      - name: Require the tag to still name the commit this run built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          reference="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.type + " " + .object.sha')"
+          kind="${reference% *}"
+          target="${reference#* }"
+          if [[ "$kind" == tag ]]; then
+            target="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$target" --jq .object.sha)"
+          fi
+          if [[ "$target" != "$COMMIT" ]]; then
+            echo "::error::$RELEASE_TAG now names $target, not the commit $COMMIT this run built, so no release is drafted."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-package
+          path: ${{ runner.temp }}/linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: ${{ runner.temp }}/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-disk-image
+          path: ${{ runner.temp }}/macos-disk-image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-update
+          path: ${{ runner.temp }}/macos-update
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: update-signatures
+          path: ${{ runner.temp }}/signatures
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: update-manifest
+          path: ${{ runner.temp }}/update-manifest
+      - name: Gather the release files and check them against SHA256SUMS written from the hashes each job handed over
+        env:
+          LINUX_SHA256: ${{ needs.linux.outputs.package_sha256 }}
+          WINDOWS_SHA256: ${{ needs.windows-sign-installer.outputs.sha256 }}
+          DISK_IMAGE_SHA256: ${{ needs.macos-sign.outputs.disk_image_sha256 }}
+          MACOS_SHA256: ${{ needs.macos-sign.outputs.update_sha256 }}
+          LINUX_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.linux_signature_sha256 }}
+          WINDOWS_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.windows_signature_sha256 }}
+          MACOS_SIGNATURE_SHA256: ${{ needs.update-sign.outputs.macos_signature_sha256 }}
+          MANIFEST_SHA256: ${{ needs.manifest.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          for name in LINUX_SHA256 WINDOWS_SHA256 DISK_IMAGE_SHA256 MACOS_SHA256 LINUX_SIGNATURE_SHA256 WINDOWS_SIGNATURE_SHA256 MACOS_SIGNATURE_SHA256 MANIFEST_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$name is not a SHA-256."
+              exit 1
+            fi
+          done
+          if [[ "$MANIFEST" != latest.json && "$MANIFEST" != preview.json ]]; then
+            echo "::error::MANIFEST is neither latest.json nor preview.json."
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          test "$(ls -A linux)" = "Code-Goblins_${VERSION}_amd64.deb"
+          test "$(ls -A windows)" = "Code-Goblins_${VERSION}_x64.msi"
+          test "$(ls -A macos-disk-image)" = "Code-Goblins_${VERSION}_aarch64.dmg"
+          test "$(ls -A macos-update)" = "Code-Goblins_${VERSION}_aarch64.app.tar.gz"
+          test "$(ls -A signatures | wc -l)" -eq 3
+          test "$(ls -A update-manifest)" = "$MANIFEST"
+          mkdir release
+          cp linux/* windows/* macos-disk-image/* macos-update/* signatures/* update-manifest/* release/
+          cat > release/SHA256SUMS <<EOF
+          $LINUX_SHA256  Code-Goblins_${VERSION}_amd64.deb
+          $LINUX_SIGNATURE_SHA256  Code-Goblins_${VERSION}_amd64.deb.sig
+          $WINDOWS_SHA256  Code-Goblins_${VERSION}_x64.msi
+          $WINDOWS_SIGNATURE_SHA256  Code-Goblins_${VERSION}_x64.msi.sig
+          $DISK_IMAGE_SHA256  Code-Goblins_${VERSION}_aarch64.dmg
+          $MACOS_SHA256  Code-Goblins_${VERSION}_aarch64.app.tar.gz
+          $MACOS_SIGNATURE_SHA256  Code-Goblins_${VERSION}_aarch64.app.tar.gz.sig
+          $MANIFEST_SHA256  $MANIFEST
+          EOF
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          cp "release/Code-Goblins_${VERSION}_x64.msi" release/Code-Goblins_x64.msi
+          cp "release/Code-Goblins_${VERSION}_aarch64.dmg" release/Code-Goblins_aarch64.dmg
+          cp "release/Code-Goblins_${VERSION}_amd64.deb" release/Code-Goblins_amd64.deb
+          cat >> release/SHA256SUMS <<EOF
+          $WINDOWS_SHA256  Code-Goblins_x64.msi
+          $DISK_IMAGE_SHA256  Code-Goblins_aarch64.dmg
+          $LINUX_SHA256  Code-Goblins_amd64.deb
+          EOF
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          test "$(ls -A release | wc -l)" -eq 12
+      - name: Write the release notes
+        env:
+          MAC_SIGNER: ${{ needs.macos-sign.outputs.signer }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Code Goblins $VERSION, built from commit \`$COMMIT\`."
+            echo
+            if [[ "$PRERELEASE" == true ]]; then
+              echo "This is a pre-release. Its update manifest is \`preview.json\`, so the stable update channel, which reads \`latest.json\` from the latest release, never offers it."
+              echo
+            fi
+            if [[ "$MAC_SIGNER" != company ]]; then
+              echo "**Do not publish this pre-release.** Its Mac app is signed under an individual's name, not the company's, so it only proves the release pipeline."
+              echo
+            fi
+            echo "- Windows (x64, runs the engine inside WSL2): the MSI and the program inside it are Authenticode-signed with a timestamp."
+            echo "- macOS (Apple silicon): the disk image and the app are signed with Developer ID, notarised and stapled."
+            echo "- Linux (x86_64): a Debian package."
+            echo "- Every update bundle has a \`.sig\` that verifies with the Code Goblins update public key."
+            echo
+            echo "SHA-256 of every file:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/release/SHA256SUMS"
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+      - name: Create the draft release, never published here
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=(--draft --verify-tag --title "Code Goblins $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"

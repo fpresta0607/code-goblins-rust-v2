@@ -13,8 +13,8 @@ if (here / 'npm-hang').exists():
 if (here / 'npm-fail').exists():
     print('npm error 404 Not Found: the fixture registry has no such package', file=sys.stderr)
     sys.exit(1)
-assert args[0] == 'install' and args[1] == '--prefix' and args[3] == '--ignore-scripts', args
-prefix, spec = Path(args[2]), args[4]
+assert args[0] == 'install' and args[1] == '--prefix' and args[3:6] == ['--ignore-scripts', '--no-audit', '--no-fund'], args
+prefix, spec = Path(args[2]), args[6]
 name, _, version = spec.rpartition('@')
 override = here / 'npm-version'
 if override.exists():

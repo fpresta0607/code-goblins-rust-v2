@@ -23,7 +23,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
   const failure = current && decisions.failure?.id === current.id ? decisions.failure.message : "";
 
   return (
-    <TileFrame tileId={tileId} lead={<Icon name="inbox" />} name="Command Center">
+    <TileFrame tileId={tileId} data-feature="command-center" lead={<Icon name="inbox" />} name="Command Center">
       {current?.kind === "plan" ? (
         <PlanDecisionCard key={current.id} decision={current} pager={pager} failure={failure} />
       ) : (

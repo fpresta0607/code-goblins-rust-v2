@@ -3,8 +3,11 @@
 //! login terminal that has ended. Each failure is journaled once as a typed
 //! event and, when it means the agent cannot work, reflected in its state.
 
-use super::{AgentFailure, AgentService, AgentState, FailureCategory, Result, safe_id};
-use crate::{harness::TurnFailure, state::now_ms};
+use super::{
+    AgentFailure, AgentService, AgentState, AgentStatus, Event, FailureCategory, Result,
+    TurnOutcome, life, safe_id,
+};
+use crate::{harness::FinishedTurn, state::now_ms};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -70,7 +73,7 @@ impl AgentService {
         agent_id: &str,
         version: &str,
         failure: &AgentFailure,
-        turn: Option<&TurnFailure>,
+        turn: Option<&FinishedTurn>,
     ) -> Result<bool> {
         let mut data = json!({
             "category": failure.category,
@@ -122,65 +125,57 @@ impl AgentService {
     /// and take an agent out of routing when the reason means it cannot work.
     async fn observe_turns(&self) -> Result<()> {
         let since = self.turns_seen_until.load(Ordering::Acquire);
-        for turn in self.chats.turn_failures(since).await? {
+        for turn in self.chats.finished_turns(since).await? {
             self.turns_seen_until
                 .fetch_max(turn.finished_at_ms, Ordering::AcqRel);
-            // A turn belongs to an agent when its program is in that agent's folder.
             let Ok(inside) = turn.executable.strip_prefix(&self.directory) else {
                 continue;
             };
             let mut parts = inside
                 .components()
-                .map(|part| part.as_os_str().to_string_lossy());
+                .map(|part| part.as_os_str().to_string_lossy().into_owned());
             let (Some(agent_id), Some(version)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            let Some(mut status) = self.load_status(&agent_id).await? else {
+            let Some(status) = self.load_status(&agent_id).await? else {
                 continue;
             };
-            if !self
-                .journal_failure(&agent_id, &version, &turn.failure, Some(&turn))
-                .await?
-            {
-                continue;
-            }
-            let state = match turn.failure.category {
-                FailureCategory::NotSignedIn => AgentState::NeedsSignIn,
-                FailureCategory::UsageLimit | FailureCategory::NotInstalled => AgentState::Failed,
-                // A crash, a timeout or an empty turn says nothing lasting
-                // about the agent; the journal entry is the record of it.
-                _ => continue,
+            let outcome = match &turn.failure {
+                Some(failure) => {
+                    let probed_since = self
+                        .install_record(&agent_id, &version)
+                        .await?
+                        .and_then(|record| record.probed_at_ms)
+                        .is_some_and(|probed| probed > failure.at_ms);
+                    self.journal_failure(&agent_id, &version, failure, Some(&turn))
+                        .await?;
+                    if probed_since {
+                        continue;
+                    }
+                    TurnOutcome::Failed(failure.clone())
+                }
+                None => TurnOutcome::Completed,
             };
-            // A probe that passed after the turn failed is the newer finding.
-            let probed_since = self
-                .install_record(&agent_id, &version)
-                .await?
-                .and_then(|record| record.probed_at_ms)
-                .is_some_and(|probed| probed > turn.failure.at_ms);
-            if status.version.as_deref() != Some(&*version) || probed_since {
-                continue;
-            }
-            status.state = state;
-            status.reason = Some(turn.failure);
-            status.updated_at_ms = now_ms();
-            self.save_status(&status).await?;
+            self.record_event(
+                &agent_id,
+                &status.name,
+                &Event::TurnEnded { version, outcome },
+            )
+            .await?;
         }
         Ok(())
     }
 
-    /// Probe an agent whose usage limit was stated to end at a time that has
-    /// now passed. A probe sends no prompt, so it cannot hit the limit again.
-    async fn probe_after_limits(&self) -> Result<()> {
-        let now = now_ms();
-        for status in self.statuses().await? {
-            let due = status.state == AgentState::Failed
-                && status.reason.as_ref().is_some_and(|reason| {
-                    reason.category == FailureCategory::UsageLimit
-                        && reason.retry_at_ms.is_some_and(|at| at <= now)
-                });
-            if due {
-                self.probe_locked(&status.id).await?;
-            }
+    /// Probe an agent whose stated usage limit has passed, or a new version in
+    /// doubt. A probe sends no prompt, so it cannot hit the limit again.
+    async fn probe_when_due(&self, status: &AgentStatus) -> Result<()> {
+        let limit_passed = status.state == AgentState::Failed
+            && status.reason.as_ref().is_some_and(|reason| {
+                reason.category == FailureCategory::UsageLimit
+                    && reason.retry_at_ms.is_some_and(|at| at <= now_ms())
+            });
+        if limit_passed || life::in_doubt(status) {
+            self.probe_locked(&status.id).await?;
         }
         Ok(())
     }
@@ -193,9 +188,18 @@ impl AgentService {
         let Ok(_guard) = self.mutations.try_lock() else {
             return Ok(());
         };
-        self.observe_turns().await?;
-        self.probe_after_limits().await?;
-        self.finish_updates().await?;
-        self.finish_logins().await
+        let mut failed = self.observe_turns().await.err();
+        for status in self.statuses().await? {
+            if let Err(error) = self.look_after(&status).await {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    async fn look_after(&self, status: &AgentStatus) -> Result<()> {
+        self.probe_when_due(status).await?;
+        self.finish_update(&status.id).await?;
+        self.finish_login(&status.id).await
     }
 }

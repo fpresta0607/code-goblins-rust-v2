@@ -4,6 +4,7 @@ import type { Loadable } from "../ui/loadable";
 import type { ProjectRules } from "../ui/quests/quest-types";
 import { useLoadable } from "../ui/use-loadable";
 import type { TaskRecord } from "../workspace-api";
+import { useReloadWhenChanged } from "./use-reload-when-changed";
 
 type QuestData = {
   checks: Loadable<QuestChecks>;
@@ -13,9 +14,8 @@ type QuestData = {
   onRetryRules: () => void;
 };
 
-export function useQuestData(client: SettingsClient, quest: TaskRecord | null, projects: readonly { id: string; name: string }[], questsRevision: string): QuestData {
+export function useQuestData(client: SettingsClient, quest: TaskRecord | null, projectIds: readonly string[], tasksRevision: string): QuestData {
   const questId = quest?.id ?? "";
-  const updatedAt = quest?.updated_at_ms ?? 0;
   const checks = useLoadable(quest ? (signal) => client.questChecks(quest.id, signal) : null, `checks:${questId}`);
   const gateIds = quest ? quest.steps.flatMap((step) => (step.gate_id ? [step.gate_id] : [])) : [];
   const receipts = useLoadable(
@@ -23,13 +23,14 @@ export function useQuestData(client: SettingsClient, quest: TaskRecord | null, p
     `receipts:${questId}`,
   );
   const rules = useLoadable(
-    projects.length > 0 ? (signal) => Promise.all(projects.map(async (project) => ({ projectName: project.name, rules: await client.projectRules(project.id, signal) }))) : null,
-    `rules:${projects.map((project) => project.id).join()}`,
+    projectIds.length > 0 ? (signal) => Promise.all(projectIds.map(async (projectId) => ({ projectId, rules: await client.projectRules(projectId, signal) }))) : null,
+    `rules:${projectIds.join()}`,
   );
   const { reload: reloadChecks } = checks;
   const { reload: reloadReceipts } = receipts;
   const { reload: reloadRules } = rules;
 
+  const updatedAt = quest?.updated_at_ms ?? 0;
   const seenQuest = useRef({ questId, updatedAt });
   useEffect(() => {
     const previous = seenQuest.current;
@@ -38,13 +39,7 @@ export function useQuestData(client: SettingsClient, quest: TaskRecord | null, p
     reloadChecks();
     reloadReceipts();
   }, [questId, updatedAt, reloadChecks, reloadReceipts]);
-
-  const seenRevision = useRef(questsRevision);
-  useEffect(() => {
-    if (seenRevision.current === questsRevision) return;
-    seenRevision.current = questsRevision;
-    reloadRules();
-  }, [questsRevision, reloadRules]);
+  useReloadWhenChanged(tasksRevision, reloadRules);
 
   return {
     checks: checks.state,

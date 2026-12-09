@@ -518,7 +518,7 @@ async fn succeed_ceo(
     let chat = c
         .app
         .chats
-        .create(c.app.resolve_chat(request).await?)
+        .create_ceo_successor(c.app.resolve_chat(request).await?)
         .await?;
     let successor = c.app.portfolio.succeed(current.clone(), chat.id).await?;
     Ok(Json(json!({"ceo":successor,"previous":current})))

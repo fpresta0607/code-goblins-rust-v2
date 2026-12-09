@@ -155,12 +155,10 @@ async fn an_agent_that_never_answers_is_failed_when_the_probe_runs_out_of_time()
 #[tokio::test]
 async fn an_agent_whose_program_is_gone_is_failed_as_not_installed() {
     let (fixture, ready) = Fixture::installed("agent-ready").await;
-    fs::remove_dir_all(
-        fixture
-            .folder("fixture-agent", "1.0.0")
-            .join("node_modules"),
-    )
-    .unwrap();
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    writable(&folder);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(folder.join("node_modules")).unwrap();
 
     let status = fixture.service.probe("fixture-agent").await.unwrap();
 
@@ -184,16 +182,51 @@ async fn an_agent_that_was_never_installed_cannot_be_probed() {
 }
 
 #[tokio::test]
-async fn an_installed_agent_is_given_work_only_once_a_probe_has_passed() {
+async fn an_installed_agent_joins_the_catalog_only_once_a_probe_has_passed() {
     let (fixture, status) = Fixture::installed("agent-auth").await;
     let named = fixture.route_naming("fixture-agent");
 
-    let refused = fixture.catalog.route(&named).await.unwrap();
+    let unlisted = fixture.harness("fixture-agent").await;
+    let refused = fixture.catalog.route(&named).await.unwrap_err();
     fs::write(fixture.path("agent-state/signed-in"), "by hand").unwrap();
     fixture.service.probe("fixture-agent").await.unwrap();
     let allowed = fixture.catalog.route(&named).await.unwrap();
 
     assert_eq!(status.state, AgentState::NeedsSignIn);
+    assert!(unlisted.is_none());
+    assert!(
+        matches!(
+            refused,
+            goblins_core::integrations::IntegrationError::NotFound(_)
+        ),
+        "{refused}"
+    );
+    assert_eq!(
+        allowed.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_passed_and_was_then_signed_out_is_refused_with_the_reason() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([fixture.agent(
+        "fixture-agent",
+        "1.0.0",
+        "agent-auth"
+    )]));
+    fs::create_dir_all(fixture.path("agent-state")).unwrap();
+    fs::write(fixture.path("agent-state/signed-in"), "before").unwrap();
+    fixture.install("fixture-agent").await.unwrap();
+    fs::remove_file(fixture.path("agent-state/signed-in")).unwrap();
+    fixture.service.probe("fixture-agent").await.unwrap();
+
+    let refused = fixture
+        .catalog
+        .route(&fixture.route_naming("fixture-agent"))
+        .await
+        .unwrap();
+
     assert_eq!(refused.selected_profile_id, None);
     let candidate = refused
         .candidates
@@ -206,10 +239,6 @@ async fn an_installed_agent_is_given_work_only_once_a_probe_has_passed() {
             && reason.severity == ReasonSeverity::Blocker
             && reason.message.contains("sign")
     }));
-    assert_eq!(
-        allowed.selected_profile_id.as_deref(),
-        Some("fixture-agent")
-    );
 }
 
 #[tokio::test]

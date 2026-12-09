@@ -58,6 +58,21 @@ struct Fixture {
     application: Arc<goblinsd::application::Application>,
 }
 
+fn writable(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        writable(self.root.path());
+    }
+}
+
 impl Fixture {
     async fn new(agents: Value) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -423,9 +438,9 @@ async fn one_read_lists_installed_agents_and_the_ones_on_offer() {
     assert_eq!(agent["version"], "1.0.0");
     assert_eq!(agent["offered_version"], "1.0.0");
     assert_eq!(agent["update_available"], false);
-    assert_eq!(
-        agent["icon_url"],
-        "https://cdn.fixture.invalid/fixture-agent.svg"
+    assert!(
+        !listed.to_string().contains("cdn.fixture.invalid"),
+        "{listed}"
     );
     assert_eq!(agent["reason"], Value::Null);
     assert_eq!(agent["report"]["sign_in_methods"][0]["id"], "login");
@@ -606,7 +621,7 @@ async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     assert_eq!(unsupported, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body["error"].as_str().unwrap().contains("uvx"));
     assert_eq!((replayed, &again), (unsupported, &body));
-    assert_eq!(reused, StatusCode::CONFLICT);
+    assert_eq!(reused, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(unkeyed.is_client_error());
     assert_eq!(unknown, StatusCode::NOT_FOUND);
 }

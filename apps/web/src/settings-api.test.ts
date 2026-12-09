@@ -208,6 +208,8 @@ const REFUSED_QUEST_CHECKS: readonly { name: string; report: unknown }[] = [
   { name: "a commit that is not a commit hash", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: "main" }] }]) },
   { name: "a check result the screen does not know", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, result: "skipped" }] }]) },
   { name: "a checking tier the screen does not know", report: { ...questFixtures.QUEST_CHECKS, tier: "light" } },
+  { name: "a stage of a kind the engine does not run", report: stagesOf([{ ...PLAN_STAGE, kind: "deploy" }]) },
+  { name: "a stage that does not name its kind", report: stagesOf([{ ...PLAN_STAGE, kind: undefined }]) },
 ];
 
 for (const { name, report } of REFUSED_QUEST_CHECKS) {
@@ -273,6 +275,28 @@ test("the CEO runner is null before setup and reads the bound chat after", async
     assert.equal(calls[1].path, "/v2/chats/ceo-1");
   });
 });
+
+test("a project's files are read from its own path as a list of paths", async () => {
+  const body = { files: [{ path: "README.md", kind: "file" }, { path: "src/main.rs", kind: "file" }], truncated: false };
+  await withResponses([{ body }], async (calls) => {
+    assert.deepEqual(await createSettingsClient("token").projectFiles("task 1"), ["README.md", "src/main.rs"]);
+    assert.equal(calls[0].path, "/v2/projects/task%201/files");
+  });
+});
+
+const UNREADABLE_FILE_LISTS: readonly (readonly [string, unknown])[] = [
+  ["an entry without a path", { files: [{ kind: "file" }], truncated: false }],
+  ["an entry that is not a file", { files: [{ path: "src", kind: "directory" }], truncated: false }],
+  ["no files list", { truncated: false }],
+];
+
+for (const [name, body] of UNREADABLE_FILE_LISTS) {
+  test(`a file list with ${name} is refused`, async () => {
+    await withResponses([{ body }], async () => {
+      await assert.rejects(createSettingsClient("token").projectFiles("atlas"), /does not understand/);
+    });
+  });
+}
 
 test("connectors come from the catalog with missing fields defaulted", async () => {
   await withResponses([{ body: { revision: 3, document: { mcp_servers: [{ id: "github", label: "GitHub", transport: { kind: "http", url: "https://mcp.example" } }] } } }], async () => {

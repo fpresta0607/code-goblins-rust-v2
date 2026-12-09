@@ -1,4 +1,4 @@
-import type { Chat, ChatTakeover, ChatTurn, QueuedMessage } from "./workspace-api";
+import type { Chat, ChatTakeover, ChatTurn, Project, QueuedMessage, SteeringOperation } from "./workspace-api";
 
 const UNSETTLED_STATES: readonly string[] = ["queued", "running", "cancelling", "uncertain"];
 export const TURN_WINDOW = 30;
@@ -24,6 +24,32 @@ export function stopTarget(chat: Chat | undefined): StopTarget | null {
   const takeover = findActiveTakeover(chat);
   if (takeover && takeover.state !== "uncertain") return { kind: "takeover", operationId: takeover.operation_id };
   return null;
+}
+
+export function ownerMessages(chat: Chat | undefined): readonly string[] {
+  const texts = [...(chat?.turns ?? []), ...pendingMessages(chat)].map((message) => message.text).filter((text) => text.trim() !== "");
+  return texts.filter((text, index) => text !== texts[index - 1]);
+}
+
+export function sendNowTarget(chat: Chat | undefined): string | null {
+  const turn = findActiveTurn(chat);
+  const steering = chat?.live_steering;
+  return turn?.state === "running" && steering?.available && steering.turn_id === turn.id ? turn.id : null;
+}
+
+const STEER_STATES_BY_URGENCY: readonly SteeringOperation["state"][] = ["uncertain", "rejected", "not_sent", "pending", "accepted"];
+
+export function steerOutcome(chat: Chat | undefined): SteeringOperation["state"] | null {
+  const states = chat?.live_steering?.operations.map((operation) => operation.state) ?? [];
+  return STEER_STATES_BY_URGENCY.find((state) => states.includes(state)) ?? null;
+}
+
+export function projectOfChat(chat: Chat | undefined, projects: readonly Project[]): string | null {
+  return projects.find((project) => project.cwd === chat?.cwd)?.id ?? null;
+}
+
+export function draftAfterSend(current: string, sent: string): string {
+  return current.trim() === sent ? "" : current;
 }
 
 export function canSend(chat: Chat | undefined, draft: string, isConnected: boolean, isBusy: boolean): boolean {

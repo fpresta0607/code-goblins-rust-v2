@@ -15,6 +15,21 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_first_install_that_needs_a_sign_in_tells_routing_so() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+
+    let snapshot = fixture.catalog.catalog().await.unwrap();
+
+    let readiness = &snapshot.agents["fixture-agent"];
+    assert!(!readiness.ready);
+    assert!(
+        readiness.reason.contains("needs a sign-in"),
+        "{}",
+        readiness.reason
+    );
+}
+
+#[tokio::test]
 async fn the_agents_own_method_signs_it_in_and_a_session_then_proves_it() {
     let fixture = Fixture::signed_out("agent-auth").await;
 
@@ -155,6 +170,70 @@ async fn the_agent_is_probed_again_when_its_login_terminal_ends() {
 }
 
 #[tokio::test]
+async fn a_login_terminal_that_ends_across_a_stop_is_cleared_and_can_be_opened_again() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+    fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    fixture.end_terminals().await;
+
+    let (_catalog, restarted) = fixture.restart().await;
+    restarted.tick().await.unwrap();
+    let after = restarted.status("fixture-agent").await.unwrap();
+    let probes = fixture.agent_requests().len();
+    restarted.tick().await.unwrap();
+    let probes_later = fixture.agent_requests().len();
+    let again = restarted
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+
+    assert_eq!(after.state, AgentState::NeedsSignIn);
+    assert_eq!(after.sign_in, None);
+    assert_eq!(probes_later, probes, "an ended login is probed once");
+    assert_eq!(again.outcome, SignInOutcome::TerminalStarted);
+}
+
+#[tokio::test]
+async fn an_agent_whose_ended_login_cannot_be_recorded_does_not_hold_up_the_others() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([
+        fixture.agent("fixture-agent", "1.0.0", "agent-auth"),
+        fixture.agent("other-agent", "1.0.0", "agent-auth")
+    ]));
+    for id in ["fixture-agent", "other-agent"] {
+        fixture.install(id).await.unwrap();
+        fixture
+            .service
+            .sign_in(id, &operation(), Some("terminal-login"))
+            .await
+            .unwrap();
+    }
+    fixture.sessions.tick().await.unwrap();
+    fixture.end_terminals().await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop_one BEFORE UPDATE ON agent_status
+             WHEN old.agent_id='fixture-agent'
+             BEGIN SELECT RAISE(ABORT,'this agent cannot be written'); END;",
+        )
+        .unwrap();
+
+    let ticked = fixture.service.tick().await;
+    let stuck = fixture.service.status("fixture-agent").await.unwrap();
+    let other = fixture.service.status("other-agent").await.unwrap();
+
+    assert!(ticked.is_err());
+    assert!(stuck.sign_in.is_some());
+    assert_eq!(other.sign_in, None);
+    assert_eq!(other.state, AgentState::NeedsSignIn);
+}
+
+#[tokio::test]
 async fn a_sign_in_that_names_no_method_lists_the_choices_and_starts_nothing() {
     let fixture = Fixture::signed_out("agent-auth").await;
     let before = fixture.agent_requests().len();
@@ -191,6 +270,25 @@ async fn a_method_the_agent_did_not_advertise_is_refused() {
     assert!(matches!(unknown, AgentError::Invalid(_)), "{unknown}");
     assert!(matches!(missing, AgentError::NotFound(_)), "{missing}");
     assert!(fixture.sessions.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_refused_before_it_starts_leaves_its_operation_id_unused() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+
+    let refused = fixture
+        .service
+        .sign_in("fixture-agent", "press-1", Some("made-up"))
+        .await
+        .unwrap_err();
+    let signed = fixture
+        .service
+        .sign_in("fixture-agent", "press-1", Some("login"))
+        .await
+        .unwrap();
+
+    assert!(matches!(refused, AgentError::Invalid(_)), "{refused}");
+    assert_eq!(signed.outcome, SignInOutcome::SignedIn);
 }
 
 #[tokio::test]

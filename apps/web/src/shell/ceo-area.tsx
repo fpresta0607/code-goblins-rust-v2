@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
+import { projectOfChat } from "../chat-session";
 import { useChatSession } from "../use-chat-session";
+import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
 import type { Chat } from "../workspace-api";
 import { CeoColumn } from "./ceo-column";
@@ -26,9 +28,10 @@ type CeoAreaProps = {
 
 /** The CEO's one conversation in whichever view shows it: Home, the column beside the tiles, or the phone. */
 export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusRevision, alert, onSent, onOpenConversation }: CeoAreaProps) {
-  const { api, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
+  const { api, token, projects, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
+  const mention = useMentionFiles(token, projectOfChat(chat, projects), session.draft);
   const homeSession = {
     ...session,
     send: () => {
@@ -37,13 +40,14 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
       onSent();
     },
   };
-  const column = <CeoColumn chat={chat} session={session} slash={slash} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
+  const column = <CeoColumn chat={chat} session={session} slash={slash} mention={mention} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
 
   if (isPhone && view === "home") {
     return (
       <PhoneHome
         session={homeSession}
         slash={slash}
+        mention={mention}
         ceoState={ceoState}
         blocker={blocker}
         connectionError={connectionError}
@@ -61,7 +65,7 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
     );
   }
   if (view === "home") {
-    return <HomeStage session={homeSession} slash={slash} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
+    return <HomeStage session={homeSession} slash={slash} mention={mention} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
   }
   return <Workbench ceoColumn={column} />;
 }

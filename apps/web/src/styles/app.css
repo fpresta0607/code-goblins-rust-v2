@@ -165,6 +165,107 @@
   }
 }
 
+@utility stage-line {
+  position: absolute;
+  background: var(--color-divider);
+  transition: background-color var(--dur-base);
+  &[data-reached="true"] {
+    background: var(--color-action);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@utility stage-rail {
+  width: var(--stage-line);
+  background: var(--color-divider);
+  transition: background-color var(--dur-base);
+  &[data-reached="true"] {
+    background: var(--color-action);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@utility stage-across-node-before {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: calc(50% + var(--stage-axis) + var(--space-1));
+  left: 0;
+  height: var(--stage-line);
+}
+
+@utility stage-across-node-after {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: 0;
+  left: calc(50% + var(--stage-axis) + var(--space-1));
+  height: var(--stage-line);
+}
+
+@utility stage-across-gap-before {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: calc(50% - var(--stage-line) / 2);
+  left: 0;
+  height: var(--stage-line);
+}
+
+@utility stage-across-gap-after {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: 0;
+  left: calc(50% - var(--stage-line) / 2);
+  height: var(--stage-line);
+}
+
+@utility stage-across-gap-up {
+  top: 0;
+  left: calc(50% - var(--stage-line) / 2);
+  width: var(--stage-line);
+  height: calc(var(--stage-axis) + var(--stage-line) / 2);
+}
+
+@utility stage-across-gap-down {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  bottom: 0;
+  left: calc(50% - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-node-after {
+  top: calc(var(--portrait-md) + var(--space-2));
+  bottom: 0;
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-gap-before {
+  top: 0;
+  bottom: calc(50% - var(--stage-line) / 2);
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-gap-after {
+  top: calc(50% - var(--stage-line) / 2);
+  bottom: 0;
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-gap-up {
+  top: calc(50% - var(--stage-line) / 2);
+  right: calc(100% - var(--stage-axis) - var(--stage-line) / 2);
+  left: 0;
+  height: var(--stage-line);
+}
+
+@utility stage-down-gap-down {
+  top: calc(50% - var(--stage-line) / 2);
+  right: 0;
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  height: var(--stage-line);
+}
+
 @utility dialogue-frame {
   --step: var(--frame-step);
   padding: 2px;

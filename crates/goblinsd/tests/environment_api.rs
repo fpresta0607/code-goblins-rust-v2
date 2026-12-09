@@ -35,8 +35,8 @@ const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.
 const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
 const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
 const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
-const KEY: &str = "or-good-recognisable-route-9043";
-const TOKEN: &str = "token-recognisable-route-6620";
+const ACCEPTED_VALUE: &str = "or-good-recognisable-route-9043";
+const REGISTRY_VALUE: &str = "token-recognisable-route-6620";
 
 fn script(source: &str) -> String {
     source.replace("\r\n", "\n")
@@ -136,6 +136,21 @@ struct Fixture {
     root: TempDir,
     app: Router,
     answers: Mutex<Vec<String>>,
+}
+
+fn writable(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        writable(self.root.path());
+    }
 }
 
 impl Fixture {
@@ -317,7 +332,11 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
 
     let (_, before) = f.call("GET", "/v2/keys", None).await;
     let (saved_status, saved) = f
-        .call("POST", "/v2/keys/openrouter", Some(json!({"secret": KEY})))
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
         .await;
     let (_, listed) = f.call("GET", "/v2/keys", None).await;
     let (_, agent) = f.call("GET", "/v2/agents/fixture-agent", None).await;
@@ -338,30 +357,34 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
         f.call(
             "POST",
             "/v2/keys/openrouter",
-            Some(json!({"secret": format!("{KEY} with a space")})),
+            Some(json!({"secret": format!("{ACCEPTED_VALUE} with a space")})),
         )
         .await,
         f.call(
             "POST",
             "/v2/keys/openrouter",
-            Some(json!({"secret": KEY, "note": KEY})),
+            Some(json!({"secret": ACCEPTED_VALUE, "note": ACCEPTED_VALUE})),
         )
         .await,
         f.call(
             "POST",
             "/v2/keys/openrouter",
-            Some(json!({"secret": [KEY]})),
+            Some(json!({"secret": [ACCEPTED_VALUE]})),
         )
         .await,
         f.call(
             "POST",
             "/v2/keys/openrouter",
-            Some(json!({"secret": format!("{KEY}\u{0}")})),
+            Some(json!({"secret": format!("{ACCEPTED_VALUE}\u{0}")})),
         )
         .await,
     ];
     let unknown = f
-        .call("POST", "/v2/keys/nobody", Some(json!({"secret": KEY})))
+        .call(
+            "POST",
+            "/v2/keys/nobody",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
         .await;
     let (removed_status, removed) = f
         .call("POST", "/v2/keys/openrouter/remove", Some(json!({})))
@@ -382,7 +405,7 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
     assert!(saved["key"]["updated_at_ms"].as_i64().is_some());
     assert_eq!(key_row(&listed, "openrouter")["is_set"], true);
     assert_eq!(agent["agent"]["state"], "ready");
-    assert_eq!(received["key"], KEY);
+    assert_eq!(received["key"], ACCEPTED_VALUE);
     assert_eq!(overview["agents"][0]["state"], "ready");
     assert_eq!(taken_status, StatusCode::OK, "{taken}");
     assert_eq!(taken["key"]["used_for"], json!(["sets OPENROUTER_API_KEY"]));
@@ -396,7 +419,7 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
     assert_eq!(removed_status, StatusCode::OK, "{removed}");
     assert_eq!(removed["key"]["is_set"], false);
     assert_eq!(signed_out["agent"]["state"], "needs_sign_in");
-    f.assert_never_shown(KEY);
+    f.assert_never_shown(ACCEPTED_VALUE);
 }
 
 #[tokio::test]
@@ -417,7 +440,7 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         .call(
             "POST",
             "/v2/environment/REGISTRY_TOKEN",
-            Some(secret(TOKEN)),
+            Some(secret(REGISTRY_VALUE)),
         )
         .await;
     let (plain_status, plain) = f
@@ -431,7 +454,7 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         .call(
             "POST",
             "/v2/projects/shop/environment/REGISTRY_TOKEN",
-            Some(secret(&format!("{TOKEN}-project"))),
+            Some(secret(&format!("{REGISTRY_VALUE}-project"))),
         )
         .await;
     let (_, all_projects) = f.call("GET", "/v2/environment", None).await;
@@ -447,25 +470,25 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         f.call(
             "POST",
             "/v2/environment/HOST_NAME",
-            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": TOKEN})),
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": REGISTRY_VALUE})),
         )
         .await,
         f.call(
             "POST",
             "/v2/environment/HOST_NAME",
-            Some(json!({"is_secret": false, "value": format!("sk-{TOKEN}"), "agent_ids": []})),
+            Some(json!({"is_secret": false, "value": format!("sk-{REGISTRY_VALUE}"), "agent_ids": []})),
         )
         .await,
         f.call(
             "POST",
             "/v2/environment/HOST_NAME",
-            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": ["not an id"]})),
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": ["not an id"]})),
         )
         .await,
         f.call(
             "POST",
             "/v2/environment/1BAD",
-            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": []})),
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
         )
         .await,
         f.call(
@@ -477,7 +500,7 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         f.call(
             "POST",
             "/v2/environment/NODE_OPTIONS",
-            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": []})),
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
         )
         .await,
         f.call(
@@ -495,7 +518,7 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         f.call(
             "POST",
             "/v2/environment/GOBLINS_TOKEN",
-            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": []})),
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
         )
         .await,
     ];
@@ -503,7 +526,7 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
         .call(
             "POST",
             "/v2/projects/nowhere/environment/REGISTRY_TOKEN",
-            Some(secret(TOKEN)),
+            Some(secret(REGISTRY_VALUE)),
         )
         .await;
     let (removed_status, removed) = f
@@ -560,7 +583,7 @@ async fn every_environment_route_keeps_secret_values_out_of_answers_and_records(
     assert_eq!(removed_status, StatusCode::OK, "{removed}");
     assert_eq!(missing_status, StatusCode::NOT_FOUND);
     assert_eq!(after["variables"].as_array().unwrap().len(), 1);
-    f.assert_never_shown(TOKEN);
+    f.assert_never_shown(REGISTRY_VALUE);
 }
 
 #[tokio::test]
@@ -571,13 +594,17 @@ async fn a_locked_keyring_is_reported_and_refuses_secrets_without_repeating_them
 
     let (_, keys) = f.call("GET", "/v2/keys", None).await;
     let (key_status, key) = f
-        .call("POST", "/v2/keys/openrouter", Some(json!({"secret": KEY})))
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
         .await;
     let (secret_status, secret) = f
         .call(
             "POST",
             "/v2/environment/REGISTRY_TOKEN",
-            Some(json!({"is_secret": true, "value": TOKEN, "agent_ids": []})),
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
         )
         .await;
     let (plain_status, _) = f
@@ -596,6 +623,6 @@ async fn a_locked_keyring_is_reported_and_refuses_secrets_without_repeating_them
     assert_eq!(secret["keyring"], "locked");
     assert_eq!(plain_status, StatusCode::OK);
     assert_eq!(environment["keyring"], "locked");
-    f.assert_never_shown(KEY);
-    f.assert_never_shown(TOKEN);
+    f.assert_never_shown(ACCEPTED_VALUE);
+    f.assert_never_shown(REGISTRY_VALUE);
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCrew, ceoState, chatState, memberForChat, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
+import { buildCrew, ceoState, chatState, crewLabel, memberForChat, nameOrRole, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
 import type { Chat, ChatTurn, Project, TaskRecord } from "../workspace-api";
 
 const NOW = 10 * RECENT_WINDOW_MS;
@@ -70,7 +70,7 @@ test("an unknown role uses the neutral goblin", () => {
   assert.equal(personaForRole("reviewer"), "reviewer");
 });
 
-test("a quest row is named for the quest and carries its latest goblin, role, repository and harness", () => {
+test("a quest row is named for the quest, opens its latest goblin by its name and wears the goblin of the stage it runs next", () => {
   const quest = task("Login tests", {
     steps: [
       { id: "plan", kind: "plan", state: "completed", chat_id: "planner" },
@@ -78,11 +78,58 @@ test("a quest row is named for the quest and carries its latest goblin, role, re
       { id: "review", kind: "review", state: "pending" },
     ],
   });
-  const crew = buildCrew(sources({ tasks: [quest], chats: [chat("planner"), chat("pip", { kind: "claude_code", turns: [turn("running")] })] }));
+  const crew = buildCrew(sources({ tasks: [quest], chats: [chat("planner", { name: "Iris" }), chat("pip", { name: "Pip", kind: "claude_code", turns: [turn("running")] })] }));
   assert.deepEqual(crew, [
-    { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "builder", state: "working", title: "Login tests", roleName: "Builder", repository: "Atlas", harness: "claude_code" },
+    { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "reviewer", state: "working", title: "Login tests", goblinName: "Pip", roleName: "Reviewer", repository: "Atlas", harness: "claude_code" },
   ]);
 });
+
+const NAMING_CASES: readonly { case: string; name: string | null | undefined; shown: string; label: string }[] = [
+  { case: "a goblin with its generated name", name: "Moss", shown: "Moss", label: "Checkout review, Moss, Reviewer, Atlas" },
+  { case: "a session that carries no name", name: null, shown: "Reviewer", label: "Checkout review, Reviewer, Atlas" },
+  { case: "an older record without the field", name: undefined, shown: "Reviewer", label: "Checkout review, Reviewer, Atlas" },
+];
+
+for (const { case: description, name, shown, label } of NAMING_CASES) {
+  test(`${description} shows ${shown} and keeps its role in its accessible name`, () => {
+    const quest = task("Checkout review", { steps: [{ id: "review", kind: "review", state: "running", chat_id: "moss" }] });
+    const [member] = buildCrew(sources({ tasks: [quest], chats: [chat("moss", { name, turns: [turn("running")] })] }));
+    assert.equal(nameOrRole(member), shown);
+    assert.equal(crewLabel(member), label);
+  });
+}
+
+const NEXT_STAGE_CASES: readonly { name: string; steps: TaskRecord["steps"]; persona: string; roleName: string }[] = [
+  { name: "no stage yet", steps: [], persona: "general", roleName: "Goblin" },
+  { name: "a plan running", steps: [{ id: "plan", kind: "plan", state: "running", chat_id: "planner" }], persona: "planner", roleName: "Planner" },
+  {
+    name: "a build with no session yet",
+    steps: [
+      { id: "plan", kind: "plan", state: "completed", chat_id: "planner" },
+      { id: "build", kind: "implement", state: "pending" },
+    ],
+    persona: "builder",
+    roleName: "Builder",
+  },
+  {
+    name: "checks the engine runs itself",
+    steps: [
+      { id: "build", kind: "implement", state: "completed", chat_id: "pip" },
+      { id: "verify", kind: "verify", state: "queued", gate_id: "verify-1" },
+    ],
+    persona: "tester",
+    roleName: "Tester",
+  },
+  { name: "a repair", steps: [{ id: "repair", kind: "repair", state: "pending" }], persona: "builder", roleName: "Builder" },
+  { name: "a stage this build does not know", steps: [{ id: "deploy", kind: "deploy", state: "pending" }], persona: "general", roleName: "Goblin" },
+];
+
+for (const { name, steps, persona, roleName } of NEXT_STAGE_CASES) {
+  test(`a quest with ${name} wears the ${persona} portrait`, () => {
+    const member = buildCrew(sources({ tasks: [task("quest", { steps })], chats: [chat("planner"), chat("pip")] })).find((row) => row.questId === "quest");
+    assert.deepEqual([member?.persona, member?.roleName], [persona, roleName]);
+  });
+}
 
 test("a quest with no goblin yet has nothing to open", () => {
   const [member] = buildCrew(sources({ tasks: [task("Queued quest", { state: "preparing" })] }));
@@ -113,6 +160,20 @@ test("a goblin outside a quest is named for its conversation and its repository 
   assert.equal(member.questId, null);
   assert.equal(member.title, "Untitled");
   assert.equal(member.repository, null);
+  assert.equal(member.goblinName, null);
+  assert.equal(member.roleName, "Goblin");
+});
+
+test("a conversation bound as the CEO reads as the CEO, never by a name it held before", () => {
+  const subject = sources({ chats: [chat("ceo-chat", { name: "Pip", turns: [turn("running")] })], ceo: { project_id: "atlas", chat_id: "ceo-chat" } });
+  const member = memberForChat("ceo-chat", subject);
+  assert.equal(member?.goblinName, null);
+  assert.equal(member && nameOrRole(member), "CEO");
+});
+
+test("a goblin outside a quest carries the name the engine gave it", () => {
+  const [member] = buildCrew(sources({ chats: [chat("stray", { name: "Fern", turns: [turn("running")] })] }));
+  assert.equal(member.goblinName, "Fern");
   assert.equal(member.roleName, "Goblin");
 });
 
@@ -136,6 +197,10 @@ test("a conversation reads as its quest when it is that quest's latest goblin, a
   const old = chat("planner", { updated_at_ms: 0, turns: [turn("completed")] });
   const subject = sources({ tasks: [quest], chats: [old, chat("pip")] });
   assert.equal(memberForChat("pip", subject)?.title, "Login tests");
+  assert.equal(memberForChat("pip", subject)?.persona, "builder");
+  const reviewNext = sources({ tasks: [{ ...quest, steps: [...quest.steps, { id: "review", kind: "review", state: "pending" }] }], chats: [old, chat("pip")] });
+  assert.equal(memberForChat("pip", reviewNext)?.persona, "builder", "a conversation keeps its own goblin while its quest moves on");
+  assert.equal(buildCrew(reviewNext)[0].persona, "reviewer");
   assert.equal(memberForChat("planner", subject)?.id, "goblin:planner");
   assert.equal(memberForChat("planner", subject)?.roleName, "Planner");
   assert.equal(memberForChat("gone", subject), null);

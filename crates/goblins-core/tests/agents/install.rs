@@ -2,7 +2,7 @@
 
 use super::*;
 use goblins_core::{
-    agents::{AgentError, AgentState, InstallState},
+    agents::{AgentError, AgentState, FailureCategory, InstallState},
     integrations::{ArgumentTemplate, CatalogDocument, EnvironmentValue, HarnessProtocol},
 };
 use std::time::Duration;
@@ -44,8 +44,11 @@ async fn an_npx_agent_is_installed_at_its_exact_version_into_its_own_folder() {
     let calls = fixture.npm_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0][0], "install");
-    assert_eq!(calls[0][3], "--ignore-scripts");
-    assert_eq!(calls[0][4], "@fixture/fixture-agent@1.0.0");
+    assert_eq!(
+        calls[0][3..6],
+        ["--ignore-scripts", "--no-audit", "--no-fund"]
+    );
+    assert_eq!(calls[0][6], "@fixture/fixture-agent@1.0.0");
 }
 
 #[tokio::test]
@@ -167,7 +170,7 @@ async fn a_binary_agent_is_downloaded_checked_against_its_checksum_and_unpacked(
 #[tokio::test]
 async fn an_archive_with_the_wrong_checksum_is_refused_and_nothing_becomes_runnable() {
     let fixture = Fixture::new().await;
-    let (archive, _) = fixture.archive();
+    let (archive, digest) = fixture.archive();
     fixture.serve(ARCHIVE_URL, archive);
     fixture.registry(json!([fixture.binary_agent(Some(&"0".repeat(64)))]));
 
@@ -178,7 +181,10 @@ async fn an_archive_with_the_wrong_checksum_is_refused_and_nothing_becomes_runna
     let status = fixture.service.status("binary-agent").await.unwrap();
     assert_eq!(status.state, AgentState::Failed);
     assert_eq!(status.version, None);
-    assert!(status.reason.unwrap().message.contains("checksum"));
+    let shown = status.reason.unwrap().message;
+    assert!(shown.contains("checksum"), "{shown}");
+    assert!(shown.contains(&"0".repeat(64)), "{shown}");
+    assert!(shown.contains(&digest), "{shown}");
     assert!(!fixture.folder("binary-agent", "3.1.0").exists());
     assert!(fixture.harness("binary-agent").await.is_none());
     let record = fixture
@@ -192,22 +198,143 @@ async fn an_archive_with_the_wrong_checksum_is_refused_and_nothing_becomes_runna
 }
 
 #[tokio::test]
-async fn an_archive_without_a_published_checksum_is_installed_and_recorded_as_unchecked() {
+async fn an_archive_without_a_published_checksum_is_refused_before_it_is_downloaded() {
     let fixture = Fixture::new().await;
     let (archive, _) = fixture.archive();
     fixture.serve(ARCHIVE_URL, archive);
     fixture.registry(json!([fixture.binary_agent(None)]));
 
-    fixture.install("binary-agent").await.unwrap();
+    let refused = fixture.install("binary-agent").await.unwrap_err();
 
-    let record = fixture
-        .service
-        .install_record("binary-agent", "3.1.0")
-        .await
+    assert!(matches!(refused, AgentError::Invalid(_)), "{refused}");
+    assert!(refused.to_string().contains("SHA-256"), "{refused}");
+    assert!(
+        !fixture
+            .fetch
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|url| url == ARCHIVE_URL)
+    );
+}
+
+#[tokio::test]
+async fn an_archive_holding_a_link_is_refused_and_nothing_of_it_stays() {
+    let fixture = Fixture::new().await;
+    fs::create_dir_all(fixture.path("payload/bin")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", fixture.path("payload/bin/escape")).unwrap();
+    let (archive, digest) = fixture.archive();
+    fixture.serve(ARCHIVE_URL, archive);
+    fixture.registry(json!([fixture.binary_agent(Some(&digest))]));
+
+    let refused = fixture.install("binary-agent").await.unwrap_err();
+
+    assert!(matches!(refused, AgentError::Install(_)), "{refused}");
+    assert!(refused.to_string().contains("link"), "{refused}");
+    assert!(!fixture.folder("binary-agent", "3.1.0").exists());
+}
+
+#[tokio::test]
+async fn a_package_that_is_not_one_exact_registry_release_is_refused_before_npm_runs() {
+    for package in [
+        "https://example.invalid/fixture-agent-1.0.0.tgz",
+        "git+https://example.invalid/fixture-agent.git#1.0.0",
+        "github:fixture/fixture-agent",
+        "file:../fixture-agent",
+        "@fixture/fixture-agent@latest",
+        "@fixture/fixture-agent@^1.0.0",
+        "@fixture/fixture-agent@1.0.1",
+        "@fixture/fixture-agent",
+        "-fixture-agent@1.0.0",
+    ] {
+        let fixture = Fixture::new().await;
+        let mut agent = fixture.npx_agent("fixture-agent", "1.0.0");
+        agent["distribution"]["npx"]["package"] = json!(package);
+        fixture.registry(json!([agent]));
+
+        let refused = fixture.install("fixture-agent").await.unwrap_err();
+
+        assert!(
+            matches!(refused, AgentError::Invalid(_)),
+            "{package}: {refused}"
+        );
+        assert!(fixture.npm_calls().is_empty(), "{package}");
+    }
+}
+
+#[tokio::test]
+async fn the_installed_files_are_read_only_and_a_change_made_anyway_fails_the_next_probe() {
+    let (fixture, ready) = Fixture::installed("agent-ready").await;
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    let script = folder.join("node_modules/@fixture/fixture-agent/agent.py");
+    let mut changed = fs::read_to_string(&script).unwrap();
+    changed.push_str("\nprint('changed')\n");
+
+    let edited = fs::write(&script, &changed).unwrap_err();
+    let added = fs::write(folder.join("cache.json"), "{}").unwrap_err();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&script, changed).unwrap();
+    let probed = fixture.service.probe("fixture-agent").await.unwrap();
+
+    assert_eq!(edited.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(added.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(ready.state, AgentState::Ready);
+    assert_eq!(probed.state, AgentState::Failed);
+    let reason = probed.reason.unwrap();
+    assert_eq!(reason.category, FailureCategory::NotInstalled);
+    assert!(reason.message.contains("not the ones that were installed"));
+    assert!(
+        fixture
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap()
+            .digest
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn files_that_cannot_be_read_fail_the_probe_and_pin_nothing() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
         .unwrap()
+        .execute(
+            "UPDATE agent_installs SET record=json_remove(record,'$.digest')",
+            [],
+        )
         .unwrap();
-    assert_eq!(record.state, InstallState::Installed);
-    assert_eq!(record.checksum, None);
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    let locked = folder.join("locked");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let digest = || async {
+        fixture
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap()
+            .digest
+    };
+
+    let failed = fixture.service.probe("fixture-agent").await.unwrap();
+    let unpinned = digest().await;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir(&locked).unwrap();
+    let passed = fixture.service.probe("fixture-agent").await.unwrap();
+    let pinned = digest().await;
+
+    assert_eq!(failed.state, AgentState::Failed);
+    let reason = failed.reason.unwrap();
+    assert_eq!(reason.category, FailureCategory::NotInstalled);
+    assert!(reason.message.contains("could not be read"), "{reason:?}");
+    assert_eq!(unpinned, None);
+    assert_eq!(passed.state, AgentState::Ready);
+    assert!(pinned.is_some());
 }
 
 #[tokio::test]
@@ -244,6 +371,55 @@ async fn an_unknown_agent_and_an_unsafe_version_are_refused_before_anything_is_f
 }
 
 #[tokio::test]
+async fn an_install_refused_before_it_starts_leaves_its_operation_id_unused() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([]));
+
+    let missing = fixture
+        .service
+        .install("fixture-agent", "press-1")
+        .await
+        .unwrap_err();
+    fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
+    let installed = fixture
+        .service
+        .install("fixture-agent", "press-1")
+        .await
+        .unwrap();
+
+    assert!(matches!(missing, AgentError::NotFound(_)), "{missing}");
+    assert_eq!(installed.version.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn a_version_that_is_not_one_exact_release_is_refused_before_anything_is_fetched() {
+    for version in [
+        "probe", "logins", "latest", "^1.0.0", "1.0", "1.0.0-", "v1.0.0",
+    ] {
+        let fixture = Fixture::new().await;
+        let mut agent = fixture.npx_agent("fixture-agent", "1.0.0");
+        agent["version"] = json!(version);
+        agent["distribution"]["npx"]["package"] =
+            json!(format!("@fixture/fixture-agent@{version}"));
+        fixture.registry(json!([agent]));
+
+        let refused = fixture.install("fixture-agent").await.unwrap_err();
+
+        assert!(
+            matches!(refused, AgentError::Invalid(_)),
+            "{version}: {refused}"
+        );
+        assert!(fixture.npm_calls().is_empty(), "{version}");
+        assert!(
+            !fixture
+                .path("state/agents/fixture-agent")
+                .join(version)
+                .exists()
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_starter_data_is_used_when_the_registry_cannot_be_fetched() {
     let fixture = Fixture::new().await;
 
@@ -255,7 +431,7 @@ async fn the_starter_data_is_used_when_the_registry_cannot_be_fetched() {
     );
     let version = status.version.unwrap();
     assert_eq!(
-        fixture.npm_calls()[0][4],
+        fixture.npm_calls()[0][6],
         format!("@agentclientprotocol/codex-acp@{version}")
     );
     let record = fixture

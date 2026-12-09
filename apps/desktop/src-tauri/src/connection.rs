@@ -1,5 +1,9 @@
 //! Native shell trust boundary. No credentials in URLs, logs or WebView IPC.
-use std::{io::Read, time::Duration};
+use std::{
+    io::Read,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 use tauri::Url;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -35,12 +39,18 @@ pub fn health(client: &reqwest::blocking::Client, origin: &str) -> Result<()> {
     Ok(())
 }
 
-// WebView2 has no custom schemes, so on Windows Tauri serves the packaged
-// disconnected screen from an http origin instead of tauri://localhost.
+// On Windows the shell serves its page itself, from the http origin WebView2
+// gives a custom scheme, so the page can list what the setup will change.
+#[cfg(not(windows))]
+pub const PAGE: &str = "index.html";
 #[cfg(not(windows))]
 const OFFLINE: &str = "tauri://localhost/index.html";
 #[cfg(windows)]
-const OFFLINE: &str = "http://tauri.localhost/index.html";
+pub const SCHEME: &str = "goblins";
+#[cfg(windows)]
+pub const PAGE: &str = "windows.html";
+#[cfg(windows)]
+const OFFLINE: &str = "http://goblins.localhost/windows.html";
 
 pub fn offline() -> Url {
     Url::parse(OFFLINE).expect("constant URL")
@@ -54,10 +64,23 @@ pub fn offline_at(anchor: &str) -> Url {
     url
 }
 
+pub fn reloaded(mut url: Url) -> Url {
+    static SHOWN: AtomicU64 = AtomicU64::new(0);
+    url.set_query(Some(&format!(
+        "shown={}",
+        SHOWN.fetch_add(1, Ordering::Relaxed)
+    )));
+    url
+}
+
 /// The one action the packaged page offers is a plain link to this address,
 /// so trying again needs neither a script nor a native command.
 pub fn is_retry(url: &Url) -> bool {
     is_packaged_origin(url) && url.path() == "/retry"
+}
+
+pub fn is_press(url: &Url, current: Option<&Url>) -> bool {
+    is_retry(url) && current.is_some_and(is_packaged_origin)
 }
 
 #[cfg(not(windows))]
@@ -67,7 +90,7 @@ fn is_packaged_origin(url: &Url) -> bool {
 
 #[cfg(windows)]
 fn is_packaged_origin(url: &Url) -> bool {
-    url.scheme() == "http" && url.host_str() == Some("tauri.localhost") && url.port().is_none()
+    url.scheme() == "http" && url.host_str() == Some("goblins.localhost") && url.port().is_none()
 }
 
 pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
@@ -75,11 +98,9 @@ pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
         return false;
     }
     if is_packaged_origin(url) {
-        return matches!(url.path(), "/" | "/index.html");
+        return url.path() == "/" || url.path() == offline().path();
     }
-    connected.is_some_and(|base| {
-        url.scheme() == "http" && url.origin() == base.origin()
-    })
+    connected.is_some_and(|base| url.scheme() == "http" && url.origin() == base.origin())
 }
 
 #[cfg(test)]
@@ -102,17 +123,25 @@ mod tests {
             #[cfg(not(windows))]
             ("tauri://localhost/other", false),
             #[cfg(windows)]
-            ("http://tauri.localhost/index.html", true),
+            ("http://goblins.localhost/windows.html", true),
             #[cfg(windows)]
-            ("http://tauri.localhost/other", false),
+            ("http://goblins.localhost/index.html", false),
             #[cfg(windows)]
-            ("http://tauri.localhost:4729/index.html", false),
+            ("http://goblins.localhost/other", false),
             #[cfg(windows)]
-            ("http://name@tauri.localhost/index.html", false),
+            ("http://goblins.localhost:4729/windows.html", false),
+            #[cfg(windows)]
+            ("http://name@goblins.localhost/windows.html", false),
+            #[cfg(windows)]
+            ("http://tauri.localhost/windows.html", false),
             #[cfg(windows)]
             ("tauri://localhost/index.html", false),
         ] {
-            assert_eq!(allowed_navigation(&Url::parse(url).unwrap(), Some(&home)), expected, "{url}");
+            assert_eq!(
+                allowed_navigation(&Url::parse(url).unwrap(), Some(&home)),
+                expected,
+                "{url}"
+            );
         }
         assert!(!allowed_navigation(&home, None));
         assert!(allowed_navigation(&offline(), None));
@@ -130,5 +159,27 @@ mod tests {
         // The link is handled natively and is never a page to load.
         assert!(!allowed_navigation(&retry, Some(&home)));
         assert!(!is_retry(&home.join("retry").unwrap()));
+    }
+
+    #[test]
+    fn only_the_shells_own_page_can_press() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let press = offline().join("retry").unwrap();
+        let own = offline_at("setup-plan");
+        assert!(is_press(&press, Some(&own)));
+        assert!(is_press(&press, Some(&reloaded(own))));
+        assert!(!is_press(&press, Some(&home)));
+        assert!(!is_press(&press, None));
+        assert!(!is_press(&home.join("retry").unwrap(), Some(&offline())));
+    }
+
+    #[test]
+    fn a_shown_wait_is_a_fresh_page_that_keeps_its_block_and_its_press() {
+        let first = reloaded(offline_at("setup-plan"));
+        let second = reloaded(offline_at("setup-plan"));
+        assert_ne!(first, second);
+        assert_eq!(first.fragment(), Some("setup-plan"));
+        assert!(allowed_navigation(&first, None));
+        assert!(is_retry(&first.join("retry").unwrap()));
     }
 }

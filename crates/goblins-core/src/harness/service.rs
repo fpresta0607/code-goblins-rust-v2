@@ -1,4 +1,7 @@
-use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, types::*, validate_id, wrapper};
+use super::{
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, goblin_names, types::*, validate_id,
+    wrapper,
+};
 use crate::{
     controller::{executable_path, private_dir, write_json},
     environment::{Delivery, EnvironmentService},
@@ -18,10 +21,19 @@ use uuid::Uuid;
 mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
+const NAMED_GOBLINS_SCHEMA: i64 = 3;
+
+enum ChatRole {
+    Goblin,
+    Ceo { project_to_bind: Option<String> },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredChat {
     request_digest: String,
     instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     spec: ChatCreateRequest,
     created_at_ms: i64,
     updated_at_ms: i64,
@@ -37,6 +49,8 @@ struct StoredTurn {
     cancel_operation: Option<String>,
     #[serde(default)]
     usage: Option<ChatUsage>,
+    #[serde(default)]
+    program: Option<PathBuf>,
 }
 
 /// One owner next to SessionService. This coordinator persists conversation
@@ -59,15 +73,21 @@ impl ChatService {
         let directory = sessions.state_dir.join("chats");
         private_dir(&directory)?;
         let store = sessions.store.clone();
-        store.call(|connection,_| {
+        store.call(|connection,clock| {
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
             let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
-            if ![1,2].contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
+            if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
-                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
-                UPDATE harness_schema SET version=2;")?;
+                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
+            connection.execute_batch(goblin_names::NAMING_INDEXES)?;
+            if version < NAMED_GOBLINS_SCHEMA {
+                let tx = connection.transaction()?;
+                goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
+                tx.execute("UPDATE harness_schema SET version=?1", [NAMED_GOBLINS_SCHEMA])?;
+                tx.commit()?;
+            }
             crate::away::create_schema(connection)
         }).await?;
         Ok(Arc::new(Self {
@@ -91,7 +111,7 @@ impl ChatService {
     }
 
     pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
-        self.create_inner(request, None).await
+        self.create_inner(request, ChatRole::Goblin).await
     }
 
     /// Atomically register a new chat and the singleton CEO binding. A failed
@@ -101,19 +121,35 @@ impl ChatService {
         request: ChatCreateRequest,
         project_id: String,
     ) -> Result<ChatRecord> {
-        self.create_inner(request, Some(project_id)).await
+        let role = ChatRole::Ceo {
+            project_to_bind: Some(project_id),
+        };
+        self.create_inner(request, role).await
+    }
+
+    pub async fn create_ceo_successor(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
+        let role = ChatRole::Ceo {
+            project_to_bind: None,
+        };
+        self.create_inner(request, role).await
     }
 
     async fn create_inner(
         &self,
         mut request: ChatCreateRequest,
-        ceo_project: Option<String>,
+        role: ChatRole,
     ) -> Result<ChatRecord> {
         validate_id(&request.id)?;
         let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
         if let Some(existing) = load_chat(&self.store, &request.id).await? {
-            if ceo_project.is_some() || existing.request_digest != request_digest {
+            let binds_a_ceo = matches!(
+                role,
+                ChatRole::Ceo {
+                    project_to_bind: Some(_)
+                }
+            );
+            if binds_a_ceo || existing.request_digest != request_digest {
                 return Err(HarnessError::Conflict(
                     "chat ID already describes a different launch profile".into(),
                 ));
@@ -180,30 +216,40 @@ impl ChatService {
             ));
         }
         let now = now_ms();
-        let value = StoredChat {
+        let mut value = StoredChat {
             request_digest,
             instance_id,
+            name: None,
             spec: request,
             created_at_ms: now,
             updated_at_ms: now,
         };
-        let id = value.spec.id.clone();
-        let encoded = serde_json::to_string(&value)?;
-        self.store
-            .call(move |connection, _| {
+        let value = self
+            .store
+            .call(move |connection, clock| {
                 let tx = connection.transaction()?;
+                if matches!(role, ChatRole::Goblin) {
+                    value.name = Some(goblin_names::name_for_new_goblin(
+                        &tx,
+                        &value.spec.id,
+                        clock.now_ms(),
+                    )?);
+                }
                 tx.execute(
                     "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
-                    params![id, encoded],
+                    params![value.spec.id, serde_json::to_string(&value)?],
                 )?;
-                if let Some(project_id) = ceo_project {
+                if let ChatRole::Ceo {
+                    project_to_bind: Some(project_id),
+                } = role
+                {
                     tx.execute(
                         "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,?1,?2)",
-                        params![project_id,id],
+                        params![project_id, value.spec.id],
                     )?;
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(value)
             })
             .await?;
         record(&self.store, value).await
@@ -309,10 +355,31 @@ impl ChatService {
         if !turns.is_empty() && resume_id.is_none() {
             return Err(HarnessError::Conflict("the previous turn has no confirmed provider session; create a new chat instead of guessing".into()));
         }
+        let mut executable = chat.spec.executable.clone();
+        let mut environment = chat.spec.environment.clone();
+        let mut options = chat.spec.options.clone();
+        if let Some(current) = self
+            .current_program(&chat, turns.last(), resume_id.is_some())
+            .await?
+        {
+            executable = current.executable;
+            options.acp_arguments = current.arguments;
+            for (name, value) in &current.replaced_environment {
+                if environment.set.get(name) == Some(value) {
+                    environment.set.remove(name);
+                }
+            }
+            environment.set.extend(current.environment);
+            for path in &mut options.sandbox.runtime_readonly_paths {
+                if *path == current.replaced_folder {
+                    path.clone_from(&current.folder);
+                }
+            }
+        }
         let delivered = match (chat.spec.kind, self.environment.get()) {
-            (HarnessKind::Acp, Some(environment)) => {
-                environment
-                    .session_delivery(&chat.spec.executable, &chat.spec.cwd)
+            (HarnessKind::Acp, Some(delivery)) => {
+                delivery
+                    .session_delivery(&executable, &chat.spec.cwd)
                     .await?
             }
             _ => Delivery::default(),
@@ -325,7 +392,7 @@ impl ChatService {
             interactive: false,
             turn_id: request.id.clone(),
             kind: chat.spec.kind,
-            executable: chat.spec.executable.clone(),
+            executable,
             cwd: chat.spec.cwd.clone(),
             text: request.text.clone(),
             model: chat.spec.model.clone(),
@@ -334,9 +401,9 @@ impl ChatService {
                 .directory
                 .join(&chat.instance_id)
                 .join("pi-state/session.jsonl"),
-            environment: chat.spec.environment.clone(),
+            environment,
             delivered,
-            options: chat.spec.options.clone(),
+            options,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");
@@ -373,6 +440,7 @@ impl ChatService {
             },
             cancel_operation: None,
             usage: None,
+            program: Some(descriptor.executable.clone()),
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -512,6 +580,7 @@ impl ChatService {
             },
             cancel_operation: None,
             usage: None,
+            program: Some(descriptor.executable.clone()),
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -818,62 +887,119 @@ impl ChatService {
         Ok(turn.record)
     }
 
-    /// The programs of conversations with a turn queued, running or being
-    /// cancelled, so nothing is switched under a turn in flight.
-    pub async fn active_executables(&self) -> Result<Vec<PathBuf>> {
-        let programs: Vec<String> = self
-            .store
-            .call(|db, _| {
-                let mut statement = db.prepare(
-                    "SELECT DISTINCT json_extract(c.stored,'$.spec.executable')
-                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                     WHERE json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling')",
-                )?;
-                let rows = statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                Ok(rows)
-            })
-            .await?;
-        Ok(programs.into_iter().map(PathBuf::from).collect())
+    async fn current_program(
+        &self,
+        chat: &StoredChat,
+        last: Option<&StoredTurn>,
+        resuming: bool,
+    ) -> Result<Option<crate::agents::CurrentProgram>> {
+        let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
+            return Ok(None);
+        };
+        if chat.spec.kind != HarnessKind::Acp || !chat.spec.executable.starts_with(&agents) {
+            return Ok(None);
+        }
+        let last_ran = last
+            .and_then(|turn| turn.program.as_deref())
+            .unwrap_or(&chat.spec.executable);
+        Ok(crate::agents::current_program(
+            &self.store,
+            &agents,
+            &chat.spec.executable,
+            last_ran,
+            resuming,
+        )
+        .await?)
     }
 
-    /// Finished turns that failed for a stated reason at or after a time,
-    /// oldest first, so the agent service can reflect them on the agent.
-    pub async fn turn_failures(&self, since_ms: i64) -> Result<Vec<TurnFailure>> {
+    async fn turn_rows(
+        &self,
+        condition: &'static str,
+        since_ms: i64,
+        limit: i64,
+    ) -> Result<Vec<TurnRow>> {
         let rows: Vec<(String, String, String)> = self
             .store
             .call(move |db, _| {
-                let mut statement = db.prepare(
-                    "SELECT t.chat_id,t.stored,json_extract(c.stored,'$.spec.executable')
+                let mut statement = db.prepare(&format!(
+                    "SELECT t.chat_id,t.stored,COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable'))
                      FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                     WHERE json_extract(t.stored,'$.record.failure') IS NOT NULL
-                     AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
+                     WHERE {condition} AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
                      ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.ordinal
-                     LIMIT 256",
-                )?;
+                     LIMIT ?2"
+                ))?;
                 let rows = statement
-                    .query_map([since_ms], |row| {
+                    .query_map(params![since_ms, limit], |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                     })?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 Ok(rows)
             })
             .await?;
-        let mut failures = Vec::new();
-        for (chat_id, stored, executable) in rows {
-            let turn: StoredTurn = serde_json::from_str(&stored)?;
-            if let Some(failure) = turn.record.failure {
-                failures.push(TurnFailure {
+        rows.into_iter()
+            .map(|(chat_id, stored, program)| {
+                let turn: StoredTurn = serde_json::from_str(&stored)?;
+                Ok(TurnRow {
                     chat_id,
-                    turn_id: turn.record.id,
-                    executable: executable.into(),
-                    failure,
-                    finished_at_ms: turn.record.updated_at_ms,
-                });
-            }
-        }
-        Ok(failures)
+                    record: turn.record,
+                    program: program.into(),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn when_quiet<T, E, F, Fut>(&self, home: &Path, then: F) -> std::result::Result<T, E>
+    where
+        F: FnOnce(Vec<String>) -> Fut,
+        Fut: Future<Output = std::result::Result<T, E>>,
+        E: From<HarnessError>,
+    {
+        let _guard = self.operations.lock().await;
+        let active = self
+            .turn_rows(
+                "json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling','uncertain')",
+                i64::MIN,
+                -1,
+            )
+            .await?
+            .into_iter()
+            .filter(|row| row.program.starts_with(home))
+            .map(|row| {
+                let state = serde_json::to_value(row.record.state)
+                    .ok()
+                    .and_then(|state| state.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let owner = if row.record.state == TurnState::Uncertain {
+                    "; reconcile or cancel it"
+                } else {
+                    ""
+                };
+                format!(
+                    "turn {} of chat {} is {state}{owner}",
+                    row.record.id, row.chat_id
+                )
+            })
+            .collect();
+        then(active).await
+    }
+
+    pub async fn finished_turns(&self, since_ms: i64) -> Result<Vec<FinishedTurn>> {
+        Ok(self
+            .turn_rows(
+                "(json_extract(t.stored,'$.record.failure') IS NOT NULL OR json_extract(t.stored,'$.record.state')='completed')",
+                since_ms,
+                256,
+            )
+            .await?
+            .into_iter()
+            .map(|row| FinishedTurn {
+                chat_id: row.chat_id,
+                turn_id: row.record.id,
+                executable: row.program,
+                failure: row.record.failure,
+                finished_at_ms: row.record.updated_at_ms,
+            })
+            .collect())
     }
 
     pub async fn tick(&self) -> Result<()> {
@@ -1004,7 +1130,7 @@ impl ChatService {
                     "failure report belongs to another turn".into(),
                 ));
             }
-            turn.record.failure = Some(report.failure);
+            turn.record.failure = Some(report.into_failure());
         }
         turn.record.updated_at_ms = now_ms();
         save_turn(&self.store, chat_id, turn).await
@@ -1184,6 +1310,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         .collect();
     Ok(ChatRecord {
         id: chat.spec.id,
+        name: chat.name,
         title: chat.spec.title,
         kind: chat.spec.kind,
         cwd: chat.spec.cwd,

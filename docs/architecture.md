@@ -40,6 +40,18 @@ A pending tool approval stops advancement. An uncertain child or external effect
 
 Ready is a verified/reviewed local result. Commit, PR creation, ready-for-review transition, and merge are separate actions. Worktree cleanup never force-deletes dirty work; removed task worktree registrations are archived from project navigation while task history remains.
 
+## Goblin names
+
+Every conversation gets a name when it is created, except one created as the CEO or as its successor, from the 450 names in `crates/goblins-core/catalog/goblin-names.json`, which carry V1's list over.
+The name is stored with the conversation, never changes, and is served with it: in the chat record, in the session of each entry of the CEO's held work, in a follow-up route, and on the turn and takeover observations of `goblins_orchestration_current` and `goblins_orchestration_history`.
+The SHA-256 of the conversation's ID picks its first name, and a name held by a goblin in play passes the choice to the next name in the list.
+A goblin is in play while its quest is neither cancelled nor cleaned up, while it has an unfinished turn, an unfinished takeover or a message waiting in its queue, while its last turn failed, and for a day after its last message; these are the goblins the crew sidebar lists.
+Indexes over those conditions keep the cost of naming a new goblin proportional to the goblins in play, not to the history.
+When every name is held, a new goblin takes its first name, so two goblins in play can then share one.
+Conversations created before names existed are named by the same rule when the harness schema moves to version 3, in the order of the creation time each record carries and then its ID, and a CEO conversation, current or earlier, is left unnamed.
+A conversation the owner binds as the CEO, or hands the role to, loses any name it had in the same transaction, so the CEO is never shown under a goblin's name.
+Names belong to one installation: the name is stored with the session, so a restored snapshot keeps it, and two machines name their own sessions independently.
+
 ## Verification identity
 
 The workspace fingerprint records actual files, permissions, symlink targets and deletions, including nonignored untracked files. It does not rely on the Git index to represent unstaged edits. It refuses unsupported/incomplete states such as unresolved conflicts rather than issuing a partial receipt.

@@ -53,17 +53,42 @@ async fn a_ready_installed_agent_is_chosen_without_being_named() {
 
 #[tokio::test]
 async fn an_agent_that_is_not_ready_is_never_chosen_automatically() {
-    let (fixture, status) = Fixture::installed("agent-auth").await;
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fs::write(
+        fixture.path("agent-state/usage-limit"),
+        "Usage limit reached. Try again in 2 hours.",
+    )
+    .unwrap();
+    let launch = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &launch).await;
+    fixture.service.tick().await.unwrap();
+    let status = fixture.service.status("fixture-agent").await.unwrap();
 
     let decision = fixture.automatic().await;
 
-    assert_eq!(status.state, AgentState::NeedsSignIn);
+    assert_eq!(status.state, AgentState::Failed);
     assert_eq!(decision.selected_profile_id, None);
     assert!(blocked_by(
         &decision,
         "fixture-agent",
         RouteReasonCode::AgentNotReady
     ));
+}
+
+#[tokio::test]
+async fn an_agent_that_never_passed_a_probe_is_not_in_the_catalog_to_choose() {
+    let (fixture, status) = Fixture::installed("agent-auth").await;
+
+    let decision = fixture.automatic().await;
+
+    assert_eq!(status.state, AgentState::NeedsSignIn);
+    assert_eq!(decision.selected_profile_id, None);
+    assert!(
+        decision
+            .candidates
+            .iter()
+            .all(|candidate| candidate.profile_id != "fixture-agent")
+    );
 }
 
 #[tokio::test]
@@ -145,4 +170,29 @@ async fn the_folder_a_contained_turn_must_see_is_the_agents_own_version_folder()
 
     assert_eq!(folder, Some(fixture.folder("fixture-agent", "1.0.0")));
     assert_eq!(elsewhere, None);
+}
+
+#[tokio::test]
+async fn an_agent_whose_install_record_is_gone_is_not_run_even_when_named() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "DELETE FROM agent_installs WHERE agent_id='fixture-agent'",
+            [],
+        )
+        .unwrap();
+
+    let (catalog, _service) = fixture.restart().await;
+    let decision = catalog
+        .route(&fixture.route_naming("fixture-agent"))
+        .await
+        .unwrap();
+
+    assert_eq!(decision.selected_profile_id, None);
+    assert!(blocked_by(
+        &decision,
+        "fixture-agent",
+        RouteReasonCode::AgentNotReady
+    ));
 }

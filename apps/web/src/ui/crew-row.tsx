@@ -1,13 +1,14 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { Goblin } from "./goblin";
-import type { GoblinState } from "./goblin-art";
+import { stateMarkKind, type GoblinState } from "./goblin-art";
 import { joinClasses } from "./join-classes";
 import { StateMark } from "./state-mark";
 
-type CrewRowProps = {
+type CrewRowProps = Pick<HTMLAttributes<HTMLButtonElement>, "data-feature"> & {
   persona: string;
   state: GoblinState;
   title: string;
+  label?: string;
   detail: ReactNode;
   isOpen?: boolean;
   isExpanded?: boolean;
@@ -16,14 +17,20 @@ type CrewRowProps = {
   onSelect?: () => void;
 };
 
-export function CrewRow({ persona, state, title, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect }: CrewRowProps) {
+function spokenName(label: string | undefined, title: string, state: GoblinState, isCollapsed: boolean): string | undefined {
+  if (label !== undefined) return stateMarkKind(state) ? `${label}, ${state}` : label;
+  return isCollapsed ? title : undefined;
+}
+
+export function CrewRow({ persona, state, title, label, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect, "data-feature": feature }: CrewRowProps) {
   return (
     <button
       type="button"
+      data-feature={feature}
       onClick={onSelect}
       aria-current={isOpen ? "true" : undefined}
       aria-expanded={isExpanded}
-      aria-label={isCollapsed ? title : undefined}
+      aria-label={spokenName(label, title, state, isCollapsed)}
       title={isCollapsed ? title : undefined}
       className={joinClasses(
         "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",

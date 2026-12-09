@@ -5,7 +5,7 @@ import { IconButton } from "../ui/icon-button";
 import { Launcher, type LauncherToolId } from "../ui/launcher";
 import { ResultRow } from "../ui/result-row";
 import { CrewDetail } from "./crew-detail";
-import { memberForChat, type CrewMember } from "./crew-model";
+import { crewLabel, memberForChat, type CrewMember } from "./crew-model";
 import { launcherResults, type LauncherTool } from "./launcher-search";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
@@ -13,7 +13,7 @@ import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 // Tools that still live in the classic workspace.
-const UNAVAILABLE_TOOLS: readonly LauncherToolId[] = ["terminal", "browser", "files", "git", "connections"];
+export const UNAVAILABLE_TOOLS = ["browser", "files", "git"] as const satisfies readonly LauncherToolId[];
 
 const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
   settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
@@ -53,12 +53,15 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     if (toolId === "command-center") tiles.choose(tile.id, { kind: "command-center" });
     if (toolId === "usage") tiles.choose(tile.id, TOOL_RESULTS.usage.content);
     if (toolId === "quests") tiles.choose(tile.id, TOOL_RESULTS.quests.content);
+    if (toolId === "terminal") tiles.choose(tile.id, { kind: "terminal", sessionId: null });
+    if (toolId === "connections") tiles.choose(tile.id, { kind: "connections", connectorId: null });
   };
   const isBelow = content.placement === "down";
 
   return (
     <TileFrame
       tileId={tile.id}
+      data-feature="launcher"
       lead={<Icon name="plus" />}
       name="New tile"
       hasNewTile={false}
@@ -90,6 +93,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                     persona={result.member.persona}
                     state={result.member.state}
                     title={result.member.title}
+                    label={crewLabel(result.member)}
                     detail={<CrewDetail member={result.member} />}
                     onSelect={() => tiles.choose(tile.id, { kind: "goblin", chatId: result.member.chatId })}
                   />

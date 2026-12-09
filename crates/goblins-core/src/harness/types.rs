@@ -318,12 +318,19 @@ pub struct TurnRecord {
 
 /// A finished turn that failed for a stated reason, with the program it ran.
 #[derive(Debug, Clone)]
-pub struct TurnFailure {
+pub struct FinishedTurn {
     pub chat_id: String,
     pub turn_id: String,
     pub executable: PathBuf,
-    pub failure: crate::agents::AgentFailure,
+    pub failure: Option<crate::agents::AgentFailure>,
     pub finished_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TurnRow {
+    pub chat_id: String,
+    pub record: TurnRecord,
+    pub program: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -350,6 +357,8 @@ pub struct ChatUsage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub title: Option<String>,
     pub kind: HarnessKind,
     pub cwd: PathBuf,

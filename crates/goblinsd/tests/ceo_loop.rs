@@ -937,6 +937,12 @@ async fn the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conve
     assert_eq!(state["previous"], json!(["ceo"]));
     let earlier = f.call("GET", "/v2/chats/ceo", None).await.1;
     assert_eq!(earlier["chat"]["turns"][0]["id"], "ceo-startup-v1");
+    let current = f
+        .call("GET", &format!("/v2/chats/{successor}"), None)
+        .await
+        .1;
+    assert!(earlier["chat"].get("name").is_none(), "{earlier}");
+    assert!(current["chat"].get("name").is_none(), "{current}");
     assert_eq!(started["turn"]["id"], "ceo-startup-v1");
     assert_eq!(f.listed_state(&proposal).await, "pending");
 }

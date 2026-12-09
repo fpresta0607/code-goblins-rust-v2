@@ -339,7 +339,7 @@ try {
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
-  const pipChat = { id: "pip-chat", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [pipTurn], takeovers: [] };
+  const pipChat = { id: "pip-chat", name: "Pip", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [pipTurn], takeovers: [] };
   chats.push(pipChat);
   tasks.push({
     id: "login-quest",
@@ -369,14 +369,16 @@ try {
   ]);
   const pipRow = crew.getByRole("button", { name: /^Login tests/ });
   await pipRow.waitFor();
-  await expect(pipRow).toContainText("Builder");
+  await expect(pipRow).toContainText("Pip");
   await expect(pipRow).toContainText("Atlas");
+  await expect(pipRow).toHaveAccessibleName("Login tests, Pip, Builder, Atlas, working");
   await expect(pipRow.getByRole("img", { name: "working" })).toBeVisible();
   const beforeTile = requests.length;
   await pipRow.click();
   const pipTile = page.getByRole("region", { name: "Login tests", exact: true });
   await pipTile.waitFor();
   await expect(pipRow).toHaveAttribute("aria-current", "true");
+  await expect(pipTile.locator("header .tile-detail")).toContainText("Pip");
   await pipTile.getByText("The refresh timer starts after the token has expired.", { exact: true }).waitFor();
   await pipTile.getByText("src/auth/session.rs", { exact: true }).waitFor();
   await pipTile.getByText("cargo test login", { exact: true }).waitFor();
@@ -391,7 +393,7 @@ try {
   await page.mouse.move(0, 0);
   await review("tile-open");
 
-  const pipField = pipTile.getByRole("textbox", { name: "Message Builder", exact: true });
+  const pipField = pipTile.getByRole("textbox", { name: "Message Pip", exact: true });
   await pipField.fill("/");
   await expect(pipTile.getByRole("listbox", { name: "Skills and commands", exact: true }).getByRole("option")).toHaveText([/^\/test\s*Run the suite$/]);
   await pipField.fill("");
@@ -406,7 +408,8 @@ try {
   await pipTile.getByRole("button", { name: "New tile", exact: true }).click();
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
   await expect(launcher.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
-  await expect(launcher.getByRole("button", { name: "Terminal", exact: true })).toBeDisabled();
+  await expect(launcher.getByRole("button", { name: "Browser", exact: true })).toBeDisabled();
+  await expect(launcher.getByRole("button", { name: "Terminal", exact: true })).toBeEnabled();
   await launcher.getByRole("button", { name: /^Login tests/ }).waitFor();
   await expect.poll(() => placement(launcher, pipTile), { message: "a new tile opens to the right" }).toBe("right");
   await launcher.getByRole("button", { name: "Place below", exact: true }).click();
@@ -555,7 +558,7 @@ try {
   await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
 
   // Esc in a goblin's field stops its turn through the cancel API.
-  await pipTile.getByRole("textbox", { name: "Message Builder", exact: true }).focus();
+  await pipTile.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
   await page.keyboard.press("Escape");
   await pipTile.getByText("Stopped", { exact: true }).waitFor();
   assert.equal(posts("/chats/pip-chat/turns/pip-turn/cancel").length, 1);
@@ -570,7 +573,7 @@ try {
   await usage.getByText("Usage is not reported yet", { exact: true }).waitFor();
   const contextRow = usage.getByRole("button", { name: /^Login tests/ });
   await expect(contextRow).toHaveAttribute("aria-expanded", "true");
-  await expect(contextRow).toContainText("Builder, 84K of 200K, $0.42");
+  await expect(contextRow).toContainText("Pip, 84K of 200K, $0.42");
   await usage.getByText("42%", { exact: true }).first().waitFor();
   await expect(usage.getByRole("button", { name: /^Goblin CEO/ })).toHaveCount(0);
   await expect(usage.getByRole("button", { name: "Compact now", exact: true })).toHaveCount(0);
@@ -640,10 +643,11 @@ try {
       .map((box) => `${Math.round(box.width)}x${Math.round(box.height)}`),
   );
   assert.deepEqual(smallTargets, [], "touch targets are 44px");
-  await page.getByRole("button", { name: "Login tests, Builder", exact: true }).click();
+  await page.getByRole("button", { name: "Login tests, Pip, Builder, Atlas", exact: true }).click();
   await page.getByText("The refresh timer starts after the token has expired.", { exact: true }).waitFor();
   await expect(page.getByRole("banner")).toContainText("Login tests");
-  await expect(page.getByRole("textbox", { name: "Message Builder", exact: true })).toBeVisible();
+  await expect(page.getByRole("banner")).toContainText("Pip");
+  await expect(page.getByRole("textbox", { name: "Message Pip", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
   await page.getByText("Which task should run first?", { exact: true }).waitFor();
   await expect(page.getByRole("banner")).toContainText("Command Center");

@@ -1,44 +1,80 @@
+import { useEffect, useRef, type MouseEvent } from "react";
+import { Icon } from "../Icon";
 import { pagerText } from "../ui/card-pager";
 import { CardFoot } from "../ui/cards/card-foot";
 import { CardHeader } from "../ui/cards/card-header";
 import { DialogueFrame } from "../ui/dialogue-frame";
-import { IDEAS, TOUR } from "../ui/help/help-content";
-import { IconButton } from "../ui/icon-button";
+import { IDEAS, TOUR, type IdeaId } from "../ui/help/help-content";
 import { TextButton } from "../ui/text-button";
 import { useShell } from "./shell-context";
+import { IDEA_TARGETS, isTourShown } from "./tour-model";
 
 const CARD_CLASSES = "w-setup max-w-full text-sm";
 
-export function Tour() {
+function firstClickOnly(action: () => void) {
+  return (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.detail <= 1) action();
+  };
+}
+
+export function Tour({ onClose }: { onClose: () => void }) {
   const { tour, moveTour, openIdea, mode } = useShell();
-  if (tour.kind === "offered") {
-    return (
-      <DialogueFrame role="group" aria-label="Tour" className={CARD_CLASSES}>
-        <CardHeader persona="ceo" title={TOUR.title} />
-        <p>{TOUR.text}</p>
-        <CardFoot>
-          <TextButton onClick={() => moveTour("leave")}>{TOUR.decline}</TextButton>
-          <span className="flex-1" />
-          <TextButton onClick={() => moveTour("start")}>{TOUR.start}</TextButton>
-        </CardFoot>
-      </DialogueFrame>
-    );
-  }
-  if (tour.kind !== "card") return null;
-  const index = IDEAS.findIndex((idea) => idea.id === tour.idea);
-  const idea = IDEAS[index];
+  const frameRef = useRef<HTMLDivElement>(null);
+  const wayOnRef = useRef<HTMLButtonElement>(null);
+  const shown = tour.kind === "card" ? tour.idea : tour.kind;
+  useEffect(() => {
+    frameRef.current?.scrollIntoView({ block: "nearest" });
+  }, [shown]);
+
+  if (!isTourShown(tour)) return null;
+  const idea = tour.kind === "card" ? IDEAS.find((candidate) => candidate.id === tour.idea) : undefined;
+  const index = idea ? IDEAS.indexOf(idea) : -1;
   const isLast = index === IDEAS.length - 1;
+  const target = idea ? IDEA_TARGETS[idea.id] : undefined;
+  const isPressDone = target?.kind === "mode" && target.mode === mode;
+
+  const leave = () => {
+    moveTour("leave");
+    onClose();
+  };
+  const goOn = () => {
+    moveTour(idea ? "next" : "start");
+    if (isLast) onClose();
+    else wayOnRef.current?.focus();
+  };
+  const press = (id: IdeaId) => {
+    openIdea(id);
+    if (IDEA_TARGETS[id].kind === "mode") wayOnRef.current?.focus();
+  };
+
   return (
-    <DialogueFrame role="group" aria-label="Tour" className={CARD_CLASSES}>
-      <CardHeader persona="ceo" title={idea.name} meta={pagerText(index, IDEAS.length)} />
-      <p>{idea.text}</p>
+    <DialogueFrame
+      ref={frameRef}
+      role="group"
+      aria-label="Tour"
+      data-feature={`tour-${idea ? idea.id : "offer"}`}
+      className={CARD_CLASSES}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") leave();
+      }}
+    >
+      <CardHeader persona="ceo" title={idea ? idea.name : TOUR.title} meta={idea ? pagerText(index, IDEAS.length) : undefined} />
+      <p>{idea ? idea.text : TOUR.text}</p>
       <CardFoot>
-        <TextButton onClick={() => moveTour("leave")}>{TOUR.leave}</TextButton>
+        <TextButton onClick={firstClickOnly(leave)}>{idea ? TOUR.leave : TOUR.decline}</TextButton>
+        {idea &&
+          (isPressDone ? (
+            <span role="status" className="flex h-control-md items-center gap-2 px-3 text-muted">
+              <Icon name="moon" />
+              {TOUR.awayOn}
+            </span>
+          ) : (
+            <TextButton onClick={firstClickOnly(() => press(idea.id))}>{idea.press}</TextButton>
+          ))}
         <span className="flex-1" />
-        <TextButton disabled={idea.id === "away" && mode === "away"} onClick={() => openIdea(idea.id)}>
-          {idea.press}
+        <TextButton ref={wayOnRef} onClick={firstClickOnly(goOn)}>
+          {idea ? (isLast ? TOUR.done : TOUR.next) : TOUR.start}
         </TextButton>
-        <IconButton isStrong icon={isLast ? "check" : "next"} label={isLast ? TOUR.done : TOUR.next} onClick={() => moveTour("next")} />
       </CardFoot>
     </DialogueFrame>
   );

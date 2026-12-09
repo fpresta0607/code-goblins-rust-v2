@@ -106,6 +106,10 @@
   --portrait-md: 48px;
   --portrait-lg: 96px;
   --portrait-hero: 144px;
+  --stage-column: 104px;
+  --stage-gap: 16px;
+  --stage-line: 2px;
+  --stage-axis: calc(var(--portrait-md) / 2);
   --keycap-edge: 4px;
   --keycap-press: 2px;
   --frame-step: 4px;

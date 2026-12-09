@@ -9,6 +9,7 @@ export type CrewMember = {
   persona: string;
   state: GoblinState;
   title: string;
+  goblinName: string | null;
   roleName: string;
   repository: string | null;
   harness: string | null;
@@ -30,6 +31,14 @@ const WORKING_TASK_STATES: readonly string[] = ["preparing", "planning", "implem
 
 export function personaForRole(role: CrewRole): string {
   return role === "neutral" ? "general" : role;
+}
+
+export function nameOrRole(member: Pick<CrewMember, "goblinName" | "roleName">): string {
+  return member.goblinName ?? member.roleName;
+}
+
+export function crewLabel(member: Pick<CrewMember, "title" | "goblinName" | "roleName" | "repository">): string {
+  return [member.title, member.goblinName, member.roleName, member.repository].filter((part) => part !== null).join(", ");
 }
 
 /** A goblin's state as the controller reports it. Stale data never looks busy. */
@@ -73,10 +82,13 @@ export function isQuestInPlay(task: Pick<TaskRecord, "state" | "cleanup">): bool
   return task.state !== "cancelled" && task.cleanup !== "removed";
 }
 
-export function questMember(task: TaskRecord, sources: CrewSources): CrewMember {
+function stageRole(step: TaskRecord["steps"][number] | undefined): CrewRole {
+  return step ? roleForStage(step.kind) : "neutral";
+}
+
+export function questMember(task: TaskRecord, sources: CrewSources, role: CrewRole = stageRole(task.steps.at(-1))): CrewMember {
   const step = latestGoblinStep(task);
   const chat = sources.chats.find((candidate) => candidate.id === step?.chat_id);
-  const role = step ? roleForStage(step.kind) : "neutral";
   const goblinState = chat ? chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)) : null;
   return {
     id: `quest:${task.id}`,
@@ -85,6 +97,7 @@ export function questMember(task: TaskRecord, sources: CrewSources): CrewMember 
     persona: personaForRole(role),
     state: questState(task, goblinState, sources.isFresh),
     title: task.title,
+    goblinName: chat?.name ?? null,
     roleName: ROLE_LABEL[role],
     repository: sources.projects.find((project) => project.id === task.project_id)?.name ?? null,
     harness: chat?.kind ?? null,
@@ -100,6 +113,7 @@ function goblinMember(chat: Chat, sources: CrewSources): CrewMember {
     persona: personaForRole(role),
     state: chatState(chat, sources.isFresh, sources.waitingChatIds.includes(chat.id)),
     title: chat.title || "Untitled",
+    goblinName: role === "ceo" ? null : (chat.name ?? null),
     roleName: ROLE_LABEL[role],
     repository: projectForChat(chat, [...sources.projects])?.name ?? null,
     harness: chat.kind,
@@ -128,7 +142,7 @@ export function memberForChat(chatId: string, sources: CrewSources): CrewMember 
   const chat = sources.chats.find((candidate) => candidate.id === chatId);
   if (!chat) return null;
   const quest = sources.tasks.find((task) => task.state !== "cancelled" && latestGoblinStep(task)?.chat_id === chatId);
-  return quest ? questMember(quest, sources) : goblinMember(chat, sources);
+  return quest ? questMember(quest, sources, stageRole(latestGoblinStep(quest))) : goblinMember(chat, sources);
 }
 
 export function ceoState(chat: Chat | undefined, isFresh: boolean, isWaiting: boolean): GoblinState {

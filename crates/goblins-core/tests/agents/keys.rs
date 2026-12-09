@@ -8,9 +8,9 @@ use goblins_core::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const GOOD_KEY: &str = "or-good-recognisable-7731";
-const BAD_KEY: &str = "or-bad-recognisable-7731";
-const TOKEN: &str = "registry-token-recognisable-5512";
+const ACCEPTED_VALUE: &str = "or-good-recognisable-7731";
+const REFUSED_VALUE: &str = "or-bad-recognisable-7731";
+const REGISTRY_VALUE: &str = "registry-token-recognisable-5512";
 
 #[derive(Default)]
 struct MemoryKeyring {
@@ -111,7 +111,7 @@ impl Fixture {
     async fn run_turn(&self, chat: &str) -> TurnRecord {
         let launch = self.start_turn(chat).await;
         let described = fs::read_to_string(&launch).unwrap();
-        for secret in [GOOD_KEY, TOKEN] {
+        for secret in [ACCEPTED_VALUE, REGISTRY_VALUE] {
             assert!(
                 !described.contains(secret),
                 "the launch descriptor holds a value"
@@ -160,7 +160,7 @@ async fn a_saved_key_signs_in_an_agent_that_reads_its_variable_after_a_probe() {
     let (fixture, installed) = Fixture::installed("agent-key").await;
     assert_eq!(installed.state, AgentState::NeedsSignIn);
 
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
 
     let signed = fixture.service.status("fixture-agent").await.unwrap();
     assert_eq!(signed.state, AgentState::Ready);
@@ -168,22 +168,22 @@ async fn a_saved_key_signs_in_an_agent_that_reads_its_variable_after_a_probe() {
     assert!(key.is_set);
     assert_eq!(key.agent_ids, ["fixture-agent"]);
     let launch = fixture.last_launch();
-    assert_eq!(launch["key"], GOOD_KEY);
+    assert_eq!(launch["key"], ACCEPTED_VALUE);
     assert_eq!(launch["engine"], Value::Null);
     let reprobed = fixture.service.probe("fixture-agent").await.unwrap();
     assert_eq!(reprobed.state, AgentState::Ready);
-    fixture.assert_stored_nowhere(&[GOOD_KEY]);
+    fixture.assert_stored_nowhere(&[ACCEPTED_VALUE]);
 }
 
 #[tokio::test]
 async fn a_refused_key_signs_nothing_in_and_a_replaced_key_is_probed_again() {
     let (fixture, _) = Fixture::installed("agent-key").await;
 
-    fixture.save_key(BAD_KEY).await;
+    fixture.save_key(REFUSED_VALUE).await;
     let refused = fixture.service.status("fixture-agent").await.unwrap();
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
     let signed = fixture.service.status("fixture-agent").await.unwrap();
-    fixture.save_key(BAD_KEY).await;
+    fixture.save_key(REFUSED_VALUE).await;
     let replaced = fixture.service.status("fixture-agent").await.unwrap();
 
     assert_eq!(refused.state, AgentState::NeedsSignIn);
@@ -191,7 +191,7 @@ async fn a_refused_key_signs_nothing_in_and_a_replaced_key_is_probed_again() {
     assert_eq!(replaced.state, AgentState::NeedsSignIn);
     let reason = replaced.reason.unwrap().message;
     assert!(reason.contains("[redacted]"), "{reason}");
-    assert!(!reason.contains(BAD_KEY));
+    assert!(!reason.contains(REFUSED_VALUE));
     assert_eq!(
         fixture
             .environment
@@ -201,13 +201,13 @@ async fn a_refused_key_signs_nothing_in_and_a_replaced_key_is_probed_again() {
             .agent_ids,
         ["fixture-agent"]
     );
-    fixture.assert_stored_nowhere(&[GOOD_KEY, BAD_KEY]);
+    fixture.assert_stored_nowhere(&[ACCEPTED_VALUE, REFUSED_VALUE]);
 }
 
 #[tokio::test]
 async fn removing_a_key_signs_its_agents_out_after_a_probe() {
     let (fixture, _) = Fixture::installed("agent-key").await;
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
 
     let signed_out = fixture.environment.remove_key("openrouter").await.unwrap();
     fixture.service.probe_agents(&signed_out).await.unwrap();
@@ -224,12 +224,12 @@ async fn removing_a_key_signs_its_agents_out_after_a_probe() {
 #[tokio::test]
 async fn a_session_gets_its_key_and_named_secret_through_its_environment_only() {
     let (fixture, _) = Fixture::installed("agent-key").await;
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
     fixture
         .variable(
             Scope::AllProjects,
             "REGISTRY_TOKEN",
-            json!({"is_secret": true, "value": TOKEN, "agent_ids": ["fixture-agent"]}),
+            json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": ["fixture-agent"]}),
         )
         .await;
 
@@ -237,12 +237,12 @@ async fn a_session_gets_its_key_and_named_secret_through_its_environment_only() 
 
     assert_eq!(turn.state, TurnState::Completed, "{:?}", turn.error);
     let launch = fixture.last_launch();
-    assert_eq!(launch["key"], GOOD_KEY);
-    assert_eq!(launch["token"], TOKEN);
+    assert_eq!(launch["key"], ACCEPTED_VALUE);
+    assert_eq!(launch["token"], REGISTRY_VALUE);
     assert_eq!(launch["engine"], Value::Null);
     let chat =
         serde_json::to_string(&fixture.chats.status("chat-with-key").await.unwrap()).unwrap();
-    assert!(!chat.contains(GOOD_KEY) && !chat.contains(TOKEN));
+    assert!(!chat.contains(ACCEPTED_VALUE) && !chat.contains(REGISTRY_VALUE));
     assert!(
         !files_containing(
             &fixture.path("state"),
@@ -254,7 +254,7 @@ async fn a_session_gets_its_key_and_named_secret_through_its_environment_only() 
         fixture.streamed_text(),
         "my key is [redacted] and my token is [redacted]"
     );
-    fixture.assert_stored_nowhere(&[GOOD_KEY, TOKEN]);
+    fixture.assert_stored_nowhere(&[ACCEPTED_VALUE, REGISTRY_VALUE]);
 }
 
 #[tokio::test]
@@ -269,12 +269,12 @@ async fn a_key_is_offered_only_to_agents_recorded_as_reading_its_variable() {
     fixture.install("fixture-agent").await.unwrap();
     fixture.install("other-agent").await.unwrap();
 
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
 
     let other = fixture.service.status("other-agent").await.unwrap();
     assert_eq!(other.state, AgentState::NeedsSignIn);
     let launches = fs::read_to_string(fixture.path("other-state/launches.jsonl")).unwrap();
-    assert!(!launches.contains(GOOD_KEY));
+    assert!(!launches.contains(ACCEPTED_VALUE));
     assert_eq!(
         fixture
             .environment
@@ -289,14 +289,14 @@ async fn a_key_is_offered_only_to_agents_recorded_as_reading_its_variable() {
 #[tokio::test]
 async fn the_owner_can_take_a_key_away_from_one_agent_and_it_stays_away() {
     let (fixture, _) = Fixture::installed("agent-key").await;
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
 
     let taken = fixture
         .service
         .take_key_away("openrouter", "fixture-agent")
         .await
         .unwrap();
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
     let reprobed = fixture.service.probe("fixture-agent").await.unwrap();
 
     assert_eq!(taken.state, AgentState::NeedsSignIn);
@@ -316,7 +316,7 @@ async fn the_owner_can_take_a_key_away_from_one_agent_and_it_stays_away() {
 #[tokio::test]
 async fn a_key_taken_away_stays_away_after_the_key_is_removed_and_saved_again() {
     let (fixture, _) = Fixture::installed("agent-key").await;
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
     fixture
         .service
         .take_key_away("openrouter", "fixture-agent")
@@ -324,7 +324,7 @@ async fn a_key_taken_away_stays_away_after_the_key_is_removed_and_saved_again() 
         .unwrap();
 
     fixture.environment.remove_key("openrouter").await.unwrap();
-    fixture.save_key(GOOD_KEY).await;
+    fixture.save_key(ACCEPTED_VALUE).await;
     let reprobed = fixture.service.probe("fixture-agent").await.unwrap();
 
     assert_eq!(reprobed.state, AgentState::NeedsSignIn);
@@ -344,7 +344,10 @@ async fn a_key_already_stored_signs_in_an_agent_when_it_is_installed() {
     let fixture = Fixture::new().await;
     fixture
         .environment
-        .save_key("openrouter", &SecretValue::new(GOOD_KEY.into()).unwrap())
+        .save_key(
+            "openrouter",
+            &SecretValue::new(ACCEPTED_VALUE.into()).unwrap(),
+        )
         .await
         .unwrap();
     fixture.registry(json!([fixture.agent(
@@ -374,7 +377,7 @@ async fn a_variable_reaches_only_the_agents_named_for_it() {
         .variable(
             Scope::AllProjects,
             "REGISTRY_TOKEN",
-            json!({"is_secret": true, "value": TOKEN, "agent_ids": ["another-agent"]}),
+            json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": ["another-agent"]}),
         )
         .await;
     fixture
@@ -399,8 +402,8 @@ async fn a_variable_reaches_only_the_agents_named_for_it() {
 
     assert_eq!(unnamed["token"], Value::Null);
     assert_eq!(unnamed["variable"], "for every agent");
-    assert_eq!(named["token"], TOKEN);
-    fixture.assert_stored_nowhere(&[TOKEN]);
+    assert_eq!(named["token"], REGISTRY_VALUE);
+    fixture.assert_stored_nowhere(&[REGISTRY_VALUE]);
 }
 
 #[tokio::test]
@@ -459,7 +462,7 @@ async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() 
         .variable(
             Scope::AllProjects,
             "REGISTRY_TOKEN",
-            json!({"is_secret": true, "value": TOKEN, "agent_ids": []}),
+            json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []}),
         )
         .await;
     let launches_before = fs::read_to_string(fixture.path("agent-state/launches.jsonl"))

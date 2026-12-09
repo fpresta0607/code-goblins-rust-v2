@@ -1,24 +1,27 @@
 import { useEffect, useRef } from "react";
-import { Composer, type ComposerSlash } from "../ui/composer";
+import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
+import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import { FirstRun } from "./first-run";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { Tour } from "./tour";
+import { isTourShown } from "./tour-model";
 
 export type HomeBlocker = { text: string; tone: "muted" | "danger"; isFirstRun: boolean };
 
 type HomeComposerProps = {
   session: ChatSession;
   slash: ComposerSlash & { error: string };
+  mention: ComposerMention;
   blocker: HomeBlocker | null;
   connectionError: string;
   focusRevision: number;
 };
 
 /** Home's one composer, or the one line that says why the CEO cannot be reached yet. */
-export function HomeComposer({ session, slash, blocker, connectionError, focusRevision }: HomeComposerProps) {
-  const { mode, setMode, isPhone } = useShell();
+export function HomeComposer({ session, slash, mention, blocker, connectionError, focusRevision }: HomeComposerProps) {
+  const { mode, setMode, isPhone, tour, moveTour } = useShell();
   const frameRef = useRef<HTMLDivElement>(null);
   const isReady = blocker === null;
   useEffect(() => {
@@ -28,9 +31,10 @@ export function HomeComposer({ session, slash, blocker, connectionError, focusRe
   if (blocker?.isFirstRun) return <FirstRun />;
   if (blocker) return <StatusLine text={blocker.text} tone={blocker.tone} />;
   const failure = session.error || slash.error || connectionError;
+  const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   return (
     <>
-      <div ref={frameRef} className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
+      <div ref={frameRef} data-feature="composer" className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
         <Composer
           variant="hero"
           mode={mode}
@@ -38,14 +42,19 @@ export function HomeComposer({ session, slash, blocker, connectionError, focusRe
           placeholder="Tell the CEO what to build"
           canSend={session.canSend}
           slash={slash}
+          mention={mention}
+          history={session.history}
           onDraftChange={session.setDraft}
           onModeChange={setMode}
           onSend={session.send}
+          onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}
+          onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
         />
+        {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} />}
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>
-      <Tour />
+      <Tour onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
     </>
   );
 }

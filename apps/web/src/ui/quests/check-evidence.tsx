@@ -4,7 +4,7 @@ import type { CheckEvidenceView } from "./quest-types";
 export function CheckEvidence({ evidence }: { evidence: CheckEvidenceView }) {
   const hasShell = evidence.command !== null || evidence.output.length > 0;
   return (
-    <div className="grid gap-2 pb-2 pl-6">
+    <div data-feature="quest-check-evidence" className="grid gap-3 pt-3">
       {hasShell && <ShellBlock command={evidence.command ?? undefined} lines={evidence.output.map((text) => ({ text }))} />}
       {evidence.findings.length > 0 && (
         <ul className="grid gap-1">

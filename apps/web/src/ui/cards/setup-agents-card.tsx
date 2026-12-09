@@ -1,3 +1,4 @@
+import type { HTMLAttributes } from "react";
 import { DialogueFrame } from "../dialogue-frame";
 import { Keycap } from "../keycap";
 import type { AgentStatus } from "../agent-status";
@@ -10,7 +11,7 @@ import { CardHeader } from "./card-header";
 
 export type SetupAgent = { id: string; name: string; harness: string; status: AgentStatus; reason?: string };
 
-type SetupAgentsCardProps = {
+type SetupAgentsCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   agents: Loadable<readonly SetupAgent[]>;
   isBusy?: boolean;
   failure?: string;
@@ -19,9 +20,9 @@ type SetupAgentsCardProps = {
   onContinue: () => void;
 };
 
-export function SetupAgentsCard({ agents, isBusy = false, failure, onAct, onRetry, onContinue }: SetupAgentsCardProps) {
+export function SetupAgentsCard({ agents, isBusy = false, failure, onAct, onRetry, onContinue, "data-feature": feature }: SetupAgentsCardProps) {
   return (
-    <DialogueFrame className="w-setup max-w-full">
+    <DialogueFrame data-feature={feature} className="w-setup max-w-full">
       <CardHeader persona="ceo" title="First, your agents" meta="1 of 3" />
       <div className="grid">
         <Loaded state={agents} unavailable="Agents are not reported yet" onRetry={onRetry}>

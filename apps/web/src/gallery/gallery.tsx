@@ -3,6 +3,7 @@ import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import { CardsSection } from "./cards-section";
 import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
+import { ConnectionsSection } from "./connections-section";
 import { ControlsSection } from "./controls-section";
 import { FramesSection } from "./frames-section";
 import { GoblinsSection } from "./goblins-section";
@@ -17,6 +18,7 @@ import { SessionScene } from "./session-scene";
 import { SettingsSection } from "./settings-section";
 import { StreamDetailSection } from "./stream-detail-section";
 import { StreamSection } from "./stream-section";
+import { TerminalSection } from "./terminal-section";
 import { TileSection } from "./tile-section";
 import { TokensSection } from "./tokens-section";
 import { GallerySection } from "./gallery-section";
@@ -40,7 +42,7 @@ export function Gallery() {
   };
 
   return (
-    <div className="ui grid min-h-screen grid-cols-1 content-start gap-8 bg-canvas p-8 font-body text-sm text-text">
+    <div data-feature="gallery" className="ui grid min-h-screen grid-cols-1 content-start gap-8 bg-canvas p-8 font-body text-sm text-text">
       <header className="flex items-center justify-between gap-6">
         <h1 className="font-display text-xl">Gallery</h1>
         <div className="flex gap-2" role="group" aria-label="Theme">
@@ -80,6 +82,8 @@ export function Gallery() {
         <LauncherScene />
       </GallerySection>
       <SettingsSection />
+      <TerminalSection />
+      <ConnectionsSection />
     </div>
   );
 }

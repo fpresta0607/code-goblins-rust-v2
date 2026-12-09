@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PREFERENCES } from "./preferences";
 import {
   findTile,
   listTiles,
@@ -19,22 +20,24 @@ const createId = () => crypto.randomUUID();
 
 function isSameContent(a: TileContent, b: TileContent): boolean {
   if (a.kind === "goblin" && b.kind === "goblin") return a.chatId === b.chatId;
+  if (a.kind === "terminal" && b.kind === "terminal") return a.sessionId === b.sessionId;
   return a.kind === b.kind;
 }
 
 function showsSame(a: TileContent, b: TileContent): boolean {
   if (a.kind === "usage" && b.kind === "usage") return a.chatId === b.chatId;
   if (a.kind === "quests" && b.kind === "quests") return a.questId === b.questId;
+  if (a.kind === "connections" && b.kind === "connections") return a.connectorId === b.connectorId;
   return true;
 }
 
 /** The tiles beside the CEO. The layout is a stored preference; closing a tile never stops a session. */
 export function useTileArea() {
-  const [layout, setLayout] = useState(() => readTileLayout(localStorage.getItem(TILE_LAYOUT_STORAGE_KEY)));
+  const [layout, setLayout] = useState(() => readTileLayout(PREFERENCES.getItem(TILE_LAYOUT_STORAGE_KEY)));
   // The tile last asked for, and a count that moves even when the same tile is asked for again.
   const [focus, setFocus] = useState<{ tileId: string | null; revision: number }>({ tileId: null, revision: 0 });
   useEffect(() => {
-    localStorage.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
+    PREFERENCES.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
   }, [layout]);
 
   const tiles = listTiles(layout);

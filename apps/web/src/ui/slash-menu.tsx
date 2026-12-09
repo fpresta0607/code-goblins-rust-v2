@@ -1,8 +1,9 @@
-import type { MouseEvent } from "react";
 import type { IconName } from "../Icon";
-import { ResultRow } from "./result-row";
+import { PickList } from "./pick-list";
 
 export type SlashItem = { id: string; icon: IconName; name: string; detail: string };
+
+export const MENU_PANEL_CLASSES = "max-h-slash-menu overflow-auto rounded-surface bg-surface p-1";
 
 type SlashMenuProps = {
   id?: string;
@@ -11,24 +12,10 @@ type SlashMenuProps = {
   onPick: (id: string) => void;
 };
 
-const keepFocusInField = (event: MouseEvent) => event.preventDefault();
-
 export function SlashMenu({ id, items, activeId, onPick }: SlashMenuProps) {
   return (
-    <div id={id} role="listbox" aria-label="Skills and commands" className="grid max-h-slash-menu gap-1 overflow-auto rounded-surface bg-surface p-1">
-      {items.map((item) => (
-        <ResultRow
-          key={item.id}
-          role="option"
-          aria-selected={item.id === activeId}
-          icon={item.icon}
-          title={item.name}
-          detail={item.detail}
-          isActive={item.id === activeId}
-          onMouseDown={keepFocusInField}
-          onClick={() => onPick(item.id)}
-        />
-      ))}
+    <div data-feature="slash-menu" className={MENU_PANEL_CLASSES}>
+      <PickList id={id} label="Skills and commands" items={items} activeId={activeId} onPick={onPick} />
     </div>
   );
 }

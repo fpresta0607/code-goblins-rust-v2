@@ -106,8 +106,8 @@ A newly installed agent is probed, and it gets work only while its last probe pa
 `goblins agent sign-in <id> --method <method>` signs the agent in through a method it advertises.
 A terminal method opens the agent's own login as a session you attach to like any other, and the agent is probed again when that session ends.
 `goblins agent update <id>` installs the version the registry now offers beside the running one and probes it there.
-It takes over once no turn of the agent is running; a version that cannot be fetched or fails its probe never takes over, and the agent keeps the version it ran with the reason recorded.
-A newer version that refuses a session for want of sign-in still takes over, and the agent then shows that it needs a sign-in.
+It takes over once no turn of the agent is queued, running or uncertain; a version that cannot be fetched or fails its probe never takes over, and the agent keeps the version it ran with the reason recorded.
+A newer version that refuses a session for want of sign-in does not take over: the agent keeps the version it ran with, and the newer one waits for the owner's sign-in.
 `goblins agent list` shows every installed agent with its state, its version and the version the registry offers, and the agents that can be installed.
 `goblins agent models <id>` shows the models, modes and effort levels an installed agent reported.
 `goblins setup` reports each dependency as found or missing with its version, whether a CEO is assigned and how many projects are registered.

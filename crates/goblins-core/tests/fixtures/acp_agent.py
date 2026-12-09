@@ -67,7 +67,7 @@ if mode.startswith('agent-'):
                 methods.append({'id': 'terminal-login', 'name': 'Log in from the terminal', 'type': 'terminal',
                                 'args': ['--login'], 'env': {'FAKE_LOGIN_HINT': 'private-hint-value'}})
             reply(request, protocolVersion=1,
-                  agentCapabilities={'loadSession': True, 'promptCapabilities': {'image': True}},
+                  agentCapabilities={'loadSession': mode != 'agent-fresh', 'promptCapabilities': {'image': True}},
                   agentInfo={'name': 'fixture-agent', 'version': '9.9.9'},
                   authMethods=methods)
         elif method == 'authenticate':
@@ -83,10 +83,14 @@ if mode.startswith('agent-'):
                 fail(request, -32000, 'Authentication required', 'Run the fixture login first')
             elif mode == 'agent-key' and not key.startswith('or-good'):
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
+            elif (state / ('refuse-session-' + sys.argv[0].split('/')[-4])).exists():
+                fail(request, -32603, 'Internal error', 'the session service is unavailable')
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':
             limit = state / 'usage-limit'
+            if (state / ('crash-on-prompt-' + sys.argv[0].split('/')[-4])).exists():
+                sys.exit(4)
             if limit.exists():
                 fail(request, -32603, 'Internal error', limit.read_text())
             else:
@@ -94,6 +98,8 @@ if mode.startswith('agent-'):
                     said = 'my key is ' + key + ' and my token is ' + os.environ.get('REGISTRY_TOKEN', 'none')
                     for start in range(0, len(said), 3):
                         update('probe-session', said[start:start + 3])
+                elif not (state / 'say-nothing').exists():
+                    update('probe-session', 'done')
                 reply(request, stopReason='end_turn')
         else:
             fail(request, -32601, 'Method not found')
@@ -134,9 +140,11 @@ else:
         assert sys.stdin.readline() == ''
         sys.exit(0)
     Path('mcp-servers.json').write_text(json.dumps(new['params']['mcpServers']))
-    reply(new, sessionId='saved-acp', **initial)
     if mode == 'banner':
         update('saved-acp', 'fixture agent 1.0 ready')
+    reply(new, sessionId='saved-acp', **initial)
+    if mode == 'greeting':
+        update('saved-acp', 'hello after setup')
 
 if mode == 'config-missing':
     assert sys.stdin.readline() == ''
@@ -164,7 +172,7 @@ assert prompt['params']['prompt'][0]['text'] == 'private prompt\nwith a second l
 Path('submitted').write_text(mode)
 if mode == 'disconnect':
     sys.exit(0)
-if mode == 'banner':
+if mode in ('banner', 'greeting'):
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 if mode == 'limit':

@@ -3,7 +3,11 @@
 //! checked against the registry's SHA-256 and unpacked. Nothing here runs the
 //! agent, and the caller decides when the folder becomes the installed one.
 
-use super::{AgentConfig, AgentError, Result, failure::plain};
+use super::{
+    AgentConfig, AgentError, Result,
+    archive::{self, Packing},
+    failure::{after_the_cut, plain},
+};
 use crate::{
     controller::executable_path,
     integrations::{AgentManifest, DistributionChoice},
@@ -12,13 +16,15 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     future::Future,
-    io::Read,
+    io::{Read, Seek},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
     pin::Pin,
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command};
+use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command, time::Instant};
 
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 1024 * 1024;
@@ -36,25 +42,93 @@ pub trait Fetch: Send + Sync {
 /// Downloads over HTTPS only, following a few HTTPS redirects.
 pub struct HttpsFetch;
 
-fn https_url(input: &str) -> anyhow::Result<url::Url> {
-    let url = url::Url::parse(input)?;
+fn public_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [first, second, third, _] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || first == 0
+                || first >= 240
+                || (first == 100 && (64..128).contains(&second))
+                || (first == 198 && (18..20).contains(&second))
+                || (first == 192 && second == 0 && third == 0))
+        }
+        IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            let joined =
+                |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
+            let embedded = match segments {
+                [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
+                    Some(joined(high, low))
+                }
+                _ => v6.to_ipv4(),
+            };
+            match embedded {
+                Some(v4) => public_address(IpAddr::V4(v4)),
+                None => {
+                    !(v6.is_loopback()
+                        || v6.is_unspecified()
+                        || v6.is_multicast()
+                        || v6.is_unique_local()
+                        || v6.is_unicast_link_local()
+                        || segments[..2] == [0x64, 0xff9b]
+                        || segments[..2] == [0x2001, 0]
+                        || segments[0] & 0xffc0 == 0xfec0)
+                }
+            }
+        }
+    }
+}
+
+fn https_url(url: &url::Url) -> anyhow::Result<()> {
+    let public = match url.host() {
+        Some(url::Host::Domain(_)) => true,
+        Some(url::Host::Ipv4(address)) => public_address(IpAddr::V4(address)),
+        Some(url::Host::Ipv6(address)) => public_address(IpAddr::V6(address)),
+        None => false,
+    };
     anyhow::ensure!(
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none(),
-        "only credential-free HTTPS downloads are allowed"
+        url.scheme() == "https" && public && url.username().is_empty() && url.password().is_none(),
+        "only credential-free HTTPS downloads from a public address are allowed"
     );
-    Ok(url)
+    Ok(())
+}
+
+struct PublicResolver;
+
+impl reqwest_mcp::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest_mcp::dns::Name) -> reqwest_mcp::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 443))
+                .await?
+                .collect();
+            if addresses.is_empty() || !addresses.iter().all(|address| public_address(address.ip()))
+            {
+                return Err(format!("{host} does not resolve to public addresses only").into());
+            }
+            let addresses: reqwest_mcp::dns::Addrs = Box::new(addresses.into_iter());
+            Ok(addresses)
+        })
+    }
 }
 
 impl Fetch for HttpsFetch {
     fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
         Box::pin(async move {
-            let url = https_url(url)?;
+            let url = url::Url::parse(url)?;
+            https_url(&url)?;
             let redirects = reqwest_mcp::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
-                    attempt.stop()
+                if attempt.previous().len() >= 5 {
+                    attempt.error("the download was redirected too many times")
+                } else if let Err(error) = https_url(attempt.url()) {
+                    attempt.error(error.to_string())
                 } else {
                     attempt.follow()
                 }
@@ -62,6 +136,8 @@ impl Fetch for HttpsFetch {
             let client = reqwest_mcp::Client::builder()
                 .timeout(DOWNLOAD_TIMEOUT)
                 .redirect(redirects)
+                .no_proxy()
+                .dns_resolver(Arc::new(PublicResolver))
                 .build()?;
             let mut response = client.get(url).send().await?.error_for_status()?;
             let mut file = tokio::fs::File::create(destination).await?;
@@ -88,7 +164,7 @@ pub(super) enum Plan {
     },
     Archive {
         url: String,
-        sha256: Option<String>,
+        sha256: String,
         /// The program inside the unpacked archive.
         program: PathBuf,
         arguments: Vec<String>,
@@ -124,23 +200,30 @@ impl Plan {
     }
 }
 
-fn archive_is_zip(url: &str) -> Result<bool> {
-    let path = url::Url::parse(url)
-        .map_err(|_| AgentError::Invalid("the registry archive address is not a URL".into()))?
-        .path()
-        .to_ascii_lowercase();
-    if path.ends_with(".zip") {
-        return Ok(true);
-    }
-    if [".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar"]
-        .iter()
-        .any(|suffix| path.ends_with(suffix))
-    {
-        return Ok(false);
-    }
-    Err(AgentError::Unsupported(
-        "the registry archive is neither a tar nor a zip file".into(),
-    ))
+fn packing(url: &str) -> Result<Packing> {
+    let url = url::Url::parse(url)
+        .map_err(|_| AgentError::Invalid("the registry archive address is not a URL".into()))?;
+    Packing::of(url.path()).ok_or_else(|| {
+        AgentError::Unsupported("the registry archive is neither a .tar.gz nor a .zip file".into())
+    })
+}
+
+fn npm_name(name: &str) -> bool {
+    let (scope, package) = match name.strip_prefix('@') {
+        Some(scoped) => match scoped.split_once('/') {
+            Some((scope, package)) => (Some(scope), package),
+            None => return false,
+        },
+        None => (None, name),
+    };
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '_', '-'])
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~".contains(&b))
+    };
+    name.len() <= 214 && scope.is_none_or(part) && part(package)
 }
 
 /// A path that stays inside the folder it is joined to.
@@ -169,19 +252,19 @@ pub(super) fn plan(agent: &AgentManifest, platform: &str) -> Result<Plan> {
             agent.id
         ))),
         Some(DistributionChoice::Npx(target)) => {
-            // The package follows npm's own options on its command line, so
-            // it must not be readable as one of them.
-            let name = &target.package;
-            if name.is_empty()
-                || name.len() > 256
-                || name.starts_with('-')
-                || name.chars().any(|c| c.is_whitespace() || c.is_control())
-                || inside(package_name(name)).is_none()
-            {
-                return Err(invalid("its package name is not usable"));
+            let spec = &target.package;
+            let name = package_name(spec);
+            let exact = spec
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('@'))
+                == Some(agent.version.as_str());
+            if !npm_name(name) || !exact {
+                return Err(invalid(
+                    "its package is not one exact release of a registry package at the listed version",
+                ));
             }
             Ok(Plan::Package {
-                package: name.clone(),
+                package: spec.clone(),
                 arguments: target.args.clone(),
                 environment: target.env.clone(),
             })
@@ -191,12 +274,12 @@ pub(super) fn plan(agent: &AgentManifest, platform: &str) -> Result<Plan> {
                 .archive
                 .clone()
                 .ok_or_else(|| invalid("its binary names no archive"))?;
-            archive_is_zip(&url)?;
-            let sha256 = binary.sha256.clone();
-            if sha256
-                .as_ref()
-                .is_some_and(|sum| sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
+            packing(&url)?;
+            let sha256 = binary
+                .sha256
+                .clone()
+                .ok_or_else(|| invalid("its archive has no published SHA-256 to pin it"))?;
+            if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(invalid("its checksum is not a SHA-256"));
             }
             Ok(Plan::Archive {
@@ -230,6 +313,7 @@ async fn run(mut command: Command, what: &str) -> Result<()> {
         .spawn()
         .map_err(|error| AgentError::Install(format!("{what} could not start: {error}")))?;
     let mut tail = Vec::new();
+    let mut cut = false;
     if let Some(mut stderr) = child.stderr.take() {
         let mut buffer = [0_u8; 4096];
         loop {
@@ -240,15 +324,22 @@ async fn run(mut command: Command, what: &str) -> Result<()> {
             tail.extend_from_slice(&buffer[..read]);
             if tail.len() > KEPT_OUTPUT {
                 tail.drain(..tail.len() - KEPT_OUTPUT);
+                cut = true;
             }
         }
     }
     if child.wait().await?.success() {
         return Ok(());
     }
+    let printed = String::from_utf8_lossy(&tail);
+    let printed = if cut {
+        after_the_cut(&printed)
+    } else {
+        &printed
+    };
     Err(AgentError::Install(format!(
         "{what} failed: {}",
-        plain(&String::from_utf8_lossy(&tail))
+        plain(printed)
     )))
 }
 
@@ -278,6 +369,8 @@ async fn package(
         .arg("--prefix")
         .arg(staging)
         .arg("--ignore-scripts")
+        .arg("--no-audit")
+        .arg("--no-fund")
         .arg(package)
         .current_dir(staging);
     run(command, "npm install").await?;
@@ -293,7 +386,8 @@ async fn package(
     let installed = manifest["version"].as_str().unwrap_or_default();
     if installed != version {
         return Err(AgentError::Install(format!(
-            "npm installed {name} {installed}, not the registry's version {version}"
+            "npm installed {name} {}, not the registry's version {version}",
+            plain(installed)
         )));
     }
     let unscoped = name.rsplit('/').next().unwrap_or(name);
@@ -312,12 +406,11 @@ async fn package(
     Ok(Path::new("node_modules").join(".bin").join(program))
 }
 
-fn sha256(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)?;
+fn sha256(reader: &mut impl Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             return Ok(hex::encode(hasher.finalize()));
         }
@@ -325,55 +418,143 @@ fn sha256(path: &Path) -> Result<String> {
     }
 }
 
-async fn archive(
-    config: &AgentConfig,
-    url: &str,
-    expected: Option<&str>,
+fn checked_unpack(
+    download: &Path,
+    expected: &str,
+    packing: Packing,
     staging: &Path,
-) -> Result<Option<String>> {
-    let download = staging.join(".download");
-    config
-        .fetch
-        .fetch(url, &download, MAX_ARCHIVE)
-        .await
-        .map_err(|error| {
-            AgentError::Install(format!(
-                "the archive could not be downloaded: {}",
-                plain(&error.to_string())
-            ))
-        })?;
-    let digest = {
-        let download = download.clone();
-        tokio::task::spawn_blocking(move || sha256(&download))
-            .await
-            .map_err(|error| AgentError::Other(error.into()))??
-    };
-    if let Some(expected) = expected
-        && !expected.eq_ignore_ascii_case(&digest)
-    {
+    deadline: std::time::Instant,
+) -> Result<String> {
+    let mut file = std::fs::File::open(download)?;
+    let digest = sha256(&mut file)?;
+    if !expected.eq_ignore_ascii_case(&digest) {
         return Err(AgentError::Install(format!(
             "the archive does not match the registry checksum: expected {expected}, downloaded {digest}"
         )));
     }
-    let command = if archive_is_zip(url)? {
-        let mut command =
-            super::async_agent_process(tool(Path::new("unzip"), staging, "unpacking needs unzip")?);
-        command.arg("-q").arg(&download).arg("-d").arg(staging);
-        command
-    } else {
-        let mut command =
-            super::async_agent_process(tool(Path::new("tar"), staging, "unpacking needs tar")?);
-        command
-            .arg("-xf")
-            .arg(&download)
-            .arg("--no-same-owner")
-            .arg("-C")
-            .arg(staging);
-        command
+    file.rewind()?;
+    archive::unpack(packing, file, staging, deadline)?;
+    Ok(digest)
+}
+
+async fn archive(
+    config: &AgentConfig,
+    url: &str,
+    expected: &str,
+    staging: &Path,
+    deadline: Instant,
+) -> Result<String> {
+    let download = staging.join(".download");
+    match tokio::time::timeout_at(deadline, config.fetch.fetch(url, &download, MAX_ARCHIVE)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            return Err(AgentError::Install(format!(
+                "the archive could not be downloaded: {}",
+                plain(&error.to_string())
+            )));
+        }
+        Err(_) => return Err(AgentError::Install(archive::OUT_OF_TIME.into())),
+    }
+    let packing = packing(url)?;
+    let digest = {
+        let (download, expected, staging) =
+            (download.clone(), expected.to_owned(), staging.to_owned());
+        tokio::task::spawn_blocking(move || {
+            checked_unpack(&download, &expected, packing, &staging, deadline.into_std())
+        })
+        .await
+        .map_err(|error| AgentError::Other(error.into()))??
     };
-    run(command, "unpacking the archive").await?;
     std::fs::remove_file(&download)?;
-    Ok(expected.map(|_| digest))
+    Ok(digest)
+}
+
+fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(folder)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            let target = std::fs::read_link(&path)?;
+            hasher.update(format!("link\0{relative}\0{}\0", target.to_string_lossy()));
+        } else if metadata.is_dir() {
+            hasher.update(format!("folder\0{relative}\0"));
+            tree_entries(root, &path, hasher)?;
+        } else if metadata.is_file() {
+            #[cfg(unix)]
+            let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
+            #[cfg(not(unix))]
+            let mode = 0;
+            let content = sha256(&mut std::fs::File::open(&path)?)?;
+            hasher.update(format!("file\0{relative}\0{mode:o}\0{content}\0"));
+        } else {
+            return Err(AgentError::Install(format!(
+                "the install folder holds a special file: {relative}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn tree_digest(root: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    tree_entries(root, root, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(unix)]
+fn allow_writes(path: &Path, writable: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(path)?.permissions().mode();
+    let mode = if writable {
+        mode | 0o200
+    } else {
+        mode & !0o222
+    };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn allow_writes(path: &Path, writable: bool) -> std::io::Result<()> {
+    let mut permissions = std::fs::symlink_metadata(path)?.permissions();
+    permissions.set_readonly(!writable);
+    std::fs::set_permissions(path, permissions)
+}
+
+fn mark(folder: &Path, writable: bool) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            mark(&entry.path(), writable)?;
+        } else if !kind.is_symlink() {
+            allow_writes(&entry.path(), writable)?;
+        }
+    }
+    allow_writes(folder, writable)
+}
+
+pub(super) fn seal(folder: &Path) -> Result<()> {
+    Ok(mark(folder, false)?)
+}
+
+pub(super) fn remove(folder: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(folder) {
+        Ok(metadata) if metadata.is_dir() => {
+            mark(folder, true)?;
+            std::fs::remove_dir_all(folder)?;
+        }
+        Ok(_) => std::fs::remove_file(folder)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 pub(super) struct Fetched {
@@ -383,16 +564,19 @@ pub(super) struct Fetched {
     pub checksum: Option<String>,
 }
 
-/// Bring the planned files into `staging`. The caller bounds the time.
+/// Bring the planned files into `staging`, and stop by `deadline`.
 pub(super) async fn fetch(
     config: &AgentConfig,
     plan: &Plan,
     version: &str,
     staging: &Path,
+    deadline: Instant,
 ) -> Result<Fetched> {
     match plan {
         Plan::Package { package: name, .. } => Ok(Fetched {
-            program: package(config, name, version, staging).await?,
+            program: tokio::time::timeout_at(deadline, package(config, name, version, staging))
+                .await
+                .map_err(|_| AgentError::Install(archive::OUT_OF_TIME.into()))??,
             checksum: None,
         }),
         Plan::Archive {
@@ -401,7 +585,7 @@ pub(super) async fn fetch(
             program,
             ..
         } => Ok(Fetched {
-            checksum: archive(config, url, sha256.as_deref(), staging).await?,
+            checksum: Some(archive(config, url, sha256, staging, deadline).await?),
             program: program.clone(),
         }),
     }
@@ -411,16 +595,42 @@ pub(super) async fn fetch(
 mod tests {
     use super::*;
 
+    fn allowed(input: &str) -> bool {
+        url::Url::parse(input).is_ok_and(|url| https_url(&url).is_ok())
+    }
+
     #[test]
-    fn only_credential_free_https_addresses_are_downloaded() {
-        assert!(https_url("https://example.invalid/agent.tar.gz").is_ok());
+    fn only_credential_free_https_addresses_on_the_public_internet_are_downloaded() {
+        assert!(allowed("https://example.invalid/agent.tar.gz"));
+        assert!(allowed("https://93.184.216.34/agent.tar.gz"));
+        assert!(allowed("https://[64:ff9b::5db8:d822]/agent.tar.gz"));
         for refused in [
+            "https://[64:ff9b::7f00:1]/agent.tar.gz",
+            "https://[64:ff9b:1::5db8:d822]/agent.tar.gz",
+            "https://[2002:a00:8::1]/agent.tar.gz",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/agent.tar.gz",
+            "https://[::127.0.0.1]/agent.tar.gz",
+            "https://[fec0::1]/agent.tar.gz",
+            "https://198.18.0.1/agent.tar.gz",
+            "https://198.19.255.1/agent.tar.gz",
+            "https://192.0.0.8/agent.tar.gz",
             "http://example.invalid/agent.tar.gz",
             "file:///etc/passwd",
             "https://user:secret@example.invalid/agent.tar.gz",
             "not a url",
+            "https://127.0.0.1/agent.tar.gz",
+            "https://10.0.0.8/agent.tar.gz",
+            "https://172.20.1.1/agent.tar.gz",
+            "https://192.168.1.10/agent.tar.gz",
+            "https://169.254.169.254/latest/meta-data",
+            "https://100.100.1.1/agent.tar.gz",
+            "https://0.0.0.0/agent.tar.gz",
+            "https://[::1]/agent.tar.gz",
+            "https://[fe80::1]/agent.tar.gz",
+            "https://[fd00::1]/agent.tar.gz",
+            "https://[::ffff:127.0.0.1]/agent.tar.gz",
         ] {
-            assert!(https_url(refused).is_err(), "{refused}");
+            assert!(!allowed(refused), "{refused}");
         }
     }
 

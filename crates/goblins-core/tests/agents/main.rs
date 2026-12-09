@@ -126,6 +126,33 @@ struct Fixture {
     service: Arc<AgentService>,
 }
 
+fn local_config(root: &Path, fetch: Arc<LocalFetch>) -> AgentConfig {
+    AgentConfig {
+        npm: root.join("tools/npm"),
+        registry_url: REGISTRY_URL.into(),
+        fetch,
+        // A test changes the registry between two reads.
+        registry_max_age: std::time::Duration::ZERO,
+        agent_variables: json!({"fixture-agent": ["OPENROUTER_API_KEY"]}).to_string(),
+        ..AgentConfig::default()
+    }
+}
+
+fn writable(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        writable(self.root.path());
+    }
+}
+
 impl Fixture {
     async fn new() -> Self {
         Self::with(|_| {}).await
@@ -168,15 +195,7 @@ impl Fixture {
             .unwrap();
         catalog.set_runtime_support(acp_support()).unwrap();
         let fetch = Arc::new(LocalFetch::default());
-        let mut config = AgentConfig {
-            npm: tools.join("npm"),
-            registry_url: REGISTRY_URL.into(),
-            fetch: fetch.clone(),
-            // A test changes the registry between two reads.
-            registry_max_age: std::time::Duration::ZERO,
-            agent_variables: json!({"fixture-agent": ["OPENROUTER_API_KEY"]}).to_string(),
-            ..AgentConfig::default()
-        };
+        let mut config = local_config(root.path(), fetch.clone());
         configure(&mut config);
         // The chat service needs some program as its wrapper; no test here lets Herdr run it.
         let chats = ChatService::open(sessions.clone(), tools.join("npm"))
@@ -306,7 +325,7 @@ impl Fixture {
             self.chats.clone(),
             catalog.clone(),
             self.environment.clone(),
-            AgentConfig::default(),
+            local_config(self.root.path(), self.fetch.clone()),
         )
         .await
         .unwrap();

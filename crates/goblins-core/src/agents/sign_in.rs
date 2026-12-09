@@ -7,8 +7,8 @@
 //! owner types into Herdr's terminal and the engine never reads what is typed.
 
 use super::{
-    AgentError, AgentService, AgentState, AgentStatus, InstallRecord, Result, SignInKind,
-    SignInMethod,
+    AgentError, AgentService, AgentState, AgentStatus, Event, InstallRecord, Result, SignInKind,
+    SignInMethod, life,
     login::{LOGIN_COMMAND, LoginLaunch},
     safe_id,
 };
@@ -111,6 +111,19 @@ fn login_launch(
     })
 }
 
+fn advertised<'a>(
+    methods: &'a [SignInMethod],
+    agent_id: &str,
+    method_id: &str,
+) -> Result<&'a SignInMethod> {
+    methods
+        .iter()
+        .find(|method| method.id == method_id)
+        .ok_or_else(|| {
+            AgentError::Invalid(format!("{agent_id} does not advertise that sign-in method"))
+        })
+}
+
 impl AgentService {
     /// Sign an agent in with one of the methods it advertises. Without a
     /// method the only one is used, or the choices are returned when there are
@@ -126,18 +139,24 @@ impl AgentService {
         let _guard = self.mutations.lock().await;
         let request = json!({"method_id": method_id});
         let done = match self
-            .begin(operation_id, agent_id, "sign_in", request)
+            .recorded(operation_id, agent_id, "sign_in", &request)
             .await?
         {
             Some(recorded) => recorded?,
             None => {
+                let (_, record) = self.signing_in(agent_id).await?;
+                if let (Some(id), Some(report)) = (method_id, &record.report) {
+                    advertised(&report.sign_in_methods, agent_id, id)?;
+                }
+                self.begin(operation_id, agent_id, "sign_in", &request)
+                    .await?;
                 let result = self.sign_in_locked(agent_id, method_id).await;
                 self.finish(operation_id, result.as_ref().map(Value::clone))
                     .await?;
                 result?
             }
         };
-        let (agent, record) = self.active(agent_id).await?;
+        let (agent, record) = self.signing_in(agent_id).await?;
         let text = |name: &str| done[name].as_str().map(str::to_owned);
         Ok(SignIn {
             agent,
@@ -151,13 +170,25 @@ impl AgentService {
         })
     }
 
+    async fn signing_in(&self, agent_id: &str) -> Result<(AgentStatus, InstallRecord)> {
+        let status = self.status(agent_id).await?;
+        let Some(version) = life::awaits_sign_in(&status).map(str::to_owned) else {
+            return self.active(agent_id).await;
+        };
+        let record = self
+            .install_record(agent_id, &version)
+            .await?
+            .ok_or_else(|| AgentError::NotFound(format!("{agent_id} {version}")))?;
+        Ok((status, record))
+    }
+
     async fn sign_in_locked(&self, agent_id: &str, method_id: Option<&str>) -> Result<Value> {
-        let (mut status, mut record) = self.active(agent_id).await?;
+        let (mut status, mut record) = self.signing_in(agent_id).await?;
         if record.report.is_none() {
             // Its methods are not known until it has answered a probe.
             let found = self.negotiate(&record, None).await?;
-            self.apply(status, record, found).await?;
-            (status, record) = self.active(agent_id).await?;
+            self.probed(record, found).await?;
+            (status, record) = self.signing_in(agent_id).await?;
         }
         let methods = record
             .report
@@ -165,14 +196,7 @@ impl AgentService {
             .map(|report| report.sign_in_methods.clone())
             .unwrap_or_default();
         let method = match method_id {
-            Some(id) => methods
-                .iter()
-                .find(|method| method.id == id)
-                .ok_or_else(|| {
-                    AgentError::Invalid(format!(
-                        "{agent_id} does not advertise that sign-in method"
-                    ))
-                })?,
+            Some(id) => advertised(&methods, agent_id, id)?,
             None => match methods.as_slice() {
                 [only] => only,
                 [] => {
@@ -187,12 +211,13 @@ impl AgentService {
             SignInKind::Agent => {
                 let limit = self.config.sign_in_timeout;
                 let found = self.negotiate(&record, Some((&method.id, limit))).await?;
-                let status = self.apply(status, record, found).await?;
-                let outcome = if status.state == AgentState::Ready {
+                let outcome = if found.state() == AgentState::Ready {
                     SignInOutcome::SignedIn
                 } else {
                     SignInOutcome::NotSignedIn
                 };
+                self.probed(record, found).await?;
+                self.switch_when_quiet(agent_id).await?;
                 Ok(json!({"outcome": outcome, "method_id": method.id}))
             }
             SignInKind::Terminal => self.start_login(status, record, &method.id).await,
@@ -221,7 +246,7 @@ impl AgentService {
         let program = record.program.clone();
         let agent_id = record.agent_id.clone();
         let launch = record.clone();
-        let mut status = self.apply(status, record, found).await?;
+        self.probed(record, found).await?;
         let (Some(method), Some(program)) = (method, program) else {
             return Err(AgentError::Conflict(
                 "the agent no longer offers this terminal sign-in".into(),
@@ -256,13 +281,12 @@ impl AgentService {
                 priority: 0,
             })
             .await?;
-        status.sign_in = Some(PendingSignIn {
+        let started = Event::LoginStarted(PendingSignIn {
             session_id: session_id.clone(),
             method_id: method_id.to_owned(),
             started_at_ms: now_ms(),
         });
-        status.updated_at_ms = now_ms();
-        self.save_status(&status).await?;
+        self.record_event(&agent_id, &status.name, &started).await?;
         Ok(json!({
             "outcome": SignInOutcome::TerminalStarted,
             "method_id": method_id,
@@ -272,27 +296,28 @@ impl AgentService {
 
     /// Once an agent's login terminal has ended, the agent is probed again,
     /// so its state is what it now reports.
-    pub(super) async fn finish_logins(&self) -> Result<()> {
-        for waiting in self.statuses().await? {
-            let Some(pending) = &waiting.sign_in else {
-                continue;
-            };
-            let ended = match self.sessions.status(&pending.session_id).await {
-                Ok(session) => {
-                    matches!(session.launch_state.as_str(), "finished" | "cancelled")
-                        && !session.reservation_held
-                }
-                Err(SessionError::NotFound(_)) => true,
-                Err(error) => return Err(error.into()),
-            };
-            if !ended {
-                continue;
+    pub(super) async fn finish_login(&self, agent_id: &str) -> Result<()> {
+        let waiting = self.status(agent_id).await?;
+        let Some(pending) = &waiting.sign_in else {
+            return Ok(());
+        };
+        let ended = match self.sessions.status(&pending.session_id).await {
+            Ok(session) => {
+                matches!(session.launch_state.as_str(), "finished" | "cancelled")
+                    && !session.reservation_held
             }
-            let (mut status, record) = self.active(&waiting.id).await?;
-            status.sign_in = None;
-            let found = self.negotiate(&record, None).await?;
-            self.apply(status, record, found).await?;
+            Err(SessionError::NotFound(_)) => true,
+            Err(error) => return Err(error.into()),
+        };
+        if !ended {
+            return Ok(());
         }
+        let (_, record) = self.signing_in(agent_id).await?;
+        let found = self.negotiate(&record, None).await?;
+        self.probed(record, found).await?;
+        self.record_event(agent_id, &waiting.name, &Event::LoginEnded)
+            .await?;
+        self.switch_when_quiet(agent_id).await?;
         Ok(())
     }
 }

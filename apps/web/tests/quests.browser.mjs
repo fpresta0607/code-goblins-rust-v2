@@ -20,7 +20,7 @@ fixture.question.answer = { kind: "skip" };
 fixture.isScriptingTurns = true;
 
 const turn = (id, state) => ({ id, session_id: `${id}-session`, state, text: "", created_at_ms: 1, updated_at_ms: 1 });
-const chat = (id, kind, state) => ({ id, title: id, kind, cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: Date.now(), turns: [turn(`${id}-turn`, state)], takeovers: [] });
+const chat = (id, name, kind, state) => ({ id, name, title: id, kind, cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: Date.now(), turns: [turn(`${id}-turn`, state)], takeovers: [] });
 const task = (id, title, parts) => ({
   id,
   project_id: "atlas",
@@ -43,15 +43,19 @@ const task = (id, title, parts) => ({
   ...parts,
 });
 const ran = (id, name, summary, evidence) => ({ id, name, result: "passed", summary, ran_by: { kind: "engine" }, commit: COMMIT, evidence: { receipt_id: `receipt-${id}`, findings: [], ...evidence } });
+const notRun = (id, name, stepId) => ({ id, name, result: "not_run", ran_by: { kind: "goblin", step_id: stepId } });
 
 chats.push(
-  { ...chat("ceo-chat", "claude_code", "completed"), title: "Goblin CEO", turns: [{ ...turn("ceo-startup-v1", "completed"), text: "Start the workshop." }] },
-  chat("planner-chat", "claude_code", "completed"),
-  chat("pip-chat", "codex", "completed"),
-  chat("moss-chat", "claude_code", "running"),
-  chat("checkout-plan", "codex", "completed"),
-  chat("checkout-build", "codex", "completed"),
-  chat("export-plan", "codex", "queued"),
+  { ...chat("ceo-chat", null, "claude_code", "completed"), title: "Goblin CEO", turns: [{ ...turn("ceo-startup-v1", "completed"), text: "Start the workshop." }] },
+  chat("planner-chat", "Iris", "claude_code", "completed"),
+  chat("pip-chat", "Pip", "codex", "completed"),
+  chat("moss-chat", "Moss", "claude_code", "running"),
+  chat("checkout-plan", "Hazel", "codex", "completed"),
+  chat("checkout-build", "Rollo", "codex", "completed"),
+  chat("export-plan", "Fern", "codex", "queued"),
+  chat("studio-plan", "Otis", "codex", "running"),
+  chat("ghost-plan", null, "codex", "running"),
+  chat("polish-plan", null, "codex", "completed"),
 );
 fixture.ceoFixture = { project_id: "atlas", chat_id: "ceo-chat" };
 fixture.turnEvents.set("ceo-startup-v1", [{ seq: 1, turn_id: "ceo-startup-v1", kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
@@ -64,7 +68,6 @@ const login = task("login-fix", "Login timeout fix", {
     { id: "plan", kind: "plan", state: "completed", chat_id: "planner-chat" },
     { id: "build", kind: "implement", state: "completed", chat_id: "pip-chat" },
     { id: "review", kind: "review", state: "running", chat_id: "moss-chat" },
-    { id: "test", kind: "verify", state: "running", gate_id: "verify-login" },
   ],
 });
 tasks.push(
@@ -83,7 +86,17 @@ tasks.push(
     waiting_reason: "Waiting for 2 GiB of available capacity.",
     steps: [{ id: "plan", kind: "plan", state: "queued", chat_id: "export-plan" }],
   }),
-  task("polish", "Polish the footer", { state: "uncertain", created_at_ms: 6 }),
+  task("polish", "Polish the footer", {
+    state: "uncertain",
+    created_at_ms: 6,
+    steps: [
+      { id: "plan", kind: "plan", state: "completed", chat_id: "polish-plan" },
+      { id: "build", kind: "implement", state: "uncertain" },
+    ],
+  }),
+  task("release-notes", "Write the release notes", { state: "preparing", created_at_ms: 5 }),
+  task("studio-cleanup", "Tidy the palette", { project_id: "studio", created_at_ms: 10, steps: [{ id: "plan", kind: "plan", state: "running", chat_id: "studio-plan" }] }),
+  task("ghost-quest", "Rename the exports", { project_id: "unregistered", created_at_ms: 11, steps: [{ id: "plan", kind: "plan", state: "running", chat_id: "ghost-plan" }] }),
 );
 fixture.plans.push({
   id: "plan-checkout",
@@ -115,12 +128,19 @@ gates.push({
   created_at_ms: 1,
   updated_at_ms: 1,
 });
+const testStage = {
+  step_id: "test",
+  kind: "verify",
+  depends_on: ["build"],
+  checks: [notRun("acceptance-tests", "Acceptance tests", "test"), notRun("product-test", "Product test", "test")],
+};
 const loginChecks = {
   tier: "standard",
   stages: [
-    { step_id: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
+    { step_id: "plan", kind: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
     {
       step_id: "build",
+      kind: "implement",
       depends_on: ["plan"],
       checks: [
         ran("type-check", "Type check", undefined, { command: ["npx", "tsc", "--noEmit"] }),
@@ -130,27 +150,11 @@ const loginChecks = {
     },
     {
       step_id: "review",
+      kind: "review",
       depends_on: ["build"],
-      checks: [
-        { ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } },
-        { id: "security-review", name: "Security review", result: "not_run", ran_by: { kind: "goblin", step_id: "review" } },
-      ],
+      checks: [{ ...ran("independent-review", "Review", "approved", {}), ran_by: { kind: "goblin", step_id: "review" } }, notRun("security-review", "Security review", "review")],
     },
-    {
-      step_id: "test",
-      depends_on: ["build"],
-      checks: [
-        {
-          ...ran("acceptance-tests", "Acceptance tests", "1 of 4 failed", {
-            command: ["npm", "run", "test:browser"],
-            output: "login keeps the session after 30 minutes\nexpected the dashboard, found the sign-in page",
-            findings: ["The refresh timer starts after the token has expired"],
-          }),
-          result: "failed",
-        },
-        { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "goblin", step_id: "test" } },
-      ],
-    },
+    testStage,
   ],
 };
 questChecks.set("login-fix", loginChecks);
@@ -160,6 +164,7 @@ rules.set("atlas", [
   { id: "new-documents", name: "New documents", count: 0, previous_count: 0 },
   { id: "engine-sleeps", name: "Engine sleeps", count: 12, previous_count: 11 },
 ]);
+rules.set("studio", []);
 
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
@@ -187,25 +192,33 @@ function outsideViewport() {
     .map(({ element }) => `${element.tagName.toLowerCase()}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}`);
 }
 
+const checkDesign = async (label) => {
+  await page.mouse.move(0, 0);
+  await settle();
+  const found = await page.evaluate(inspectUi);
+  for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${label}: ${rule}`);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: no sideways scroll`);
+  assert.deepEqual(await page.evaluate(outsideViewport), [], `${label}: every control is on screen`);
+};
+
+const picture = async (name, viewport) => {
+  if (!output) return;
+  await mkdir(output, { recursive: true });
+  await page.setViewportSize({ width: viewport.width, height: PICTURE_HEIGHT });
+  await settle();
+  await page.screenshot({ path: path.join(output, `${name}.png`) });
+  await page.setViewportSize(viewport);
+};
+
 const review = async (name) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
     for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
       await page.setViewportSize(viewport);
       await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
-      await page.getByRole("group", { name: "Quests", exact: true }).waitFor();
-      await page.mouse.move(0, 0);
-      await settle();
-      const found = await page.evaluate(inspectUi);
-      for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${name} ${theme} ${label}: ${rule}`);
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${theme} ${label}: no sideways scroll`);
-      assert.deepEqual(await page.evaluate(outsideViewport), [], `${name} ${theme} ${label}: every control is on screen`);
-      if (output) {
-        await mkdir(output, { recursive: true });
-        await page.setViewportSize({ width: viewport.width, height: PICTURE_HEIGHT });
-        await settle();
-        await page.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
-      }
+      await page.locator('[data-feature="quests"]').waitFor();
+      await checkDesign(`${name} ${theme} ${label}`);
+      await picture(`${name}-${theme}-${label}`, viewport);
     }
   }
   await setTheme("night");
@@ -213,60 +226,120 @@ const review = async (name) => {
   await expect(crew).toHaveCount(1);
 };
 
-const top = async (locator) => (await locator.boundingBox()).y;
+const box = async (locator) => locator.boundingBox();
 
 try {
   await page.goto(origin);
   await page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
   await crew.getByRole("button", { name: /^Login timeout fix/ }).waitFor();
+  if (output) {
+    await mkdir(output, { recursive: true });
+    for (const theme of ["night", "light"]) {
+      await setTheme(theme);
+      await settle();
+      await crew.screenshot({ path: path.join(output, `crew-sidebar-${theme}.png`) });
+    }
+    await setTheme("night");
+  }
+  const sidebarFrames = await crew.locator("picture img").evaluateAll((images) => images.map((image) => image.parentElement.parentElement.getBoundingClientRect().width));
+  assert.ok(sidebarFrames.length > 0 && sidebarFrames.every((width) => width === 48), "every goblin in the crew sits in the same frame");
 
   await crew.getByRole("button", { name: "Search", exact: true }).click();
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
   await launcher.getByRole("button", { name: "Quests", exact: true }).click();
-  const tile = page.getByRole("region", { name: "Quests", exact: true });
-  const quests = tile.getByRole("group", { name: "Quests", exact: true });
-  const questRow = (title) => quests.getByRole("button", { name: new RegExp(`^${title}`) });
+  const tile = page.locator('[data-feature="quests"]');
+  const questRow = (title) => tile.getByRole("button", { name: new RegExp(`^${title}`) });
+  const projectGroup = (name) => tile.getByRole("group", { name, exact: true });
 
-  for (const title of ["Login timeout fix", "Checkout retry", "Export speed", "Polish the footer", "Show the retry banner"]) await questRow(title).waitFor();
-  await expect(questRow("Login timeout fix")).toContainText("Reviewer");
-  await expect(questRow("Login timeout fix")).toContainText("Atlas");
+  for (const title of ["Login timeout fix", "Checkout retry", "Export speed", "Polish the footer", "Write the release notes", "Show the retry banner", "Tidy the palette", "Rename the exports"]) await questRow(title).waitFor();
+  assert.deepEqual(
+    await tile.locator('[data-feature="quest-project"] > h3').allTextContents(),
+    ["Studio", "Atlas"],
+    "each project sits where its newest quest falls",
+  );
+  assert.deepEqual(
+    await projectGroup("Atlas").getByRole("button", { name: /./ }).evaluateAll((buttons) => buttons.map((button) => button.textContent.trim().split(/\s/)[0])),
+    ["Login", "Checkout", "Export", "Polish", "Write", "Show"],
+    "quests within a project are newest first, then the planned ones",
+  );
+  await expect(projectGroup("Studio").getByRole("button", { name: /^Tidy the palette/ })).toBeVisible();
+  const ghost = questRow("Rename the exports");
+  await expect(tile.locator('[data-feature="quest-project"]').getByRole("button", { name: /^Rename the exports/ })).toHaveCount(0);
+  assert.ok((await box(ghost)).y > (await box(projectGroup("Atlas"))).y, "a quest whose project the engine does not report goes last");
+
+  await expect(questRow("Login timeout fix")).toContainText("Moss");
+  await expect(questRow("Login timeout fix")).not.toContainText("Atlas");
+  await expect(questRow("Login timeout fix")).toHaveAccessibleName("Login timeout fix, Moss, Reviewer, working");
+  await expect(questRow("Rename the exports")).toContainText("Planner");
   await expect(questRow("Export speed")).toContainText("Waiting for 2 GiB of available capacity.");
-  await expect(questRow("Export speed")).not.toContainText("Planner");
   await expect(questRow("Show the retry banner")).toContainText("waiting for recorded Ready dependencies");
   await expect(questRow("Polish the footer").getByRole("img", { name: "waiting", exact: true })).toBeVisible();
-  await expect(questRow("Polish the footer")).toContainText("Goblin");
+  await expect(questRow("Polish the footer")).toContainText("Builder");
+  await expect(questRow("Checkout retry")).toContainText("Rollo");
+  await expect(questRow("Checkout retry")).toHaveAccessibleName("Checkout retry, Rollo, Tester, failed");
+  await expect(questRow("Write the release notes")).toContainText("Goblin");
   await expect(questRow("Polish the footer")).not.toContainText("waiting");
-  await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "false");
 
-  const rulesGroup = tile.getByRole("group", { name: "Rules", exact: true });
-  await rulesGroup.getByText("9, was 11", { exact: true }).waitFor();
-  await rulesGroup.getByText("1,204, was 2,160", { exact: true }).waitFor();
-  await rulesGroup.getByText("none", { exact: true }).waitFor();
-  const slipped = rulesGroup.getByText("12, was 11", { exact: true });
-  await expect(slipped).toHaveCSS("color", NIGHT_DANGER);
-  await expect(rulesGroup.getByRole("img", { name: "slipped", exact: true })).toHaveCount(1);
+  const atlasRules = projectGroup("Atlas").getByRole("group", { name: "Rules", exact: true });
+  await atlasRules.getByText("9, was 11", { exact: true }).waitFor();
+  await atlasRules.getByText("1,204, was 2,160", { exact: true }).waitFor();
+  await atlasRules.getByText("none", { exact: true }).waitFor();
+  await expect(atlasRules.getByText("12, was 11", { exact: true })).toHaveCSS("color", NIGHT_DANGER);
+  await expect(atlasRules.getByRole("img", { name: "slipped", exact: true })).toHaveCount(1);
+  await expect(atlasRules).not.toContainText("Atlas");
+  await projectGroup("Studio").getByRole("group", { name: "Rules", exact: true }).getByText("No rules yet", { exact: true }).waitFor();
   await review("quests-list");
 
   await questRow("Login timeout fix").click();
   await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "true");
   const map = tile.getByRole("group", { name: "Stages of Login timeout fix", exact: true });
   const stage = (name) => map.getByRole("button", { name: new RegExp(`^${name} `) });
+  const linesInto = (name) => stage(name).locator("xpath=..").locator("i.stage-line");
   await tile.getByText("Standard checking", { exact: true }).waitFor();
-  await expect(stage("Plan")).toContainText("Plan");
+  await expect(map).toHaveAttribute("data-direction", "across");
   await expect(stage("Plan").getByRole("img", { name: "1 check: 1 passed", exact: true })).toBeAttached();
   await expect(stage("Build").getByRole("img", { name: "3 checks: 3 passed", exact: true })).toBeAttached();
   await expect(stage("Review").getByRole("img", { name: "working", exact: true })).toBeVisible();
-  await expect(stage("Test").getByRole("img", { name: "2 checks: 1 failed, 1 not run", exact: true })).toBeAttached();
-  assert.equal(await top(stage("Review")), await top(stage("Test")), "stages that run together sit side by side");
-  assert.ok((await top(stage("Build"))) < (await top(stage("Review"))), "a stage sits below the stage it waits for");
-  await expect(stage("Test")).toHaveAttribute("aria-current", "true");
+  await expect(stage("Test").getByRole("img", { name: "2 checks: 2 not run", exact: true })).toBeAttached();
+  const [buildBox, reviewBox, testBox] = [await box(stage("Build")), await box(stage("Review")), await box(stage("Test"))];
+  assert.equal(reviewBox.x, testBox.x, "stages that run together share a column");
+  assert.ok(testBox.y > reviewBox.y && reviewBox.x > buildBox.x, "the map runs left to right and branches down");
+  await expect(stage("Review")).toHaveAttribute("aria-current", "true");
+  await expect(linesInto("Review").first()).toHaveAttribute("data-reached", "true");
+  await expect(linesInto("Test").first()).toHaveAttribute("data-reached", "false");
+  await expect(map.locator("i.stage-line").first()).toHaveCSS("transition-duration", "0.18s");
 
-  const testChecks = tile.getByRole("group", { name: "Test checks", exact: true });
-  const acceptance = testChecks.getByRole("button", { name: /^Acceptance tests/ });
-  await expect(acceptance).toContainText("Engine on 4f2a91c");
-  await expect(acceptance).toContainText("1 of 4 failed");
-  await expect(testChecks.getByText("Product test", { exact: true })).toBeVisible();
-  await expect(testChecks.getByRole("button", { name: /^Product test/ })).toHaveCount(0);
+  await expect(stage("Review")).toHaveAccessibleName(/^Review .*Moss the reviewer/);
+  await expect(stage("Plan")).toHaveAccessibleName(/Iris the planner/);
+  await expect(stage("Test")).not.toHaveAccessibleName(/the tester/);
+  const reviewChecks = tile.getByRole("group", { name: "Review checks", exact: true });
+  await expect(reviewChecks.locator("div").first()).toContainText("Moss the reviewer");
+  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Run by Moss on commit 4f2a91c");
+  await expect(reviewChecks.getByText("Security review", { exact: true })).toBeVisible();
+  await expect(reviewChecks.getByRole("button", { name: /^Security review/ })).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.questsWereNotReloaded = true;
+  });
+  login.steps[2].state = "completed";
+  login.steps.push({ id: "test", kind: "verify", state: "running", gate_id: "verify-login" });
+  login.updated_at_ms = 20;
+  testStage.checks = [
+    {
+      ...ran("acceptance-tests", "Acceptance tests", "1 of 4 failed", {
+        command: ["npm", "run", "test:browser"],
+        output: "login keeps the session after 30 minutes\nexpected the dashboard, found the sign-in page",
+        findings: ["The refresh timer starts after the token has expired"],
+      }),
+      result: "failed",
+    },
+    notRun("product-test", "Product test", "test"),
+  ];
+  await expect(stage("Review").getByRole("img", { name: "done", exact: true })).toBeVisible();
+  await expect(stage("Test").getByRole("img", { name: "working", exact: true })).toBeVisible();
+  await expect(linesInto("Test").first()).toHaveAttribute("data-reached", "true");
+  await expect(stage("Test").getByRole("img", { name: "2 checks: 1 failed, 1 not run", exact: true })).toBeAttached();
+  assert.equal(await page.evaluate(() => window.questsWereNotReloaded), true, "the map changed without a reload");
 
   await stage("Build").focus();
   await page.keyboard.press("Enter");
@@ -276,40 +349,95 @@ try {
   await expect(stage("Build")).toHaveAttribute("aria-current", "true");
 
   await stage("Test").click();
+  const testChecks = tile.getByRole("group", { name: "Test checks", exact: true });
+  const acceptance = testChecks.getByRole("button", { name: /^Acceptance tests/ });
+  await expect(acceptance).toContainText("Run by the engine on commit 4f2a91c");
+  await expect(acceptance).toContainText("1 of 4 failed");
   await acceptance.focus();
   await page.keyboard.press("Space");
   await expect(acceptance).toHaveAttribute("aria-expanded", "true");
   await testChecks.getByText("npm run test:browser").first().waitFor();
   await testChecks.getByText("expected the dashboard, found the sign-in page", { exact: true }).waitFor();
-  await testChecks.getByText("The refresh timer starts after the token has expired", { exact: true }).waitFor();
   await testChecks.getByText("receipt-acceptance-tests", { exact: true }).waitFor();
-  await review("quest-open");
+  await expect(testChecks).toContainText("1 failed, 1 not run");
+  await expect(testChecks.getByText("To be run by the tester", { exact: true })).toBeVisible();
+  assert.deepEqual(
+    await testChecks.locator("i.stage-rail").evaluateAll((rails) => rails.map((rail) => rail.dataset.reached)),
+    ["true", "false", "false"],
+    "the line is reached as far as the checks have run",
+  );
+  const blockResults = (blocks) => blocks.map((block) => (block.className.includes("bg-danger") ? "failed" : block.className.includes("bg-action") ? "passed" : "not run"));
+  assert.deepEqual(
+    await testChecks.locator("li > span > i:not(.stage-rail)").evaluateAll(blockResults),
+    await stage("Test").getByRole("img", { name: /checks?:/ }).locator("i").evaluateAll(blockResults),
+    "the blocks on the line are the blocks under the stage, in the same order",
+  );
+  await expect(acceptance.locator("xpath=ancestor::li[1]").locator("i:not(.stage-rail)")).toHaveCSS("outline-style", "solid");
+  await expect(acceptance).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const [rowBox, shellBox] = [await box(acceptance), await box(testChecks.locator('[data-feature="quest-check-evidence"] > div').first())];
+  assert.ok(shellBox.y - (rowBox.y + rowBox.height) >= 12, "the evidence is set apart from its check");
+
+  const showTimeline = async (name, viewport, isOpen) => {
+    await acceptance.blur();
+    for (const theme of ["night", "light"]) {
+      await setTheme(theme);
+      await expect(acceptance).toHaveAttribute("aria-expanded", String(isOpen));
+      await expect(testChecks.locator("i.stage-rail").first()).toBeVisible();
+      await checkDesign(`${name} ${theme}`);
+      await picture(`${name}-${theme}`, viewport);
+    }
+    await setTheme("night");
+  };
+  const reopenQuest = async () => {
+    await questRow("Login timeout fix").click();
+    await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "false");
+    await questRow("Login timeout fix").click();
+    await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "true");
+  };
+  const timelinePictures = async (isOpen) => {
+    const state = isOpen ? "check-open" : "check-closed";
+    await showTimeline(`open-quest-${state}-desktop`, DESKTOP, isOpen);
+    await page.setViewportSize(PHONE);
+    await expect(crew).toHaveCount(0);
+    if (isOpen) await acceptance.click();
+    await showTimeline(`open-quest-${state}-phone`, PHONE, isOpen);
+    await page.setViewportSize(DESKTOP);
+    await expect(crew).toHaveCount(1);
+    await tile.getByRole("button", { name: "New tile", exact: true }).click();
+    await launcher.waitFor();
+    await expect(map).toHaveAttribute("data-direction", "down");
+    if (isOpen) await acceptance.click();
+    const [narrowBuild, narrowReview, narrowTest] = [await box(stage("Build")), await box(stage("Review")), await box(stage("Test"))];
+    assert.ok(narrowReview.y > narrowBuild.y && narrowReview.y === narrowTest.y && narrowTest.x > narrowReview.x, "a narrow tile runs the map top to bottom and branches across");
+    await showTimeline(`open-quest-${state}-narrow`, DESKTOP, isOpen);
+    await launcher.getByRole("button", { name: "Close tile", exact: true }).click();
+    await expect(map).toHaveAttribute("data-direction", "across");
+    await reopenQuest();
+  };
+  await timelinePictures(true);
+  await timelinePictures(false);
 
   const motion = () =>
     map.evaluate((node) => ({
       animated: [...node.querySelectorAll("img")].filter((image) => !image.currentSrc.endsWith(".png")).length,
       moving: [...node.querySelectorAll(".pip")].filter((pip) => getComputedStyle(pip).animationName !== "none").length,
+      fading: [...node.querySelectorAll("i, .stage-line")].filter((piece) => parseFloat(getComputedStyle(piece).transitionDuration) > 0).length,
     }));
-  await expect.poll(motion, { message: "a working goblin acts out its work" }).toEqual({ animated: 2, moving: 6 });
+  await expect.poll(async () => (await motion()).animated, { message: "a working goblin acts out its work" }).toBe(1);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect.poll(motion, { message: "with reduced motion every goblin rests and no mark moves" }).toEqual({ animated: 0, moving: 0 });
+  await expect.poll(motion, { message: "with reduced motion every goblin rests and nothing moves" }).toEqual({ animated: 0, moving: 0, fading: 0 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-
-  login.steps[2].state = "completed";
-  login.updated_at_ms = 20;
-  loginChecks.stages[2].checks[1] = { ...ran("security-review", "Security review", undefined, {}), ran_by: { kind: "goblin", step_id: "review" } };
-  await expect(stage("Review").getByRole("img", { name: "done", exact: true })).toBeVisible();
-  await expect(stage("Review").getByRole("img", { name: "2 checks: 2 passed", exact: true })).toBeAttached();
 
   await questRow("Checkout retry").click();
   await expect(questRow("Login timeout fix")).toHaveAttribute("aria-expanded", "false");
   const checkoutMap = tile.getByRole("group", { name: "Stages of Checkout retry", exact: true });
   const checkoutStage = (name) => checkoutMap.getByRole("button", { name: new RegExp(`^${name} `) });
   await expect(checkoutStage("Test").getByRole("img", { name: "failed", exact: true })).toBeVisible();
-  assert.ok((await top(checkoutStage("Build"))) < (await top(checkoutStage("Test"))), "without a reported graph each stage follows the one before");
+  const [checkoutBuild, checkoutTest] = [await box(checkoutStage("Build")), await box(checkoutStage("Test"))];
+  assert.ok(checkoutTest.x > checkoutBuild.x && checkoutTest.y === checkoutBuild.y, "without a reported graph each stage follows the one before");
   await expect(tile.getByText("Standard checking", { exact: true })).toHaveCount(0);
   const gateCheck = tile.getByRole("group", { name: "Test checks", exact: true }).getByRole("button", { name: /^Project checks/ });
-  await expect(gateCheck).toContainText("Engine on 9b1d3e7");
+  await expect(gateCheck).toContainText("Run by the engine on commit 9b1d3e7");
   await expect(gateCheck).toContainText("failed");
   await gateCheck.click();
   await tile.getByText("cargo test checkout").first().waitFor();
@@ -325,13 +453,15 @@ try {
 
   await tile.getByRole("button", { name: "Close tile", exact: true }).click();
   await expect(tile).toHaveCount(0);
-  await crew.getByRole("button", { name: /^Polish the footer/ }).click();
-  await expect(questRow("Polish the footer")).toHaveAttribute("aria-expanded", "true");
+  await crew.getByRole("button", { name: /^Write the release notes/ }).click();
+  await expect(questRow("Write the release notes")).toHaveAttribute("aria-expanded", "true");
   await tile.getByText("No stages yet", { exact: true }).waitFor();
 
   assert.deepEqual(requests, [], "the Quests tile reads and never writes");
   assert.deepEqual(errors, []);
-  console.log("Quests browser check passed against the fixture controller: launcher and crew open the tile, waiting reasons, stage map with stages side by side, checks and evidence, checks not reported yet, rules, live state, keyboard, reduced motion, both themes at desktop and phone width.");
+  console.log(
+    "Quests browser check passed against the fixture controller: launcher and crew open the tile, quests and rules grouped by project, waiting reasons, a roadmap that branches and runs across or down by width, a stage finishing that extends the line live, checks as a timeline hanging from the chosen stage with evidence set apart, checks not reported yet, keyboard, reduced motion, both themes at desktop and phone width.",
+  );
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

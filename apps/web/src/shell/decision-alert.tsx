@@ -12,5 +12,5 @@ type DecisionAlertProps = {
 export function DecisionAlert({ decision, onDismiss }: DecisionAlertProps) {
   const { crewSources, openCommandCenter } = useShell();
   const summary = summarizeDecision(decision, crewSources);
-  return <AlertToast persona={summary.persona} state="waiting" title={summary.title} detail={summary.detail} onOpen={openCommandCenter} onDismiss={onDismiss} />;
+  return <AlertToast data-feature="alert" persona={summary.persona} state="waiting" title={summary.title} detail={summary.detail} onOpen={openCommandCenter} onDismiss={onDismiss} />;
 }

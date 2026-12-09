@@ -294,6 +294,7 @@ export interface SteeringOperation {
 }
 export interface Chat {
   id: string;
+  name?: string | null;
   title?: string | null;
   kind: "claude_code" | "codex" | "pi" | "acp";
   cwd: string;
