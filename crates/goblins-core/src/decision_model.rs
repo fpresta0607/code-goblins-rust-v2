@@ -115,8 +115,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                 WHEN json_extract(answer,'$.reason')='provider-rejected' THEN 'http_error'
                 WHEN json_extract(answer,'$.reason')='previous-call-uncertain' THEN 'previous_call_uncertain'
                 ELSE 'invalid_reply' END
-        FROM routing_decisions_v1;
-        DROP TABLE routing_decisions_v1;",
+        FROM routing_decisions_v1;",
         "CREATE TABLE decision_cards_v1(
             id TEXT PRIMARY KEY,
             created_at_ms INTEGER NOT NULL,
