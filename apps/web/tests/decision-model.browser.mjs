@@ -260,7 +260,7 @@ try {
   await expect(section.getByText(PRICED_OVER.name, { exact: true }), "the applied card's model is the owner's").toBeVisible();
   await expect(section).toContainText(`${PRICED_OVER.input_price} in, ${PRICED_OVER.output_price} out per million USD, over the ceiling`);
   await expect(section.getByText("14 of 100 calls", { exact: true })).toBeVisible();
-  await expect(section).toContainText("in 24 hours, 1 uncertain, 0.0031 USD spent, at most 0.0023 USD a call");
+  await expect(section, "the day's worst case shows exactly as the engine reports it").toContainText("in 24 hours, 1 uncertain, 0.0031 USD spent, at most 0.0023 USD a call, at most 0.46 USD a day");
   await expect(section.getByText("1 USD ceiling", { exact: true })).toBeVisible();
   await expect(section.getByText("Rate limited", { exact: true }), "the last failure is shown").toBeVisible();
   await expect(project(ATLAS.name)).toHaveAttribute("aria-checked", "true");
@@ -492,7 +492,7 @@ try {
       ...rest,
       model: { ...UNPRICED, is_owner_choice: true },
       choices: unpriced.choices.map((choice) => ({ ...choice, is_owner_choice: choice.id === UNPRICED.id })),
-      window: { calls: 2, uncertain: 0 },
+      window: { calls: 2, uncertain: 0, is_spend_bounded: false },
     },
     decisions: [],
   });
@@ -500,7 +500,7 @@ try {
   await expect(section.getByText(UNPRICED.name, { exact: true })).toBeVisible();
   await expect(section).toContainText("No price listed, over the ceiling");
   await expect(section.getByText("2 of 200 calls", { exact: true })).toBeVisible();
-  await expect(section.getByText("in 24 hours", { exact: true }), "an unpriced model's calls carry no money").toBeVisible();
+  await expect(section.getByText("in 24 hours, spend not bounded in money", { exact: true }), "an unpriced model's calls carry no money and say spend is not bounded").toBeVisible();
   await expect(section.getByText("Rate limited")).toHaveCount(0);
   await expect(section.getByText("No decisions yet", { exact: true })).toBeVisible();
   await review("decision-model-unpriced", '[data-feature="settings"]', section, openSettings);

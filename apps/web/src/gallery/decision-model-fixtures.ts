@@ -19,7 +19,7 @@ export const UNPRICED_MODEL: DecisionModel = {
   state: "off",
   model: { ...unpriced, is_owner_choice: true },
   choices: DECISION_MODEL.choices.map((choice) => ({ ...choice, is_owner_choice: choice.id === unpriced.id })),
-  window: { calls: 0, uncertain: 0 },
+  window: { calls: 0, uncertain: 0, is_spend_bounded: false },
   last_failure: undefined,
 };
 

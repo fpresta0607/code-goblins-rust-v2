@@ -64,12 +64,14 @@ export function callsName(model: DecisionModel): string {
 
 export function callsDetail(model: DecisionModel, timeZone?: string): string {
   const currency = priceCurrency(model);
-  const { uncertain, spent, worst_case_per_call: worstCase, frees_at_ms: freesAt } = model.window;
+  const { uncertain, spent, worst_case_per_call: worstCase, worst_case_per_day: worstDay, is_spend_bounded: isSpendBounded, frees_at_ms: freesAt } = model.window;
   return [
     "in 24 hours",
     uncertain > 0 ? `${uncertain} uncertain` : null,
     spent === undefined ? null : `${engineMoney(spent, currency)} spent`,
     worstCase === undefined ? null : `at most ${engineMoney(worstCase, currency)} a call`,
+    worstDay === undefined ? null : `at most ${engineMoney(worstDay, currency)} a day`,
+    isSpendBounded ? null : "spend not bounded in money",
     freesAt === undefined ? null : `frees ${formatFinished(freesAt, "en-US", timeZone)}`,
   ]
     .filter((part) => part !== null)

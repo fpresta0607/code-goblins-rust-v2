@@ -124,6 +124,8 @@ const decisionModelSchema = z
         uncertain: count,
         spent: money.optional(),
         worst_case_per_call: money.optional(),
+        worst_case_per_day: money.optional(),
+        is_spend_bounded: z.boolean(),
         frees_at_ms: time.optional(),
       })
       .strict(),

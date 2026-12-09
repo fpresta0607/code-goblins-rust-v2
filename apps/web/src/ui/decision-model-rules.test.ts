@@ -101,11 +101,15 @@ test("the ceiling is named with its currency, and its absence plainly", () => {
 
 test("today's calls are counted against the cap with what the engine reports of their cost", () => {
   assert.equal(callsName(MODEL), "14 of 200 calls");
-  assert.equal(callsDetail(MODEL, UTC), "in 24 hours, 1 uncertain, 0.0031 USD spent, at most 0.0023 USD a call, frees Dec 9, 2026, 12:00 AM");
+  assert.equal(callsDetail(MODEL, UTC), "in 24 hours, 1 uncertain, 0.0031 USD spent, at most 0.0023 USD a call, at most 0.46 USD a day, frees Dec 9, 2026, 12:00 AM");
 });
 
 test("an unpriced model's calls carry no money at all", () => {
-  assert.equal(callsDetail(withModel({ window: { calls: 3, uncertain: 0 } }), UTC), "in 24 hours");
+  assert.equal(callsDetail(withModel({ window: { calls: 3, uncertain: 0, is_spend_bounded: false } }), UTC), "in 24 hours, spend not bounded in money");
+});
+
+test("a day's worst case is shown exactly as the engine reports it", () => {
+  assert.equal(callsDetail(withModel({ window: { calls: 0, uncertain: 0, worst_case_per_day: 0.0000123, is_spend_bounded: true } }), UTC), "in 24 hours, at most 0.0000123 USD a day");
 });
 
 test("a grant says who made it and when, and a project not granted says nothing", () => {
