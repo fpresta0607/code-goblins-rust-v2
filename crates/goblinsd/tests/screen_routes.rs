@@ -13,9 +13,10 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
     fs,
+    io::Read,
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -24,6 +25,12 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, client_async,
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
+};
+use x11rb::{
+    connection::Connection,
+    protocol::xproto::{ConnectionExt as _, CreateGCAux, ImageFormat},
+    rust_connection::{DefaultStream, RustConnection},
+    wrapper::ConnectionExt as _,
 };
 
 const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
@@ -166,6 +173,44 @@ impl Fixture {
             .await
             .unwrap()
     }
+}
+
+fn paint_noise(socket: &Path) {
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let (stream, _) = DefaultStream::from_unix_stream(stream).unwrap();
+    let connection = RustConnection::connect_to_stream(stream, 0).unwrap();
+    let screen = &connection.setup().roots[0];
+    let (root, width, height, depth) = (
+        screen.root,
+        screen.width_in_pixels,
+        screen.height_in_pixels,
+        screen.root_depth,
+    );
+    let pen = connection.generate_id().unwrap();
+    connection
+        .create_gc(pen, root, &CreateGCAux::new())
+        .unwrap();
+    let mut noise = fs::File::open("/dev/urandom").unwrap();
+    let strip = 40;
+    for top in (0..height).step_by(usize::from(strip)) {
+        let mut pixels = vec![0; usize::from(width) * usize::from(strip) * 4];
+        noise.read_exact(&mut pixels).unwrap();
+        connection
+            .put_image(
+                ImageFormat::Z_PIXMAP,
+                root,
+                pen,
+                width,
+                strip,
+                0,
+                i16::try_from(top).unwrap(),
+                0,
+                depth,
+                &pixels,
+            )
+            .unwrap();
+    }
+    connection.sync().unwrap();
 }
 
 async fn next_text(viewer: &mut Viewer, kind: &str) -> Value {
@@ -372,4 +417,29 @@ async fn test_a_picture_that_made_room_is_gone_and_an_unknown_one_is_not_found()
     let said: Value = made_room.json().await.unwrap();
     assert_eq!(said["error"], goblins_core::shows::MADE_ROOM);
     assert_eq!(unknown.status().as_u16(), 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_noisy_screen_comes_out_at_half_size_and_says_so() {
+    let f = Fixture::new().await;
+    let socket = f
+        ._root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("screens/main/quest-1/x11/X47");
+    let calm = f.goblin_looks("calm-look").await;
+    tokio::task::spawn_blocking(move || paint_noise(&socket))
+        .await
+        .unwrap();
+
+    let noisy = f.goblin_looks("noisy-look").await;
+
+    assert_eq!(calm["picture"]["width"], 1280, "{calm}");
+    assert!(calm.get("note").is_none(), "{calm}");
+    assert_eq!(noisy["state"], "complete", "{noisy}");
+    assert_eq!(noisy["picture"]["width"], 640, "{noisy}");
+    assert_eq!(noisy["picture"]["height"], 400, "{noisy}");
+    assert_eq!(noisy["note"], goblins_core::computer::HALF_SIZE);
 }

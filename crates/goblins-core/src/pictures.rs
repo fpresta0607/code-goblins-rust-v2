@@ -4,7 +4,7 @@ use crate::{
     shows::MADE_ROOM,
     state::{Schema, StateStore},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rusqlite::params;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -27,6 +27,17 @@ pub(crate) const SCHEMA: Schema = Schema {
 pub const PICTURE_RETENTION_DAYS: i64 = 14;
 pub const PICTURE_RETENTION_MS: i64 = PICTURE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 pub const MAX_PICTURE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_TOOL_PICTURE_SIDE: u32 = 4096;
+pub const MAX_TOOL_PICTURE_PIXELS: u64 = 3840 * 2160;
+const ADAM7: [(u64, u64, u64, u64); 7] = [
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+];
 pub const MAX_RETURNED_PICTURE_TEXT: usize = 3 * 1024 * 1024;
 pub const SWEPT_PER_PASS: usize = 64;
 pub const REPLY_PICTURES: &str = "goblins_pictures";
@@ -83,7 +94,7 @@ impl PictureStore {
             "a tool picture is larger than {} MiB",
             MAX_PICTURE_BYTES / (1024 * 1024)
         );
-        let (media_type, width, height) = raster(bytes)?;
+        let (media_type, width, height) = check_picture(bytes)?;
         let picture = PictureRef {
             sha256: hex::encode(Sha256::digest(bytes)),
             media_type: media_type.into(),
@@ -316,6 +327,83 @@ pub fn kept_pictures(result: &Value) -> Vec<PictureRef> {
         .collect()
 }
 
+pub fn check_picture(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
+    let (media_type, width, height) = raster(bytes)?;
+    ensure!(
+        width <= MAX_TOOL_PICTURE_SIDE
+            && height <= MAX_TOOL_PICTURE_SIDE
+            && u64::from(width) * u64::from(height) <= MAX_TOOL_PICTURE_PIXELS,
+        "a tool picture is at most {MAX_TOOL_PICTURE_SIDE} pixels on a side and {MAX_TOOL_PICTURE_PIXELS} pixels in all, a 4K screen"
+    );
+    if media_type == "image/png" {
+        png_holds_its_pixels(bytes, width, height)?;
+    }
+    Ok((media_type, width, height))
+}
+
+fn png_holds_its_pixels(bytes: &[u8], width: u32, height: u32) -> Result<()> {
+    let mut at = 8;
+    let mut header = None;
+    let mut packed = Vec::new();
+    while at < bytes.len() {
+        let length = bytes.get(at..at + 4).context("a PNG chunk is cut short")?;
+        let length = usize::try_from(u32::from_be_bytes(length.try_into()?))?;
+        let kind = bytes
+            .get(at + 4..at + 8)
+            .context("a PNG chunk is cut short")?;
+        let data = bytes
+            .get(at + 8..at + 8 + length)
+            .context("a PNG chunk is cut short")?;
+        match kind {
+            b"IHDR" => header = Some(data),
+            b"IDAT" => packed.extend_from_slice(data),
+            b"IEND" => break,
+            _ => {}
+        }
+        at += length + 12;
+    }
+    let header = header.context("a PNG has no header")?;
+    ensure!(header.len() == 13, "a PNG header has the wrong length");
+    let channels = match (header[9], header[8]) {
+        (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) => 1,
+        (4, 8 | 16) => 2,
+        (2, 8 | 16) => 3,
+        (6, 8 | 16) => 4,
+        _ => bail!("a PNG's colour type and bit depth do not fit together"),
+    };
+    let bits = u64::from(header[8]) * channels;
+    let rows = |width: u64, height: u64| {
+        if width == 0 {
+            0
+        } else {
+            height * (1 + (width * bits).div_ceil(8))
+        }
+    };
+    let (width, height) = (u64::from(width), u64::from(height));
+    let expected = match header[12] {
+        0 => rows(width, height),
+        1 => ADAM7
+            .iter()
+            .map(|&(x, y, step_x, step_y)| {
+                rows(
+                    width.saturating_sub(x).div_ceil(step_x),
+                    height.saturating_sub(y).div_ceil(step_y),
+                )
+            })
+            .sum(),
+        _ => bail!("a PNG's interlace method is unknown"),
+    };
+    let unpacked = std::io::copy(
+        &mut flate2::read::ZlibDecoder::new(packed.as_slice()).take(expected + 1),
+        &mut std::io::sink(),
+    )?;
+    ensure!(
+        unpacked == expected,
+        "a PNG's pixel data does not match the size its header gives"
+    );
+    Ok(())
+}
+
 pub fn png(width: u32, height: u32, colors: &[u8]) -> Result<Vec<u8>> {
     let row = usize::try_from(width)? * 3;
     ensure!(
@@ -494,6 +582,65 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(flooded, 2);
+    }
+
+    fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut chunk = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(data);
+        chunk.extend_from_slice(&[0; 4]);
+        chunk
+    }
+
+    fn handmade_png(width: u32, height: u32, interlace: u8, pixel_data: &[u8]) -> Vec<u8> {
+        let mut header = width.to_be_bytes().to_vec();
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, 2, 0, 0, interlace]);
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        packed.write_all(pixel_data).unwrap();
+        let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+        picture.extend(chunk(b"IHDR", &header));
+        picture.extend(chunk(b"IDAT", &packed.finish().unwrap()));
+        picture.extend(chunk(b"IEND", &[]));
+        picture
+    }
+
+    #[test]
+    fn a_tool_picture_is_at_most_a_4k_screen() {
+        for (width, height, is_kept) in [
+            (4096, 2025, true),
+            (4097, 1, false),
+            (1, 4097, false),
+            (4096, 2026, false),
+            (3840, 2161, false),
+        ] {
+            let pixel_data = if is_kept {
+                vec![0; usize::try_from(height * (1 + width * 3)).unwrap()]
+            } else {
+                Vec::new()
+            };
+
+            let found = check_picture(&handmade_png(width, height, 0, &pixel_data));
+
+            assert_eq!(found.is_ok(), is_kept, "{width}x{height}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_png_holds_exactly_the_pixels_its_header_gives() {
+        let exact = handmade_png(4, 4, 0, &[0; 4 * 13]);
+        let flood = handmade_png(4, 4, 0, &vec![0; 16 * 1024 * 1024]);
+        let short = handmade_png(4, 4, 0, &[0; 4 * 13 - 1]);
+        let interlaced = handmade_png(1, 1, 1, &[0, 10, 20, 30]);
+        let interlaced_flood = handmade_png(1, 1, 1, &[0; 5]);
+
+        assert!(check_picture(&exact).is_ok());
+        assert!(check_picture(&png(4, 4, &[7; 48]).unwrap()).is_ok());
+        assert!(check_picture(&interlaced).is_ok());
+        for refused in [flood, short, interlaced_flood] {
+            let said = check_picture(&refused).unwrap_err().to_string();
+            assert!(said.contains("does not match"), "{said}");
+        }
     }
 
     #[tokio::test]

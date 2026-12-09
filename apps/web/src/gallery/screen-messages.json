@@ -61,6 +61,7 @@
             "width": 1280,
             "height": 800
           },
+          "is_halved": false,
           "error": null,
           "created_at_ms": 1800000000000,
           "updated_at_ms": 1800000000120

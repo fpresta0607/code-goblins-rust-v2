@@ -23,11 +23,13 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE INDEX IF NOT EXISTS computer_actions_by_age_v1 ON computer_actions_v1(created_at_ms);
         CREATE INDEX IF NOT EXISTS computer_actions_pending_v1 ON computer_actions_v1(state) WHERE state='pending';
         CREATE TABLE IF NOT EXISTS agent_tool_pictures_v1(agent_id TEXT NOT NULL,version TEXT NOT NULL,passes INTEGER NOT NULL CHECK(passes IN (0,1)),recorded_at_ms INTEGER NOT NULL,PRIMARY KEY(agent_id,version));",
+        "ALTER TABLE computer_actions_v1 ADD COLUMN is_halved INTEGER NOT NULL DEFAULT 0 CHECK(is_halved IN (0,1));",
     ],
 };
 
 pub const ACTIONS_PER_SECOND: i64 = 5;
 pub const ACTIONS_KEPT_PER_PROJECT: i64 = 5_000;
+pub const HALF_SIZE: &str = "the full-size picture was over 2 MiB, so this one is half size; x and y stay in screen pixels, twice the picture's own";
 pub const ACTION_RETENTION_MS: i64 = PICTURE_RETENTION_MS;
 pub const MAX_TYPED_CHARACTERS: usize = 2048;
 const MAX_KEYS: usize = 128;
@@ -233,6 +235,7 @@ pub struct ActionRecord {
     pub action: ScreenAction,
     pub state: ActionState,
     pub picture: Option<PictureRef>,
+    pub is_halved: bool,
     pub error: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -323,6 +326,10 @@ impl ComputerService {
         drop(operations);
         let outcome = screen.act(&action).await;
         drop(turn);
+        let shown_width = match action {
+            ScreenAction::Zoom { width, .. } => width,
+            _ => screen.width,
+        };
         let (state, picture, error) = match outcome {
             Ok(bytes) => match self.pictures.keep(project_id, &bytes).await {
                 Ok(picture) => (ActionState::Complete, Some(picture), None),
@@ -342,8 +349,11 @@ impl ComputerService {
                 )),
             ),
         };
+        let is_halved = picture
+            .as_ref()
+            .is_some_and(|picture| picture.width < u32::from(shown_width));
         let record = self
-            .finish(project_id, &operation_id, state, picture, error)
+            .finish(project_id, &operation_id, state, picture, is_halved, error)
             .await?;
         self.reply(record).await
     }
@@ -394,6 +404,7 @@ impl ComputerService {
         operation_id: &str,
         state: ActionState,
         picture: Option<PictureRef>,
+        is_halved: bool,
         error: Option<String>,
     ) -> Result<ActionRecord> {
         let (project, operation) = (project_id.to_owned(), operation_id.to_owned());
@@ -407,8 +418,8 @@ impl ComputerService {
         self.store
             .call(move |db, clock| {
                 db.execute(
-                    "UPDATE computer_actions_v1 SET state=?3,picture=?4,error=?5,updated_at_ms=?6 WHERE project_id=?1 AND operation_id=?2",
-                    params![project, operation, state, picture, error, clock.now_ms()],
+                    "UPDATE computer_actions_v1 SET state=?3,picture=?4,is_halved=?5,error=?6,updated_at_ms=?7 WHERE project_id=?1 AND operation_id=?2",
+                    params![project, operation, state, picture, is_halved, error, clock.now_ms()],
                 )?;
                 Ok(())
             })
@@ -428,7 +439,7 @@ impl ComputerService {
             .call(move |db, _| {
                 Ok(db
                     .query_row(
-                        "SELECT project_id,operation_id,chat_id,action,state,picture,error,created_at_ms,updated_at_ms FROM computer_actions_v1 WHERE project_id=?1 AND operation_id=?2",
+                        "SELECT project_id,operation_id,chat_id,action,state,picture,error,created_at_ms,updated_at_ms,is_halved FROM computer_actions_v1 WHERE project_id=?1 AND operation_id=?2",
                         params![project, operation],
                         stored_action,
                     )
@@ -444,7 +455,7 @@ impl ComputerService {
             .store
             .call(move |db, _| {
                 let mut statement = db.prepare(
-                    "SELECT project_id,operation_id,chat_id,action,state,picture,error,created_at_ms,updated_at_ms FROM computer_actions_v1 WHERE project_id=?1 ORDER BY created_at_ms DESC LIMIT ?2",
+                    "SELECT project_id,operation_id,chat_id,action,state,picture,error,created_at_ms,updated_at_ms,is_halved FROM computer_actions_v1 WHERE project_id=?1 ORDER BY created_at_ms DESC LIMIT ?2",
                 )?;
                 let rows = statement
                     .query_map(params![project, limit as i64], stored_action)?
@@ -481,7 +492,7 @@ impl ComputerService {
     }
 
     async fn reply(&self, record: ActionRecord) -> Result<Value> {
-        let value = json!({
+        let mut value = json!({
             "operation_id": record.operation_id,
             "state": record.state,
             "width": record.picture.as_ref().map(|picture| picture.width),
@@ -489,6 +500,9 @@ impl ComputerService {
             "picture": record.picture,
             "error": record.error,
         });
+        if record.is_halved {
+            value["note"] = HALF_SIZE.into();
+        }
         let shown = record.picture.into_iter().collect::<Vec<_>>();
         self.pictures
             .attach(&record.project_id, value, &shown)
@@ -604,6 +618,7 @@ fn stored_action(row: &rusqlite::Row) -> rusqlite::Result<Result<ActionRecord>> 
                 .get::<_, Option<String>>(5)?
                 .map(|picture| serde_json::from_str(&picture))
                 .transpose()?,
+            is_halved: row.get(9)?,
             error: row.get(6)?,
             created_at_ms: row.get(7)?,
             updated_at_ms: row.get(8)?,

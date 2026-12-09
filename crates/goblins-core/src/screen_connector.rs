@@ -1,6 +1,6 @@
 use crate::{
     computer::{ScreenAction, character_symbol, key_symbol},
-    pictures::png,
+    pictures::{MAX_PICTURE_BYTES, png},
     screens::{OwnerInput, SCREEN_MEDIA_TYPE, SCREEN_SOCKETS},
 };
 use anyhow::{Context, Result, anyhow, ensure};
@@ -320,7 +320,40 @@ impl Display {
         for pixel in image.data.chunks_exact(4) {
             colors.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
         }
-        png(u32::from(width), u32::from(height), &colors)
+        let picture = png(u32::from(width), u32::from(height), &colors)?;
+        if picture.len() <= MAX_PICTURE_BYTES {
+            return Ok(picture);
+        }
+        let (width, height) = (usize::from(width), usize::from(height));
+        let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+        let mut half = Vec::with_capacity(half_width * half_height * 3);
+        for y in 0..half_height {
+            for x in 0..half_width {
+                let block = [(0, 0), (0, 1), (1, 0), (1, 1)]
+                    .into_iter()
+                    .map(|(down, right)| (y * 2 + down, x * 2 + right))
+                    .filter(|&(row, column)| row < height && column < width)
+                    .map(|(row, column)| (row * width + column) * 3)
+                    .collect::<Vec<_>>();
+                for channel in 0..3 {
+                    let sum = block
+                        .iter()
+                        .map(|at| u32::from(colors[at + channel]))
+                        .sum::<u32>();
+                    half.push(u8::try_from(sum / u32::try_from(block.len())?)?);
+                }
+            }
+        }
+        let picture = png(
+            u32::try_from(half_width)?,
+            u32::try_from(half_height)?,
+            &half,
+        )?;
+        ensure!(
+            picture.len() <= MAX_PICTURE_BYTES,
+            "the screen's picture is over its limit even at half size"
+        );
+        Ok(picture)
     }
 }
 
