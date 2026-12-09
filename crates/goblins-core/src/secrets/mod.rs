@@ -185,7 +185,7 @@ pub struct SecretStore {
     opened: Mutex<Option<OpenedStore>>,
 }
 
-fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+pub fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -201,14 +201,14 @@ fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
         || metadata.permissions().mode() & 0o077 != 0
     {
         return Err(SecretError::Corrupt(
-            "a secret store file must be a regular file owned by this account with mode 0600",
+            "a private file must be a regular file owned by this account with mode 0600",
         ));
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(SecretError::Corrupt(
-            "a secret store file is larger than its limit",
+            "a private file is larger than its limit",
         ));
     }
     Ok(Some(bytes))

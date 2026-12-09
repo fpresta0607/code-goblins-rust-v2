@@ -1,4 +1,4 @@
-use crate::{connection, request_to, safe_id};
+use crate::{connection_record, request_to, safe_id};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::body::Bytes;
 use clap::Subcommand;
@@ -11,6 +11,10 @@ use std::{io::IsTerminal, os::fd::AsFd, path::Path, time::Duration};
 const NOT_A_TERMINAL: &str = "goblinsd key save reads a key only as you type it at a terminal; run it in a terminal, not from a pipe or a file";
 const NOT_RUNNING: &str = "Goblins is not running; start it, then run this again";
 const SAVING: Duration = Duration::from_secs(15 * 60);
+const DIRECTION_CONTROLS: [char; 12] = [
+    '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+];
 
 #[derive(Subcommand)]
 pub enum KeyCommand {
@@ -20,6 +24,35 @@ pub enum KeyCommand {
     Save { provider: String },
 }
 
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control() && !DIRECTION_CONTROLS.contains(character))
+        .collect()
+}
+
+fn refusal(answer: &Value) -> String {
+    printable(
+        &answer["error"]
+            .as_str()
+            .map_or_else(|| answer.to_string(), str::to_owned),
+    )
+}
+
+fn notice(listed: &Value) -> Option<String> {
+    listed["notice"].as_str().map(printable)
+}
+
+fn prompt(listed: &Value, provider: &str) -> String {
+    let name = listed["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["provider"] == provider)
+        .and_then(|row| row["provider_name"].as_str())
+        .unwrap_or(provider);
+    format!("{} key (typing is hidden): ", printable(name))
+}
+
 async fn answer(
     state: &Path,
     method: Method,
@@ -27,7 +60,14 @@ async fn answer(
     body: Option<Bytes>,
     refused_as: &str,
 ) -> Result<Value> {
-    let info = connection(state).map_err(|_| anyhow!(NOT_RUNNING))?;
+    let info = connection_record(state)
+        .map_err(|error| {
+            anyhow!(
+                "Goblins's connection record was refused, so nothing was sent: {}",
+                printable(&format!("{error:#}"))
+            )
+        })?
+        .ok_or_else(|| anyhow!(NOT_RUNNING))?;
     let mut request = request_to(&info, method, path, SAVING)?;
     if let Some(body) = body {
         request = request.header(CONTENT_TYPE, "application/json").body(body);
@@ -45,23 +85,23 @@ async fn answer(
         .await
         .map_err(|error| anyhow!("Goblins answered with something that is not JSON: {error}"))?;
     if !status.is_success() {
-        let refusal = value["error"]
-            .as_str()
-            .map_or_else(|| value.to_string(), str::to_owned);
-        bail!("{refused_as}: {refusal}");
+        bail!("{refused_as}: {}", refusal(&value));
     }
     Ok(value)
 }
 
 fn saved_line(key: &Value) -> Result<String> {
-    let name = key["provider_name"]
-        .as_str()
-        .context("Goblins saved the key but did not name its provider")?;
-    let agents: Vec<&str> = key["used_for"]
+    let name = printable(
+        key["provider_name"]
+            .as_str()
+            .context("Goblins saved the key but did not name its provider")?,
+    );
+    let agents: Vec<String> = key["used_for"]
         .as_array()
         .context("Goblins saved the key but did not say what it is used for")?
         .iter()
         .filter_map(|used_for| used_for.as_str()?.strip_prefix(SIGNS_IN))
+        .map(printable)
         .collect();
     Ok(match agents.as_slice() {
         [] => format!("Saved the {name} key; it signs in no agent yet."),
@@ -88,19 +128,12 @@ pub async fn key(state: &Path, command: KeyCommand) -> Result<()> {
         "Goblins could not list provider keys",
     )
     .await?;
-    if let Some(notice) = listed["notice"].as_str() {
+    if let Some(notice) = notice(&listed) {
         eprintln!("{notice}");
     }
-    let name = listed["keys"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|row| row["provider"] == provider.as_str())
-        .and_then(|row| row["provider_name"].as_str())
-        .unwrap_or(provider.as_str());
     let secret = read_from_terminal(
         terminal.as_fd(),
-        &format!("{name} key (typing is hidden): "),
+        &prompt(&listed, &provider),
         &mut std::io::stderr(),
     )
     .map_err(|error| anyhow!("The key was not saved: {error}"))?;
@@ -124,6 +157,14 @@ pub async fn key(state: &Path, command: KeyCommand) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const ESCAPES: &str = "\u{1b}]0;owned\u{7}\u{1b}[2J\u{9b}31m\r\u{202e}";
+
+    fn is_printable(text: &str) -> bool {
+        !text
+            .chars()
+            .any(|character| character.is_control() || DIRECTION_CONTROLS.contains(&character))
+    }
 
     #[test]
     fn the_saved_line_names_every_agent_the_key_signs_in_and_nothing_of_the_key() {
@@ -154,5 +195,35 @@ mod tests {
             assert_eq!(saved_line(&key).unwrap(), line);
         }
         assert!(saved_line(&json!({})).is_err());
+    }
+
+    #[test]
+    fn no_escape_sequence_the_engine_sends_reaches_the_terminal() {
+        let named = format!("Open{ESCAPES}Router");
+        let listed = json!({
+            "notice": format!("Keys{ESCAPES} were left behind"),
+            "keys": [{"provider": "openrouter", "provider_name": named}]
+        });
+        let saved = json!({
+            "provider_name": named,
+            "used_for": [format!("signs in Pi{ESCAPES}")]
+        });
+
+        let printed = [
+            notice(&listed).unwrap(),
+            prompt(&listed, "openrouter"),
+            prompt(&json!({}), &format!("open{ESCAPES}router")),
+            refusal(&json!({"error": format!("not found:{ESCAPES} provider")})),
+            refusal(&json!({"detail": ESCAPES})),
+            saved_line(&saved).unwrap(),
+        ];
+
+        for line in &printed {
+            assert!(is_printable(line), "{line:?}");
+        }
+        assert_eq!(
+            printed[1],
+            "Open]0;owned[2J31mRouter key (typing is hidden): "
+        );
     }
 }

@@ -7,6 +7,7 @@ use axum::{
 };
 use goblins_core::{
     agents::{AgentConfig, Fetch, FetchFuture},
+    controller::write_json,
     resources::ResourcePolicy,
     secrets::{
         Host, Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue,
@@ -247,11 +248,7 @@ impl Fixture {
             instance: "test-instance-token".into(),
             pid: 1,
         };
-        fs::write(
-            path("state").join("connection.json"),
-            serde_json::to_vec(&connection).unwrap(),
-        )
-        .unwrap();
+        write_json(&path("state").join("connection.json"), &connection).unwrap();
         let app = router(Control {
             app: application,
             sessions: service,
@@ -845,6 +842,73 @@ async fn with_no_engine_running_the_key_command_says_so_in_one_line() {
         typed.shown,
         "Error: Goblins is not running; start it, then run this again\n"
     );
+}
+
+fn readable_by_its_group(state: &Path) {
+    fs::set_permissions(
+        state.join("connection.json"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+}
+
+fn linked_from_elsewhere(state: &Path) {
+    fs::rename(state.join("connection.json"), state.join("elsewhere.json")).unwrap();
+    std::os::unix::fs::symlink(state.join("elsewhere.json"), state.join("connection.json"))
+        .unwrap();
+}
+
+fn in_a_folder_others_can_write(state: &Path) {
+    fs::set_permissions(state, fs::Permissions::from_mode(0o777)).unwrap();
+}
+
+#[tokio::test]
+async fn a_connection_record_that_is_not_private_gets_no_request_and_no_prompt() {
+    for (case, unsafe_record) in [
+        ("readable by its group", readable_by_its_group as fn(&Path)),
+        ("a link to a record elsewhere", linked_from_elsewhere),
+        ("in a folder others can write", in_a_folder_others_can_write),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        write_json(
+            &state.join("connection.json"),
+            &ConnectionInfo {
+                protocol_version: 1,
+                address: listener.local_addr().unwrap(),
+                instance: "listener-instance".into(),
+                pid: 1,
+            },
+        )
+        .unwrap();
+        unsafe_record(&state);
+
+        let typed = tokio::task::spawn_blocking(move || at_a_terminal(state, "openrouter", None))
+            .await
+            .unwrap();
+        let reached = listener.accept();
+
+        assert!(!typed.status.success(), "{case}");
+        assert!(
+            typed.shown.starts_with(
+                "Error: Goblins's connection record was refused, so nothing was sent: "
+            ),
+            "{case}: {}",
+            typed.shown
+        );
+        assert_eq!(typed.shown.lines().count(), 1, "{case}: {}", typed.shown);
+        assert!(!typed.shown.contains(PROMPT_END), "{case}");
+        assert_eq!(
+            reached.map(|_| ()).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "{case}"
+        );
+        fs::set_permissions(root.path().join("state"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 
 #[tokio::test]

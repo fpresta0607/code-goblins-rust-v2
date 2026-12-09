@@ -1187,11 +1187,12 @@ mod tests {
             instance: "fixture-token".into(),
             pid: std::process::id(),
         };
-        std::fs::write(
-            root.path().join("connection.json"),
-            serde_json::to_vec(&info).unwrap(),
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
+        goblins_core::controller::write_json(&root.path().join("connection.json"), &info).unwrap();
         chat(
             root.path(),
             ChatCommand::Send {
