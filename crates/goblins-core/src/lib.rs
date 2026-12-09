@@ -37,6 +37,7 @@ pub mod task_checks;
 mod task_messages;
 pub mod tasks;
 pub mod terminal;
+pub mod uninstall;
 pub mod workflow;
 pub mod workspace;
 
