@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { createDecisionModelClient } from "../decision-model-api";
 import { Icon } from "../Icon";
 import { createOverlapClient } from "../overlap-api";
 import { createSettingsClient } from "../settings-api";
@@ -16,6 +17,7 @@ import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 import { useQuestData } from "./use-quest-data";
 import { useQuestEdits } from "./use-quest-edits";
+import { useQuestRoute } from "./use-quest-route";
 import { useReloadWhenChanged } from "./use-reload-when-changed";
 
 export function QuestsTile({ tileId, questId }: { tileId: string; questId: string | null }) {
@@ -32,6 +34,8 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
   const data = useQuestData(client, open?.task ?? null, projectIds, tasksRevision);
   const overlapClient = useMemo(() => createOverlapClient(token), [token]);
   const edits = useQuestEdits(overlapClient, open?.task ?? null);
+  const decisionModelClient = useMemo(() => createDecisionModelClient(token), [token]);
+  const route = useQuestRoute(decisionModelClient, open?.task ?? null);
   const titles = new Map(quests.map((quest) => [quest.id, quest.member.title]));
   const goblins = new Map(crewSources.chats.flatMap((chat) => (chat.name ? [[chat.id, chat.name] as const] : [])));
   const node = open ? planNodeFor(open.id, plannedQuests) : null;
@@ -65,6 +69,7 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
         openQuestId={open?.id ?? null}
         openQuest={detail}
         openWork={work}
+        openRoute={route.route}
         failure={plans.state.status === "error" ? plans.state.message : undefined}
         onToggleQuest={(id) => tiles.open({ kind: "quests", questId: id === questId ? null : id }, tileId)}
         onRetryChecks={data.onRetryChecks}
@@ -72,6 +77,7 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
         onOpenQuest={openQuest}
         onDecideOverlap={edits.decide}
         onRetryEdits={edits.retry}
+        onRetryRoute={route.retry}
       />
     </TileFrame>
   );

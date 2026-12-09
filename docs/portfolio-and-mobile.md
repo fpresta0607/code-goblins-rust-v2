@@ -98,7 +98,7 @@ A CEO message does not wake a worker, and provider-supported delivery into a run
 ## CEO wakes
 
 The controller wakes the assigned CEO by queueing one message in its conversation, through the same durable queue Home and the phone use.
-A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, when the owner approves or declines a proposal, when a plan node could not be started, when a goblin asks the owner a question, when Away is switched, and when a request to reconsider a decision the CEO made while Away was on arrives.
+A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, when the owner approves or declines a proposal, when a plan node could not be started, when a goblin asks the owner a question, when Away is switched, when the decision model's calls begin failing, and when a request to reconsider a decision the CEO made while Away was on arrives.
 The message says what changed and which tool holds the detail.
 It is a controller report, not an owner instruction, and it grants no permission.
 At most one wake is outstanding, so changes that happen while a wake is queued or its turn is running arrive together in the next one.

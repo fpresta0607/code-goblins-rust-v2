@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDecisionQueue, cardPosition, commandCenterCards, formatAge, permissionChoices, questionCopy, questionDecision, questionOptionId, type DecisionSources } from "./decision-queue.ts";
+import { readDecisionModel } from "./decision-model-api.ts";
+import SETTINGS from "./gallery/decision-model.json" with { type: "json" };
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { AcpPermission, Approval, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
 
@@ -51,7 +53,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], landings: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -68,6 +70,17 @@ test("permission requests come first, soonest deadline on top, then the rest old
     }),
     ["permission:chat:turn:soon", "permission:chat:turn:late", "question:atlas:oldest", "plan:middle", "approval:newest"],
   );
+});
+
+test("a decision model proposal waits among the rest by its age, with the settings it was read against", () => {
+  const model = readDecisionModel(SETTINGS);
+  const card = { id: "card-1", at_ms: NOW - 6000, digest: "d".repeat(64), text: "The CEO proposes.", changes: { project_ids: [] } };
+  const queue = buildDecisionQueue(sources({ questions: [question("oldest", { created_at_ms: NOW - 9000 })], approvals: [approval("newest")], modelProposals: [{ card, model }] }), NOW);
+  assert.deepEqual(
+    queue.map((decision) => decision.id),
+    ["question:atlas:oldest", "decision-model:card-1", "approval:newest"],
+  );
+  assert.deepEqual(queue[1], { kind: "decision-model", id: "decision-model:card-1", createdAtMs: NOW - 6000, card, model });
 });
 
 const landing = (id: string, need: LandingNeed["need"]): LandingNeed => ({

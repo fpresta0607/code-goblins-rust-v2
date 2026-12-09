@@ -718,7 +718,7 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
 async fn repair_budget_is_durable_and_caps_three_code_changes_across_repeated_failures() {
     let fixture = Fixture::new().await;
     let mut request = fixture.request();
-    request.tiering.classes = vec![TaskClass::Deep];
+    request.tiering.classes = vec![TaskClass::Architecture];
     fixture.tasks.create(request).await.unwrap();
     fixture
         .finish_chat(TaskStepKind::Plan, Some("Plan the deep change."))
@@ -2603,7 +2603,7 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     lowering
         .tasks
         .create(lowering.stand_in_request(&format!(
-            "Correct the notes and record the lower count.\nimplement writes notes.txt: done\nimplement writes .goblins/rules.json: {lowered}"
+            "Typo pass: correct the notes and record the lower count.\nimplement writes notes.txt: done\nimplement writes .goblins/rules.json: {lowered}"
         )))
         .await
         .unwrap();
@@ -2628,7 +2628,7 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     raising
         .tasks
         .create(raising.stand_in_request(&format!(
-            "Correct the notes and record the higher count.\nimplement writes notes.txt: TODO TODO TODO\nimplement writes .goblins/rules.json: {raised}"
+            "Typo pass: correct the notes and record the higher count.\nimplement writes notes.txt: TODO TODO TODO\nimplement writes .goblins/rules.json: {raised}"
         )))
         .await
         .unwrap();
@@ -3148,7 +3148,7 @@ async fn a_classifier_answer_of_mechanical_never_lowers_the_tier_and_repairs_fol
             2,
         ),
         (
-            "Rename the fixture helper.",
+            "Rename the fixture helper to fixture_support.",
             TaskClass::Mechanical,
             CheckingTier::Mechanical,
             1,

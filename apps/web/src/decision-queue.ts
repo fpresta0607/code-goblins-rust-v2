@@ -1,3 +1,4 @@
+import type { DecisionModel, ModelCard } from "./decision-model-api";
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
@@ -9,7 +10,10 @@ export type Decision =
   | { kind: "question"; id: string; createdAtMs: number; question: OwnerQuestion }
   | { kind: "approval"; id: string; createdAtMs: number; approval: Approval }
   | { kind: "plan"; id: string; createdAtMs: number; proposal: PortfolioProposalSummary }
+  | { kind: "decision-model"; id: string; createdAtMs: number; card: ModelCard; model: DecisionModel }
   | { kind: "landing"; id: string; landing: LandingNeed };
+
+export type ModelProposal = { card: ModelCard; model: DecisionModel };
 
 type TimedDecision = Exclude<Decision, { kind: "landing" }>;
 
@@ -19,6 +23,7 @@ export type DecisionSources = {
   approvals: readonly Approval[];
   proposals: readonly PortfolioProposalSummary[];
   submittedPlanIds: readonly string[];
+  modelProposals: readonly ModelProposal[];
   landings: readonly LandingNeed[];
 };
 
@@ -46,8 +51,9 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const plans = sources.proposals
     .filter((proposal) => proposal.state === "pending" && !sources.submittedPlanIds.includes(proposal.plan_id))
     .map(planDecision);
+  const modelCards = sources.modelProposals.map(({ card, model }): TimedDecision => ({ kind: "decision-model", id: `decision-model:${card.id}`, createdAtMs: card.at_ms, card, model }));
   const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
-  return [...permissions, ...[...questions, ...approvals, ...plans].sort(byAge), ...landings];
+  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards].sort(byAge), ...landings];
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {

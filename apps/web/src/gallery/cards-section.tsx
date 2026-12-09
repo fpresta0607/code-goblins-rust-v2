@@ -8,6 +8,7 @@ import { AWAY_NEEDS, AWAY_PROBLEMS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
+import { ModelChangeStates } from "./model-change-states";
 import { PageSample } from "./page-sample";
 import { QuestionCardFixture } from "./question-card-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
@@ -98,6 +99,7 @@ export function CardsSection() {
       </GalleryGroup>
       <SetupStates />
       <SignInStates />
+      <ModelChangeStates />
     </GallerySection>
   );
 }

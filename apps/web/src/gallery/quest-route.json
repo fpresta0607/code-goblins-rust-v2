@@ -1,0 +1,62 @@
+{
+  "route": {
+    "class": "debug",
+    "class_by": "decision_model",
+    "rules_class": "build",
+    "decision": {
+      "call_id": 42,
+      "use": "kind",
+      "item": "task-17",
+      "task_id": "task-17",
+      "project_id": "atlas",
+      "at_ms": 1796760000000,
+      "model": "qwen/qwen3.8-flash",
+      "outcome": "answered",
+      "proposed": "debug",
+      "confidence": 0.91,
+      "reason": "answered",
+      "rules_class": "build",
+      "class": "debug",
+      "effect": "same",
+      "cost": 0.000041,
+      "cost_source": "reported_tokens"
+    },
+    "stages": [
+      {
+        "stage": "plan",
+        "lane_wanted": "build",
+        "lane": "build",
+        "agent": "main-account",
+        "model": "lead-model",
+        "effort": "high",
+        "fallback": ["alternate", "deep"],
+        "reason": "build/main-account: eligible by catalog and configured policy",
+        "needs": [
+          {"axis": "coding", "need": 0.7, "model": null},
+          {"axis": "reasoning", "need": 0.7, "model": null},
+          {"axis": "speed", "need": 0.4, "model": null},
+          {"axis": "cost", "need": 0.4, "model": 0.965},
+          {"axis": "context", "need": 0.6, "model": 0.256},
+          {"axis": "tools", "need": 0.8, "model": 1.0}
+        ]
+      },
+      {
+        "stage": "review",
+        "lane_wanted": "verify",
+        "lane": "alternate",
+        "agent": "second-account",
+        "model": "review-model",
+        "fallback": [],
+        "reason": "alternate/second-account: eligible by catalog and configured policy",
+        "needs": [
+          {"axis": "coding", "need": 0.7, "model": null}
+        ]
+      }
+    ],
+    "tier": "deep",
+    "tier_raises": [
+      {"from": "mechanical", "to": "standard", "by": "rules", "reason": "ordinary change with no risk path"},
+      {"from": "standard", "to": "deep", "by": "gate", "reason": "large diff: 512 lines exceeds 400"}
+    ]
+  }
+}

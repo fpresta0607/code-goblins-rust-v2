@@ -1172,3 +1172,73 @@ async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_
         assert!(!worktree.path.exists(), "{removed}");
     }
 }
+
+#[tokio::test]
+async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_policy() {
+    use goblins_core::{
+        gates::RunGate,
+        harness::{ChatCreateRequest, HarnessKind},
+        resources::ResourceRequest,
+        tasks::{CreateTask, RepairBudget},
+    };
+    let f = Fixture::new().await;
+    f.create_task("routed", "Check the notes and change nothing.")
+        .await;
+    let project = f.root.path().join("project");
+    let resources = || ResourceRequest {
+        memory_bytes: 1024 * 1024,
+        disk_bytes: 0,
+        ..Default::default()
+    };
+    let profile = |id: &str| ChatCreateRequest {
+        id: id.into(),
+        title: None,
+        kind: HarnessKind::Codex,
+        executable: "/bin/true".into(),
+        cwd: project.clone(),
+        model: None,
+        resources: resources(),
+        priority: 0,
+        environment: Default::default(),
+        options: Default::default(),
+    };
+    f.application
+        .tasks
+        .create(CreateTask {
+            id: "unrouted".into(),
+            project_id: "project".into(),
+            title: "Check the notes".into(),
+            instruction: "Check the notes and change nothing.".into(),
+            base: "HEAD".into(),
+            worker: profile("unrouted-worker"),
+            reviewer: profile("unrouted-review"),
+            implementer: None,
+            repairer: None,
+            skills: Vec::new(),
+            routing: Default::default(),
+            gate: RunGate {
+                id: "verify-template".into(),
+                argv: vec!["/bin/true".into()],
+                resources: resources(),
+                priority: 0,
+                environment_digest: "route-v1".into(),
+            },
+            repair_budget: RepairBudget::default(),
+            tiering: Default::default(),
+        })
+        .await
+        .unwrap();
+
+    let (routed, route) = f.call("GET", "/v2/tasks/routed/route", None).await;
+    let (unrouted, _) = f.call("GET", "/v2/tasks/unrouted/route", None).await;
+    fs::write(f.root.path().join("state/dispatch-policy.json"), "{").unwrap();
+    let (broken, refusal) = f.call("GET", "/v2/tasks/routed/route", None).await;
+
+    assert_eq!(routed, StatusCode::OK, "{route}");
+    assert_eq!(unrouted, StatusCode::NOT_FOUND);
+    assert_eq!(broken, StatusCode::INTERNAL_SERVER_ERROR, "{refusal}");
+    assert_eq!(
+        refusal,
+        json!({"error": "the dispatch policy cannot be read; the detail is in the engine's log"})
+    );
+}
