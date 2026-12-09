@@ -1,4 +1,5 @@
 use crate::fixture::{StageFixture, git};
+use goblins_core::projects::NotesSkipped;
 use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, os::unix::fs::symlink};
 
 #[tokio::test]
@@ -75,4 +76,28 @@ async fn thousands_of_repository_notes_are_left_out_with_the_reason() {
         reply["packs"][0]["pack"]["repository_notes_skipped"],
         "too_many"
     );
+}
+
+#[tokio::test]
+async fn a_notes_folder_past_sixty_four_notes_says_some_were_left_out() {
+    let notes: Vec<(String, String)> = (0..65)
+        .map(|index| {
+            (
+                format!(".goblins/notes/note-{index:02}.md"),
+                format!("Note {index}.\n"),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.push(("README.md", "fixture\n"));
+    let f = StageFixture::new(&files, &[("README.md", "other\n")]).await;
+    let head = f.projects.committed_head("source").await.unwrap().unwrap();
+
+    let read = f.projects.repository_notes("source", &head).await.unwrap();
+
+    assert_eq!(read.notes.len(), 64);
+    assert_eq!(read.skipped, Some(NotesSkipped::TooMany));
 }

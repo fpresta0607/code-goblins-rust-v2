@@ -793,6 +793,7 @@ impl ProjectService {
             .await?
             .checked()?;
         let mut chosen = Vec::new();
+        let mut is_cut = false;
         for entry in listing.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
             let Ok(entry) = std::str::from_utf8(entry) else {
                 continue;
@@ -822,10 +823,11 @@ impl ProjectService {
             {
                 continue;
             }
-            chosen.push((path.to_owned(), name.to_owned(), size));
             if chosen.len() == MAX_NOTES {
+                is_cut = true;
                 break;
             }
+            chosen.push((path.to_owned(), name.to_owned(), size));
         }
         if chosen.is_empty() {
             return Ok(RepositoryNotes::default());
@@ -892,7 +894,7 @@ impl ProjectService {
         }
         Ok(RepositoryNotes {
             notes,
-            skipped: None,
+            skipped: is_cut.then_some(NotesSkipped::TooMany),
         })
     }
     pub async fn search_context(
