@@ -128,6 +128,7 @@ pub(crate) const MAX_CAPTION: usize = 180;
 const MAX_LINE: usize = 240;
 const ENGINE_PICTURE_CAPTION: &str = "A picture this goblin's agent made while it worked";
 const PICTURE_NOT_KEPT: &str = "A picture this goblin's agent made could not be kept";
+const PLAN_NOT_SHOWN: &str = "This goblin's plan could not be shown";
 const NOT_A_PICTURE: &str =
     "the agent sent a picture that is not a PNG or JPEG of a size the screen can show";
 pub const MADE_ROOM: &str = "this picture made room for newer ones and is no longer kept";
@@ -903,7 +904,14 @@ pub(crate) async fn show_picture(
     let Err(reason) = kept else {
         return Ok(true);
     };
-    let note = not_shown(chat_id, request_id, &sha256, PICTURE_NOT_KEPT, &reason);
+    let note = not_shown(
+        chat_id,
+        request_id,
+        &sha256,
+        Origin::Picture,
+        PICTURE_NOT_KEPT,
+        &reason,
+    );
     Ok(store
         .call(move |db, clock| store_show(db, clock.now_ms(), note))
         .await?
@@ -914,6 +922,7 @@ fn not_shown(
     chat_id: &str,
     request_id: String,
     digest: &str,
+    origin: Origin,
     caption: &str,
     reason: &str,
 ) -> NewShow {
@@ -930,7 +939,7 @@ fn not_shown(
         request_id,
         request_digest: format!("not-shown-{digest}"),
         quest: None,
-        origin: Origin::Picture,
+        origin,
         kind: ShowKind::Progress,
         caption: Some(caption.into()),
         pictures: Vec::new(),
@@ -948,21 +957,28 @@ fn not_shown(
 
 pub(crate) async fn show_plan(store: &StateStore, chat_id: &str, plan: PlanReport) -> Result<bool> {
     let is_counted = (1..=MAX_STEPS as usize).contains(&plan.entries);
-    let new = engine_show(
-        chat_id,
-        format!("plan-{}", plan.turn_id),
-        None,
-        Progress {
-            steps_done: is_counted.then_some(plan.done as u32),
-            steps_total: is_counted.then_some(plan.entries as u32),
-            happened: format!(
-                "Made a plan of {} step{}",
-                plan.entries,
-                if plan.entries == 1 { "" } else { "s" }
-            ),
-            next: plan.next,
-        },
-    );
+    let request_id = format!("plan-{}", plan.turn_id);
+    let progress = Progress {
+        steps_done: is_counted.then_some(plan.done as u32),
+        steps_total: is_counted.then_some(plan.entries as u32),
+        happened: format!(
+            "Made a plan of {} step{}",
+            plan.entries,
+            if plan.entries == 1 { "" } else { "s" }
+        ),
+        next: plan.next,
+    };
+    let new = match checked_progress(&progress) {
+        Ok(()) => engine_show(chat_id, request_id, None, progress),
+        Err(reason) => not_shown(
+            chat_id,
+            request_id,
+            &plan.turn_id,
+            Origin::Progress,
+            PLAN_NOT_SHOWN,
+            &reason.to_string(),
+        ),
+    };
     Ok(store
         .call(move |db, clock| store_show(db, clock.now_ms(), new))
         .await?
@@ -1917,6 +1933,76 @@ mod tests {
             [
                 ("aa".to_owned(), "pip".to_owned()),
                 ("bb".to_owned(), "moss".to_owned())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plan_whose_next_step_fails_the_text_check_becomes_a_note_that_says_why() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("state.sqlite3")).unwrap();
+        store
+            .call(|db, _| {
+                db.execute(
+                    "INSERT INTO harness_chats(id,stored) VALUES('pip',json_object('name','Pip','spec',json_object('cwd','/work/pip')))",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        for (turn_id, next) in [
+            ("one", "Draw the sign-in page"),
+            ("two", "Draw the \u{202e}egap"),
+        ] {
+            let plan = PlanReport {
+                turn_id: turn_id.into(),
+                entries: 3,
+                done: 1,
+                next: Some(next.into()),
+            };
+            assert!(show_plan(&store, "pip", plan).await.unwrap());
+        }
+
+        let bodies: Vec<ShowBody> = store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT body FROM shows_v1 ORDER BY seq")?;
+                let bodies = statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .map(|body| Ok(serde_json::from_str(&body?)?))
+                    .collect::<StateResult<Vec<_>>>()?;
+                Ok(bodies)
+            })
+            .await
+            .unwrap();
+        let shown: Vec<(Origin, Option<&str>, &str, Option<&str>)> = bodies
+            .iter()
+            .map(|body| {
+                let progress = body.progress.as_ref().unwrap();
+                (
+                    body.origin,
+                    body.caption.as_deref(),
+                    progress.happened.as_str(),
+                    progress.next.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    Origin::Progress,
+                    None,
+                    "Made a plan of 3 steps",
+                    Some("Draw the sign-in page")
+                ),
+                (
+                    Origin::Progress,
+                    Some("This goblin's plan could not be shown"),
+                    "what comes next is one line of 1 to 180 characters with no control, format or separator characters",
+                    None
+                ),
             ]
         );
     }

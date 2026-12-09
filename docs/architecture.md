@@ -86,6 +86,8 @@ The engine makes shows of its own without a model call.
 When a quest's stage passes, or its checks pass or fail, the task service records a progress show in the same transaction as that change, naming the stage and the one that comes next, and such a show is never placed in the chat by itself.
 In an ACP turn the wrapper writes small files beside the journal, as it does for usage: `activity.json` with the title of the newest tool call, `plan.json` once for the turn's first plan, and up to eight PNG or JPEG picture blocks the agent sent, decoded and named `picture-1` and onward.
 The chat service copies the step into the chat record's `activity` field, which the Crew tile shows as a goblin's current step, turns the plan into a progress show and each picture into a picture show, and counts on the turn what it has shown so nothing is shown twice.
+A plan's text goes through the same check as every show, and a plan that fails it becomes a note on the goblin's square that says why.
+These files are written by the wrapper, which runs outside the sandbox; a turn's folder is under `<state>/chats`, which no sandbox mounts, so an agent cannot write them.
 A picture block that is not a bounded PNG or JPEG by its content becomes no show.
 Of the adapters installed on the development machine, codex-acp 2.13.0 sends an image block in a tool update when Codex generates an image, claude-agent-acp 0.115.1 sends one only when a model message carries an image, and pi-acp 0.0.35 sends none.
 
