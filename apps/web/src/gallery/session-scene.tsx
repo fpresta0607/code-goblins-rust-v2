@@ -40,7 +40,7 @@ export function SessionScene() {
     <AppWindow title="Dig in" isTall>
       <CrewSidebar openIds={["ceo", "login"]} commandCenterCount={1} ceo={{ id: "ceo", persona: "ceo", state: "waiting", title: "CEO", detail: "all projects" }} />
       <div className="grid grid-work min-h-0 min-w-0">
-        <div className="wall-chat grid grid-chat min-h-0 min-w-0">
+        <div className="grid grid-chat min-h-0 min-w-0">
           <Stream>
             <UserMessage>Fix the failing login tests on atlas, then open a pull request.</UserMessage>
             <p className="max-w-measure">On it. Pip has the fix and Moss will check the patch before anything merges.</p>

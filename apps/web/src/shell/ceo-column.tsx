@@ -40,7 +40,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
 
   if (!chat || blocker?.isFirstRun) {
     return (
-      <section aria-label="CEO" data-feature="ceo" className={joinClasses("wall-chat h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid place-content-center justify-items-center")}>
+      <section aria-label="CEO" data-feature="ceo" className={joinClasses("h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid place-content-center justify-items-center")}>
         {blocker?.isFirstRun ? <FirstRun /> : <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />}
       </section>
     );
@@ -50,7 +50,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
   const failure = session.error || slash.error || connectionError;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   return (
-    <section aria-label="CEO" data-feature="ceo" className="wall-chat grid grid-chat h-full min-h-0 min-w-0">
+    <section aria-label="CEO" data-feature="ceo" className="grid grid-chat h-full min-h-0 min-w-0">
       <SessionStream
         chat={chat}
         emptyText="No messages yet"

@@ -52,6 +52,7 @@
   --radius-surface: 12px;
   --dur-fast: 120ms;
   --dur-base: 180ms;
+  --dur-focus-light: 480ms;
   --copied-note-stay: 2000ms;
 
   /* Semantic: night theme (default) */
@@ -84,7 +85,6 @@
   --color-sprite-glow: var(--color-text);
   --gradient-brand: linear-gradient(105deg, var(--jade-300) 0%, var(--sky-300) 52%, var(--lavender-300) 100%);
   --composer-hero-edge: var(--gradient-brand);
-  --wall-tile: linear-gradient(160deg, color-mix(in srgb, var(--night-800) 86%, var(--jade-400)) 0%, var(--night-800) 40%, color-mix(in srgb, var(--night-800) 80%, var(--lavender-500)) 100%);
   --composer-away-edge: linear-gradient(var(--color-waiting), var(--color-waiting));
   --composer-away-glow: 0 0 40px color-mix(in srgb, var(--color-waiting) 24%, transparent);
   --composer-hero-glow: 0 0 40px color-mix(in srgb, var(--jade-300) 18%, transparent), 0 0 96px color-mix(in srgb, var(--lavender-500) 30%, transparent);
@@ -98,6 +98,7 @@
   --sidebar-width: 264px;
   --sidebar-collapsed: 56px;
   --tile-title-height: 40px;
+  --tile-focus-line: 2px;
   --tile-min-width: 280px;
   --tile-min-height: 160px;
   --control-md: 32px;
@@ -171,5 +172,4 @@
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;
   --composer-away-glow: none;
-  --wall-tile: linear-gradient(160deg, color-mix(in srgb, var(--white) 92%, var(--jade-400)) 0%, var(--white) 40%, color-mix(in srgb, var(--white) 90%, var(--lavender-500)) 100%);
 }

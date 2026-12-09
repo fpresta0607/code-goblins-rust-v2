@@ -311,7 +311,7 @@
   padding: 0;
   border: none;
   border-radius: var(--radius-surface);
-  background: var(--wall-tile);
+  background: var(--color-surface);
   color: var(--color-text);
   overflow: hidden;
   &[open] {
@@ -330,16 +330,29 @@
   }
 }
 
-@utility wall-tile {
-  background: var(--wall-tile);
-}
-
 @utility tile-focus {
   &:focus-visible {
     outline-offset: -2px;
   }
-  &:focus-within > header {
-    box-shadow: inset 0 2px 0 var(--color-focus);
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 1;
+    height: var(--tile-focus-line);
+    background: var(--color-focus);
+    transform: scaleX(0);
+    transform-origin: left;
+    pointer-events: none;
+  }
+  &:focus-within::before {
+    transform: none;
+    transition: transform var(--dur-focus-light) ease-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &:focus-within::before {
+      transition: none;
+    }
   }
 }
 
@@ -478,24 +491,6 @@
 
 @utility dock-safe {
   padding-bottom: max(var(--space-4), env(safe-area-inset-bottom));
-}
-
-@utility wall-chat {
-  background:
-    linear-gradient(var(--color-canvas) 30%, color-mix(in srgb, var(--color-canvas) 55%, transparent)),
-    url("../assets/roster/backgrounds/workshop-working.webp") right bottom / auto 100% no-repeat;
-  [data-theme="light"] & {
-    background: none;
-  }
-}
-
-@utility wall-review {
-  background:
-    linear-gradient(color-mix(in srgb, var(--color-surface) 92%, transparent) 45%, color-mix(in srgb, var(--color-surface) 35%, transparent)),
-    url("../assets/roster/backgrounds/workshop-review.webp") center bottom / cover no-repeat;
-  [data-theme="light"] & {
-    background: none;
-  }
 }
 
 @utility grid-app {

@@ -19,7 +19,7 @@ export function CardsSection() {
   return (
     <GallerySection id="cards" title="Cards">
       <GalleryGroup title="Question, command and sign-in step">
-        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <QuestionCardFixture />
           <div className="grid gap-6">
             <RunCard persona="operations" asker="Rook asks you to run this" command="npm run migrate -- --env staging" facts={RUN_FACTS} onCopy={noop} onSkip={noop} onRun={noop} />
@@ -30,14 +30,14 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Question with no answer yet">
-        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <QuestionCardFixture initialSelectedId={null} />
           <QuestionCardFixture initialSelectedId="other" />
         </div>
       </GalleryGroup>
 
       <GalleryGroup title="A lone question with its evidence, and a command in a stack">
-        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <QuestionCardFixture
             total={1}
             evidence={
@@ -64,7 +64,7 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Review">
-        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <ReviewCard
             persona="reviewer"
             asker="Moss reviewed Login tests"
@@ -87,7 +87,7 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Setup">
-        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <div className="col-span-2">
             <SetupAgentsCard agents={ready(SETUP_AGENTS)} onAct={noop} onContinue={noop} />
           </div>
