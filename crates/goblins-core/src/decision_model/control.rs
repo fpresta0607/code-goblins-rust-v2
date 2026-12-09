@@ -93,21 +93,7 @@ impl DecisionService {
             Switching::Off => None,
             Switching::OnAtOwnersWords(words) => Some(words.to_owned()),
         };
-        let fallback_address = self
-            .catalog
-            .callable()
-            .next()
-            .and_then(|provider| provider.api.clone());
-        let pinned_address = |settings: &Settings| {
-            settings
-                .provider_id
-                .as_deref()
-                .and_then(|id| self.catalog.provider(id))
-                .and_then(|provider| provider.api.clone())
-                .or_else(|| fallback_address.clone())
-        };
-        let current = self.settings().await?;
-        let address = pinned_address(&current);
+        let catalog = self.catalog.clone();
         Ok(self
             .store
             .call(move |db, clock| {
@@ -149,8 +135,13 @@ impl DecisionService {
                             "INSERT INTO decision_switches_v1(chat_id,turn_id,at_ms) VALUES(?1,?2,?3)",
                             params![message.chat_id, message.turn_id, now],
                         )?;
-                        if !settings.enabled || settings.address.is_none() {
-                            settings.address = address;
+                        let confirmed = catalog
+                            .provider_or_first(settings.provider_id.as_deref())
+                            .and_then(|provider| provider.api.as_deref());
+                        if confirmed.is_none() || settings.address.as_deref() != confirmed {
+                            return Err(StateError::InvalidInput(
+                                "the provider's address in the catalog is not the one the owner confirmed, so the decision model is turned on only after he confirms it in Settings".into(),
+                            ));
                         }
                         settings.enabled = true;
                     }

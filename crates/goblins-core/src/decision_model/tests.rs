@@ -1157,10 +1157,6 @@ async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
     assert!(replayed.is_err());
     assert!(!settings.enabled);
     assert_eq!(settings.changed_by, ChangedBy::CeoAtOwnersMessage);
-    assert_eq!(
-        settings.address.as_deref(),
-        Some("https://p.example.test/v1")
-    );
 }
 
 #[tokio::test]
@@ -1844,4 +1840,117 @@ async fn pressing_apply_and_decline_together_settles_a_card_once() {
             other => panic!("the card was left {other}"),
         }
     }
+}
+
+#[tokio::test]
+async fn a_switch_off_or_a_revoked_grant_before_the_reservation_sends_nothing() {
+    for is_revoking in [false, true] {
+        let server = StandIn::start(vec![chat_answer("debug", 0.9)]).await;
+        let fixture = fixture(&server.address).await;
+        fixture.save_key("p", &test_key(6)).await;
+        let on = fixture.turn_on(None).await;
+        let stop = async {
+            if is_revoking {
+                fixture
+                    .service
+                    .grant(on.revision, vec![], ChangedBy::Owner)
+                    .await
+                    .unwrap();
+            } else {
+                fixture
+                    .service
+                    .change(
+                        SettingsChange {
+                            revision: on.revision,
+                            enabled: false,
+                            provider_id: Some("p".into()),
+                            model_id: None,
+                            daily_cap: 10,
+                            confidence_floor: 0.8,
+                            uses: Uses {
+                                kind: true,
+                                triage: true,
+                            },
+                            lane_may_go_down: true,
+                        },
+                        ChangedBy::Owner,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+
+        let (answer, ()) = tokio::join!(
+            fixture
+                .service
+                .ask_kind("raced", "atlas", "Fix the crash in the upload list."),
+            stop
+        );
+
+        assert_eq!(answer.unwrap().class, None);
+        assert!(server.seen().is_empty());
+        assert_eq!(
+            fixture.reason_of(&fixture.service, "raced").await,
+            if is_revoking {
+                ReasonCode::NotGranted
+            } else {
+                ReasonCode::Off
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_ceo_cannot_turn_it_on_at_a_moved_address_until_the_owner_confirms() {
+    let fixture = fixture("https://old.example.test/v1").await;
+    let on = fixture.turn_on(None).await;
+    fixture
+        .service
+        .change(
+            SettingsChange {
+                revision: on.revision,
+                enabled: false,
+                provider_id: Some("p".into()),
+                model_id: None,
+                daily_cap: 10,
+                confidence_floor: 0.8,
+                uses: Uses {
+                    kind: true,
+                    triage: true,
+                },
+                lane_may_go_down: true,
+            },
+            ChangedBy::Owner,
+        )
+        .await
+        .unwrap();
+    with_ceo(&fixture, &[]).await;
+    let moved = fixture.reopen("https://new.example.test/v1").await;
+    let switch = |words: &'static str| {
+        call_tool(
+            &moved,
+            "goblins_decision_model_switch",
+            json!({"on": true, "owner_words": words}),
+        )
+    };
+
+    add_owner_turn(&fixture, "owner-1", "Turn the decision model back on.").await;
+    let refused = switch("Turn the decision model back on.").await;
+    let unchanged = moved.settings().await.unwrap();
+    moved.confirm_address(unchanged.revision).await.unwrap();
+    add_owner_turn(&fixture, "owner-2", "Now turn the decision model on.").await;
+    let accepted = switch("Now turn the decision model on.").await.unwrap();
+    let settings = moved.settings().await.unwrap();
+
+    assert!(refused.is_err());
+    assert!(!unchanged.enabled);
+    assert_eq!(
+        unchanged.address.as_deref(),
+        Some("https://old.example.test/v1")
+    );
+    assert_eq!(accepted["enabled"], json!(true));
+    assert_eq!(
+        settings.address.as_deref(),
+        Some("https://new.example.test/v1")
+    );
 }

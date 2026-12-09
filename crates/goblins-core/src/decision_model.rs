@@ -441,6 +441,11 @@ enum Gate {
     Ready(Box<Prepared>),
 }
 
+enum Reservation {
+    Reserved(i64),
+    Refused(ReasonCode),
+}
+
 struct Recorded {
     call_id: i64,
     outcome: Outcome,
@@ -1346,15 +1351,30 @@ impl DecisionService {
             input_sha256.clone(),
         );
         let (provider_id, model_id) = (model.provider.id.clone(), model.model.id.clone());
-        let cap = settings.daily_cap;
-        let reserved = self
+        let reservation = self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
                 prune(&tx, now)?;
-                if window_calls(&tx, now)? >= cap {
-                    return Ok(None);
+                let current = read_settings(&tx)?;
+                let is_used = match use_ {
+                    Use::Kind => current.uses.kind,
+                    Use::Triage => current.uses.triage,
+                };
+                if !current.enabled || !is_used {
+                    return Ok(Reservation::Refused(ReasonCode::Off));
+                }
+                let is_granted: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM decision_disclosure_v1 WHERE project_id=?1)",
+                    [&project_id],
+                    |row| row.get(0),
+                )?;
+                if !is_granted {
+                    return Ok(Reservation::Refused(ReasonCode::NotGranted));
+                }
+                if window_calls(&tx, now)? >= current.daily_cap {
+                    return Ok(Reservation::Refused(ReasonCode::OverCap));
                 }
                 tx.execute(
                     "DELETE FROM decision_calls_v1 WHERE use=?1 AND item=?2 AND outcome='not_asked'",
@@ -1367,13 +1387,16 @@ impl DecisionService {
                 )?;
                 let call_id = tx.last_insert_rowid();
                 tx.commit()?;
-                Ok(Some(call_id))
+                Ok(Reservation::Reserved(call_id))
             })
             .await?;
-        let Some(call_id) = reserved else {
-            return self
-                .record_not_asked(call, &input_sha256, not_asked(ReasonCode::OverCap))
-                .await;
+        let call_id = match reservation {
+            Reservation::Reserved(call_id) => call_id,
+            Reservation::Refused(reason) => {
+                return self
+                    .record_not_asked(call, &input_sha256, not_asked(reason))
+                    .await;
+            }
         };
         Ok(Gate::Ready(Box::new(Prepared {
             call_id,
