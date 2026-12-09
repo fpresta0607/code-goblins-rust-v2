@@ -120,6 +120,17 @@ function proposePlan(fixture, chatId) {
   fixture.proposals.push({ id: "retry", chat_id: chatId, created_at_ms: Date.now(), plan_id: "plan-retry", title: "Checkout retry", node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
 }
 
+export const PLAN_PICTURE = { version: 1, kind: "image", title: "App icon", path: "docs/app-icon.png", sha256: createHash("sha256").update(PICTURE).digest("hex") };
+
+export function addRevisablePlan(fixture) {
+  proposePlan(fixture, addCeo(fixture).id);
+  fixture.proposals.at(-1).revision = 1;
+  const banner = fixture.proposalSpecs.get("retry").nodes.find((node) => node.id === "banner").task;
+  banner.instruction = `Show the banner on the account page, using the app icon.\n\n\`\`\`goblin-ui\n${JSON.stringify(PLAN_PICTURE)}\n\`\`\``;
+  fixture.pictures.set(PLAN_PICTURE.path, PICTURE);
+  fixture.isServingRevisions = true;
+}
+
 function addQuest(fixture) {
   const commit = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
   const chat = (id, name, kind, state) => ({
@@ -336,6 +347,7 @@ const FIXTURE_STATES = {
   "waiting-plan": (fixture) => {
     proposePlan(fixture, addCeo(fixture).id);
   },
+  "reviewing-plan": addRevisablePlan,
   quests: (fixture) => {
     addCeo(fixture);
     addQuest(fixture);
