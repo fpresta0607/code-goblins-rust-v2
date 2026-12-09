@@ -1401,7 +1401,7 @@ fn goblin_bytes(db: &Connection, chat_id: &str) -> StateResult<i64> {
 
 fn bytes_full(goblin: &str, used: i64) -> String {
     format!(
-        "{goblin}'s shows already take {used} bytes, and one goblin's shows take at most {} bytes until its chat is archived",
+        "{goblin}'s shows already take {used} bytes of the {} one goblin's shows may take, so no more of its shows are kept",
         POLICY.goblin_show_bytes
     )
 }
@@ -1628,8 +1628,9 @@ fn record(
         let used = goblin_bytes(tx, &new.chat_id)?;
         if used + body.len() as i64 > POLICY.goblin_show_bytes {
             return Ok(Err(format!(
-                "{}; this show of {} bytes does not fit",
-                bytes_full(&goblin.name, used),
+                "{}'s shows already take {used} bytes of the {} one goblin's shows may take, and this show of {} bytes does not fit",
+                goblin.name,
+                POLICY.goblin_show_bytes,
                 body.len()
             )));
         }

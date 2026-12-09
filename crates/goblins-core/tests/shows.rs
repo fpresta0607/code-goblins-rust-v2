@@ -1474,7 +1474,7 @@ async fn a_show_that_takes_more_than_sixty_four_kib_is_refused_and_nothing_is_ke
 }
 
 #[tokio::test]
-async fn one_goblins_shows_take_at_most_four_mib_until_its_chat_is_archived() {
+async fn one_goblins_shows_take_at_most_four_mib_and_the_refusal_promises_nothing() {
     let fixture = Fixture::new().await;
 
     let mut refused = None;
@@ -1496,7 +1496,9 @@ async fn one_goblins_shows_take_at_most_four_mib_until_its_chat_is_archived() {
     let refused = refused.unwrap();
     assert!(
         refused.starts_with("Pip's shows already take ")
-            && refused.contains("one goblin's shows take at most 4194304 bytes"),
+            && refused
+                .contains("bytes of the 4194304 one goblin's shows may take, and this show of ")
+            && !refused.contains("archived"),
         "{refused}"
     );
     let stored: i64 = fixture
@@ -1531,11 +1533,9 @@ async fn a_goblin_whose_shows_fill_their_bytes_is_refused_before_any_picture_is_
         .await
         .unwrap_err();
 
-    assert!(
-        refused
-            .to_string()
-            .starts_with("Pip's shows already take 4194304 bytes"),
-        "{refused}"
+    assert_eq!(
+        refused.to_string(),
+        "Pip's shows already take 4194304 bytes of the 4194304 one goblin's shows may take, so no more of its shows are kept"
     );
 }
 
