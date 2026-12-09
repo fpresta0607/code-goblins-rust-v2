@@ -1170,6 +1170,12 @@ fn tools() -> Vec<Tool> {
             vec![],
         ),
         (
+            "goblins_context_remove",
+            "Assigned CEO only: remove a project note that a goblin wrote and the owner has not pinned, by its id, for example to make room when goblins have written the most notes the project holds.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
             "goblins_context_list",
             "Read this project's shared context entries, each with who wrote it, and as repository the notes committed under .goblins/notes/, which are read-only here. A task stage reads the notes of the project its task serves and the repository notes at its base commit, which the next session also starts from.",
             json!({}),

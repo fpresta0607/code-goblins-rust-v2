@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub(super) const CONTEXT_TOOLS: [&str; 6] = [
+pub(super) const CONTEXT_TOOLS: [&str; 7] = [
+    "goblins_context_remove",
     "goblins_context_search",
     "goblins_repository_search",
     "goblins_context_get",
@@ -185,6 +186,21 @@ impl BridgeService {
                     pinned: None,
                 };
                 Ok(json!({"entry":tasks.write_note(&project, request, writer).await?}))
+            }
+            "goblins_context_remove" => {
+                ensure!(!scope.read_only, "review context is read-only");
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let (project, writer, _) = self.note_writer(scope).await?;
+                ensure!(
+                    matches!(writer, NoteWriter::Ceo { .. }),
+                    "only the assigned CEO removes notes here, and only unpinned notes that goblins wrote; the owner removes any note in Home"
+                );
+                Ok(json!({"removed":self.projects.delete_context(&project, &a.id, writer).await?}))
             }
             other => anyhow::bail!("{other} is not a context tool"),
         }

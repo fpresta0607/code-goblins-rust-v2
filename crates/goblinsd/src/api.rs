@@ -18,7 +18,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
@@ -170,6 +170,7 @@ pub fn routes() -> Router<Control> {
             "/v2/projects/{id}/context",
             get(context).post(write_context),
         )
+        .route("/v2/projects/{id}/context/{note}", delete(delete_context))
         .route(
             "/v2/projects/{id}/worktrees",
             get(worktrees).post(create_worktree),
@@ -996,6 +997,14 @@ async fn write_context(
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"entry":c.app.tasks.write_note(&id,r,NoteWriter::Owner).await?}),
+    ))
+}
+async fn delete_context(
+    State(c): State<Control>,
+    Path((id, note)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"removed":c.app.projects.delete_context(&id,&note,NoteWriter::Owner).await?}),
     ))
 }
 #[derive(Deserialize)]

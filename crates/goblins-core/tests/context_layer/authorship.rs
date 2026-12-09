@@ -1,5 +1,5 @@
 use crate::fixture::StageFixture;
-use goblins_core::projects::{NoteWriter, WriteContext};
+use goblins_core::projects::{MAX_NOTES, NoteWriter, WriteContext};
 use serde_json::json;
 
 fn owners(id: &str, body: &str, expected: Option<i64>, pinned: Option<bool>) -> WriteContext {
@@ -111,4 +111,153 @@ async fn a_pinned_note_changes_only_by_the_owner() {
     assert_eq!(body_of("agent-second"), "Written by the second task.");
     assert!(owner_edit.pinned);
     assert_eq!(owner_edit.body, "The owner's own words.");
+}
+
+#[tokio::test]
+async fn goblins_and_the_owner_fill_separate_caps_and_a_session_keeps_one_note() {
+    let f = StageFixture::new(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
+    let mut sessions = Vec::new();
+    for index in 0..MAX_NOTES {
+        let scope = f.session(&format!("chat-{index:02}"), "source").await;
+        f.tool(
+            &scope,
+            "goblins_context_write",
+            json!({"id":format!("agent-note-{index:02}"),"title":"Note","body":"What a goblin learned."}),
+        )
+        .await
+        .unwrap();
+        sessions.push(scope);
+    }
+    let late = f.session("late", "source").await;
+
+    let crowded = f
+        .tool(
+            &late,
+            "goblins_context_write",
+            json!({"id":"agent-late","title":"Late","body":"One too many."}),
+        )
+        .await;
+    let second_of_a_session = f
+        .tool(
+            &sessions[0],
+            "goblins_context_write",
+            json!({"id":"agent-extra","title":"Extra","body":"A second note."}),
+        )
+        .await;
+    let owners_note = f
+        .projects
+        .put_context(
+            "source",
+            owners("owner-rules", "Always run make check.", None, None),
+            NoteWriter::Owner,
+        )
+        .await;
+
+    let refusal = crowded.unwrap_err().to_string();
+    assert!(
+        refusal.contains("the CEO or the owner can remove one"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("agent-note-00 (Note)"), "{refusal}");
+    let refusal = second_of_a_session.unwrap_err().to_string();
+    assert!(
+        refusal.contains("this session already keeps its note as agent-note-00"),
+        "{refusal}"
+    );
+    assert!(owners_note.is_ok(), "{owners_note:?}");
+}
+
+#[tokio::test]
+async fn the_owner_removes_any_note_and_the_ceo_only_unpinned_goblin_notes() {
+    let f = StageFixture::new(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
+    let ceo = f.ceo().await;
+    let first = f.session("first", "source").await;
+    let second = f.session("second", "source").await;
+    f.tool(
+        &first,
+        "goblins_context_write",
+        json!({"id":"agent-first","title":"First","body":"A goblin's note."}),
+    )
+    .await
+    .unwrap();
+    let kept = f
+        .tool(
+            &second,
+            "goblins_context_write",
+            json!({"id":"agent-kept","title":"Kept","body":"A note the owner keeps."}),
+        )
+        .await
+        .unwrap();
+    let mut pin = owners(
+        "agent-kept",
+        "A note the owner keeps.",
+        kept["entry"]["updated_at_ms"].as_i64(),
+        Some(true),
+    );
+    pin.title = "Kept".into();
+    f.projects
+        .put_context("source", pin, NoteWriter::Owner)
+        .await
+        .unwrap();
+    f.projects
+        .put_context(
+            "source",
+            owners("rules", "Owner rules.", None, None),
+            NoteWriter::Owner,
+        )
+        .await
+        .unwrap();
+
+    let by_a_goblin = f
+        .tool(
+            &first,
+            "goblins_context_remove",
+            json!({"id":"agent-first"}),
+        )
+        .await;
+    let removed = f
+        .tool(&ceo, "goblins_context_remove", json!({"id":"agent-first"}))
+        .await
+        .unwrap();
+    let pinned = f
+        .tool(&ceo, "goblins_context_remove", json!({"id":"agent-kept"}))
+        .await;
+    let owners_note = f
+        .tool(&ceo, "goblins_context_remove", json!({"id":"rules"}))
+        .await;
+    let by_the_owner = f
+        .projects
+        .delete_context("source", "agent-kept", NoteWriter::Owner)
+        .await
+        .unwrap();
+    let unknown = f
+        .projects
+        .delete_context("source", "never-written", NoteWriter::Owner)
+        .await;
+
+    assert!(by_a_goblin.is_err());
+    assert_eq!(removed["removed"]["id"], "agent-first");
+    assert!(
+        pinned
+            .unwrap_err()
+            .to_string()
+            .contains("the CEO removes only unpinned notes")
+    );
+    assert!(owners_note.is_err());
+    assert_eq!(by_the_owner.id, "agent-kept");
+    assert!(
+        unknown
+            .unwrap_err()
+            .to_string()
+            .contains("there is no note never-written")
+    );
+    let left: Vec<String> = f
+        .projects
+        .context("source")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|note| note.id)
+        .collect();
+    assert_eq!(left, ["rules"]);
 }

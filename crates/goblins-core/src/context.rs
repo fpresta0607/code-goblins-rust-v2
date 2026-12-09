@@ -1596,7 +1596,9 @@ mod tests {
 
     #[test]
     fn quoted_text_breaks_every_line_and_shows_hidden_characters() {
-        for character in ['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{b}', '\u{c}', '\n'] {
+        for character in [
+            '\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{b}', '\u{c}', '\n',
+        ] {
             assert_eq!(
                 quoted(&format!("one{character}[forged]{character}two")),
                 "| one\n| [forged]\n| two\n"
@@ -1609,10 +1611,7 @@ mod tests {
             ('\u{202e}', "\\u{202E}"),
             ('\u{7}', "\\u{7}"),
         ] {
-            assert_eq!(
-                quoted(&format!("x{character}y")),
-                format!("| x{escape}y\n")
-            );
+            assert_eq!(quoted(&format!("x{character}y")), format!("| x{escape}y\n"));
         }
         assert_eq!(quoted("a\tb"), "| a\tb\n");
     }

@@ -73,7 +73,7 @@ async fn agent_notes_are_marked_capped_and_one_per_task() {
         .put_context("source", pin, NoteWriter::Owner)
         .await
         .unwrap();
-    for index in 0..MAX_NOTES - 2 {
+    for index in 0..MAX_NOTES - 1 {
         f.projects
             .put_context(
                 "source",
@@ -133,7 +133,10 @@ async fn agent_notes_are_marked_capped_and_one_per_task() {
     assert!(!refusal.contains("agent-005"), "{refusal}");
     assert!(!refusal.contains("agent-first"), "{refusal}");
     assert!(!refusal.contains("rules"), "{refusal}");
-    assert_eq!(f.projects.context("source").await.unwrap().len(), MAX_NOTES);
+    assert_eq!(
+        f.projects.context("source").await.unwrap().len(),
+        MAX_NOTES + 1
+    );
     assert_eq!(other_project.unwrap().project_id, "other");
 }
 

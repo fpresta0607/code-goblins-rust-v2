@@ -35,7 +35,8 @@ pub(crate) const SCHEMA: Schema = Schema {
               ALTER TABLE context_entries_v1 ADD COLUMN goblin TEXT;
               ALTER TABLE context_entries_v1 ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1));
               UPDATE context_entries_v1 SET author='agent' WHERE id LIKE 'agent-%';
-              CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_task_v1 ON context_entries_v1(project_id,task_id) WHERE author='agent' AND task_id IS NOT NULL;",
+              CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_task_v1 ON context_entries_v1(project_id,task_id) WHERE author='agent' AND task_id IS NOT NULL;
+              CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_chat_v1 ON context_entries_v1(project_id,chat_id) WHERE author='agent' AND task_id IS NULL AND chat_id IS NOT NULL;",
     ],
 };
 
@@ -105,6 +106,9 @@ impl NoteAuthor {
                 rusqlite::types::Type::Text,
             )),
         }
+    }
+    fn is_goblins(self) -> bool {
+        matches!(self, Self::Agent | Self::Ceo)
     }
     fn holder(self) -> &'static str {
         match self {
@@ -657,22 +661,18 @@ impl ProjectService {
                 if let Some(refusal) = writer.refusal(old) { return Err(StateError::InvalidInput(refusal)); }
                 if old.title==request.title && old.body==request.body && old.pinned==pinned { return Ok(old.clone()); }
                 if request.expected_updated_at_ms!=Some(old.updated_at_ms) { return Err(StateError::InvalidInput("context changed; reload before saving".into())); }
-            } else {
-                if request.expected_updated_at_ms.is_some() { return Err(StateError::InvalidInput("context entry no longer exists".into())); }
-                let held: i64 = tx.query_row("SELECT count(*) FROM context_entries_v1 WHERE project_id=?1",[&project_id],|r|r.get(0))?;
-                if usize::try_from(held).unwrap_or(usize::MAX) >= MAX_NOTES {
-                    let mut oldest = tx.prepare("SELECT id,title FROM context_entries_v1 WHERE project_id=?1 AND author='agent' AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
-                    let named = oldest.query_map(params![project_id, NAMED_FOR_MERGING as i64],|r|Ok(format!("{} ({})",r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                    return Err(StateError::InvalidInput(if named.is_empty() {
-                        format!("this project already keeps {MAX_NOTES} notes, the most it holds, and none of them is an unpinned note a goblin wrote; ask the owner to remove or merge a note")
-                    } else {
-                        format!("this project already keeps {MAX_NOTES} notes, the most it holds; merge what you know into one of the oldest unpinned notes a goblin wrote and update it instead: {}", named.join(", "))
-                    }));
-                }
+            } else if request.expected_updated_at_ms.is_some() {
+                return Err(StateError::InvalidInput("context entry no longer exists".into()));
             }
             if let Some(task_id) = writer.task_id() {
                 let kept: Option<String> = tx.query_row("SELECT id FROM context_entries_v1 WHERE project_id=?1 AND author='agent' AND task_id=?2 AND id<>?3",params![project_id,task_id,request.id],|r|r.get(0)).optional()?;
                 if let Some(kept) = kept { return Err(StateError::InvalidInput(format!("task {task_id} already keeps its note as {kept}; one note per task, so update that note"))); }
+            } else if let Some(chat_id) = writer.chat_id() {
+                let kept: Option<String> = tx.query_row("SELECT id FROM context_entries_v1 WHERE project_id=?1 AND author='agent' AND task_id IS NULL AND chat_id=?2 AND id<>?3",params![project_id,chat_id,request.id],|r|r.get(0)).optional()?;
+                if let Some(kept) = kept { return Err(StateError::InvalidInput(format!("this session already keeps its note as {kept}; one note per session, so update that note"))); }
+            }
+            if old.is_none() && let Some(refusal) = over_cap(&tx, &project_id, writer.author())? {
+                return Err(StateError::InvalidInput(refusal));
             }
             let is_only_pinning = old.as_ref().is_some_and(|old| old.title==request.title && old.body==request.body);
             let (author, task_id, chat_id, goblin) = match &old {
@@ -683,6 +683,33 @@ impl ProjectService {
             tx.execute("INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned,chat_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(project_id,id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at_ms=excluded.updated_at_ms,author=excluded.author,task_id=excluded.task_id,goblin=excluded.goblin,pinned=excluded.pinned,chat_id=excluded.chat_id",params![project_id,request.id,request.title,request.body,updated_at_ms,author.word(),task_id,goblin,pinned,chat_id])?;
             let saved = tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,request.id],context_row)?;
             tx.commit()?; Ok(saved)
+        }).await?)
+    }
+    pub async fn delete_context(
+        &self,
+        project_id: &str,
+        note_id: &str,
+        writer: NoteWriter,
+    ) -> Result<ContextEntry> {
+        self.get(project_id).await?;
+        validate_id(note_id)?;
+        let (project_id, note_id) = (project_id.to_owned(), note_id.to_owned());
+        Ok(self.store.call(move |db,_| {
+            let tx=db.transaction()?;
+            let Some(old)=tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,note_id],context_row).optional()? else {
+                return Err(StateError::InvalidInput(format!("there is no note {note_id} in this project")));
+            };
+            let is_allowed = match &writer {
+                NoteWriter::Owner => true,
+                NoteWriter::Ceo { .. } => old.author == NoteAuthor::Agent && !old.pinned,
+                NoteWriter::Agent { .. } => false,
+            };
+            if !is_allowed {
+                return Err(StateError::InvalidInput(format!("only the owner removes note {note_id}; the CEO removes only unpinned notes that goblins wrote")));
+            }
+            tx.execute("DELETE FROM context_entries_v1 WHERE project_id=?1 AND id=?2",params![project_id,note_id])?;
+            tx.commit()?;
+            Ok(old)
         }).await?)
     }
     pub async fn committed_head(&self, id: &str) -> Result<Option<String>> {
@@ -1405,6 +1432,53 @@ impl ProjectService {
         self.store.call(move|db,_|{db.execute("INSERT INTO managed_worktrees_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![record.project_id,record.id,data])?;Ok(())}).await?;
         Ok(())
     }
+}
+
+fn over_cap(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+    author: NoteAuthor,
+) -> crate::state::Result<Option<String>> {
+    let class = if author.is_goblins() {
+        "('agent','ceo')"
+    } else {
+        "('owner')"
+    };
+    let held: i64 = tx.query_row(
+        &format!(
+            "SELECT count(*) FROM context_entries_v1 WHERE project_id=?1 AND author IN {class}"
+        ),
+        [project_id],
+        |r| r.get(0),
+    )?;
+    if usize::try_from(held).unwrap_or(usize::MAX) < MAX_NOTES {
+        return Ok(None);
+    }
+    if !author.is_goblins() {
+        return Ok(Some(format!(
+            "you already keep {MAX_NOTES} notes in this project, the most it holds for you; remove one before writing another"
+        )));
+    }
+    let mut oldest = tx.prepare("SELECT id,title FROM context_entries_v1 WHERE project_id=?1 AND author IN ('agent','ceo') AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
+    let named = oldest
+        .query_map(params![project_id, NAMED_FOR_MERGING as i64], |r| {
+            Ok(format!(
+                "{} ({})",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(if named.is_empty() {
+        format!(
+            "this project already keeps {MAX_NOTES} notes that goblins wrote, the most it holds for them, and the owner pinned every one; the owner can unpin or remove one"
+        )
+    } else {
+        format!(
+            "this project already keeps {MAX_NOTES} notes that goblins wrote, the most it holds for them; the CEO or the owner can remove one of the oldest unpinned ones, {}, before a new note fits",
+            named.join(", ")
+        )
+    }))
 }
 
 fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {
