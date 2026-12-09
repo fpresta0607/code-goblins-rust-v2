@@ -1490,8 +1490,8 @@ async fn the_return_report_lists_merge_train_entries_that_wait_for_the_owner() {
         [
             need("land-u", "task-u", EntryState::Uncertain),
             need("land-p", "task-p", EntryState::AwaitingOwner),
-            need("land-f", "task-f", EntryState::Failed),
             need("land-m", "task-m", EntryState::Removed),
+            need("land-f", "task-f", EntryState::Failed),
         ]
     );
     assert!(report.notes.is_empty(), "{:?}", report.notes);
