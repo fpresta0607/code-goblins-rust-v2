@@ -17,6 +17,7 @@ use goblins_core::{
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
+    shows::ShowsService,
     tasks::{
         CleanupState, CreateTask, FollowUp, FollowUpRoute, RepairBudget, ResumeTask, ReviewVerdict,
         TaskRecord, TaskService, TaskState, TaskStepKind,
@@ -3447,6 +3448,17 @@ async fn test_product_test_without_attachments_is_not_run() {
 }
 
 impl Fixture {
+    async fn shows(&self) -> Vec<Value> {
+        let page = ShowsService::new(self.sessions.store.clone(), self.projects.clone())
+            .page(0)
+            .await
+            .unwrap();
+        serde_json::to_value(page).unwrap()["shows"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
     async fn run_gate_as_herdr(
         &self,
         project_id: &str,
@@ -3495,6 +3507,238 @@ impl Fixture {
             .unwrap();
         worktree.path
     }
+}
+
+fn progress_lines(shows: &[Value]) -> Vec<(String, String, Value)> {
+    shows
+        .iter()
+        .filter(|show| show["origin"] == "progress" && show["progress"]["steps_total"].is_null())
+        .map(|show| {
+            (
+                show["stage"].as_str().unwrap().to_owned(),
+                show["progress"]["happened"].as_str().unwrap().to_owned(),
+                show["progress"]["next"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_passed_stage_and_check_is_a_progress_show_that_stays_on_the_squares() {
+    let fixture = Fixture::new().await;
+
+    let task = fixture.ready().await;
+
+    let shows = fixture.shows().await;
+    assert_eq!(
+        progress_lines(&shows),
+        [
+            (
+                "Plan".to_owned(),
+                "The Plan stage passed".to_owned(),
+                json!("Build comes next")
+            ),
+            (
+                "Build".to_owned(),
+                "The Build stage passed".to_owned(),
+                json!("Test comes next")
+            ),
+            (
+                "Test".to_owned(),
+                "The checks passed".to_owned(),
+                json!("Review comes next")
+            ),
+            (
+                "Review".to_owned(),
+                "The Review stage passed".to_owned(),
+                Value::Null
+            ),
+        ]
+    );
+    for show in &shows {
+        assert_eq!(show["quest_id"], task.id.as_str());
+        assert_eq!(show["kind"], "progress");
+        assert_eq!(show["in_chat"], false);
+        assert!(show["caption"].is_null());
+    }
+    let names = fixture.names().await;
+    assert_eq!(
+        shows[1]["goblin"],
+        names[task.steps[1].chat_id.as_deref().unwrap()]
+            .clone()
+            .unwrap()
+            .as_str()
+    );
+    assert_eq!(shows[2]["chat_id"], shows[1]["chat_id"]);
+}
+
+#[tokio::test]
+async fn a_failed_check_is_a_progress_show_and_a_stage_that_has_not_ended_is_not() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+
+    fixture.finish_gate(1).await;
+
+    let lines = progress_lines(&fixture.shows().await);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|(_, happened, _)| happened.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "The Plan stage passed",
+            "The Build stage passed",
+            "The checks failed"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stand_in_goblin_shows_its_first_plan_its_step_and_its_picture_in_a_real_quest() {
+    let fixture = Fixture::new().await;
+    if !stand_in_agent_runs(&fixture) {
+        return;
+    }
+    fixture
+        .tasks
+        .create(fixture.stand_in_request(
+            "Draw the sign-in page.\nimplement writes page.txt: drawn\nimplement shows its work",
+        ))
+        .await
+        .unwrap();
+    fixture.run_stand_in(TaskStepKind::Plan).await;
+
+    fixture.run_stand_in(TaskStepKind::Implement).await;
+
+    let task = fixture.active().await;
+    let builder = task.steps[1].chat_id.clone().unwrap();
+    let shows = fixture.shows().await;
+    let made: Vec<(&str, &str, bool)> = shows
+        .iter()
+        .map(|show| {
+            (
+                show["origin"].as_str().unwrap(),
+                show["stage"].as_str().unwrap(),
+                show["in_chat"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        made,
+        [
+            ("progress", "Plan", false),
+            ("progress", "Build", false),
+            ("picture", "Build", true),
+            ("picture", "Build", false),
+            ("progress", "Build", false),
+        ]
+    );
+    assert_eq!(shows[1]["progress"]["happened"], "Made a plan of 3 steps");
+    assert!(
+        shows[1..4]
+            .iter()
+            .all(|show| show["chat_id"] == builder.as_str())
+    );
+    assert_eq!(
+        fixture
+            .chats
+            .status(&builder)
+            .await
+            .unwrap()
+            .activity
+            .unwrap()
+            .label,
+        "Check the page"
+    );
+}
+
+#[tokio::test]
+async fn the_ceo_reads_who_is_doing_what_and_a_quest_with_its_checks_and_rules() {
+    let fixture = Fixture::new().await;
+    let mut ceo_chat = fixture.request().worker;
+    ceo_chat.id = "ceo".into();
+    fixture.chats.create(ceo_chat).await.unwrap();
+    Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap()
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "ceo".into(),
+        })
+        .await
+        .unwrap();
+    let ceo = BridgeScope {
+        chat_id: "ceo".into(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let builder = task.steps[1].chat_id.clone().unwrap();
+    let turn = task.steps[1].turn_id.clone().unwrap();
+    write_json(
+        &fixture.turn_directory(&builder, &turn).join("activity.json"),
+        &json!({"turn_id":turn,"label":"Running cargo test","reported_at_ms":1_700_000_000_000_i64}),
+    )
+    .unwrap();
+    fixture.chats.tick().await.unwrap();
+
+    let crew = agent_tool(&fixture, &ceo, "goblins_crew", json!({}))
+        .await
+        .unwrap();
+    let quest = agent_tool(&fixture, &ceo, "goblins_quest", json!({"quest_id":"task"}))
+        .await
+        .unwrap();
+    let worker = BridgeScope {
+        chat_id: builder.clone(),
+        ..ceo.clone()
+    };
+    let refused = agent_tool(&fixture, &worker, "goblins_crew", json!({}))
+        .await
+        .unwrap_err();
+
+    let names = fixture.names().await;
+    let member = &crew["crew"][0];
+    assert_eq!(crew["crew"].as_array().unwrap().len(), 1);
+    assert_eq!(crew["not_listed"], 0);
+    assert_eq!(member["goblin"], names[&builder].clone().unwrap().as_str());
+    assert_eq!(member["chat_id"], builder.as_str());
+    assert_eq!(
+        (
+            &member["quest_id"],
+            &member["quest"],
+            &member["stage"],
+            &member["stage_state"]
+        ),
+        (
+            &json!("task"),
+            &json!("Build a fixture feature"),
+            &json!("Build"),
+            &json!("running")
+        )
+    );
+    assert_eq!(member["activity"]["label"], "Running cargo test");
+    assert!(member["since_ms"].as_i64().unwrap() > 0);
+    assert_eq!(
+        quest["quest"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| (
+                stage["stage"].as_str().unwrap(),
+                stage["state"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [("Plan", "completed"), ("Build", "running")]
+    );
+    assert_eq!(quest["checks"]["stages"][0]["kind"], "plan");
+    assert!(quest["rules"].is_array());
+    assert!(refused.to_string().contains("only the assigned CEO"));
 }
 
 #[tokio::test]

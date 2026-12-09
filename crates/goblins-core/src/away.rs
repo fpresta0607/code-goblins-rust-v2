@@ -257,6 +257,10 @@ pub(crate) fn silenced_since(db: &Connection) -> StateResult<Option<i64>> {
     Ok(silence(db)?.map(|silence| silence.since_ms))
 }
 
+pub(crate) fn silence_id(db: &Connection) -> StateResult<Option<String>> {
+    Ok(silence(db)?.map(|silence| silence.id))
+}
+
 pub(crate) fn refuse_owner_question_while_silenced(db: &Connection) -> StateResult<()> {
     match read_switch(db)? {
         Switch::On { .. } => Err(StateError::InvalidInput(

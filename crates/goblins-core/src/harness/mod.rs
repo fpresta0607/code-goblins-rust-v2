@@ -38,6 +38,10 @@ pub(crate) const MAX_JOURNAL: usize = 32 * 1024 * 1024;
 pub(crate) const USAGE_FILE: &str = "usage.json";
 /// Written by the ACP wrapper when a turn failed for a reason it can state.
 pub(crate) const FAILURE_FILE: &str = "failure.json";
+pub(crate) const ACTIVITY_FILE: &str = "activity.json";
+pub(crate) const PLAN_FILE: &str = "plan.json";
+pub(crate) const PICTURE_FILE: &str = "picture-";
+pub(crate) const MAX_ACTIVITY_LABEL: usize = 120;
 
 fn validate_id(value: &str) -> Result<()> {
     if value.is_empty()

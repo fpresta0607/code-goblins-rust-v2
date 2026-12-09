@@ -66,6 +66,7 @@ pub struct Application {
     pub bridge: Arc<BridgeService>,
     pub orchestration: Arc<goblins_core::orchestration::Orchestration>,
     pub tasks: Arc<TaskService>,
+    pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) launch_codes: LaunchCodes,
@@ -408,6 +409,8 @@ impl Application {
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
+        let shows =
+            goblins_core::shows::ShowsService::new(sessions.store.clone(), projects.clone());
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -428,6 +431,7 @@ impl Application {
             bridge,
             orchestration,
             tasks,
+            shows,
             speech,
             executable,
             dispatch_policy_path,

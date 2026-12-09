@@ -5,7 +5,8 @@ use super::{
 };
 use crate::agents::{AgentFailure, FailureCategory, TurnFailureReport, from_agent_error};
 use crate::harness::{
-    ChatUsage, FAILURE_FILE, SandboxMode, USAGE_FILE,
+    ACTIVITY_FILE, ChatActivity, ChatUsage, FAILURE_FILE, MAX_ACTIVITY_LABEL, PICTURE_FILE,
+    PLAN_FILE, PlanReport, SandboxMode, USAGE_FILE,
     permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
@@ -51,6 +52,8 @@ struct AcpOutput {
     /// The agent said or did something after the prompt was sent.
     answered: bool,
     directory: PathBuf,
+    pictures: usize,
+    has_plan: bool,
 }
 
 pub(super) async fn run(
@@ -86,6 +89,8 @@ pub(super) async fn run(
         final_text: Some(String::new()),
         answered: false,
         directory: directory.to_owned(),
+        pictures: 0,
+        has_plan: false,
     }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
     let trouble = Arc::new(Mutex::new(None));
@@ -847,9 +852,108 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
         Ok(parsed) => {
             let mut update = serde_json::to_value(parsed.update)?;
             output.journal.scrubber.scrub_json(&mut update);
+            report_for_shows(output, &update)?;
             project_update(output, &update)
         }
         Err(_) => unhandled(&mut output.journal, &params["update"], false),
+    }
+}
+
+fn plain_line(text: &str, max: usize) -> Option<String> {
+    let line = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut used = 0;
+    let end = line
+        .char_indices()
+        .find_map(|(at, character)| {
+            used += character.len_utf16();
+            (used > max).then_some(at)
+        })
+        .unwrap_or(line.len());
+    (end > 0).then(|| line[..end].to_owned())
+}
+
+fn keep_picture(output: &mut AcpOutput, block: &Value) -> Result<()> {
+    use base64::Engine;
+    let policy = &crate::shows::POLICY;
+    let data = block["data"]
+        .as_str()
+        .filter(|data| data.len() <= policy.picture_bytes.div_ceil(3) * 4);
+    let is_picture = block["type"] == "image"
+        && matches!(block["mimeType"].as_str(), Some("image/png" | "image/jpeg"));
+    let (Some(data), true) = (data, is_picture && output.pictures < policy.turn_pictures) else {
+        return Ok(());
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        return Ok(());
+    };
+    output.pictures += 1;
+    crate::controller::write_private(
+        &output
+            .directory
+            .join(format!("{PICTURE_FILE}{}", output.pictures)),
+        &bytes,
+    )?;
+    Ok(())
+}
+
+fn report_for_shows(output: &mut AcpOutput, update: &Value) -> Result<()> {
+    match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk") => keep_picture(output, &update["content"]),
+        Some(tag @ ("tool_call" | "tool_call_update")) => {
+            if tag == "tool_call"
+                && let Some(label) = update["title"]
+                    .as_str()
+                    .and_then(|title| plain_line(title, MAX_ACTIVITY_LABEL))
+            {
+                crate::controller::write_json(
+                    &output.directory.join(ACTIVITY_FILE),
+                    &ChatActivity {
+                        turn_id: output.journal.turn_id.clone(),
+                        label,
+                        reported_at_ms: crate::state::now_ms(),
+                    },
+                )?;
+            }
+            for item in update["content"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .take(MAX_ITEMS)
+                .filter(|item| item["type"] == "content")
+            {
+                keep_picture(output, &item["content"])?;
+            }
+            Ok(())
+        }
+        Some("plan") if !output.has_plan => {
+            let entries = update["entries"].as_array().map_or(&[][..], Vec::as_slice);
+            if entries.is_empty() {
+                return Ok(());
+            }
+            crate::controller::write_json(
+                &output.directory.join(PLAN_FILE),
+                &PlanReport {
+                    turn_id: output.journal.turn_id.clone(),
+                    entries: entries.len(),
+                    done: entries
+                        .iter()
+                        .filter(|entry| entry["status"] == "completed")
+                        .count(),
+                    next: entries
+                        .iter()
+                        .find(|entry| entry["status"] != "completed")
+                        .and_then(|entry| entry["content"].as_str())
+                        .and_then(|text| plain_line(text, crate::shows::MAX_CAPTION)),
+                },
+            )?;
+            output.has_plan = true;
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1384,6 +1488,8 @@ mod tests {
                 final_text: None,
                 answered: false,
                 directory: directory.to_owned(),
+                pictures: 0,
+                has_plan: false,
             }),
             request,
         )
@@ -1629,6 +1735,8 @@ mod tests {
             final_text: None,
             answered: false,
             directory: directory.to_owned(),
+            pictures: 0,
+            has_plan: false,
         }
     }
 

@@ -3,7 +3,9 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
-The December 6 list had 79 gates; 53 of them are required for v2.0 and 26 are deferred until after the release.
+On December 9 he narrowed two requirements for the 2.0 release: which agents must pass a live qualification, under B02, and when the macOS installer joins the stable release, under H05.
+The same day he moved the Redis context layer (D02 to D06, D08 and D09) and mobile (H01 to H04) into 2.0, and named distributed execution for 2.1.
+The December 6 list had 79 gates; 64 of them are required for v2.0 and 15 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -72,7 +74,8 @@ Until the server emits tool, permission and sub-agent events over AG-UI, the tur
 A2UI describes the components the CEO generates, within an allowlisted Goblins catalog.
 In 2.0 each machine runs its own controller with its own state.
 Git and the project's host are the only layer an owner's machines share: branches, pull requests and issues.
-Running a task on a paired worker, and keeping two controllers in step, are after 2.0.
+Running a task on a paired worker, and keeping two controllers in step, are for 2.1.
+A paired phone is a client of the owner's controller in 2.0.
 Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the app prepares on its first launch.
 Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
@@ -94,7 +97,7 @@ The owner holds the update signing key, and it is exposed only to a protected re
 Windows builds are signed with V1's signing setup under a V2 identity, and Mac builds are signed and notarised under SIQstack's Apple Developer account.
 The owner places signing and notarisation credentials in the protected release environment himself; no agent reads or handles them.
 `DESIGN.md` is the single design authority.
-Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
+Redis and local embeddings are the context layer of 2.0: they are used when present and never required, and local full-text search serves whenever they are absent.
 Delivery inside Goblins goes only through its own gate, which follows V1's no-mistakes delivery policy.
 Goblins does not install, call or hand a goblin the no-mistakes program or skill, so a second gate cannot act on the same work.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
@@ -127,10 +130,12 @@ A follow-up to work a goblin already holds goes to that goblin's session, not a 
 The CEO starts a new session only for a new piece of work, another project, or a session whose context is nearly full.
 Related requests for one project are grouped into one plan, and what a session learned is written to the project's notes so the next session starts from it.
 Each stage of a plan names what it will touch, as folders or as features where the project has a feature map, and two quests whose claims overlap do not run side by side: the second waits with a reason or joins the first plan.
-When two running goblins in one project edit the same file, the engine wakes the CEO once with both quests named, and the CEO decides which continues; the engine knows this from the edits each agent reports, never from the agents telling each other.
-A new session starts with one line for each open quest in its project.
+When two running goblins in one project edit overlapping lines of a file, or make changes that a test merge shows in conflict, the engine wakes the CEO once with both quests named, and the CEO decides which continues; two goblins working in separate sections of one file both continue.
+The engine knows this from the edits each agent reports and from its own diff of each worktree against the base, never from the agents telling each other.
+A new session starts with one line for each open quest in its project, naming the files and lines that quest has changed where they fall inside what the new session will touch.
+A goblin can ask the engine who else has pending changes in a file, and where, before it edits it.
 When several quests finish together the CEO's report to the owner is one message that groups them by project, and the Quests tile lists quests and rules under the name of their project.
-The engine keeps one record of what is running, where it runs, what it touches and when it started, and assignment is made from it.
+The engine keeps one record of what is running, where it runs, what it touches, down to the lines changed against the base, and when it started, and assignment is made from it.
 For each new piece of work the CEO chooses one of three: add it to the session that already holds the overlapping work, queue it behind that quest, or start a new session; the quest's card says which was chosen and why.
 Work added to a running session waits for that session's next safe boundary and is never typed into a turn in progress.
 These choices rest only on the engine's records and on what each agent reports through the protocol, so they are the same for every agent.
@@ -156,7 +161,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 ### B. Universal harness
 
 - [ ] B01 Production ACP driver using the official Rust SDK.
-- [ ] B02 Claude Code, Codex, Gemini CLI, OpenCode and Pi.
+- [ ] B02 Claude Code, OpenCode and Pi qualified live, with Codex and Gemini CLI installable and shown as not yet qualified.
 - [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
@@ -167,6 +172,9 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 - [ ] B10 Plan, standard and explicitly authorized full-access modes.
 
 Acceptance: for each harness in B02, negotiate capabilities for the pinned adapter and version.
+For 2.0 the live qualification covers the agents the owner can sign in to: Claude Code, OpenCode and Pi.
+Codex and Gemini CLI stay in the starter set and install from the registry, and each is shown as not yet qualified until it passes the same qualification run on that machine, which is the only way any agent is given work; its result is recorded here when it does.
+No README, website page or release note says an agent works that has no recorded passing run.
 Exercise streaming, tool calls, a second turn on the same session, cancellation, a permission request answered while the UI is closed, and an invalid or ambiguous effect.
 Preserve each provider's own session identity through ACP session load.
 Do not silently fall back after dispatch.
@@ -240,14 +248,29 @@ V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking
 ### D. Memory and shared context
 
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
+- [ ] D02 Warm/cold retrieval with exact source provenance.
+- [ ] D03 Redis 8 HNSW vector index and shared cache.
+- [ ] D04 Local embedding provider with configurable model.
+- [ ] D05 Project, revision and embedding-model isolation.
+- [ ] D06 Hybrid keyword and semantic retrieval.
 - [ ] D07 Context budgets, stow and compaction recovery.
+- [ ] D08 Cache expiration, eviction and SQLite fallback.
+- [ ] D09 Memory health, hit rates and latency diagnostics.
 
 Acceptance: migrate a copied V1 home losslessly.
 Preserve original ruling bytes, project boundaries, retention and expiry, and pinned authority.
 Return only current authorized durable records.
 Project notes can be kept in an opt-in folder of the repository, so they travel between machines with Git.
 A note an agent wrote is marked as such, the number of notes per project is capped, and the owner is told when the prompt budget dropped any.
+Verify semantic recall and latency against a labeled corpus, with no external calls by default.
+Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation.
+Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation.
+Require live Redis 8 and multi-client latency and throughput qualification separately from inert cache fixtures.
+No approval and no writer lease is ever decided from the cache.
 Test single-machine operation without Redis.
+
+- Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
+- Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 
 ### E. Desktop UI and development tools
 
@@ -272,8 +295,9 @@ Test single-machine operation without Redis.
   The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
   A provider key saved in Settings signs in every agent that reads that provider's standard variable, with no separate login inside that agent: an OpenRouter key alone is enough for Pi.
   The variable name for each provider comes from the public model catalog and never from code that names an agent, the key's row shows which agents it signs in, and each of them is probed with the key before it is shown as ready.
-  A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in, and on Windows the launcher unlocks the Linux keyring with the owner's Windows sign-in so nothing is asked at each start.
-  Where no keyring is available, keys are kept in an owner-only encrypted file.
+  A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in.
+  On Windows the engine keeps keys in its own owner-only encrypted file inside WSL and never uses the Linux keyring, so nothing is asked at each start; wherever this document says keychain, on Windows it means that file.
+  Where no keyring is available, keys are kept in the same owner-only encrypted file.
   Environment variables are edited in Settings for all projects or for one project, where a project's own value wins; a plain value is shown and editable, and a secret is shown only as a mask with the time it last changed.
   A name that looks sensitive can only be saved as a secret, and no endpoint, log, chat or journal ever returns a secret value.
   A variable reaches an agent only through the environment of its session when the session starts, limited to the agents the owner named for it, and never through a prompt or a file in the repository.
@@ -358,9 +382,13 @@ Every task, branch and receipt records the installation that made it.
 - Evidence G02 | PASS | 620102de8e682ee442b528a274fbbb8d159409f0 | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23, two isolated Git projects and one controller concurrency slot | Start a real verification command, wait for the scheduler to report zero slots for a second project and verify that the queued command starts only after capacity is released | Local equipment with slot-based admission and bounded test commands | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47941593353/job/147056374620>
 - Evidence G05 | PASS | f85c511412866b1068c11bf0b91ef8c0555f5a5a | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23 executable and an isolated Git repository | Execute real verification commands and confirm the passing receipt binds the command, Git HEAD, worktree fingerprint and supplied environment digest, then verify that an edit during a successful command prevents a passing receipt | Local controller and Git operations with synthetic inputs | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47940578515/job/147052724605>
 
-### H. Installation and release
+### H. Mobile, installation and release
 
-- [ ] H05 Linux, macOS and Windows/WSL2 installers.
+- [ ] H01 Full mobile chat, terminal and browser interaction.
+- [ ] H02 Mobile code review and Command Center decisions.
+- [ ] H03 Private Tailscale access and device revocation.
+- [ ] H04 Push notifications and reconnect behavior.
+- [ ] H05 Linux and Windows/WSL2 installers in the stable release, with the macOS installer built and signed as a pre-release.
 - [ ] H06 Dependency and harness setup wizard.
 - [ ] H07 Signed update packages and verified rollback.
 - [ ] H08 State backup, recovery and safe uninstall.
@@ -368,16 +396,21 @@ Every task, branch and receipt records the installation that made it.
 - [ ] H11 Updated README with actual final application screenshots.
 - [ ] H12 Publish the verified v2.0 release from main as the main installer on the SIQstack website.
 
-Acceptance: install on a clean machine for each supported platform, then connect a real account and project.
+Acceptance: install on a clean machine for each platform the release is published for, then connect a real account and project.
 Crash and recover.
 Uninstall while preserving explicitly retained data and unlanded work.
+Pair a real phone over trusted HTTPS, raise a notification on it, refuse a revoked device, and reconnect without a decision recorded twice.
 A snapshot holds the whole state tree and restores on the same machine in a tested step; moving to another machine is a clone that gives the copy a new installation identity, new cache namespaces and new tokens.
 Every table has a version and ordered migrations, and an older build refuses a newer state.
 Finished tasks, sessions, journals and turn folders are archived on a schedule, so the controller's work per tick does not grow with history.
 The database file is owner-only wherever the controller is started.
 No unsupported native Windows or platform claim.
 Require platform-specific signing and release checks for every distributed artifact.
-Every installer carries the company's name and never a person's: a stable release is refused when the Mac signing identity does not name the same organisation as the Windows publisher.
+Every installer carries the company's name and never a person's: a stable release never carries a Mac installer whose signing identity does not name the same organisation as the Windows publisher, and once a stable release has carried the Mac installer a later one is refused rather than published without it.
+The 2.0 release is published for Windows through WSL2 and for Linux.
+The macOS installer is built, signed and notarised in every pre-release, and joins the stable release once Apple has moved the membership to the company and a certificate in the company's name is in place.
+Until then a stable release carries no Mac installer and no Mac update, and the README and the website say that the Mac version follows.
+The clean-machine install on macOS is recorded with the release that first carries the Mac installer.
 Publication needs the owner's explicit approval at that time.
 The app checks for a signed update, and Settings offers it as one press: it waits for running quests or carries them across, keeps the previous version, and rolls back if the new one does not start.
 The installer and updater also check Herdr Core and Chrome, and offer the same one press when either is out of date.
@@ -403,21 +436,12 @@ Harness and routing:
 Generative UI:
 - C10 Local speech-to-text and speech history.
 
-Memory:
-- D02 Warm/cold retrieval with exact source provenance.
-- D03 Redis 8 HNSW vector index and shared cache.
-- D04 Local embedding provider with configurable model.
-- D05 Project, revision and embedding-model isolation.
-- D06 Hybrid keyword and semantic retrieval.
-- D08 Cache expiration, eviction and SQLite fallback.
-- D09 Memory health, hit rates and latency diagnostics.
-
 Development tools:
 - E04 Code editor, syntax highlighting and LSP diagnostics.
 - E06 Shared agent/human browser profiles.
 - E09 Image editing.
 
-Distributed execution:
+Distributed execution, named for 2.1:
 - F01 Trusted machine pairing and host identity verification.
 - F02 Remote host capacity and resource monitoring.
 - F03 Authenticated worker dispatch with fenced leases.
@@ -437,11 +461,12 @@ Delivery:
 - G13 State charts of a project's own product, with a failing path shown.
 - G14 Rules proposed by the CEO from review findings.
 
-Mobile and updates:
-- H01 Full mobile chat, terminal and browser interaction.
-- H02 Mobile code review and Command Center decisions.
-- H03 Private Tailscale access and device revocation.
-- H04 Push notifications and reconnect behavior.
+Installation:
+- The macOS installer in the stable release, signed under the company's name, with its clean-machine install.
+- Live qualification of Codex and Gemini CLI, each when its account allows a run.
+- On Windows, the key of the encrypted key file held under the owner's Windows sign-in, so the file is protected while the machine is off.
+
+Live tests:
 - H10 Live multi-machine, multi-provider and performance tests.
 
 ### Results already recorded for deferred items
@@ -449,8 +474,6 @@ Mobile and updates:
 These results are on commits in the release line and are kept for when the items are taken up.
 
 - Earlier result F01 and F02 | `6b3fee922467f0f66ceaa537e5ba9c7d6285175e` | Worker pairing and capacity admission, in the release line since the production candidate merge | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
-- Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
-- Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 
 ### Earlier results on commits outside the release line
 
@@ -473,6 +496,6 @@ Inspect the [V1 load map](https://github.com/fpresta0607/code-goblins/blob/c6c34
 2. Design system: `DESIGN.md`, tokens, art, primitives, gallery and design checks.
 3. New shell: crew sidebar, CEO chat, tiles and one stream renderer.
 4. CEO loop: approve and decline, wake, worker messages.
-5. Harnesses: Claude Code, Codex, Gemini CLI, OpenCode and Pi qualified over ACP.
+5. Harnesses: Claude Code, OpenCode and Pi qualified over ACP, with Codex and Gemini CLI following when their accounts allow a run.
 6. Verified delivery: review, acceptance evidence, merge trains and risk-based escalation.
 7. Remaining v2.0 gates, then installers and publication from a frozen, qualified `main`.

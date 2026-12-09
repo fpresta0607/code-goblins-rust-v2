@@ -10,8 +10,8 @@ use crate::{
     delivery_policy::{DispatchChoice, FrozenSkill, classify, validate_skills},
     gates::{GateService, RunGate},
     harness::{
-        ChatCreateRequest, ChatRecord, ChatService, ClaudePermissionMode, CodexSandbox,
-        HarnessError, HarnessKind, SandboxMode, TurnRequest, TurnState,
+        ChatActivity, ChatCreateRequest, ChatRecord, ChatService, ClaudePermissionMode,
+        CodexSandbox, HarnessError, HarnessKind, SandboxMode, TurnRequest, TurnState,
     },
     portfolio_queue::{Observed, Tracked},
     projects::{
@@ -64,6 +64,7 @@ const FOLLOW_UP_STAGES: usize = 3;
 const MAX_LIVE_LISTED: usize = 128;
 const MAX_READY_LISTED: usize = 128;
 const MAX_CANCELLED_LISTED: usize = 16;
+const MAX_CREW: usize = 64;
 pub const FIRST_STAGE: TaskStepKind = TaskStepKind::Plan;
 pub const FOLLOW_UP_STAGE: TaskStepKind = TaskStepKind::Implement;
 const MAX_TOUCHES: usize = 32;
@@ -270,6 +271,26 @@ pub struct HeldWork {
 pub struct HeldWorkList {
     pub work: Vec<HeldWork>,
     pub not_listed: NotListed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CrewMember {
+    pub goblin: Option<String>,
+    pub chat_id: Option<String>,
+    pub quest_id: String,
+    pub quest: String,
+    pub project_id: String,
+    pub quest_state: TaskState,
+    pub stage: Option<&'static str>,
+    pub stage_state: Option<TaskStepState>,
+    pub since_ms: i64,
+    pub activity: Option<ChatActivity>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Crew {
+    pub crew: Vec<CrewMember>,
+    pub not_listed: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -1302,6 +1323,78 @@ impl TaskService {
         Ok(HeldWorkList { work, not_listed })
     }
 
+    pub async fn crew(&self) -> Result<Crew> {
+        let live = format!(
+            "{},{}",
+            sql_states(&TaskState::ACTIVE)?,
+            sql_states(&[TaskState::NeedsAttention, TaskState::Uncertain])?
+        );
+        let (records, total) = self
+            .store
+            .call(move |db, _| {
+                let held = format!(
+                    "json_extract(stored,'$.record.state') IN ({live})
+                     AND json_extract(stored,'$.record.project_id') NOT IN (SELECT project_id FROM project_archives_v1)"
+                );
+                let total: i64 = db.query_row(
+                    &format!("SELECT count(*) FROM autonomous_tasks_v1 WHERE {held}"),
+                    [],
+                    |row| row.get(0),
+                )?;
+                let records = db
+                    .prepare(&format!(
+                        "SELECT json_extract(stored,'$.record') FROM autonomous_tasks_v1 WHERE {held}
+                         ORDER BY json_extract(stored,'$.record.updated_at_ms') DESC,rowid DESC LIMIT ?1"
+                    ))?
+                    .query_map([MAX_CREW as i64], |row| row.get::<_, String>(0))?
+                    .map(|row| Ok(serde_json::from_str(&row?)?))
+                    .collect::<crate::state::Result<Vec<TaskRecord>>>()?;
+                Ok((records, total as usize))
+            })
+            .await?;
+        let mut crew = Vec::new();
+        for record in records {
+            let step = record.steps.last();
+            let chat_id = record
+                .steps
+                .iter()
+                .rev()
+                .find_map(|step| step.chat_id.clone());
+            let chat = match &chat_id {
+                Some(id) => match self.chats.status(id).await {
+                    Ok(chat) => Some(chat),
+                    Err(HarnessError::NotFound(_)) => None,
+                    Err(error) => return Err(error.into()),
+                },
+                None => None,
+            };
+            let turn = step
+                .and_then(|step| step.turn_id.as_ref())
+                .and_then(|turn_id| chat.as_ref()?.turns.iter().find(|turn| &turn.id == turn_id));
+            let since_ms = turn.map_or(record.updated_at_ms, |turn| turn.created_at_ms);
+            let activity = chat
+                .as_ref()
+                .and_then(|chat| chat.activity.clone())
+                .filter(|activity| turn.is_some_and(|turn| turn.id == activity.turn_id));
+            crew.push(CrewMember {
+                goblin: chat.and_then(|chat| chat.name),
+                chat_id,
+                quest_id: record.id,
+                quest: record.title,
+                project_id: record.project_id,
+                quest_state: record.state,
+                stage: step.map(|step| crate::shows::stage_name(step.kind)),
+                stage_state: step.map(|step| step.state),
+                since_ms,
+                activity,
+            });
+        }
+        Ok(Crew {
+            not_listed: total - crew.len(),
+            crew,
+        })
+    }
+
     async fn advance(&self, task: &mut StoredTask) -> Result<()> {
         ensure!(
             task.record.steps.len() == task.actions.len(),
@@ -2199,6 +2292,18 @@ impl TaskService {
         let kind = kind.to_owned();
         self.store.call(move|db,clock| {
             let tx=db.transaction()?;
+            let before: Vec<TaskStepRecord> = tx
+                .query_row(
+                    "SELECT json_extract(stored,'$.record.steps') FROM autonomous_tasks_v1 WHERE id=?1",
+                    [&saved.record.id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .map(|steps| serde_json::from_str(&steps))
+                .transpose()?
+                .unwrap_or_default();
+            crate::shows::show_stage_progress(&tx, clock.now_ms(), &before, &saved.record)?;
             tx.execute("INSERT INTO autonomous_tasks_v1 VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET stored=excluded.stored",params![saved.record.id,serde_json::to_string(&saved)?])?;
             tx.execute("INSERT INTO autonomous_task_events_v1(task_id,kind,state,created_at_ms) VALUES(?1,?2,?3,?4)",params![saved.record.id,kind,serde_json::to_string(&saved.record.state)?,clock.now_ms()])?;
             tx.commit()?;Ok(())

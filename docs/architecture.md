@@ -14,6 +14,7 @@ Goblins is a single local control plane with a serialized SQLite writer. Its Rus
 | `GateService` | Verification receipts and explicit delivery intents/fences | Check commands, Git, and GitHub CLI |
 | `McpService` | Configured connections, tool allowlists, approvals, effect history | Protocol handling to the official MCP SDK |
 | `BridgeService` | Per-chat capabilities and project tools | Context/files to projects; external calls to the broker |
+| `ShowsService` | Goblin shows, their pictures by digest and the quiet switch | Worktree files and diffs to projects |
 | `SessionService` | Durable queue, admission, reservations and reconciliation | Persistent terminal lifecycle to Herdr; required limits to systemd |
 
 Home is a React client of the same authenticated API used by the CLI. FlexLayout owns docking behavior; xterm owns terminal rendering; Herdr relays the actual bytes. No Go process sits between the client and the Rust services.
@@ -56,6 +57,39 @@ When every name is held, a new goblin takes its first name, so two goblins in pl
 Conversations created before names existed are named by the same rule the first time the chat service opens a state whose harness schema is recorded below version 3, in the order of the creation time each record carries and then its ID, and a CEO conversation, current or earlier, is left unnamed.
 A conversation the owner binds as the CEO, or hands the role to, loses any name it had in the same transaction, so the CEO is never shown under a goblin's name.
 Names belong to one installation: the name is stored with the session, so a restored snapshot keeps it, and two machines name their own sessions independently.
+
+## Shows
+
+A show is a piece of goblin work for the owner: a picture, a before and after, a diagram, a chart, a change, a route, an explanation or a progress update.
+It is a row in `shows_v1`, never a turn, a prompt or a card, so nothing in it reads as the owner's words or waits on him.
+A goblin makes one with the bridge tool `goblins_show`, and the engine, never the caller, fills in the goblin's generated name, the quest, the stage and the time from its own records.
+The tool refuses unknown fields and checks every field against the bounds of the web schema in `apps/web/src/shows-api.ts`, and a refusal reaches the goblin with its reason.
+A picture is PNG or JPEG by its content, at most 4 MiB, read from the caller's own worktree one path component at a time without following a symbolic link, and kept in `show_pictures_v1` by SHA-256 with its width and height, so a later edit to the file changes nothing.
+A widget is at most 24 KiB and is a diagram, bar, line or metrics widget of the goblin-ui schema, and a change is the engine's own diff of the named file against the last commit, named by a relative path with no control characters.
+Everything in a show is stored and served as plain text, and the same request ID from the same chat and the same maker, the goblin, the engine or the CEO, is the same show, so a goblin cannot take an ID the engine or the CEO gives a show.
+A goblin makes at most sixty shows in an hour; the next is refused with that reason, and a repeat, an engine show or a presentation by the CEO does not count.
+The engine alone decides whether a show is placed in the CEO's chat, through `in_chat`, with one pure function over the show's kind, the quiet switch, Away and two limits kept as policy data in `shows::POLICY`.
+A picture, a pair, a diagram, an explanation and a route are placed, at most one per goblin in three minutes and eight in the chat in ten minutes; a chart, a change and a progress update stay on the goblin's square in the Crew tile and in its own tile.
+Nothing is placed while Away is on or its switch cannot be read, and each show held back that way is counted in that stretch's return report as `shows_withheld`; with the quiet switch on, nothing is placed and nothing is counted.
+Indexes on the shows placed in the chat keep both limits to two bounded counts, and no tick reads the shows table.
+A show never starts a CEO turn and never causes a wake.
+Each project keeps at most 64 MiB of show pictures; when a new picture does not fit, the oldest pictures that no show in the owner's chat uses are removed, and when nothing can be removed the show is refused with that reason.
+A show whose picture was removed stays, and the screen says the picture is no longer served.
+In the retention design a chat's shows and their picture uses are history that goes with the chat's unit when it is archived, the pictures are bounded per project as above, and the quiet switch and the wake's shows cursor are single rows; until the archive is built, shows are kept.
+The owner reads shows in order with `GET /v2/shows?after_seq=`, at most 200 a page, a picture with `GET /v2/shows/pictures/{sha256}`, and sets the quiet switch with `PUT /v2/shows/quiet`.
+
+The engine makes shows of its own without a model call.
+When a quest's stage passes, or its checks pass or fail, the task service records a progress show in the same transaction as that change, naming the stage and the one that comes next, and such a show is never placed in the chat by itself.
+In an ACP turn the wrapper writes small files beside the journal, as it does for usage: `activity.json` with the title of the newest tool call, `plan.json` once for the turn's first plan, and up to eight PNG or JPEG picture blocks the agent sent, decoded and named `picture-1` and onward.
+The chat service copies the step into the chat record's `activity` field, which the Crew tile shows as a goblin's current step, turns the plan into a progress show and each picture into a picture show, and counts on the turn what it has shown so nothing is shown twice.
+A picture block that is not a bounded PNG or JPEG by its content becomes no show.
+Of the adapters installed on the development machine, codex-acp 2.13.0 sends an image block in a tool update when Codex generates an image, claude-agent-acp 0.115.1 sends one only when a model message carries an image, and pi-acp 0.0.35 sends none.
+
+The CEO is the owner's one voice, and four tools are its alone, refused to any other chat and to a read-only scope as the Away tools are.
+`goblins_crew` says who is doing what on the live quests, at which stage, since when and with which last step, and `goblins_quest` gives one quest's stages, its checks with their results and its project's rule counts.
+`goblins_shows` lists the newest shows that are not in the chat, and `goblins_present` puts one there with the CEO's own line of up to 240 characters, once per show and within the same limits.
+A presented show is a new row that carries the CEO's line, and the original row records which row presented it, so every client reads the same shows in the same order.
+A wake that happens for another reason lists at most twelve shows that arrived since the previous wake and are not in the chat, newest first, by number and subject; no shows are listed while Away is on, and those are listed at the first wake after it.
 
 ## Verification identity
 

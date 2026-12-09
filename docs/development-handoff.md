@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 53 gates for v2.0 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 64 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -38,6 +38,64 @@ The scanner checks every commit of the pull request, so the made-up token stays 
 The rule that follows: no credential-shaped literal in the source; tests build such values at run time.
 The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
 On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
+
+State for whoever resumes, written on December 9 near 07:00 Central by a session on another account; it is newer than the block below it and supersedes it where they differ.
+On December 9 the owner wrote: "continue and compelte all goblin v2 production work from latest ahndoff untill fully released adn running all 2.0 work in the impelmentaiton plan should be done verified and tested", and then "complete all".
+That names the release as the goal; it names no merge to `main`, no tag and no deployment approval, so each of those is still asked for at the time, and the tag and the release approvals stay his by hand.
+The owner session's steps 3 and 4 are merged, so the list "What to start next" below begins at the shows engine.
+CI on `9b36768` was red in three jobs for two causes.
+Both desktop jobs failed one test: `record.rs` compiles only on Unix and kept its own copy of the launch fragment after `connection::launched` gained the shell mark; the fix compares against that function and passed in WSL with 76 desktop tests and a clean lint.
+The desktop crate is outside the workspace and its Unix-only modules never compile on Windows, so a change under `apps/desktop/src-tauri` is checked in WSL before a push with `wsl_desktop_tests.sh` in `C:\dev\.goblins-orchestrator`, which prepares the ignored `runtime`, `icons` and offline files the way the desktop workflow does.
+The job `linux` passed all 24 suites in Chromium and then failed the copy suite in WebKit: Copy on a finished message put the words on the clipboard and the note "Copied" never showed; Firefox runs after WebKit and was not reached.
+The release environment holds every name the release workflow reads, checked by name on December 9: eleven secrets and three settings in `release`, and three settings on the repository.
+Four workers run, each on a local branch in its own worktree, none pushed.
+`worktree-agent-affd5d90d3f9b7916`, web: the WebKit copy fault, the `/undefined` request in the shell suite, then every browser suite on Linux in Chromium, WebKit and Firefox.
+`worktree-agent-aea4928a3bf07c61a`, desktop: links that leave the app through one https-only opener, an Edit menu on macOS, and the microphone on all three platforms.
+`worktree-agent-ae3ad3ba36f60323b`, engine: the shows engine, continued from `wip/shows-engine` and building in `~/goblins-target-a`.
+`worktree-agent-a82390b218d49167d`, engine: the tier stages that run, then landing and the merge train, continued from `wip/tier-stages` and building in `~/goblins-target-d`.
+The worktree `agent-aea95a29ead6f8fe5` is locked by a worker that no longer runs; it holds an uncommitted attempt at the `/undefined` request in two browser suites, which the web worker was told to judge.
+Later on December 9 the owner decided four things.
+He asked for the command to save his OpenRouter key and was given `wsl -d Ubuntu --cd ~ -e secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which reads the key at a prompt; `secrets/mod.rs` reads a provider key under exactly those two attributes.
+Whether he has saved it is not known: the Linux keyring was locked after that morning's WSL start, and a lookup on a locked keyring raises an unlock window on his screen and waits, so wait for his word before looking.
+Nothing in the shell unlocks the Linux keyring yet, which the contract asks of the Windows launcher.
+He wrote "Notifications on by default".
+On whether card titles may leave Ubuntu for the Windows shell he wrote "You tell me what the best approach is. I'll go with your recommendation."; the recommendation given to him was to allow it within the design's limits, one engine-written line of at most 120 characters, a tool request shown only as "Asks to run a tool" and nothing while Away, and that is what gets built.
+Asked "Shall I write both stable-release changes into the contract: Codex, Gemini CLI and OpenCode marked "not yet qualified", and the Mac installer added after Apple's change?", he answered "Yes...we can qualify open code I think tho".
+The contract now says so: B02 qualifies Claude Code, OpenCode and Pi live and shows Codex and Gemini CLI as not yet qualified, and the stable release is published for Windows and Linux with the Mac installer following Apple's change.
+What that leaves to build: `release.yml` refuses a stable tag whose Mac identity is not the publisher, so a stable release with no Mac installer and no Mac entry in the update manifest needs a change there and a review; the README and the website must say the Mac version follows; and `catalog/agent-variables.json` has no entry for OpenCode, so a saved provider key signs in Pi only until one is added.
+On macOS no agent starts until the macOS sandbox is built, because the engine refuses an unsandboxed launch there, so a Mac pre-release installs and opens and can do no work yet.
+He then wrote "Use same open router key" and "Can we remove the Linux key ring".
+The first is read as one key saved once for both Pi and OpenCode.
+On the second he was told the trade: the engine's own encrypted file has its key beside it, so anything running as him inside Ubuntu can read it, as it can read an unlocked keyring, while the sandbox keeps agents out of both.
+Asked "Shall I make that the rule: on Windows, Goblins keeps keys in its own encrypted file and stops using the Linux keyring?", he answered "Perfect."
+The contract now says so, and the Windows launcher no longer has a keyring to unlock; holding the file's key under his Windows sign-in is listed for after 2.0.
+To build: on WSL the store is the file without a record having to say so, a way to save a key at a hidden prompt without the web app, since the `secret-tool` command he was given saves into the keyring and is withdrawn, and the OpenCode entry in the agent catalog; then the live runs of Pi and OpenCode on a low-cost open model.
+His Linux keyring stays installed and unused: it holds one item that could not be identified while locked.
+He also wrote "Make sure we have all the other remaining work that needs to be done for the release completed today."
+He was told that every gate cannot close in a day: the day's target is the signed pre-release, the stable release as scoped is about a week of continuous work, and everything on the after 2.0 list is about three weeks.
+On the context layer he wrote "I don't think it should be a scope change to add Redis. I think we should have the best context layer to start out with." and "I think we should have all of this, buttoned up in the first release."
+He was asked which he wants in the first release, the current scope with the Redis context layer or everything on the after 2.0 list, and answered "current scope plus redis context layer and mobile...distributed execution will be 2.1".
+The contract and `scripts/production-preflight.py` now hold 64 gates for 2.0: D02 to D06, D08 and D09 and H01 to H04 moved in with the acceptance text they had on December 6, their boxes open, and the two results recorded in the release line for D04 and D06 sit under section D.
+The orchestrator's reading, for him to overrule: Redis and the embedding model are used when present and never required, as he was told before he chose; and the items he did not name (the code editor, shared browser profiles, image editing, the delivery extras G03, G07, G08 and G10 to G14, local speech to text and the live multi-machine tests) stay after 2.0.
+He was told the estimate grows to about ten days of continuous work for the stable release, mobile needing a real phone in his hand.
+He also asked whether JEV is implemented for decision modeling: `decision_model.rs` holds it as an optional classifier, off by default, with a daily call cap, a confidence floor and the built-in rules as the fallback, and gates B06 and B07 are open for what is missing, which is the import of his V1 decide block, seven of V1's eleven classes, and a provider's address written in engine code.
+On goblins working in the same files he wrote that "being smart about the exact line or places that you're working" is what a private product does and that "we can have a similar approach with our context layer that we can share if we design correctly".
+The orchestrator's reading, for him to overrule: the edit record keeps the lines changed against the base and not only the paths, two goblins in separate sections of one file both continue, the wake is for overlapping lines or a test merge in conflict, and a session's digest and a read tool say who has pending changes where.
+The contract's sentences under A say so, and the assignment and overlap worker on `worktree-agent-ad8d25ee1634ccc18` was told.
+It is not a shared live buffer: goblins still work in separate worktrees and do not commit, so the comparable form is each worktree's diff against the base.
+More workers started that morning, each on a local branch in its own worktree: `worktree-agent-a108bd800d28f8d59` on the release workflow, a stable release without the Mac installer and the pinned Mac entitlement; `worktree-agent-a7dbac20e6e836518` on the key file under WSL, saving a key at a hidden prompt and the catalog entries for OpenCode and Gemini CLI; and `worktree-agent-ad8d25ee1634ccc18` on assignment and overlap.
+Merged and pushed that morning: the shows engine (`898d476`), with a security fix round of four mediums and five lows still on `worktree-agent-ae3ad3ba36f60323b`, and the desktop links, Edit menu and microphone (`a037a93`), with a fix round of two highs on `worktree-agent-aea4928a3bf07c61a`: a framed https page opened the system browser with no press on macOS and Linux, and the signed entitlement set was not pinned.
+Neither fix round is merged, so nothing goes to `main` before they are.
+The release workflow change is merged as `31b4eeb`: `macos-sign` now decides `included` or `absent` before any signing and every later job checks that one output, a stable tag whose Mac certificate is not the company's publishes Windows and Linux alone, and the Mac entitlement is written in the workflow and read back exactly.
+Older lines of this document that say such a stable release is refused describe the workflow before that merge.
+It has never run and is under a security review, which starts from the worker's own list: where the fact that a stable release already carried the Mac comes from, the draft job running a repository script while it holds the release permission, and the four allowed combinations of pre-release, signer and Mac.
+Asked "When CI is green and the open security fix rounds are merged, may I merge pull request 43 into `main` with a merge commit without asking you again?", he answered "Yes, merge then".
+That is his word for that one merge under those two conditions; it names no tag and no release approval, which stay his by hand, and no later merge to `main`.
+The merge is a merge commit and never a squash, because a gate's evidence must sit on a commit reachable from `main` and the results recorded so far are on this branch's own commits.
+He also wrote "Make sure you're closing gates and contracts as they come, and that they're useful contracts, and that you're not wasting your time. I want everything completed as soon as everything is verified."
+A read-only audit of all 64 gates was started for that: it drafts the evidence line of every gate that can close once the branch is on `main` and names the acceptance sentences too vague to verify, with a rewording for him to accept or not.
+On the decision model he wrote "make sure that is released in V2 and it's easy control. Whether that's through settings or through the CEO or connected to OpenRouter, enabled through OpenRouter essentially, or Pi or whatever"; a design pass for it, one for the Redis context layer and one for mobile were started, none of which builds anything.
+Heavy builds in WSL now go through `wsl_build_slot.sh` in `C:\dev\.goblins-orchestrator`, a lock with two places that every worker and every merge check takes, so more than two engine workers can be active while no more than two builds run.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
 Read this block, then the owner's notes that follow it, then the design sections named here; a new account cannot message the workers of this session, so each unfinished branch below is picked up by a fresh worker told to start from that branch.
