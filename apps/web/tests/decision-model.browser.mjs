@@ -236,7 +236,7 @@ try {
   const longWords = `The CEO proposes ${"that the decision model keep every setting it has while the owner reads this long proposal from start to end, ".repeat(10)}and nothing more.`;
   fixture.decisionModel.cards = [modelCard("card-long", settingsOf().revision, longWords, { project_ids: settingsOf().projects.filter((candidate) => candidate.may_send).map((candidate) => candidate.id) })];
   await card.waitFor();
-  const more = card.getByRole("button", { name: /^\d+ more lines$/ });
+  const more = card.getByRole("button", { name: /^\d+ more lines?$/ });
   await expect(more, "long words from the CEO are clipped and open with the app's own fold").toBeVisible();
   await expect(card.getByText("Nothing would change", { exact: true })).toBeVisible();
   await review("decision-model-card-long", '[data-feature="command-center"]', more, openCommandCenter);
