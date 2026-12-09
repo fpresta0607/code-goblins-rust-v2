@@ -39,6 +39,25 @@ The rule that follows: no credential-shaped literal in the source; tests build s
 The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
 On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
 
+Status as of December 8 at 19:50 Central, the newest; read it before the older status below.
+`feat/v2-integration` holds Away mode in the engine with its follow-up round (`8decdac`, `0cfc2fe`), the Files and Git tiles (`4383b29`) and three web contract fixes (`40bbd9b`): a check may come without a commit, a rule may have no previous count, and a pull request link must be an https address.
+The merged tip passed fmt, clippy, 603 engine tests and the model checks in the Linux clone, and on Windows 1,206 web unit tests, the build and every browser suite with the 288-view feature walk.
+The Linux desktop smoke went red on `2396502` because the first launch work dropped the word Disconnected from the window title while `scripts/native-desktop-smoke.sh` still waited for it.
+`3f3fb79` waits for the title the shell shows, and a repository rule now refuses a waited title the Linux shell cannot show.
+The source and release validation jobs went red on the Away tip because a new test starts a session inside the sandbox and the runners had no Bubblewrap.
+`7fd308b` installs it, allows unprivileged user namespaces and proves the sandbox starts, in the three jobs that run the source checks, and the rule that guards the keyring packages now guards these too.
+Tests that return early when Bubblewrap is missing are being removed by the sandbox worker, so a missing sandbox fails on Linux.
+The contract's Away lines now say how the engine checks the switch and a changed decision (`c87f169`); the owner has not read that wording.
+A change to an Away decision reaches the CEO as a request it confirms with the owner, because anything holding the instance token can send one; revisit that once the owner session below lands.
+Checks and rules (`worktree-agent-a62b65a12082916c1`, steps 1 to 4 of the design below) pass their own checks and merge cleanly, and are in a fix round after a security review and a code review.
+The round's items: an explicit git directory for every engine git call in a worktree, with the worktree's `.git` read-only in the sandbox, because an agent can replace `.git` and have the engine's own git run its command; an owner decision bound to the kind, the path, the blob at base and the content; unreadable base rules fail the gate; a size cap on files read from a worktree; a nested repository is a finding; a folder risk path covers the files under it; no silent fallback for an unknown previous count; only a removed feature path loosens; check rows kept per receipt; and unknown ids and tasks without a tier answered like the neighbouring routes.
+The largest open security item, confirmed again by that review: `crates/goblinsd/src/control.rs` writes the instance token into the page it serves without authentication, and a sandboxed agent shares the network, so an agent can fetch the page and call any owner route.
+A design for an owner session that the page does not carry is being made by a read-only pass, and the sandbox on by default (the first four steps of its design, further down) is being built on `~/goblins-target-b`.
+Until both land, an owner decision, a permission answer and the Away switch are only as strong as that token.
+Read-only design passes are also running for the Browser tile (gate E07) and for the app updater with the one update checker (gate H07); their results belong in this document as design sections.
+Web workers running: the Away row wired to the engine's routes, and tile swap by drag with the recorded contrast check and goblin mentions.
+Pushes are held while a desktop qualification run is in flight when its verdict is wanted, as it was for the smoke fix.
+
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
 The TLA+ models merged as `010b027`, and their CI job passes.
