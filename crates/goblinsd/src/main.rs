@@ -23,6 +23,7 @@ const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
 mod commands;
 mod key_client;
 mod proven_engine;
+mod state_commands;
 mod worker_client;
 
 use proven_engine::ProvenEngine;
@@ -145,6 +146,45 @@ enum Command {
     Away {
         #[command(subcommand)]
         command: commands::AwayCommand,
+    },
+    #[command(
+        about = "Write a backup of the state directory to a new path; saved keys are left out"
+    )]
+    Backup {
+        #[arg(
+            long,
+            help = "A path that does not exist yet; the backup is written there"
+        )]
+        to: PathBuf,
+    },
+    #[command(
+        about = "Restore a backup beside the state directory and swap it in; the replaced state is kept"
+    )]
+    Restore {
+        #[arg(long, help = "The backup directory to restore")]
+        from: PathBuf,
+    },
+    #[command(
+        about = "List what an uninstall removes and keeps; with --confirm, remove it after a verified backup"
+    )]
+    Uninstall {
+        #[arg(
+            long,
+            help = "The folder the installer wrote the engine into; found from this program when it runs from there"
+        )]
+        install_dir: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Also remove the engine data the backup holds and worktrees with nothing unlanded in them"
+        )]
+        remove_data: bool,
+        #[arg(
+            long,
+            help = "A new path for the backup taken before anything is removed"
+        )]
+        backup: Option<PathBuf>,
+        #[arg(long, help = "Remove what is listed; without this nothing is removed")]
+        confirm: bool,
     },
     #[command(about = "Save a provider key from a terminal, without opening Home")]
     Key {
@@ -413,6 +453,16 @@ async fn main() -> Result<()> {
             .await?;
         }
         Command::Worker { command } => worker_client::run(&state_dir, command).await?,
+        Command::Backup { to } => show(state_commands::backup(&state_dir, &to)?)?,
+        Command::Restore { from } => show(state_commands::restore(&state_dir, &from)?)?,
+        Command::Uninstall {
+            install_dir,
+            remove_data,
+            backup,
+            confirm,
+        } => show(
+            state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
+        )?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
