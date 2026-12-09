@@ -20,6 +20,7 @@ pub mod overlap;
 pub mod playbooks;
 pub mod portfolio;
 pub mod portfolio_queue;
+pub mod progress;
 pub mod projects;
 pub mod questions;
 mod redis_cache;
