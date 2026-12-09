@@ -33,17 +33,24 @@ const pipField = pip.getByRole("textbox", { name: "Message Pip", exact: true });
 const notes = page.getByRole("status").filter({ hasText: /^Copied$/ });
 const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
 const resetClipboard = () => page.evaluate((text) => navigator.clipboard.writeText(text), SENTINEL);
-const dragAcross = async (locator, from = 0.02, to = 0.98) => {
+const firstLineOf = (locator) =>
+  locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const { x, y, width, height } = range.getClientRects()[0];
+    return { x, y, width, height };
+  });
+const dragAcross = async (box, from = 0.02, to = 0.98) => {
   await page.evaluate(() => document.getSelection()?.removeAllRanges());
-  const box = await locator.boundingBox();
-  const y = box.y + Math.min(box.height / 2, 8);
+  const y = box.y + box.height / 2;
   await page.mouse.move(box.x + box.width * from, y);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width * to, y, { steps: 10 });
   await page.mouse.up();
 };
-const expectCopied = async (pattern, label) => {
+const expectCopied = async (pattern, label, source) => {
   await expect.poll(clipboard, { message: label }).toMatch(pattern);
+  expect(await source.innerText(), `${label}, and nothing from outside it`).toContain(await clipboard());
   await expect(notes).toHaveCount(1);
   await expect(notes).toHaveCount(0);
 };
@@ -63,7 +70,7 @@ try {
   await pipLine.waitFor();
   await resetClipboard();
 
-  await dragAcross(pipLine);
+  await dragAcross(await firstLineOf(pipLine));
   await expect.poll(clipboard, { message: "releasing a selection in the stream copies it" }).toMatch(/refresh timer starts after the token/);
   await expect(notes).toHaveCount(1);
   assert.equal(await notes.evaluate((note) => note.getAnimations()[0].effect.getTiming().duration), COPIED_NOTE_STAY_MS, "the note stays its full time in the built app");
@@ -71,7 +78,7 @@ try {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await setTheme(theme);
     await resetClipboard();
-    await dragAcross(pipLine);
+    await dragAcross(await firstLineOf(pipLine));
     await expect(notes).toHaveCount(1);
     if (output) {
       await mkdir(output, { recursive: true });
@@ -90,7 +97,7 @@ try {
 
   await resetClipboard();
   await pipField.fill("A draft that stays in the composer");
-  await dragAcross(pipField, 0.2, 0.8);
+  await dragAcross(await pipField.boundingBox(), 0.2, 0.8);
   await expectNothingCopied("a selection inside the composer copies nothing");
   await pipField.press("Control+a");
   await pipField.press("Control+c");
@@ -102,10 +109,10 @@ try {
   const nothing = center.getByText("Nothing needs you", { exact: true });
   await nothing.waitFor();
   await resetClipboard();
-  await dragAcross(center.locator("header h2"));
+  await dragAcross(await firstLineOf(center.locator("header h2")));
   await expectNothingCopied("dragging a tile's title copies nothing");
-  await dragAcross(nothing);
-  await expectCopied(/needs you/, "a card's text is copied");
+  await dragAcross(await firstLineOf(nothing));
+  await expectCopied(/needs you/, "a card's text is copied", nothing);
 
   await center.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Files", exact: true }).click();
@@ -117,8 +124,8 @@ try {
   const code = files.locator("pre").first();
   await code.waitFor();
   await resetClipboard();
-  await dragAcross(code, 0.01, 0.6);
-  await expectCopied(/use crate/, "a file's text is copied");
+  await dragAcross(await firstLineOf(code), 0.01, 0.6);
+  await expectCopied(/use crate/, "a file's text is copied", code);
 
   await files.getByRole("button", { name: "Close tile", exact: true }).click();
   await center.getByRole("button", { name: "Close tile", exact: true }).click();
@@ -129,8 +136,8 @@ try {
   const rows = terminal.locator(".xterm-rows > div");
   await expect(rows.nth(1)).toContainText("cargo check");
   await resetClipboard();
-  await dragAcross(rows.nth(1), 0, 0.3);
-  await expectCopied(/^\$ cargo ch/, "a terminal's selection is copied");
+  await dragAcross(await rows.nth(1).boundingBox(), 0, 0.3);
+  await expectCopied(/^\$ cargo ch/, "a terminal's selection is copied", rows.nth(1));
 
   assert.deepEqual(errors, []);
   console.log("Copy browser check passed against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, with one quiet line that leaves on its own in both themes and with reduced motion; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.");
