@@ -138,10 +138,10 @@ def smoke(binary, herdr, root, install_root=None):
         assert receipt["head"] == head and receipt["verified_fingerprint"] == receipt["input"]["digest"]
         assert receipt["environment_digest"] == environment and receipt["command"] == gate["argv"]
 
-        started, finish = root / "gate-started", root / "gate-finish"
+        gate_home = state / "gates" / "gate-smoke" / "home"
+        started, finish = gate_home / "gate-started", gate_home / "gate-finish"
         gate.update(id="stale-check", argv=["/bin/sh", "-c",
-                    'touch "$1"; while [ ! -f "$2" ]; do sleep 0.1; done; test -s source.txt',
-                    "gate-smoke", str(started), str(finish)])
+                    'touch "$HOME/gate-started"; while [ ! -f "$HOME/gate-finish" ]; do sleep 0.1; done; test -s source.txt'])
         gate_file.write_text(json.dumps(gate), encoding="utf-8")
         cli("gate", "run", "gate-smoke", "--file", gate_file)
         wait_for("the verification command to start", started.exists)
@@ -149,8 +149,8 @@ def smoke(binary, herdr, root, install_root=None):
         other_project = root / "other-project"
         subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", project, other_project], check=True, timeout=10)
         cli("project", "add", "--id", "queued-gate-smoke", "--name", "Queued gate smoke", "--cwd", other_project)
-        ran = root / "queued-gate-ran"
-        queued_gate = {**gate, "id": "queued-check", "argv": ["/usr/bin/touch", str(ran)]}
+        ran = state / "gates" / "queued-gate-smoke" / "home" / "queued-gate-ran"
+        queued_gate = {**gate, "id": "queued-check", "argv": ["/bin/sh", "-c", 'touch "$HOME/queued-gate-ran"']}
         gate_file.write_text(json.dumps(queued_gate), encoding="utf-8")
         queued_session = cli("gate", "run", "queued-gate-smoke", "--file", gate_file)["gate"]["session_id"]
 

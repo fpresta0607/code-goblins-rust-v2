@@ -6,12 +6,18 @@
 //! process, so these cases can run beside the rest of the workspace suite.
 
 use goblins_core::{
+    away::{Away, DecisionRequest, Requester, Subject},
+    bridge::{AgentToolCall, BridgeScope, BridgeService},
     gates::{CommitRequest, GateService, MergeRequest, RunGate, ShipRequest},
+    integrations::IntegrationService,
+    mcp::McpService,
     projects::{ProjectService, RegisterProject},
     resources::{EnforcementMode, ResourcePolicy, ResourceRequest},
+    rules::{RuleDecisions, critical_merge_digest},
     session::SessionService,
     workspace::{Repo, fingerprint},
 };
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -257,17 +263,17 @@ impl Fixture {
             chats,
             gates,
         };
-        fixture.pass_gate().await;
+        assert_eq!(fixture.pass_gate("verified").await, fixture.head);
         fixture
     }
 
-    async fn pass_gate(&self) {
+    async fn pass_gate(&self, id: &str) -> String {
         let gate = self
             .gates
             .run(
                 "project",
                 RunGate {
-                    id: "verified".into(),
+                    id: id.into(),
                     argv: vec!["/bin/true".into()],
                     resources: ResourceRequest {
                         memory_bytes: 1024 * 1024,
@@ -295,13 +301,51 @@ impl Fixture {
         fs::write(path, serde_json::to_vec(&terminals).unwrap()).unwrap();
         self.sessions.tick().await.unwrap();
         self.gates.tick().await.unwrap();
-        let gate = self
-            .gates
-            .assert_fresh("project", "verified")
-            .await
-            .unwrap();
-        assert_eq!(gate.head.as_deref(), Some(self.head.as_str()));
+        let gate = self.gates.assert_fresh("project", id).await.unwrap();
         assert!(gate.verified_fingerprint.is_some());
+        gate.head.unwrap()
+    }
+
+    fn own_checkout(
+        &self,
+        task_id: &str,
+        worktree_project_id: &str,
+        path: Option<&Path>,
+        checking: Value,
+    ) {
+        let stored = json!({"record":{"id":task_id,"project_id":"source","state":"ready","updated_at_ms":1,
+            "worktree_project_id":worktree_project_id,"worktree":path.map(|path| json!({"path":path})),"checking":checking}});
+        Connection::open(self.root.join("state/state.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+                params![task_id, stored.to_string()],
+            )
+            .unwrap();
+    }
+
+    async fn owner_decisions(&self) -> RuleDecisions {
+        RuleDecisions::open(self.sessions.store.clone())
+            .await
+            .unwrap()
+    }
+
+    async fn refused_merge(&self, request: MergeRequest) -> String {
+        let before = self.calls("gh");
+        let error = self
+            .gates
+            .merge("project", request.clone())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(self.calls("gh"), before, "{error}");
+        assert!(
+            self.gates
+                .merge_status("project", &request.operation_id)
+                .await
+                .is_err()
+        );
+        error
     }
 
     fn ship_request(&self, id: &str) -> ShipRequest {
@@ -797,8 +841,227 @@ async fn run_case(name: &str, root: PathBuf) {
                 "CHANGED"
             );
         }
+        "test_merge_refuses_critical_head_without_owner_decision" => {
+            fixture.own_checkout("sign-in-fix", "project", None, critical());
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+
+            let error = fixture
+                .refused_merge(fixture.merge_request("merge", "ship"))
+                .await;
+
+            assert!(error.contains("sign-in-fix"), "{error}");
+            assert!(error.contains(SIGN_IN_REASON), "{error}");
+            assert!(error.contains(&fixture.head), "{error}");
+            assert!(
+                error.contains(&critical_merge_digest(
+                    "source",
+                    "sign-in-fix",
+                    "verified",
+                    &fixture.head
+                )),
+                "{error}"
+            );
+            assert_eq!(fixture.gh_count("merge"), 0);
+        }
+        "test_owner_decision_is_void_after_a_new_commit" => {
+            fixture.own_checkout("sign-in-fix", "project", None, critical());
+            fixture
+                .owner_decisions()
+                .await
+                .record(
+                    "source",
+                    &critical_merge_digest("source", "sign-in-fix", "verified", &fixture.head),
+                )
+                .await
+                .unwrap();
+            fs::write(fixture.repo.join("notes.md"), "a later change\n").unwrap();
+            git(&fixture.repo, &["add", "notes.md"]);
+            git(&fixture.repo, &["commit", "--quiet", "-m", "Later change"]);
+            let head = fixture.pass_gate("verified-again").await;
+            fixture
+                .gates
+                .ship(
+                    "project",
+                    ShipRequest {
+                        gate_id: "verified-again".into(),
+                        ..fixture.ship_request("ship")
+                    },
+                )
+                .await
+                .unwrap();
+
+            let error = fixture
+                .refused_merge(MergeRequest {
+                    gate_id: "verified-again".into(),
+                    expected_head: head.clone(),
+                    ..fixture.merge_request("merge", "ship")
+                })
+                .await;
+
+            assert_ne!(head, fixture.head);
+            assert!(error.contains(&head), "{error}");
+            assert_eq!(fixture.gh_count("merge"), 0);
+        }
+        "test_merge_refuses_critical_worktree_registered_under_another_project" => {
+            let checkout = fixture.projects.get("project").await.unwrap().cwd;
+            fixture.own_checkout("untiered", "task-elsewhere", Some(&checkout), Value::Null);
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+
+            let error = fixture
+                .refused_merge(fixture.merge_request("merge", "ship"))
+                .await;
+
+            assert!(error.contains("untiered"), "{error}");
+            assert!(error.contains("no recorded tier"), "{error}");
+            assert_eq!(fixture.gh_count("merge"), 0);
+        }
+        "test_no_bridge_tool_or_away_decision_records_a_merge_decision" => {
+            fixture.own_checkout("sign-in-fix", "project", None, critical());
+            let store = fixture.sessions.store.clone();
+            let away = Away::open(store.clone()).await.unwrap();
+            away.turn_on(Requester::OwnerApi).await.unwrap();
+            let decision = DecisionRequest {
+                id: "merge-sign-in-fix".into(),
+                question: "Merge the sign-in fix now?".into(),
+                options: vec!["merge".into(), "wait for the owner".into()],
+                decided: "merge".into(),
+                evidence: "Its checks passed on the verified head.".into(),
+                deletes_data: false,
+                subject: Subject::Choice,
+            };
+            away.decide(decision.clone()).await.unwrap();
+            let mcp = McpService::open(
+                store.clone(),
+                IntegrationService::open(store.clone()).await.unwrap(),
+                fixture.projects.clone(),
+            )
+            .await
+            .unwrap();
+            let bridge = BridgeService::open(
+                store,
+                fixture.projects.clone(),
+                mcp,
+                &fixture.sessions.state_dir,
+                "http://127.0.0.1:43219".into(),
+            )
+            .await
+            .unwrap();
+            let goblin = BridgeScope {
+                chat_id: "goblin".into(),
+                project_id: "project".into(),
+                server_ids: Default::default(),
+                browser_ids: Default::default(),
+                read_only: false,
+            };
+            let digest = critical_merge_digest("source", "sign-in-fix", "verified", &fixture.head);
+            for (name, arguments) in [
+                (
+                    "goblins_away_decide",
+                    serde_json::to_value(&decision).unwrap(),
+                ),
+                ("goblins_rules_decision", json!({"sha256":digest})),
+                ("goblins_merge_decision", json!({"sha256":digest})),
+                ("goblins_owner_decision", json!({"id":"merge-sign-in-fix"})),
+            ] {
+                let _ = bridge
+                    .call(
+                        &goblin,
+                        AgentToolCall {
+                            name: name.into(),
+                            arguments: arguments.as_object().unwrap().clone(),
+                        },
+                    )
+                    .await;
+            }
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+
+            let error = fixture
+                .refused_merge(fixture.merge_request("merge", "ship"))
+                .await;
+
+            assert!(error.contains("sign-in-fix"), "{error}");
+            assert!(
+                fixture
+                    .owner_decisions()
+                    .await
+                    .approved("source")
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(fixture.gh_count("merge"), 0);
+        }
+        "test_standard_task_merges_without_the_owner" => {
+            fixture.own_checkout(
+                "readme-fix",
+                "project",
+                None,
+                json!({"tier":"standard","reasons":[]}),
+            );
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+
+            let merged = fixture
+                .gates
+                .merge("project", fixture.merge_request("merge", "ship"))
+                .await
+                .unwrap();
+
+            assert_eq!(merged.state, "merged");
+            assert_eq!(fixture.gh_count("merge"), 1);
+        }
+        "test_recorded_owner_decision_lets_the_critical_head_merge" => {
+            fixture.own_checkout("sign-in-fix", "project", None, critical());
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            fixture
+                .refused_merge(fixture.merge_request("refused", "ship"))
+                .await;
+            fixture
+                .owner_decisions()
+                .await
+                .record(
+                    "source",
+                    &critical_merge_digest("source", "sign-in-fix", "verified", &fixture.head),
+                )
+                .await
+                .unwrap();
+
+            let merged = fixture
+                .gates
+                .merge("project", fixture.merge_request("merge", "ship"))
+                .await
+                .unwrap();
+
+            assert_eq!(merged.state, "merged");
+            assert_eq!(fixture.gh_count("merge"), 1);
+        }
         _ => panic!("unknown isolated delivery case"),
     }
+}
+
+const SIGN_IN_REASON: &str = "risk path src/auth/login.rs: sign-in or authentication";
+
+fn critical() -> Value {
+    json!({"tier":"critical","reasons":[SIGN_IN_REASON]})
 }
 
 #[test]
@@ -844,4 +1107,34 @@ fn rejected_push_is_a_definite_failure_naming_the_branch() {
 #[test]
 fn remote_default_branch_is_refused_by_commit_and_ship() {
     isolated_case("remote_default_branch_is_refused_by_commit_and_ship");
+}
+
+#[test]
+fn test_merge_refuses_critical_head_without_owner_decision() {
+    isolated_case("test_merge_refuses_critical_head_without_owner_decision");
+}
+
+#[test]
+fn test_owner_decision_is_void_after_a_new_commit() {
+    isolated_case("test_owner_decision_is_void_after_a_new_commit");
+}
+
+#[test]
+fn test_merge_refuses_critical_worktree_registered_under_another_project() {
+    isolated_case("test_merge_refuses_critical_worktree_registered_under_another_project");
+}
+
+#[test]
+fn test_no_bridge_tool_or_away_decision_records_a_merge_decision() {
+    isolated_case("test_no_bridge_tool_or_away_decision_records_a_merge_decision");
+}
+
+#[test]
+fn test_standard_task_merges_without_the_owner() {
+    isolated_case("test_standard_task_merges_without_the_owner");
+}
+
+#[test]
+fn test_recorded_owner_decision_lets_the_critical_head_merge() {
+    isolated_case("test_recorded_owner_decision_lets_the_critical_head_merge");
 }

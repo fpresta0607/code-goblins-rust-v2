@@ -1218,20 +1218,28 @@ export function createFixtureController() {
           update.state = "applying";
           value = { update };
         } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
-        else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
+        else if (parts[2] === "agents" && parts.length === 4 && method === "GET" && fixture.agents) {
+          const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);
+          assert.ok(agent, "only an installed agent is read");
+          value = { agent, installs: [], events: [] };
+        } else if (parts[2] === "agents" && parts[4] === "sign-in-link" && parts.length === 5 && method === "GET" && fixture.agents) {
+          value = { link: fixture.signInLinks?.get(parts[3]) ?? null };
+        } else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
           assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
           if (parts[4] === "install") {
             const offered = fixture.agents.available.find((agent) => agent.id === parts[3]);
             assert.ok(offered?.installable, "only an installable agent on offer is installed");
             fixture.agents.available = fixture.agents.available.filter((agent) => agent !== offered);
-            const agent = { id: offered.id, name: offered.name, version: offered.version, state: "installed", reason: null };
+            const agent = { id: offered.id, name: offered.name, version: offered.version, state: "installed", reason: null, sign_in: null };
             fixture.agents.agents.push(agent);
             value = { agent };
           } else {
             assert.equal(parts[4], "sign-in");
+            assert.deepEqual(Object.keys(body).filter((key) => key !== "method_id"), ["operation_id"], "a sign-in names its operation and at most a method, never an account");
             const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);
             assert.equal(agent?.state, "needs_sign_in", "only an agent that needs a sign-in is signed in");
-            value = { card_id: `sign-in-${agent.id}` };
+            const { sign_in, methods = [] } = fixture.answerSignIn(agent, body);
+            value = { agent, sign_in, methods };
           }
         }
         else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };

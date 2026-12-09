@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
-import { isAnsweredOnly, withAnswer, type NoteAnchor, type PlanNote } from "../plan-notes";
+import { isAnsweredOnly, planMarks, withAnswer, type NoteAnchor, type PlanNote } from "../plan-notes";
 import { PlanReview } from "../ui/cards/plan-review";
 import { Tile } from "../ui/tile";
 import { AppWindow } from "./app-window";
@@ -17,7 +17,6 @@ export function PlanReviewScene() {
   const [focusedId, setFocusedId] = useState<number | null>(1);
   const [draft, setDraft] = useState("");
   const [declineNote, setDeclineNote] = useState<string | null>(null);
-  const marked = notes.find((note) => note.id === focusedId)?.anchor ?? pending?.anchor ?? null;
   return (
     <AppWindow title="Review a plan" isCollapsed>
       <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
@@ -37,10 +36,11 @@ export function PlanReviewScene() {
               proposer="CEO"
               document={
                 <PlanDocumentFixture
-                  marked={marked}
+                  marks={planMarks(notes, pending?.anchor ?? null, focusedId)}
                   answerId={notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.option_id] : [])).at(0) ?? null}
                   onPick={(anchor, target) => setPending({ anchor, target })}
                   onAnswer={(option) => setNotes((current) => withAnswer(current, PLAN_QUESTION, option))}
+                  onGoToNote={noop}
                 />
               }
               notes={{
@@ -54,6 +54,7 @@ export function PlanReviewScene() {
                 onAdd: () => {
                   if (!pending) return;
                   setNotes((current) => [...current, { id: (current.at(-1)?.id ?? 0) + 1, ...pending, text: draft.trim() }]);
+                  setPending(null);
                   setDraft("");
                 },
                 onDictate: noop,

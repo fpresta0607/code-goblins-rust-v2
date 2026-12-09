@@ -32,6 +32,10 @@ impl SecretValue {
     pub(crate) fn set_in_environment(&self, command: &mut Command, name: &str) {
         command.env(name, self.0.as_str());
     }
+
+    pub(crate) fn as_child_value(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Debug for SecretValue {

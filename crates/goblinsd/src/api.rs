@@ -1333,6 +1333,13 @@ async fn agent_tool(
     Ok(Json(c.app.bridge.call(&scope, r).await?).into_response())
 }
 
+fn ticket_digest(ticket: &str) -> String {
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        ticket.as_bytes(),
+    ))
+}
+
 async fn launch_code(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"code":c.app.launch_codes.mint().await?})))
 }
@@ -1403,7 +1410,7 @@ async fn terminal_ticket(
         return Err(anyhow::anyhow!("too many pending terminal attachments").into());
     }
     tickets.insert(
-        ticket.clone(),
+        ticket_digest(&ticket),
         TerminalTicket {
             session_id: id.clone(),
             expires: Instant::now() + Duration::from_secs(30),
@@ -1446,7 +1453,7 @@ async fn terminal_ws(
         .tickets
         .lock()
         .await
-        .remove(key)
+        .remove(&ticket_digest(key))
         .context("terminal ticket is missing or was already used")?;
     if ticket.session_id != id || ticket.expires <= Instant::now() {
         return Err(

@@ -22,6 +22,18 @@ pub struct OperationNotFound;
 
 #[derive(Debug, thiserror::Error)]
 #[error(
+    "task {task_id} is {reason}, so the owner approves head {head} in the Command Center before it merges; the owner records decision {sha256} for project {project_id}"
+)]
+pub struct CriticalMergeRefused {
+    pub task_id: String,
+    pub project_id: String,
+    pub reason: String,
+    pub head: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
     "the remote rejected the push: branch `{0}` already exists on the remote with different commits; use a new branch name or reconcile it with the remote"
 )]
 struct PushRejected(String);
@@ -573,12 +585,9 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let push = format!("{}:refs/heads/{branch}", record.head);
+        let mut pushing = Command::from(self.projects.repo(cwd).await?.git_command());
         let pushed = run_read(
-            Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .args(["push", "--porcelain", "origin", &push])
-                .env("GIT_TERMINAL_PROMPT", "0"),
+            pushing.args(["push", "--porcelain", "origin", &push]),
             128 * 1024,
             Duration::from_secs(120),
         )

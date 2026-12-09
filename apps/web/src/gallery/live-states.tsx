@@ -4,6 +4,7 @@ import { PanelBody } from "../ui/panel-body";
 import { SettingsLive } from "../ui/settings/settings-live";
 import { TextButton } from "../ui/text-button";
 import { UsageLive } from "../ui/usage/usage-live";
+import { noop } from "./fixtures";
 import { StateGrid } from "./state-grid";
 import { StateTile } from "./state-tile";
 
@@ -17,7 +18,7 @@ export function LiveStates() {
     <StateGrid title="Live: what the engine answers">
       <StateTile isBare icon="settings" name="Settings" detail="live">
         {isLive ? (
-          <SettingsLive token={GALLERY_TOKEN} />
+          <SettingsLive token={GALLERY_TOKEN} onOpenTerminal={noop} />
         ) : (
           <PanelBody>
             <CardFoot>

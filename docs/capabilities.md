@@ -42,6 +42,15 @@ Mounting a project does not grant the whole user's home, the whole Goblins state
 
 Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
 
+## What the sandbox does not buy
+
+The sandbox protects the host from an agent; it does not make a gate's pass trustworthy.
+A gate runs the project's own commands, and an agent that can edit the worktree can edit the scripts and configuration the gate runs, so a pass proves only what those files say.
+A project that wants a trustworthy gate lists its check scripts under a `fixed_files` rule, so they cannot change without the owner's decision.
+The network is shared: a sandboxed agent reaches loopback services, the engine's port included, every host abstract socket, the local network and cloud metadata addresses.
+On macOS, Goblins 2.0.0-1 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet: the sandbox status there is unavailable with that reason, and every probe, sign-in, install, gate, takeover and sandboxed chat is refused.
+Still open, all low: agents can create nested user namespaces because the profile has no general seccomp filter, one agent's home is shared by all its chats so a configuration it writes in one project is read in the next, and agent homes have no disk quota.
+
 ## Verification boundaries
 
 The fingerprint covers tracked and nonignored untracked content, deletions, executable modes, and symlink targets. It does not stage files. Ignored build inputs and external service/toolchain state require a meaningful `environment_digest` and a suitable repository check command. Matching scans detect ordinary concurrent edits; they are not an immutable filesystem snapshot against an adversarial writer.

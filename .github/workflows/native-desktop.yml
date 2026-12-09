@@ -8,6 +8,8 @@ on:
       - 'crates/**'
       - 'Cargo.*'
       - 'scripts/native-desktop-smoke.sh'
+      - 'scripts/native-desktop-smoke-macos.sh'
+      - 'scripts/macos-window.swift'
       - 'scripts/mark-msi-program.py'
       - '.github/workflows/native-desktop.yml'
       - '.github/workflows/check-windows-installer-content.yml'
@@ -131,6 +133,26 @@ jobs:
           file "$app/Contents/MacOS/goblins-desktop"
           file "$app/Contents/Resources/runtime/goblinsd"
           echo "Mounted development DMG, verified runtime and Home assets. No notarization or physical-device claim."
+      - name: macOS launch from the dmg without Herdr, its window title and a picture
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.dmg' -type f -print)"
+          test -f "$package"
+          SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png" bash scripts/native-desktop-smoke-macos.sh "$package"
+      - name: Keep the macOS launch evidence when the launch check fails
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goblins-macos-launch-failure-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/goblins-native-offline.png
+            ${{ runner.temp }}/goblins-macos-failure-screen.png
+            ${{ runner.temp }}/goblins-macos-shell.log
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Record qualification scope
         shell: bash
         run: |

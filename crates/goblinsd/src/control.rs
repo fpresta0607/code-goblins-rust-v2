@@ -159,7 +159,13 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
         || path == "/v2/engine-proof"
         || terminal_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
-    if protected && header("x-goblins-token") != Some(control.connection.instance.as_str()) {
+    let presented = header("x-goblins-token").unwrap_or_default();
+    let is_instance = aws_lc_rs::constant_time::verify_slices_are_equal(
+        presented.as_bytes(),
+        control.connection.instance.as_bytes(),
+    )
+    .is_ok();
+    if protected && !is_instance {
         return Some(refused("missing or stale instance token"));
     }
     None
@@ -657,6 +663,8 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
+        } else if self.0.is::<goblins_core::gates::CriticalMergeRefused>() {
+            StatusCode::CONFLICT
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::away::AwayError>() {
             use goblins_core::{away::AwayError, state::StateError};
             match error {

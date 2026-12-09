@@ -1,19 +1,14 @@
 //! Pi RPC launch, streaming and active-turn steering. One process accepts one
 //! Goblins prompt; auxiliary RPC commands can never start a second turn.
 use super::{
-    Input, Journal, LaunchDescriptor, Parser, Result, SteerState, TurnReceipt, TurnState,
-    environment, lines, provider_argv,
+    Input, Journal, LaunchDescriptor, Parser, Result, SteerState, TurnReceipt, TurnState, lines,
+    provider_argv, provider_command,
 };
 use crate::{controller::private_dir, harness::steering};
 use anyhow::Context;
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::{
-    io::AsyncWriteExt,
-    process::{ChildStdin, Command},
-    sync::mpsc,
-    time::Instant,
-};
+use tokio::{io::AsyncWriteExt, process::ChildStdin, sync::mpsc, time::Instant};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -27,19 +22,14 @@ pub(super) async fn execute(
     let mut args = provider_argv(descriptor);
     let generated = crate::harness::mcp_config::prepare(descriptor, turn_dir, &mut args)?;
     let launch = crate::harness::sandbox::prepare(descriptor, args, &generated)?;
-    let mut command = Command::new(&launch.executable);
+    let (mut command, secrets) = provider_command(&launch, &descriptor.environment)?;
     command
-        .args(&launch.args)
         .current_dir(&descriptor.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    journal.scrubber = crate::secrets::Scrubber::new(&environment(
-        &mut command,
-        &descriptor.environment,
-        &launch,
-    )?);
+    journal.scrubber = crate::secrets::Scrubber::new(&secrets);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("Pi RPC input unavailable")?;
     let output = child.stdout.take().context("Pi RPC output unavailable")?;
