@@ -150,6 +150,10 @@ pub struct ShipRecord {
     pub created_at_ms: i64,
     pub fence: u64,
 }
+pub(crate) fn gh_command(cwd: &Path) -> Command {
+    forge(Path::new(FORGE_PROGRAM), cwd)
+}
+
 pub struct GateService {
     store: StateStore,
     sessions: Arc<SessionService>,
@@ -641,13 +645,7 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let existing = run_read(
-            forge(Path::new(FORGE_PROGRAM), cwd).args([
-                "pr",
-                "view",
-                branch,
-                "--json",
-                "url,headRefOid",
-            ]),
+            gh_command(cwd).args(["pr", "view", branch, "--json", "url,headRefOid"]),
             64 * 1024,
             Duration::from_secs(30),
         )
@@ -664,7 +662,7 @@ impl GateService {
                 .context("PR URL missing");
         }
         let plain = body_file(&self.sessions.state_dir.join("shipping"), &request.body)?;
-        let mut command = forge(Path::new(FORGE_PROGRAM), cwd);
+        let mut command = gh_command(cwd);
         command
             .args([
                 "pr",
@@ -689,7 +687,7 @@ impl GateService {
             "gh returned an unexpected PR URL"
         );
         let observed = run_read(
-            forge(Path::new(FORGE_PROGRAM), cwd).args(["pr", "view", &url, "--json", "headRefOid"]),
+            gh_command(cwd).args(["pr", "view", &url, "--json", "headRefOid"]),
             64 * 1024,
             Duration::from_secs(30),
         )

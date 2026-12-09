@@ -1,3 +1,5 @@
+import type { DecisionModel, ModelCard } from "./decision-model-api";
+import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
 import { producedPart, visualParts, type ProducedPart } from "./visual-schema.ts";
@@ -7,7 +9,13 @@ export type Decision =
   | { kind: "permission"; id: string; createdAtMs: number; permission: AcpPermission }
   | { kind: "question"; id: string; createdAtMs: number; question: OwnerQuestion }
   | { kind: "approval"; id: string; createdAtMs: number; approval: Approval }
-  | { kind: "plan"; id: string; createdAtMs: number; proposal: PortfolioProposalSummary };
+  | { kind: "plan"; id: string; createdAtMs: number; proposal: PortfolioProposalSummary }
+  | { kind: "decision-model"; id: string; createdAtMs: number; card: ModelCard; model: DecisionModel }
+  | { kind: "landing"; id: string; landing: LandingNeed };
+
+export type ModelProposal = { card: ModelCard; model: DecisionModel };
+
+type TimedDecision = Exclude<Decision, { kind: "landing" }>;
 
 export type DecisionSources = {
   permissions: readonly AcpPermission[];
@@ -15,9 +23,11 @@ export type DecisionSources = {
   approvals: readonly Approval[];
   proposals: readonly PortfolioProposalSummary[];
   submittedPlanIds: readonly string[];
+  modelProposals: readonly ModelProposal[];
+  landings: readonly LandingNeed[];
 };
 
-const byAge = (a: Decision, b: Decision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
+const byAge = (a: TimedDecision, b: TimedDecision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
 
 /** Everything waiting on the owner, one card at a time. A permission request
  * expires, so those come first, soonest deadline on top; the rest wait oldest first. */
@@ -26,7 +36,7 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
     .filter((permission) => permission.expires_at_ms > nowMs)
     .slice()
     .sort((a, b) => a.expires_at_ms - b.expires_at_ms || a.id.localeCompare(b.id))
-    .map((permission): Decision => ({
+    .map((permission): TimedDecision => ({
       kind: "permission",
       id: `permission:${permission.chat_id}:${permission.turn_id}:${permission.id}`,
       createdAtMs: permission.created_at_ms,
@@ -34,14 +44,16 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
     }));
   const questions = sources.questions
     .filter((question) => question.answer === null)
-    .map((question): Decision => ({ kind: "question", id: `question:${question.project_id}:${question.id}`, createdAtMs: question.created_at_ms, question }));
+    .map((question): TimedDecision => ({ kind: "question", id: `question:${question.project_id}:${question.id}`, createdAtMs: question.created_at_ms, question }));
   const approvals = sources.approvals
     .filter((approval) => approval.state === "awaiting_approval")
-    .map((approval): Decision => ({ kind: "approval", id: `approval:${approval.operation_id}`, createdAtMs: approval.created_at_ms, approval }));
+    .map((approval): TimedDecision => ({ kind: "approval", id: `approval:${approval.operation_id}`, createdAtMs: approval.created_at_ms, approval }));
   const plans = sources.proposals
     .filter((proposal) => proposal.state === "pending" && !sources.submittedPlanIds.includes(proposal.plan_id))
     .map(planDecision);
-  return [...permissions, ...[...questions, ...approvals, ...plans].sort(byAge)];
+  const modelCards = sources.modelProposals.map(({ card, model }): TimedDecision => ({ kind: "decision-model", id: `decision-model:${card.id}`, createdAtMs: card.at_ms, card, model }));
+  const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
+  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards].sort(byAge), ...landings];
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {

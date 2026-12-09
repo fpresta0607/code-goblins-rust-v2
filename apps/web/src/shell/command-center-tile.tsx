@@ -2,7 +2,10 @@ import { useEffect } from "react";
 import { Icon } from "../Icon";
 import { CommandCenterPanel } from "../ui/cards/command-center-panel";
 import { ApprovalDecisionCard } from "./approval-decision-card";
+import { CommandCenterTrain } from "./command-center-train";
 import type { DecisionPager } from "./decision-pager";
+import { ModelDecisionCard } from "./model-decision-card";
+import { LandingDecisionCard } from "./landing-decision-card";
 import { PermissionDecisionCard } from "./permission-decision-card";
 import { PlanDecisionCard } from "./plan-decision-card";
 import { QuestionDecisionCard } from "./question-decision-card";
@@ -21,6 +24,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
   useEffect(() => () => pinCard(null), [pinCard]);
   const pager: DecisionPager = { position: decisions.position, total: cards.length, onPositionChange: decisions.showCard };
   const failure = current && decisions.failure?.id === current.id ? decisions.failure.message : "";
+  const leftFailure = decisions.failure && !cards.some((card) => card.id === decisions.failure?.id) ? decisions.failure.message : "";
 
   return (
     <TileFrame tileId={tileId} data-feature="command-center" lead={<Icon name="inbox" />} name="Command Center">
@@ -31,8 +35,12 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
           {current?.kind === "question" && <QuestionDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "permission" && <PermissionDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "approval" && <ApprovalDecisionCard key={current.id} decision={current} pager={pager} />}
-          {failure && <StatusLine tone="danger" text={failure} />}
+          {current?.kind === "decision-model" && <ModelDecisionCard key={current.id} decision={current} pager={pager} />}
+          {current?.kind === "landing" && <LandingDecisionCard key={current.id} decision={current} pager={pager} tileId={tileId} />}
+          {(failure || leftFailure) && <StatusLine tone="danger" text={failure || leftFailure} />}
+          {decisions.modelError && !decisions.error && <StatusLine tone="danger" text={decisions.modelError} />}
           {!current && <StatusLine text={decisions.isLoading ? "Checking for cards" : decisions.error || "Nothing needs you"} tone={decisions.error ? "danger" : "muted"} />}
+          <CommandCenterTrain tileId={tileId} />
         </CommandCenterPanel>
       )}
     </TileFrame>

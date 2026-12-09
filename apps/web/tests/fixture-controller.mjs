@@ -26,6 +26,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/tasks\/[^/]+\/checks$/,
   /^\/v2\/tasks\/[^/]+\/edits$/,
   /^\/v2\/portfolio\/overlaps\/[^/]+\/decide$/,
+  /^\/v2\/merge-train(\/|$)/,
   /^\/v2\/projects\/[^/]+\/rules$/,
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
@@ -34,6 +35,8 @@ const UNSERVED_ROUTES = [
   /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
+  /^\/v2\/decision-model(\/|$)/,
+  /^\/v2\/tasks\/[^/]+\/route$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
 const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
@@ -148,6 +151,100 @@ function answerPhone(phone, method, parts, body) {
   throw new Error(`Unexpected fixture phone API: ${method} /v2/phone/${path}`);
 }
 
+const galleryJson = (name) => JSON.parse(readFileSync(new URL(`../src/gallery/${name}`, import.meta.url), "utf8"));
+export const DECISION_MODEL = galleryJson("decision-model.json").decision_model;
+export const DECISION_MODEL_DECISIONS = galleryJson("decision-model-decisions.json").decisions;
+export const QUEST_ROUTE = galleryJson("quest-route.json").route;
+const SETTINGS_CHANGE_FIELDS = ["confidence_floor", "daily_cap", "enabled", "lane_may_go_down", "model_id", "provider_id", "revision", "uses"];
+export const STALE_CARD = "the decision model settings changed since this card was written, so it applies nothing";
+export const staleSettings = (revision) => `the decision model settings changed since revision ${revision}; read them again`;
+
+export function modelCard(id, revision, text, changes, atMs = Date.now()) {
+  return { id, at_ms: atMs, digest: digestOf(JSON.stringify([revision, changes, text])), text, changes, revision };
+}
+
+export function serveDecisionModel(fixture, { settings = structuredClone(DECISION_MODEL), decisions = structuredClone(DECISION_MODEL_DECISIONS), cards = [], routes = new Map() } = {}) {
+  fixture.decisionModel = { settings, decisions, cards, routes };
+  return fixture.decisionModel;
+}
+
+function isOverCeiling(choice, ceiling, currency) {
+  if (ceiling === null) return false;
+  if (choice.input_price === undefined || currency !== ceiling.currency) return true;
+  return Math.max(choice.input_price, choice.output_price) > ceiling.per_million;
+}
+
+const ownChoiceOf = (settings) => (settings.model?.is_owner_choice ? settings.model.id : null);
+
+function settleModel(settings, { ownChoice, ...change }) {
+  const at = Date.now();
+  Object.assign(settings, change, { revision: settings.revision + 1 });
+  settings.choices = settings.choices.map((choice) => ({ ...choice, is_owner_choice: choice.id === ownChoice, is_over_ceiling: isOverCeiling(choice, settings.ceiling, settings.price_list?.currency) }));
+  settings.model = settings.choices.find((choice) => choice.is_owner_choice) ?? settings.choices.find((choice) => !choice.is_over_ceiling) ?? null;
+  settings.projects = settings.projects.map((project) => (project.may_send && project.granted_at_ms === undefined ? { ...project, granted_by: "owner", granted_at_ms: at } : project));
+  const sends = settings.projects.some((project) => project.may_send);
+  settings.state = !settings.enabled ? "off" : settings.model === null ? "needs_model" : !settings.provider?.key_is_set ? "needs_key" : !sends ? "needs_projects" : settings.window.calls >= settings.daily_cap ? "over_cap" : "on";
+}
+
+function grantOnly(settings, projectIds) {
+  return settings.projects.map(({ id, name, may_send, granted_by, granted_at_ms }) =>
+    projectIds.includes(id) ? (may_send ? { id, name, may_send, granted_by, granted_at_ms } : { id, name, may_send: true }) : { id, name, may_send: false },
+  );
+}
+
+function answerDecisionModel(model, method, parts, body, url) {
+  const { settings } = model;
+  const path = parts.slice(3).join("/");
+  const reply = () => ({ value: { decision_model: settings } });
+  if (parts[2] === "tasks") {
+    const route = model.routes.get(decodeURIComponent(parts[3]));
+    return route ? { value: { route } } : { status: 404, error: "this task has no recorded route" };
+  }
+  if (method === "GET" && path === "") return reply();
+  if (method === "GET" && path === "decisions") return { value: { decisions: model.decisions.slice(0, Number(url.searchParams.get("limit"))) } };
+  if (method === "GET" && path === "cards") return { value: { cards: model.cards.map(({ revision: _revision, ...card }) => card) } };
+  if (method === "POST" && path === "") {
+    assert.deepEqual(Object.keys(body).sort(), SETTINGS_CHANGE_FIELDS, "a change carries the whole of the settings");
+    if (body.revision !== settings.revision) return { status: 400, error: staleSettings(body.revision) };
+    if (body.model_id !== null) assert.equal(body.provider_id, settings.provider.id, "a model is chosen with its provider");
+    if (body.model_id !== null && !settings.choices.some((choice) => choice.id === body.model_id)) return { status: 400, error: `${settings.provider.id} lists no model ${body.model_id}` };
+    const { revision: _revision, provider_id: _provider, model_id: ownChoice, ...change } = body;
+    settleModel(settings, { ...change, ownChoice });
+    return reply();
+  }
+  if (method === "POST" && path === "projects") {
+    assert.deepEqual(Object.keys(body).sort(), ["project_ids", "revision"], "a grant carries the revision and the whole list of projects");
+    if (body.revision !== settings.revision) return { status: 400, error: staleSettings(body.revision) };
+    const unknown = body.project_ids.find((projectId) => !settings.projects.some((project) => project.id === projectId));
+    if (unknown !== undefined) return { status: 400, error: `${unknown} is not a registered project` };
+    settleModel(settings, { projects: grantOnly(settings, body.project_ids), ownChoice: ownChoiceOf(settings) });
+    return reply();
+  }
+  if (method === "POST" && path === "ceiling") {
+    assert.deepEqual(Object.keys(body).sort(), ["ceiling", "revision"], "a ceiling carries the ceiling and the revision it was set at");
+    if (body.revision !== settings.revision) return { status: 400, error: staleSettings(body.revision) };
+    settleModel(settings, { ceiling: body.ceiling, ownChoice: ownChoiceOf(settings) });
+    return reply();
+  }
+  if (method === "POST" && parts[3] === "cards" && parts.length === 6 && ["apply", "decline"].includes(parts[5])) {
+    assert.deepEqual(Object.keys(body), ["digest"], "a press on a card carries its digest alone");
+    const card = model.cards.find((candidate) => candidate.id === decodeURIComponent(parts[4]));
+    if (!card) return { status: 400, error: "no such decision model card" };
+    if (card.digest !== body.digest) return { status: 400, error: "the card pressed is not the card shown" };
+    model.cards = model.cards.filter((candidate) => candidate !== card);
+    if (parts[5] === "decline") return reply();
+    if (card.revision !== settings.revision) return { status: 400, error: STALE_CARD };
+    const { model_id: modelId, daily_cap: cap, project_ids: projectIds } = card.changes;
+    settleModel(settings, {
+      ...(cap === undefined ? {} : { daily_cap: cap }),
+      projects: grantOnly(settings, projectIds),
+      ownChoice: modelId ?? ownChoiceOf(settings),
+    });
+    return reply();
+  }
+  throw new Error(`Unexpected fixture decision model API: ${method} ${url.pathname}`);
+}
+
 export const SAMPLE_SITE_PICTURE = readFileSync(new URL("../src/gallery/sample-site.jpg", import.meta.url));
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const WEB_PROTOCOLS = new Set(["http:", "https:"]);
@@ -191,6 +288,27 @@ function addressRefusal(address) {
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
 const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
 const awayUnreadable = (reason) => `Away's switch cannot be read (${reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal`;
+
+export const TRAIN_REMOVAL_REFUSED_WHILE_AWAY = "Removing a merge train entry is the owner's alone, and while Away is on or its switch cannot be read Goblins does not do it; the owner turns Away off first";
+export const PLAIN_TRAIN_REMOVAL = "the owner removed it from the merge train";
+export const POSSIBLE_MERGE_REMOVAL = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
+const REMOVABLE_LANDINGS = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
+
+function storedLanding(projectId, entry, hasPossibleMerge) {
+  return {
+    ...entry,
+    project_id: projectId,
+    worktree_project_id: `task-${entry.task_id}`,
+    branch: `goblins/${entry.task_id}`,
+    fingerprint: "f".repeat(64),
+    gate: { id: "", argv: ["cargo", "test"], resources: { memory_bytes: 2 * gib, cpu_slots: 1, disk_bytes: 256 * 1024 ** 2, max_processes: 512, enforcement: "admission_only" }, priority: 0, environment_digest: "local-default-v1" },
+    body: `Goblins task ${entry.task_id}, verified and reviewed.\n\n${entry.title}\n`,
+    evidence: null,
+    gate_id: null,
+    away_decision: null,
+    has_possible_merge: hasPossibleMerge,
+  };
+}
 
 export function awayStretch(id, sinceMs = Date.now()) {
   return { id, since_ms: sinceMs, turned_on_by: { by: "owner_api" } };
@@ -609,6 +727,8 @@ export function createFixtureController() {
     rules: new Map(),
     edits: new Map(),
     overlapRefusals: new Map(),
+    trains: null,
+    possibleMerges: new Set(),
     isServingFiles: true,
     away: createAway(),
     projectFiles: new Map(),
@@ -629,6 +749,7 @@ export function createFixtureController() {
     browserSockets: [],
     browserMessages: [],
     phone: null,
+    decisionModel: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -853,6 +974,15 @@ export function createFixtureController() {
         }
         else if (parts[2] === "phone" && fixture.phone) {
           const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
+        else if ((parts[2] === "decision-model" || (parts[2] === "tasks" && parts[4] === "route" && parts.length === 5)) && fixture.decisionModel) {
+          const reply = answerDecisionModel(fixture.decisionModel, method, parts, body, url);
           if (reply.error) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: reply.status, json: { error: reply.error } });
@@ -1437,6 +1567,32 @@ export function createFixtureController() {
         else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
         else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
         else if (parts[2] === "tasks" && parts[4] === "edits" && parts.length === 5 && method === "GET" && fixture.edits.has(decodeURIComponent(parts[3]))) value = fixture.edits.get(decodeURIComponent(parts[3]));
+        else if (parts[2] === "merge-train" && parts.length === 3 && method === "GET" && fixture.trains) {
+          assert.deepEqual([...url.searchParams.keys()], ["project"], "a train is asked for by its project alone");
+          const projectId = url.searchParams.get("project");
+          assert.ok(projects.some((project) => project.id === projectId), "only a registered project's train is read");
+          value = fixture.trains.get(projectId) ?? { project_id: projectId, entries: [], open_not_listed: 0 };
+        } else if (parts[2] === "merge-train" && parts[4] === "remove" && parts.length === 5 && method === "POST" && fixture.trains) {
+          assert.deepEqual(body, {}, "a removal carries nothing but the entry its address names");
+          const id = decodeURIComponent(parts[3]);
+          const train = [...fixture.trains.values()].find((candidate) => candidate.entries.some((entry) => entry.id === id));
+          const entry = train?.entries.find((candidate) => candidate.id === id);
+          const refusal = ["on", "unreadable"].includes(fixture.away.switch.state)
+            ? [409, TRAIN_REMOVAL_REFUSED_WHILE_AWAY]
+            : !entry
+              ? [400, "no merge train entry has that id"]
+              : !REMOVABLE_LANDINGS.has(entry.state)
+                ? [400, "only a queued, verifying, merge-queued, uncertain or parked entry can be removed"]
+                : null;
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: refusal[0], json: { error: refusal[1] } });
+            return;
+          }
+          const hasPossibleMerge = ["requested", "uncertain"].includes(entry.state) && fixture.possibleMerges.has(id);
+          Object.assign(entry, { state: "removed", reason: hasPossibleMerge ? POSSIBLE_MERGE_REMOVAL : PLAIN_TRAIN_REMOVAL, note: null, deadline_ms: null });
+          value = { entry: storedLanding(train.project_id, entry, hasPossibleMerge) };
+        }
         else if (parts[2] === "portfolio" && parts[3] === "overlaps" && parts[5] === "decide" && parts.length === 6 && method === "POST" && fixture.edits.size > 0) {
           assert.deepEqual(Object.keys(body).sort(), ["continues", "reason"], "a decision carries the quest that continues and the reason alone");
           const id = decodeURIComponent(parts[4]);

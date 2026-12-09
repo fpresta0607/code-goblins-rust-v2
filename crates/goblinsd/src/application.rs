@@ -10,11 +10,11 @@ use aws_lc_rs::{
 use goblins_core::{
     agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
-    checking::{CheckingTier, TierRequest},
-    decision_model::DecisionService,
+    checking::{CheckingTier, TierRequest, tier_at_creation},
+    decision_model::{DecisionService, Settling, settle, tier_classes},
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, available_skills,
-        classify, freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess, available_skills,
+        freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -73,7 +73,7 @@ pub struct Application {
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
-    decision_model: DecisionService,
+    pub decision_model: Arc<DecisionService>,
 }
 
 pub(crate) struct TerminalTicket {
@@ -288,6 +288,7 @@ impl Application {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
+        let secret_store = Arc::new(SecretStore::new(secrets));
         let ssh = goblins_core::integrations::ssh::SshConnections::open(
             projects.clone(),
             sessions.clone(),
@@ -361,7 +362,7 @@ impl Application {
         let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
-            Arc::new(SecretStore::new(secrets)),
+            secret_store.clone(),
             projects.clone(),
             &sessions.state_dir,
         )
@@ -393,7 +394,9 @@ impl Application {
         let portfolio_queue =
             goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
-        let decision_model = DecisionService::open(sessions.store.clone()).await?;
+        let decision_model =
+            Arc::new(DecisionService::open(sessions.store.clone(), secret_store).await?);
+        bridge.attach_decision_model(decision_model.clone())?;
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
@@ -552,6 +555,7 @@ impl Application {
             ("root issues", self.root_issues.tick().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            ("decision model", self.decision_model.housekeep().await),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {
@@ -649,6 +653,39 @@ impl Application {
         }
     }
 
+    pub async fn import_v1_routing(
+        &self,
+        routing: &serde_json::Value,
+        is_dry_run: bool,
+        is_unbounded_model_allowed: bool,
+    ) -> Result<goblins_core::v1_import::ImportReport> {
+        let registered: BTreeSet<String> = self
+            .projects
+            .list()
+            .await?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        let converted = goblins_core::v1_import::convert(
+            routing,
+            goblins_core::v1_import::harnesses(),
+            self.decision_model.catalog(),
+            &registered,
+        )?;
+        goblins_core::v1_import::apply(
+            &self.dispatch_policy_path,
+            &self.decision_model,
+            &converted,
+            is_dry_run,
+            is_unbounded_model_allowed,
+        )
+        .await
+    }
+
+    pub fn dispatch_policy(&self) -> Result<Option<DispatchPolicy>> {
+        DispatchPolicy::load(&self.dispatch_policy_path)
+    }
+
     pub fn account_quota_status(
         &self,
     ) -> Result<Vec<goblins_core::delivery_policy::AccountQuotaStatus>> {
@@ -680,34 +717,50 @@ impl Application {
                 && !request.gate.argv.is_empty(),
             "task requires a bounded title, instruction, and verification command"
         );
-        let (class, decision_note) = if let Some(config) = policy
+        let rules = assess(&request.instruction);
+        let asked = self
+            .decision_model
+            .ask_kind(&request.id, &request.project_id, &request.instruction)
+            .await?;
+        let risk_paths = policy
             .as_ref()
-            .filter(|_| auto_worker)
-            .and_then(|p| p.decide.as_ref())
-        {
-            let (class, note) = self
-                .decision_model
-                .classify_task(
-                    config,
-                    &request.id,
-                    &request.project_id,
-                    &request.instruction,
-                )
-                .await?;
-            (class, Some(note))
-        } else {
-            (classify(&request.instruction), None)
-        };
+            .map(|policy| policy.risk_paths.clone())
+            .unwrap_or_default();
+        let creation_classes: Vec<TaskClass> =
+            request.class.into_iter().chain(asked.class).collect();
+        let settled = settle(Settling {
+            rules,
+            declared: request.class,
+            answered: asked.class,
+            lane_may_go_down: self.decision_model.settings().await?.lane_may_go_down,
+            tier: tier_at_creation(
+                rules.class,
+                &creation_classes,
+                &request.touches,
+                request.tier_floor,
+                &risk_paths,
+            )
+            .tier,
+            policy: policy.as_ref(),
+        });
+        self.decision_model
+            .record_route(
+                asked.call_id,
+                rules.class,
+                settled.assessment.class,
+                settled.effect,
+            )
+            .await?;
         let lead_order = policy
             .as_ref()
-            .map(|p| p.lead_order(class))
+            .map(|p| p.lead_order(settled.assessment))
             .unwrap_or_default();
         let auto_reviewer = request.reviewer.automatic();
         let worker_policy = policy
             .as_ref()
             .filter(|_| auto_worker)
             .map(|p| (p, lead_order.as_slice(), &[][..]));
-        let (worker, mut lead) = self
+        let (worker, lead) = self
             .resolve_task_agent(
                 request.worker.clone().chat(
                     format!("{}-worker-template", request.id),
@@ -717,9 +770,6 @@ impl Application {
                 worker_policy,
             )
             .await?;
-        if let (Some(choice), Some(note)) = (&mut lead, decision_note) {
-            choice.notes.insert(0, note);
-        }
         let mut routing = BTreeMap::new();
         let mut implementer = None;
         let mut repairer = None;
@@ -793,13 +843,10 @@ impl Application {
             environment_digest: request.gate.environment_digest,
         };
         let tiering = TierRequest {
-            classes: request.class.into_iter().chain([class]).collect(),
+            classes: tier_classes(request.class, settled.assessment.class, asked.class),
             touches: request.touches,
             floor: request.tier_floor,
-            risk_paths: policy
-                .as_ref()
-                .map(|policy| policy.risk_paths.clone())
-                .unwrap_or_default(),
+            risk_paths,
         };
         self.tasks
             .create(CreateTask {

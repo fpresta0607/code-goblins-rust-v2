@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Decision } from "../decision-queue";
-import { announcement, notificationText, persistAnnounced, readAnnounced } from "./attention-model";
+import { announcement, announcementKey, notificationText, persistAnnounced, readAnnounced } from "./attention-model";
 import type { CrewSources } from "./crew-model";
 import { PREFERENCES } from "./preferences";
 
@@ -21,10 +21,11 @@ export function useCardNotifications({ queue, isRead, isQuiet, crewSources, onOp
   });
   useEffect(() => {
     if (!isRead) return;
-    const { announce, remembered } = announcement(queue, readAnnounced(PREFERENCES), { isQuiet, isWindowFocused: document.hasFocus() });
+    const cards = queue.map((decision) => ({ id: decision.id, announcedAs: announcementKey(decision), decision }));
+    const { announce, remembered } = announcement(cards, readAnnounced(PREFERENCES), { isQuiet, isWindowFocused: document.hasFocus() });
     persistAnnounced(remembered, PREFERENCES);
     if (!("Notification" in window) || Notification.permission !== "granted") return;
-    for (const decision of announce) {
+    for (const { decision } of announce) {
       const text = notificationText(decision, crewSources);
       const notification = new Notification(text.title, { body: text.body, tag: decision.id, icon: NOTIFICATION_ICON });
       notification.onclick = () => {

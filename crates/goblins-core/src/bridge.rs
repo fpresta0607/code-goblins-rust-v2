@@ -88,6 +88,7 @@ pub struct BridgeService {
     away: Away,
     shows: crate::shows::ShowsService,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
+    decision_model: std::sync::OnceLock<Arc<crate::decision_model::DecisionService>>,
     tasks: std::sync::Mutex<std::sync::Weak<TaskService>>,
     root: PathBuf,
     origin: String,
@@ -126,6 +127,7 @@ impl BridgeService {
             away,
             shows,
             orchestration: std::sync::OnceLock::new(),
+            decision_model: std::sync::OnceLock::new(),
             tasks: std::sync::Mutex::new(std::sync::Weak::new()),
             store,
             projects,
@@ -140,6 +142,17 @@ impl BridgeService {
             service.rotate(&scope).await?;
         }
         Ok(service)
+    }
+
+    pub fn attach_decision_model(
+        &self,
+        decision_model: Arc<crate::decision_model::DecisionService>,
+    ) -> Result<()> {
+        ensure!(
+            self.decision_model.set(decision_model).is_ok(),
+            "the decision model is already attached"
+        );
+        Ok(())
     }
 
     pub fn attach_orchestration(
@@ -1078,6 +1091,17 @@ impl BridgeService {
                         .await?,
                 )?)
             }
+            name if crate::decision_model::is_tool(name) => {
+                ensure!(
+                    !scope.read_only && self.is_assigned_ceo(scope).await?,
+                    "only the assigned CEO reads, switches or proposes the decision model"
+                );
+                let service = self
+                    .decision_model
+                    .get()
+                    .context("the decision model is not attached")?;
+                crate::decision_model::call_tool(service, name, args).await
+            }
             _ => anyhow::bail!("unknown Goblins tool"),
         }
     }
@@ -1365,7 +1389,7 @@ fn tools() -> Vec<Tool> {
             vec!["profile_id", "operation_id", "action"],
         ),
     ];
-    definitions.into_iter().map(|(name,description,properties,required)| {
+    definitions.into_iter().chain(crate::decision_model::tool_definitions()).map(|(name,description,properties,required)| {
         let schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
         Tool::new(name, description, schema.as_object().unwrap().clone())
     }).collect()
