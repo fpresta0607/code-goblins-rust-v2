@@ -282,16 +282,8 @@ impl Index {
     async fn nearest(&self, redis: &Redis, scope: &str, vector: &[f32]) -> Result<Vec<String>> {
         ensure!(is_digest(scope), "invalid vector scope");
         let query = format!("(@scope:{{{scope}}})=>[KNN {NEAREST} @embedding $vec AS distance]");
-        let reply: Vec<RedisValue> = redis
-            .request(
-                redis::cmd("FT.SEARCH")
-                    .arg(&self.name)
-                    .arg(query)
-                    .arg(&["SORTBY", "distance", "ASC", "NOCONTENT", "LIMIT", "0"])
-                    .arg(NEAREST)
-                    .arg(&["DIALECT", "2", "PARAMS", "2", "vec"])
-                    .arg(vector_bytes(vector)?),
-            )
+        let reply = redis
+            .nearest(&self.name, &query, &vector_bytes(vector)?, NEAREST)
             .await?;
         parse_candidates(&reply, &format!("{}{scope}:", self.prefix))
     }
@@ -687,7 +679,7 @@ mod tests {
             latencies[18].as_secs_f64() * 1000.0,
         );
         redis
-            .request::<()>(redis::cmd("FT.DROPINDEX").arg(&index.name).arg("DD"))
+            .raw::<()>(redis::cmd("FT.DROPINDEX").arg(&index.name).arg("DD"))
             .await
             .unwrap();
     }

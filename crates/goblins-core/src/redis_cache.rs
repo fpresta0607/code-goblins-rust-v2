@@ -176,7 +176,36 @@ impl Redis {
         Ok(ConnectionManager::new_lazy_with_config(client, config)?)
     }
 
-    pub(crate) async fn request<T: FromRedisValue>(&self, command: &Cmd) -> Result<T> {
+    #[cfg(test)]
+    pub(crate) async fn raw<T: FromRedisValue>(&self, command: &Cmd) -> Result<T> {
+        self.request(command).await
+    }
+
+    pub(crate) async fn read_bytes(&self, key: &str, last_byte: usize) -> Result<Vec<u8>> {
+        self.request(redis::cmd("GETRANGE").arg(key).arg(0).arg(last_byte))
+            .await
+    }
+
+    pub(crate) async fn nearest(
+        &self,
+        index: &str,
+        query: &str,
+        vector: &[u8],
+        count: usize,
+    ) -> Result<Vec<redis::Value>> {
+        self.request(
+            redis::cmd("FT.SEARCH")
+                .arg(index)
+                .arg(query)
+                .arg(&["SORTBY", "distance", "ASC", "NOCONTENT", "LIMIT", "0"])
+                .arg(count)
+                .arg(&["DIALECT", "2", "PARAMS", "2", "vec"])
+                .arg(vector),
+        )
+        .await
+    }
+
+    async fn request<T: FromRedisValue>(&self, command: &Cmd) -> Result<T> {
         tokio::time::timeout(COMMAND_TIMEOUT, async {
             let mut connection = self
                 .connection

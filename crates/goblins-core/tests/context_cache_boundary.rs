@@ -130,6 +130,32 @@ fn only_redis_cache_writes_redis() {
 }
 
 #[test]
+fn only_redis_cache_builds_a_redis_command() {
+    let mut builders = Vec::new();
+    for path in crate_sources() {
+        if path.ends_with("redis_cache.rs") {
+            continue;
+        }
+        let text = production_text(&path);
+        for builder in [
+            "redis::cmd",
+            "Cmd::new",
+            "redis::Cmd",
+            ".request::<",
+            "query_async",
+        ] {
+            if text.contains(builder) {
+                builders.push(format!("{} uses {builder}", path.display()));
+            }
+        }
+    }
+    assert!(
+        builders.is_empty(),
+        "only redis_cache.rs talks to Redis; every other module calls its typed reads and writes: {builders:#?}"
+    );
+}
+
+#[test]
 fn no_authority_module_reads_the_cache() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut readers = Vec::new();
