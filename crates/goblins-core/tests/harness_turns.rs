@@ -1567,9 +1567,14 @@ async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures(
         })
         .await
         .unwrap();
+    chats
+        .grant_full_access("acp-shows", root.path())
+        .await
+        .unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-shows","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
-        "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10}
+        "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
