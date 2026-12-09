@@ -70,13 +70,21 @@ impl Controller {
 pub fn private_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        use std::os::unix::fs::DirBuilderExt;
         if !path.exists() {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(path)?;
         }
+    }
+    ensure_private_dir(path)
+}
+
+pub fn ensure_private_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let metadata = std::fs::symlink_metadata(path)?;
         ensure!(
             metadata.is_dir() && !metadata.file_type().is_symlink(),

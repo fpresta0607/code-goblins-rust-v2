@@ -356,7 +356,7 @@ async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
         }),
         version: herdr.ok(),
     });
-    dependencies.push(crate::setup::keyring().await);
+    dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
     let ceo = c.app.portfolio.ceo().await?;
     Ok(Json(json!({
         "dependencies": dependencies,
