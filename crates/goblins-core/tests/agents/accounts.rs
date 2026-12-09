@@ -167,3 +167,41 @@ async fn an_account_name_that_could_leave_the_agents_folder_is_refused() {
         .collect();
     assert_eq!(homes, ["default"]);
 }
+
+#[tokio::test]
+async fn an_account_name_one_disk_could_merge_with_another_is_refused() {
+    let fixture = Fixture::homed("agent-auth").await;
+
+    for name in [
+        "Work", "WORK", "Default", "DEFAULT", "con", "prn", "aux", "nul", "com1", "com9", "lpt1",
+        "lpt9", "COM1",
+    ] {
+        let refused = fixture
+            .service
+            .sign_in_account("fixture-agent", name, &operation(), Some("login"))
+            .await;
+        assert!(
+            matches!(refused, Err(AgentError::Invalid(_))),
+            "{name}: {refused:?}"
+        );
+    }
+    let first = fixture.sign_in_as("default", "login").await;
+    for name in ["work-2_b", "com10", "console"] {
+        assert_eq!(
+            fixture.sign_in_as(name, "login").await.outcome,
+            SignInOutcome::SignedIn,
+            "{name}"
+        );
+    }
+
+    assert_eq!(first.account, None);
+    assert_eq!(first.agent.state, AgentState::Ready);
+    let homes: BTreeSet<_> = fs::read_dir(fixture.account_home("default").parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        homes,
+        BTreeSet::from(["com10", "console", "default", "work-2_b"].map(String::from))
+    );
+}

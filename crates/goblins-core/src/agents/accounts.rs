@@ -44,17 +44,24 @@ pub struct AgentAccount {
     pub created_at_ms: i64,
 }
 
+const WINDOWS_DEVICE_NAMES: [&str; 4] = ["con", "prn", "aux", "nul"];
+
 pub(super) fn account_name(value: &str) -> Result<()> {
     let is_plain = !value.is_empty()
         && value.len() <= 64
         && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
-    if !is_plain {
-        return Err(AgentError::Invalid(
-            "account names are 1-64 letters, digits, underscores or hyphens, starting with a letter or digit".into(),
-        ));
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte)
+        });
+    let is_windows_device = WINDOWS_DEVICE_NAMES.contains(&value)
+        || matches!(
+            value.as_bytes(),
+            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        );
+    if !is_plain || is_windows_device {
+        return Err(AgentError::Invalid(format!(
+            "account names are 1-64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit; {FIRST_ACCOUNT} is the first account, and a Windows device name such as con or com1 is refused"
+        )));
     }
     Ok(())
 }
