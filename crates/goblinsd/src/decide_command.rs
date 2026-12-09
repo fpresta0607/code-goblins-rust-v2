@@ -9,6 +9,7 @@ use std::{
 };
 
 const SCORE_WAIT: Duration = Duration::from_secs(3600);
+const IMPORT_WAIT: Duration = Duration::from_secs(120);
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MICROS_PER_UNIT: f64 = 1_000_000.0;
 
@@ -98,4 +99,19 @@ pub async fn decide(state: &Path, command: DecideCommand) -> Result<()> {
             )
         }
     }
+}
+
+pub async fn v1_import(state: &Path, from: &Path, is_dry_run: bool) -> Result<()> {
+    let routing: Value =
+        serde_json::from_str(&read_bounded(from)?).context("the V1 routing table is JSON")?;
+    show(
+        call_within(
+            state,
+            "POST",
+            "/v2/decision-model/v1-import",
+            Some(json!({"routing": routing, "dry_run": is_dry_run})),
+            IMPORT_WAIT,
+        )
+        .await?,
+    )
 }

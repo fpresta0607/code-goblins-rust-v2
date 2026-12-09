@@ -143,6 +143,15 @@ enum Command {
         #[command(subcommand)]
         command: decide_command::DecideCommand,
     },
+    #[command(
+        about = "Import a V1 routing table and its decide block into the running engine; the dry run names every V1 key not carried"
+    )]
+    V1Import {
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Export, import, and explain the integration catalog.
     Catalog {
         #[command(subcommand)]
@@ -426,6 +435,9 @@ async fn main() -> Result<()> {
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
         Command::Decide { command } => decide_command::decide(&state_dir, command).await?,
+        Command::V1Import { from, dry_run } => {
+            decide_command::v1_import(&state_dir, &from, dry_run).await?
+        }
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,

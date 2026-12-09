@@ -11,7 +11,20 @@ This development checkpoint adds optional V1-inspired routing and universal task
 
 ## Import an existing Goblins configuration
 
-The owner-side importer is a Python 3 standard-library tool for Linux, macOS and WSL. It writes only the private policy file and never signs in, invokes agents, or grants tools. Keep the V1 checkout separate from V2.
+The running engine imports a V1 routing table and its decide block itself:
+
+```sh
+goblinsd --state-dir "$STATE" v1-import --from /absolute/path/to/routing.json --dry-run
+goblinsd --state-dir "$STATE" v1-import --from /absolute/path/to/routing.json
+```
+
+V1 harness names map to registry agents through `crates/goblins-core/catalog/v1-harnesses.json`.
+The routing table is written as the private `dispatch-policy.json` with mode 0600, and an existing different table is refused rather than replaced.
+A decide block becomes the decision model's settings, turned on, with its projects recorded as granted by the import; it then needs only the provider's key.
+The dry run writes nothing and names every V1 key it does not carry, such as fault switch rules, tiers, notes, a paid last resort and the key variable.
+A second import of the same table writes nothing.
+
+The owner-side script below remains for skills and quota observations. It is a Python 3 standard-library tool for Linux, macOS and WSL. It writes only the private policy file and never signs in, invokes agents, or grants tools. Keep the V1 checkout separate from V2.
 
 ```sh
 STATE="$HOME/.local/state/goblins-v2"
@@ -70,15 +83,13 @@ Example input shape (timestamps below are illustrative, not real provider measur
 
 The importer rejects future, stale-overwriting, conflicting, unknown-profile/model and malformed observations. It preserves unrelated accounts. Every admission and the Connections allowance panel reread the private policy. Use `"require_fresh_quota": true` if automatic selection must hold when no current observation exists. This is an integration boundary for supported provider exporters, not a universal subscription quota API. No log scraping or paid requests are used for quota collection.
 
-A separate optional `decide` block is disabled unless the owner explicitly enables billed calls, names registered projects, sets a call allowance and supplies their own environment key. Example (deliberately disabled):
-
-```json
-{"decide":{"model":"typesafe/jev-1.14","api":"system_one","key_env":"OPENROUTER_API_KEY","projects":["atlas"],"confidence_floor":0.8,"max_daily_calls":0,"allow_billed_calls":false}}
-```
-
-`api` can also be `chat` for a strict JSON-schema chat model. V2 uses the original System One request/response shape but four shipping-task classes: mechanical, build, debug and deep. It sends the reduced task ask, not source files or tool output, only to OpenRouter's fixed HTTPS endpoint. Review the brief for sensitive text; stripping paths and boilerplate is not a secret scanner. The owner must separately enforce monetary limits with the provider; request-count bounds do not guarantee a dollar cost. To enable, deliberately allow billed calls and set a positive ceiling up to 100 in a rolling 24-hour window. Subscription logins for native harnesses do not automatically authorize OpenRouter API calls.
-
-Before an authorized call, SQLite records the task ID, project, brief hash, configured model and timestamp. It does not store the raw prompt or key in the decision ledger. The ledger counts ambiguous requests against the rolling allowance. An existing task decision is reused rather than repeated; uncertain calls abstain. Invalid, unavailable, oversized, timed-out or low-confidence replies use local rules. The classifier cannot downgrade locally detected deep/security work or debug work to a mechanical lane. Routing notes record the decision evidence. Real authenticated provider qualification remains required; this checkpoint makes no paid decision calls.
+The decision model is not part of this file.
+It is switched in Settings, where the owner chooses the provider and model from the price catalog, the daily cap of calls, the confidence floor, whether the lane may go below the rules' lane, the price ceiling and the projects whose briefs may be sent.
+The CEO may read it, turn it off, turn it on only by quoting the owner's newest message, and propose a card that the owner's press applies exactly.
+It asks one closed question with no tools, through the address the catalog records for the provider, with the key the owner saved for that provider, in one of two wire formats chosen by the model's record: chat completions with a strict JSON schema, or the System One choice format.
+The ask is the task's text without its boilerplate sections, code spans and paths, and it is not sent when it holds a stored secret.
+Every call is recorded with a closed reason code, its tokens and its cost from the dated price list, or its worst case when the reply reports no usage; an unfinished call counts as uncertain and is never repeated.
+The built-in rules class the task whenever the model is off, not granted for the project, without a key, over its cap, below the floor, slow, wrong or uncertain.
 
 ## Policy
 
@@ -91,6 +102,6 @@ Before an authorized call, SQLite records the task ID, project, brief hash, conf
 
 ## V1 parity and qualification boundaries
 
-Implemented in source: conservative task classification, pre-dispatch model/effort selection, configured lane fallback, role-specific agent templates, owner-supplied model allowance observations, scoped skill discovery and frozen hashes, read-only dependency diagram, resource measurement age. Existing delivery stages, project isolation and worktree receipts remain the authority. A portfolio node reaching Ready does not mean its PR was merged.
+Implemented in source: V1's eleven task classes with their ordered patterns, pre-dispatch model/effort selection, configured lane fallback, role-specific agent templates, owner-supplied model allowance observations, scoped skill discovery and frozen hashes, read-only dependency diagram, resource measurement age. Existing delivery stages, project isolation and worktree receipts remain the authority. A portfolio node reaching Ready does not mean its PR was merged.
 
-Not implemented or not qualified: full V1 task-kind taxonomy and scout workflow, direct provider quota/account discovery, provider usage/cost and performance history, post-admission re-routing/escalation, complete original skill collection and skill loaders for arbitrary interactive sessions, arbitrary ACP execution, distributed jobs, and authenticated decision-model/account/effort qualification. The optional decision classifier, same-model account pools and allowance UI are source implementations with authored Rust tests, not verified live integrations. Native launch and review restrictions remain in force. The owner must run the release roadmap's live tests before claiming parity.
+Not implemented or not qualified: the scout workflow, direct provider quota/account discovery, provider usage/cost and performance history, post-admission re-routing/escalation, complete original skill collection and skill loaders for arbitrary interactive sessions, arbitrary ACP execution, distributed jobs, and authenticated decision-model/account/effort qualification. The optional decision classifier, same-model account pools and allowance UI are source implementations with authored Rust tests, not verified live integrations. Native launch and review restrictions remain in force. The owner must run the release roadmap's live tests before claiming parity.

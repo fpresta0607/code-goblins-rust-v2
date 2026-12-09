@@ -19,6 +19,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/decision-model/ceiling", post(ceiling))
         .route("/v2/decision-model/decisions", get(decisions))
         .route("/v2/decision-model/score", post(score))
+        .route("/v2/decision-model/v1-import", post(v1_import))
         .route("/v2/decision-model/cards", get(cards))
         .route("/v2/decision-model/cards/{id}/apply", post(apply_card))
         .route("/v2/decision-model/cards/{id}/decline", post(decline_card))
@@ -64,6 +65,13 @@ struct Scoring {
     budget_micros: u64,
     worst_micros: u64,
     floor: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Importing {
+    routing: Value,
+    dry_run: bool,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +148,15 @@ async fn score(State(c): State<Control>, Json(request): Json<Scoring>) -> ApiRes
     };
     Ok(Json(json!({
         "score": c.app.decision_model.score(request.use_, &request.items, limits).await?
+    })))
+}
+
+async fn v1_import(
+    State(c): State<Control>,
+    Json(request): Json<Importing>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({
+        "import": c.app.import_v1_routing(&request.routing, request.dry_run).await?
     })))
 }
 

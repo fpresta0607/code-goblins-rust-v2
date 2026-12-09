@@ -465,7 +465,13 @@ fn no_provider_address_in_engine_code() {
         .iter()
         .flat_map(|provider| [provider.id.to_lowercase(), provider.name.to_lowercase()])
         .collect();
-    let decision_files = ["decision_model", "classification", "decision_api"];
+    let decision_files = [
+        "decision_model",
+        "classification",
+        "decision_api",
+        "decide_command",
+        "v1_import",
+    ];
 
     let mut problems = Vec::new();
     for (path, text) in &sources {

@@ -223,3 +223,41 @@ async fn the_ceiling_cards_and_routes_answer_and_refuse_what_is_not_there() {
     assert_eq!(unknown_project, StatusCode::BAD_REQUEST);
     assert_eq!(missing_route.as_u16() / 100, 4);
 }
+
+#[tokio::test]
+async fn a_v1_routing_table_imports_once_and_an_unmapped_harness_is_refused() {
+    let fixture = Fixture::new().await;
+    let table = json!({
+        "default_lane": "build", "escalate_to": "deep", "review_lane": "check",
+        "lanes": {
+            "build": {"harness": "claude", "model": "m-build"},
+            "deep": {"harness": "codex", "model": "m-deep", "effort": "high"},
+            "check": {"harness": "codex", "model": "m-check"}
+        },
+        "rules": []
+    });
+    let mut unmapped = table.clone();
+    unmapped["lanes"]["build"]["harness"] = json!("elsewhere");
+    let import = |routing: &Value, dry_run: bool| {
+        fixture.call(
+            "POST",
+            "/v2/decision-model/v1-import",
+            Some(json!({"routing": routing, "dry_run": dry_run})),
+        )
+    };
+
+    let (refused, _) = import(&unmapped, false).await;
+    let (dry, planned) = import(&table, true).await;
+    let (written, imported) = import(&table, false).await;
+    let (again, repeated) = import(&table, false).await;
+
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    assert_eq!(dry, StatusCode::OK);
+    assert_eq!(planned["import"]["routing_written"], json!(false));
+    assert_eq!(planned["import"]["not_carried"], json!(["rules"]));
+    assert_eq!(written, StatusCode::OK);
+    assert_eq!(imported["import"]["routing_written"], json!(true));
+    assert_eq!(imported["import"]["lanes"], json!(3));
+    assert_eq!(again, StatusCode::OK);
+    assert_eq!(repeated["import"]["routing_written"], json!(false));
+}

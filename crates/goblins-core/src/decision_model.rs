@@ -385,6 +385,16 @@ pub struct Decision {
     pub cost_source: Option<CostSource>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedDecide {
+    pub provider_id: String,
+    pub model_id: String,
+    pub protocol: Protocol,
+    pub confidence_floor: f64,
+    pub use_kind: bool,
+    pub project_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KindAnswer {
     pub call_id: i64,
@@ -907,6 +917,71 @@ impl DecisionService {
                 write_settings(&tx, &current)?;
                 tx.commit()?;
                 Ok(current)
+            })
+            .await?)
+    }
+
+    pub async fn would_import_change(&self, decide: &ImportedDecide) -> Result<bool> {
+        self.import_settings(decide, true).await
+    }
+
+    pub async fn import_decide(&self, decide: &ImportedDecide) -> Result<bool> {
+        self.import_settings(decide, false).await
+    }
+
+    async fn import_settings(&self, decide: &ImportedDecide, is_dry_run: bool) -> Result<bool> {
+        let address = self
+            .catalog
+            .provider(&decide.provider_id)
+            .and_then(|provider| provider.api.clone());
+        let decide = decide.clone();
+        Ok(self
+            .store
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let current = read_settings(&tx)?;
+                let provider_id = Some(decide.provider_id.clone());
+                let should_pin = !current.enabled
+                    || current.provider_id != provider_id
+                    || current.address.is_none();
+                let mut next = Settings {
+                    enabled: true,
+                    address: if should_pin {
+                        address
+                    } else {
+                        current.address.clone()
+                    },
+                    provider_id,
+                    model_id: Some(decide.model_id.clone()),
+                    protocol: Some(decide.protocol),
+                    model_is_owner_choice: true,
+                    confidence_floor: decide.confidence_floor,
+                    uses: Uses {
+                        kind: decide.use_kind,
+                        triage: current.uses.triage,
+                    },
+                    ..current.clone()
+                };
+                let held: BTreeSet<String> = tx
+                    .prepare("SELECT project_id FROM decision_disclosure_v1")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let wanted: BTreeSet<String> = held
+                    .iter()
+                    .cloned()
+                    .chain(decide.project_ids.iter().cloned())
+                    .collect();
+                let is_changed = next != current || wanted != held;
+                if is_changed && !is_dry_run {
+                    let now = clock.now_ms();
+                    replace_grants(&tx, &wanted, now, "v1_import")?;
+                    next.revision += 1;
+                    next.changed_at_ms = now;
+                    next.changed_by = ChangedBy::V1Import;
+                    write_settings(&tx, &next)?;
+                    tx.commit()?;
+                }
+                Ok(is_changed)
             })
             .await?)
     }

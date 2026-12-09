@@ -640,6 +640,33 @@ impl Application {
         }
     }
 
+    pub async fn import_v1_routing(
+        &self,
+        routing: &serde_json::Value,
+        is_dry_run: bool,
+    ) -> Result<goblins_core::v1_import::ImportReport> {
+        let registered: BTreeSet<String> = self
+            .projects
+            .list()
+            .await?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        let converted = goblins_core::v1_import::convert(
+            routing,
+            goblins_core::v1_import::harnesses(),
+            self.decision_model.catalog(),
+            &registered,
+        )?;
+        goblins_core::v1_import::apply(
+            &self.dispatch_policy_path,
+            &self.decision_model,
+            &converted,
+            is_dry_run,
+        )
+        .await
+    }
+
     pub fn dispatch_policy(&self) -> Result<Option<DispatchPolicy>> {
         DispatchPolicy::load(&self.dispatch_policy_path)
     }
