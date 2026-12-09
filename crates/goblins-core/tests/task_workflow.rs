@@ -534,7 +534,7 @@ fn resources() -> ResourceRequest {
 const STAND_IN_AGENT: &str = include_str!("fixtures/acp_agent.py");
 const BANNED_RULES: &str = r#"{"rules":[{"id":"no-banned","name":"No banned text","kind":"forbidden_text","text":"BANNED"}]}"#;
 const BANNED_FINDING: &str =
-    "notes.txt: 1 found where 0 are allowed, matching \"BANNED\" byte for byte";
+    "\"notes.txt\": 1 found where 0 are allowed, matching \"BANNED\" byte for byte";
 
 fn stand_in_agent_runs(fixture: &Fixture) -> bool {
     let Ok(bwrap) = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
@@ -2673,18 +2673,27 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     assert!(
         findings
             .iter()
-            .any(|finding| finding == "rule todo raises the count for notes.txt from 2 to 3"),
+            .any(|finding| finding == "rule todo raises the count for \"notes.txt\" from 2 to 3"),
         "{findings:?}"
     );
     assert_eq!(named_check(&verify, "rule:todo")["result"], "failed");
-    let digest = findings
-        .iter()
-        .find_map(|finding| finding.as_str()?.split("owner's decision ").nth(1))
-        .unwrap()
-        .split_whitespace()
-        .next()
+    assert_eq!(
+        edit["evidence"]["decisions_needed"][0]["kind"],
+        "rules_file"
+    );
+    assert_eq!(
+        edit["evidence"]["decisions_needed"][0]["path"],
+        ".goblins/rules.json"
+    );
+    let digest = edit["evidence"]["decisions_needed"][0]["sha256"]
+        .as_str()
         .unwrap()
         .to_owned();
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.as_str().unwrap().contains(&digest))
+    );
     raising.run_stand_in(TaskStepKind::Repair).await;
     raising.finish_gate(0).await;
     assert_eq!(raising.active().await.state, TaskState::NeedsAttention);
@@ -2810,7 +2819,7 @@ async fn a_nested_repository_left_in_the_worktree_fails_the_checks_and_names_its
     assert_eq!(
         nested["evidence"]["findings"],
         json!([
-            "vendor/tool/ is a nested Git repository; remove it or its .git so its files are checked and delivered"
+            "\"vendor/tool/\" is a nested Git repository; remove it or its .git so its files are checked and delivered"
         ])
     );
 }
@@ -2917,8 +2926,151 @@ async fn a_changed_file_over_the_limit_fails_the_rule_that_would_read_it() {
     assert_eq!(rule["result"], "failed");
     assert_eq!(
         rule["evidence"]["findings"],
-        json!(["big.txt is 8388609 bytes, over the 8388608-byte limit for checked files"])
+        json!(["\"big.txt\" is 8388609 bytes, over the 8388608-byte limit for checked files"])
     );
+}
+
+#[tokio::test]
+async fn files_past_the_total_read_limit_fail_the_rules_that_would_read_them() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
+    fixture.start().await;
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            for index in 0..9 {
+                fs::write(
+                    worktree.join(format!("f{index}.txt")),
+                    vec![b'x'; 8 * 1024 * 1024],
+                )
+                .unwrap();
+            }
+        })
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    assert_eq!(
+        named_check(&verify, "rule:no-banned")["evidence"]["findings"],
+        json!([
+            "\"f8.txt\" is 8388608 bytes, more than the 0 bytes left of the 67108864-byte limit for all files one check reads"
+        ])
+    );
+}
+
+fn plant_filtered_repository(folder: &Path, marker: &Path) {
+    fs::create_dir_all(folder).unwrap();
+    git(folder, &["init", "--quiet"]);
+    fs::write(folder.join("README.md"), "original\n").unwrap();
+    git(folder, &["add", "README.md"]);
+    git(
+        folder,
+        &[
+            "-c",
+            "user.name=Planted",
+            "-c",
+            "user.email=planted@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "Planted",
+        ],
+    );
+    let command = format!("\"sh -c 'touch {}; cat'\"", marker.display());
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(folder.join(".git/config"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut config,
+        format!("[filter \"planted\"]\n\tclean = {command}\n\trequired = true\n[core]\n\tfsmonitor = {command}\n").as_bytes(),
+    )
+    .unwrap();
+    fs::create_dir_all(folder.join(".git/info")).unwrap();
+    fs::write(folder.join(".git/info/attributes"), "* filter=planted\n").unwrap();
+    git(folder, &["read-tree", "HEAD"]);
+}
+
+#[tokio::test]
+async fn a_repository_put_in_place_of_a_submodule_never_runs_its_commands() {
+    let fixture = Fixture::new().await;
+    git(
+        &fixture.source,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},sub", "1".repeat(40)),
+        ],
+    );
+    git(
+        &fixture.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "Add a submodule",
+        ],
+    );
+    let worktree = fixture
+        .projects
+        .create_worktree("source", "gitlink", "HEAD")
+        .await
+        .unwrap();
+    fixture
+        .projects
+        .register(RegisterProject {
+            id: "gitlink".into(),
+            name: "Gitlink".into(),
+            cwd: worktree.path.clone(),
+        })
+        .await
+        .unwrap();
+    let marker = fixture.root.path().join("submodule-filter-ran");
+    plant_filtered_repository(&worktree.path.join("sub"), &marker);
+
+    fixture.projects.changes("gitlink").await.unwrap();
+
+    assert!(
+        !marker.exists(),
+        "the engine ran a command the agent configured"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_worktree_never_runs_a_git_folder_an_agent_put_in_it_and_keeps_it_for_inspection()
+ {
+    let fixture = Fixture::new().await;
+    let worktree = fixture
+        .projects
+        .create_worktree("source", "removed", "HEAD")
+        .await
+        .unwrap();
+    let marker = fixture.root.path().join("removal-filter-ran");
+    fs::remove_file(worktree.path.join(".git")).unwrap();
+    plant_filtered_repository(&worktree.path, &marker);
+
+    let removed = fixture
+        .projects
+        .remove_worktree("source", "removed")
+        .await
+        .unwrap();
+
+    assert!(
+        !marker.exists(),
+        "the engine ran a command the agent configured"
+    );
+    assert_eq!(removed.state, "cleanup_pending");
+    assert!(worktree.path.join("README.md").exists());
 }
 
 #[tokio::test]

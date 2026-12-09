@@ -109,6 +109,7 @@
   --spacing-launcher: var(--launcher-width);
   --spacing-measure: var(--measure);
   --spacing-shot: var(--shot-width);
+  --spacing-browser-page: var(--browser-page-min-height);
   --spacing-bars: var(--bars-width);
   --spacing-scene: var(--scene-height);
   --spacing-scene-tall: var(--scene-height-tall);

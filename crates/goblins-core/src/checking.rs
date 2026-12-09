@@ -3,8 +3,10 @@
 
 use crate::delivery_policy::TaskClass;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 
 pub const MECHANICAL_MAX_LINES: u32 = 50;
+const GLOBSTAR: &[u8] = b"**";
 pub const LARGE_DIFF_LINES: u32 = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -257,37 +259,64 @@ fn path_signals(path: &str) -> Vec<&'static str> {
     signals
 }
 
-/// `*` and `?` stay within a path segment; `**` crosses segments.
-pub(crate) fn glob_matches(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern {
-        [] => text.is_empty(),
-        [b'*', b'*', b'/', rest @ ..] => (0..=text.len())
-            .filter(|&at| at == 0 || text[at - 1] == b'/')
-            .any(|at| glob_matches(rest, &text[at..])),
-        [b'*', b'*', rest @ ..] => (0..=text.len()).any(|at| glob_matches(rest, &text[at..])),
-        [b'*', rest @ ..] => {
-            for at in 0..=text.len() {
-                if glob_matches(rest, &text[at..]) {
-                    return true;
-                }
-                if text.get(at) == Some(&b'/') {
-                    break;
-                }
-            }
-            false
+fn wildcard<P, T>(
+    pattern: &[P],
+    text: &[T],
+    is_star: impl Fn(&P) -> bool,
+    matches: impl Fn(&P, &T) -> Option<bool>,
+    work: &Cell<u64>,
+) -> Option<bool> {
+    let (mut at_pattern, mut at_text) = (0, 0);
+    let mut resume: Option<(usize, usize)> = None;
+    while at_text < text.len() {
+        work.set(work.get().checked_sub(1)?);
+        let element = pattern.get(at_pattern);
+        if element.is_some_and(&is_star) {
+            resume = Some((at_pattern + 1, at_text));
+            at_pattern += 1;
+        } else if let Some(element) = element
+            && matches(element, &text[at_text])?
+        {
+            at_pattern += 1;
+            at_text += 1;
+        } else if let Some((after_star, from)) = resume {
+            at_pattern = after_star;
+            at_text = from + 1;
+            resume = Some((after_star, from + 1));
+        } else {
+            return Some(false);
         }
-        [b'?', rest @ ..] => text
-            .split_first()
-            .is_some_and(|(first, tail)| *first != b'/' && glob_matches(rest, tail)),
-        [literal, rest @ ..] => text
-            .split_first()
-            .is_some_and(|(first, tail)| first == literal && glob_matches(rest, tail)),
     }
+    Some(pattern[at_pattern..].iter().all(is_star))
+}
+
+/// `*` and `?` stay within a path segment; `**` as a whole segment crosses segments.
+pub(crate) fn covers_within(pattern: &str, path: &str, work: &Cell<u64>) -> Option<bool> {
+    let pattern: Vec<&[u8]> = pattern
+        .split('/')
+        .map(str::as_bytes)
+        .chain([GLOBSTAR])
+        .collect();
+    let path: Vec<&[u8]> = path.split('/').map(str::as_bytes).collect();
+    wildcard(
+        &pattern,
+        &path,
+        |segment| *segment == GLOBSTAR,
+        |segment, name| {
+            wildcard(
+                segment,
+                name,
+                |byte| *byte == b'*',
+                |want, have| Some(*want == b'?' || want == have),
+                work,
+            )
+        },
+        work,
+    )
 }
 
 pub(crate) fn covers(pattern: &str, path: &str) -> bool {
-    glob_matches(pattern.as_bytes(), path.as_bytes())
-        || glob_matches(format!("{pattern}/**").as_bytes(), path.as_bytes())
+    covers_within(pattern, path, &Cell::new(u64::MAX)) == Some(true)
 }
 
 fn is_documentation(path: &str) -> bool {
@@ -618,6 +647,39 @@ mod tests {
                 "{path} against {pattern}"
             );
         }
+    }
+
+    #[test]
+    fn a_hostile_pattern_against_a_long_name_is_decided_in_bounded_work() {
+        let long_name = "a".repeat(4096);
+        let deep_path = vec!["a"; 2048].join("/");
+        let cases = [
+            (format!("{}**b", "**a".repeat(160)), long_name.clone()),
+            (format!("{}*b", "*a".repeat(250)), long_name),
+            (
+                format!("{}/b", vec!["**"; 255].join("/")),
+                deep_path.clone(),
+            ),
+            (format!("**/{}/b", vec!["*a*"; 200].join("/")), deep_path),
+        ];
+        for (pattern, path) in cases {
+            let work = Cell::new(40_000_000);
+
+            let covered = covers_within(&pattern, &path, &work);
+
+            assert_eq!(covered, Some(false), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn matching_stops_when_its_work_runs_out() {
+        let work = Cell::new(10);
+
+        assert_eq!(
+            covers_within("**/*.rs", &vec!["a"; 100].join("/"), &work),
+            None
+        );
+        assert_eq!(work.get(), 0);
     }
 
     #[test]

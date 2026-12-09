@@ -4,7 +4,7 @@
 //!
 //! The controller's instance token never crosses into Windows. The engine's
 //! own client authenticates with the private record inside the distribution,
-//! and Windows receives the address alone. The public health check over the
+//! and Windows receives the address and a launch code. The public health check over the
 //! forwarded port then shows that a Goblins controller answers there.
 use crate::{
     connection, native_windows,
@@ -590,9 +590,8 @@ impl Engine {
         match self.state(&target, ANSWER)? {
             EngineState::Running { address, .. } => {
                 progress(wsl::STEP_LOOPBACK);
-                let url = reach(address)?;
-                self.remember(target);
-                return Ok(url);
+                let home = reach(address)?;
+                return self.open_home(target, home);
             }
             EngineState::Unverifiable => return Err(Problem::engine_unverified()),
             // A live engine that does not answer is never joined by a second one.
@@ -646,10 +645,7 @@ impl Engine {
         let mut host = self.launch(&target)?;
         progress(Step::WAITING);
         match (self.await_engine(&target, &mut host, progress), updated) {
-            (Ok(url), _) => {
-                self.remember(target);
-                Ok(url)
-            }
+            (Ok(home), _) => self.open_home(target, home),
             (Err(problem), Some(commit)) if problem == Problem::engine_exited() => {
                 Err(self.roll_back(&target, commit))
             }
@@ -657,8 +653,13 @@ impl Engine {
         }
     }
 
-    fn remember(&self, target: Target) {
+    fn open_home(&self, target: Target, home: Url) -> Result<Url, Problem> {
+        let launched = self
+            .host(&target, "open", &[], ANSWER)
+            .ok()
+            .and_then(|answers| wsl::launched(home, &answers));
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = Some(target);
+        launched.ok_or_else(Problem::launch_refused)
     }
 
     /// An idle engine would hold the WSL virtual machine and its memory for

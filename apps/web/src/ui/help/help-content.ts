@@ -80,6 +80,7 @@ export const HELP_KEYS: readonly HelpKey[] = [
   { keys: ["Esc"], label: "Stop a goblin" },
   { keys: ["Up"], label: "Earlier messages" },
   { keys: ["@"], label: "Mention goblins or files" },
+  { keys: ["F8"], label: "Leave a page you drive" },
 ];
 
 export const PLAN_REVIEW = {

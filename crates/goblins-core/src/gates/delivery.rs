@@ -181,7 +181,12 @@ impl GateService {
             ensure!(
                 git_read(
                     &repo,
-                    &["status", "--porcelain", "--untracked-files=normal"],
+                    &[
+                        "status",
+                        "--porcelain",
+                        "--untracked-files=normal",
+                        "--ignore-submodules=all",
+                    ],
                     128 * 1024
                 )
                 .await?
