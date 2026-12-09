@@ -40,6 +40,8 @@ use std::{
 };
 use uuid::Uuid;
 
+const LAUNCH_BODY_LIMIT: usize = 256;
+
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
@@ -209,6 +211,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/approvals/{id}/decide", post(decide))
         .route("/v2/browser/{id}/action", post(browser))
         .route("/v2/agent/tools/call", post(agent_tool))
+        .route("/v2/launch-code", post(launch_code))
+        .route(
+            "/v2/launch",
+            post(launch).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
 }
@@ -1277,6 +1284,27 @@ async fn agent_tool(
             .into_response());
     };
     Ok(Json(c.app.bridge.call(&scope, r).await?).into_response())
+}
+
+async fn launch_code(State(c): State<Control>) -> Json<Value> {
+    Json(json!({"code":c.app.launch_codes.mint().await}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchRequest {
+    code: String,
+}
+async fn launch(State(c): State<Control>, Json(r): Json<LaunchRequest>) -> Response {
+    if c.app.launch_codes.redeem(&r.code).await {
+        Json(json!({"token":c.connection.instance})).into_response()
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"launch code refused"})),
+        )
+            .into_response()
+    }
 }
 
 #[derive(Deserialize)]

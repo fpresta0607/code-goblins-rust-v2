@@ -3,7 +3,10 @@ use crate::{
     delivery_policy::classify,
     gates::GateRecord,
     projects::git_read,
-    rules::{self, ChangedFile, RULES_EDIT_CHECK, RULES_PATH, RuleVerdict},
+    rules::{
+        self, ChangedFile, DecisionNeeded, FileState, MAX_CHECKED_FILE_BYTES,
+        MAX_CHECKED_TOTAL_BYTES, MAX_RULE_MATCH_WORK, RULES_EDIT_CHECK, RULES_PATH, RuleVerdict,
+    },
     state::{StateError, StateStore, migrate},
     tasks::{ReviewVerdict, TaskStepKind, TaskStepRecord, TaskStepState, parse_review},
     workspace::Repo,
@@ -81,6 +84,8 @@ pub struct Evidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     pub findings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions_needed: Vec<DecisionNeeded>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +226,13 @@ async fn clean_commit(repo: &Repo, gate: &GateRecord) -> Result<Option<String>> 
     };
     let status = git_read(
         repo,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=all",
+        ],
         MAX_STATUS_BYTES,
     )
     .await?
@@ -237,7 +248,12 @@ struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
-    fn ran(&self, command: Option<Vec<String>>, findings: Vec<String>) -> Ran {
+    fn ran(
+        &self,
+        command: Option<Vec<String>>,
+        findings: Vec<String>,
+        decisions_needed: Vec<DecisionNeeded>,
+    ) -> Ran {
         Ran {
             commit: self.commit.clone(),
             evidence: Evidence {
@@ -245,6 +261,7 @@ impl Recorder<'_> {
                 command,
                 output: None,
                 findings,
+                decisions_needed,
             },
         }
     }
@@ -255,10 +272,10 @@ impl Recorder<'_> {
                 verdict
                     .findings
                     .iter()
-                    .map(|finding| format!("{}: {finding}", verdict.name)),
+                    .map(|finding| format!("{}: {finding}", rules::shown(&verdict.name))),
             );
         }
-        let ran = self.ran(None, verdict.findings);
+        let ran = self.ran(None, verdict.findings, verdict.decisions);
         self.checks.push(QuestCheck {
             id: source.id(),
             name: verdict.name,
@@ -281,6 +298,7 @@ impl Recorder<'_> {
                 is_passed: false,
                 summary: summary.into(),
                 findings,
+                decisions: Vec::new(),
             },
         );
     }
@@ -310,7 +328,7 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
         checks: Vec::new(),
         failures: Vec::new(),
     };
-    let gate_ran = recorder.ran(Some(input.gate.command.clone()), Vec::new());
+    let gate_ran = recorder.ran(Some(input.gate.command.clone()), Vec::new(), Vec::new());
     recorder.checks.push(QuestCheck {
         id: CheckSource::Gate(&input.gate.id).id(),
         name: GATE_CHECK_NAME.into(),
@@ -327,7 +345,7 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
                 .nested_repositories
                 .iter()
                 .map(|folder| {
-                    format!("{folder} is a nested Git repository; remove it or its .git so its files are checked and delivered")
+                    format!("{} is a nested Git repository; remove it or its .git so its files are checked and delivered", rules::shown(folder))
                 })
                 .collect(),
         );
@@ -339,7 +357,8 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
                 "Project rules",
                 "The project's rules at the base commit could not be read",
                 vec![format!(
-                    "{RULES_PATH} at the base commit could not be read: {error:#}"
+                    "{RULES_PATH} at the base commit could not be read: {}",
+                    rules::shown(&format!("{error:#}"))
                 )],
             );
             return Ok(GateOutcome {
@@ -352,7 +371,8 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
         Ok(None) => (None, rules::RulesFile::default()),
     };
     let effective = if changes.paths.iter().any(|path| path == RULES_PATH) {
-        let edited = rules::read_worktree(input.repo.path(), RULES_PATH).await?;
+        let edited =
+            rules::read_worktree(input.repo.path(), RULES_PATH, MAX_CHECKED_FILE_BYTES).await?;
         let edit = rules::review_rules_edit(&before, base_blob.as_deref(), &edited, input.approved);
         recorder.record(CheckSource::Engine(RULES_EDIT_CHECK), edit.verdict);
         edit.effective
@@ -361,16 +381,27 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
     };
     let mut paths: BTreeSet<String> = changes.paths.iter().cloned().collect();
     paths.extend(rules::counts_changed(&before, &effective));
-    let blobs = rules::blobs_at(input.repo, input.base, &effective.fixed_paths(&paths)).await?;
+    let mut unread = MAX_CHECKED_TOTAL_BYTES;
     let mut files = Vec::new();
     for path in paths {
+        let state =
+            rules::read_worktree(input.repo.path(), &path, unread.min(MAX_CHECKED_FILE_BYTES))
+                .await?;
+        if let FileState::Present { content, .. } = &state {
+            unread -= content.len() as u64;
+        }
         files.push(ChangedFile {
-            state: rules::read_worktree(input.repo.path(), &path).await?,
-            base_blob: blobs.get(&path).cloned(),
+            state,
+            base_blob: changes.base_blobs.get(&path).cloned(),
             path,
         });
     }
-    for verdict in rules::evaluate(&effective, &files, input.approved) {
+    let approved = input.approved.clone();
+    let verdicts = tokio::task::spawn_blocking(move || {
+        rules::evaluate(&effective, &files, &approved, MAX_RULE_MATCH_WORK)
+    })
+    .await?;
+    for verdict in verdicts {
         let id = verdict.id.clone();
         recorder.record(CheckSource::Rule(&id), verdict);
     }
@@ -418,6 +449,7 @@ fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord
             command: Some(gate.command.clone()).filter(|command| !command.is_empty()),
             output: gate.error.clone(),
             findings: Vec::new(),
+            decisions_needed: Vec::new(),
         },
     };
     let outcome = match gate.status.as_str() {
@@ -480,6 +512,7 @@ fn review_check(
                     command: None,
                     output: None,
                     findings: review.findings,
+                    decisions_needed: Vec::new(),
                 },
             };
             check(
@@ -612,6 +645,7 @@ mod tests {
                     command: None,
                     output: None,
                     findings: vec!["note".into()],
+                    decisions_needed: Vec::new(),
                 },
             }),
         };

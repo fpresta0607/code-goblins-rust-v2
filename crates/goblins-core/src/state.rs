@@ -56,7 +56,7 @@ pub enum StateError {
 pub trait Clock: Send + Sync + 'static {
     fn now_ms(&self) -> i64;
 }
-struct SystemClock;
+pub struct SystemClock;
 impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
         now_ms()

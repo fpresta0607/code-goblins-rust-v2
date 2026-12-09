@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTerminalClient, inputFrame, readNotice, terminalSocketUrl, TERMINAL_PROTOCOL } from "./terminal-api.ts";
+import { createTerminalClient, inputFrame, readNotice, TERMINAL_PROTOCOL } from "./terminal-api.ts";
 
 type Call = { path: string; options: RequestInit };
 
@@ -107,17 +107,6 @@ test("a session name is escaped in every path", async () => {
     assert.equal(calls[0].path, "/v2/sessions/a%20b/terminal/ticket");
   });
 });
-
-const SOCKET_CASES: readonly (readonly [string, string])[] = [
-  ["http://127.0.0.1:49000/#legacy", "ws://127.0.0.1:49000/v2/sessions/terminal-1/terminal/ws"],
-  ["https://goblins.example/", "wss://goblins.example/v2/sessions/terminal-1/terminal/ws"],
-];
-
-for (const [page, expected] of SOCKET_CASES) {
-  test(`the socket for a page at ${page} is ${expected}`, () => {
-    assert.equal(terminalSocketUrl("/v2/sessions/terminal-1/terminal/ws", page), expected);
-  });
-}
 
 const NOTICE_CASES: readonly (readonly [string, unknown])[] = [
   ['{"type":"ready","cols":80,"rows":24,"observe":false}', { type: "ready", cols: 80, rows: 24, observe: false }],

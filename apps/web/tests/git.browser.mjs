@@ -45,6 +45,7 @@ const setTheme = (theme) => page.evaluate((value) => (value === "light" ? docume
 const settle = () =>
   page.evaluate(async () => {
     await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
 

@@ -16,6 +16,8 @@ mod record;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod setup;
 mod status;
+#[cfg(test)]
+mod update;
 // The Windows host logic is built on other platforms only so its tests run
 // there too.
 #[cfg(any(windows, test))]

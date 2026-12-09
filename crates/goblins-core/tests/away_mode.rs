@@ -2,8 +2,8 @@
 
 use goblins_core::{
     away::{
-        Act, Away, NeedsOwner, Record, Requester, SPENT_NOT_REPORTED, Subject, Switch, Switcher,
-        change_path,
+        Act, Away, DecisionRequest, HoldRequest, NeedsOwner, OwnersReason, Record, Requester,
+        SPENT_NOT_REPORTED, Subject, Switch, Switcher, change_path,
     },
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     ceo_wake::{CEO_STARTUP_TURN_ID, CeoWake, WAKE_ID_PREFIX},
@@ -406,11 +406,15 @@ impl Fixture {
     }
 
     async fn goblin_asks(&self, task: &str, id: &str) -> String {
+        self.goblin_asks_with(task, id, json!(["v1", "v2"])).await
+    }
+
+    async fn goblin_asks_with(&self, task: &str, id: &str, choices: Value) -> String {
         self.task(task, "implementing");
         self.tool(
             &self.goblin_scope(task),
             "goblins_ask_owner",
-            json!({"id":id,"prompt":"Which schema?","choices":["v1","v2"]}),
+            json!({"id":id,"prompt":"Which schema?","choices":choices}),
         )
         .await
         .unwrap();
@@ -1287,7 +1291,9 @@ async fn a_request_to_reconsider_a_decision_reaches_the_ceo_once_and_labelled() 
     f.complete_turn(&wake).await;
     let seq = decided["seq"].as_i64().unwrap();
 
+    let unchanged_report = serde_json::to_value(f.away.report(None).await.unwrap()).unwrap();
     let changed = f.away.change(seq, "Use v1 instead".into()).await.unwrap();
+    let changed_report = serde_json::to_value(f.away.report(None).await.unwrap()).unwrap();
     let repeated = f.away.change(seq, "Use v1 instead".into()).await.unwrap();
     let other = f.away.change(seq, "Use v3".into()).await;
     let unknown = f.away.change(seq + 100, "Use v1 instead".into()).await;
@@ -1296,6 +1302,20 @@ async fn a_request_to_reconsider_a_decision_reaches_the_ceo_once_and_labelled() 
     }
 
     assert_eq!(repeated, changed);
+    assert_eq!(
+        unchanged_report["decided_for_owner"][0]["changed_to"],
+        Value::Null
+    );
+    assert!(
+        unchanged_report["decided_for_owner"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("changed_to")
+    );
+    assert_eq!(
+        changed_report["decided_for_owner"][0]["changed_to"],
+        "Use v1 instead"
+    );
     assert!(other.is_err());
     assert!(unknown.is_err());
     let line = format!(
@@ -1313,9 +1333,41 @@ async fn a_request_to_reconsider_a_decision_reaches_the_ceo_once_and_labelled() 
 async fn the_return_report_lists_finished_and_running_work_and_what_needs_the_owner() {
     let f = Fixture::new().await;
     f.task("task-a", "implementing");
+    f.chats
+        .create(ChatCreateRequest {
+            id: "worker-task-a".into(),
+            title: None,
+            kind: HarnessKind::Codex,
+            executable: "/bin/true".into(),
+            cwd: f.root.path().join(PROJECT),
+            model: None,
+            resources: ResourceRequest {
+                memory_bytes: 1024 * 1024,
+                disk_bytes: 0,
+                ..Default::default()
+            },
+            priority: 0,
+            environment: Default::default(),
+            options: Default::default(),
+        })
+        .await
+        .unwrap();
+    let goblin = f.chats.status("worker-task-a").await.unwrap().name.unwrap();
     f.away.turn_on(OWNER).await.unwrap();
     f.task("task-b", "ready");
+    f.task("task-d", "ready");
     f.task("task-c", "reviewing");
+    for (operation, task, state) in [
+        ("merge-1", "task-b", "requested"),
+        ("merge-2", "task-d", "merged"),
+    ] {
+        f.sql()
+            .execute(
+                "INSERT INTO delivery_operations_v1(kind,project_id,operation_id,digest,data) VALUES('merge',?1,?2,'fixture',?3)",
+                params![format!("worktree-{task}"), operation, json!({"state":state}).to_string()],
+            )
+            .unwrap();
+    }
     f.ceo(
         "goblins_away_decide",
         Fixture::decision("Which schema?", "v2", json!({"kind":"choice"})),
@@ -1331,9 +1383,14 @@ async fn the_return_report_lists_finished_and_running_work_and_what_needs_the_ow
             .map(|line| line.task_id.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(&report.finished), ["task-b"]);
+    assert_eq!(ids(&report.finished), ["task-b", "task-d"]);
     assert_eq!(ids(&report.under_way), ["task-a", "task-c"]);
     assert_eq!(report.under_way[1].state, "reviewing");
+    let shown = serde_json::to_value(&report).unwrap();
+    assert_eq!(shown["finished"][0]["merge"], "requested");
+    assert_eq!(shown["finished"][1]["merge"], "merged");
+    assert_eq!(shown["under_way"][0]["goblin"], goblin.as_str());
+    assert_eq!(shown["under_way"][1]["goblin"], Value::Null);
     assert_eq!(report.spent, SPENT_NOT_REPORTED);
     assert_eq!(report.decided_for_owner.len(), 1);
     assert_eq!(
@@ -1346,4 +1403,190 @@ async fn the_return_report_lists_finished_and_running_work_and_what_needs_the_ow
     );
     assert_eq!(report.stretch.turned_on_by, Switcher::OwnerApi);
     assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+fn choice_decision(id: &str) -> DecisionRequest {
+    DecisionRequest {
+        id: id.into(),
+        question: "Which schema?".into(),
+        options: vec!["v1".into(), "v2".into()],
+        decided: "v2".into(),
+        evidence: "v2 keeps the old readers working.".into(),
+        deletes_data: false,
+        subject: Subject::Choice,
+    }
+}
+
+#[tokio::test]
+async fn a_stretch_keeps_at_most_five_hundred_records_and_lists_at_most_five_hundred_acts() {
+    let f = Fixture::new().await;
+    let on = f.away.turn_on(OWNER).await.unwrap();
+    let stretch = on.away_stretch().unwrap().id.clone();
+    for number in 0..500 {
+        f.away
+            .decide(choice_decision(&format!("decision-{number}")))
+            .await
+            .unwrap();
+    }
+    let connection = f.sql();
+    for number in 0..501 {
+        let act = json!({"kind":"answered_question","project_id":PROJECT,"question_id":format!("question-{number}")});
+        connection
+            .execute(
+                "INSERT INTO away_acts_v1(silence_id,act,at_ms) VALUES(?1,?2,?3)",
+                params![stretch, act.to_string(), now_ms()],
+            )
+            .unwrap();
+    }
+
+    let decided_past_the_cap = f.away.decide(choice_decision("decision-500")).await;
+    let held_past_the_cap = f
+        .away
+        .hold(HoldRequest {
+            id: "sign-in".into(),
+            what: "Sign in to the deploy host".into(),
+            why: OwnersReason::SignIn,
+            evidence: "The deploy tool asked for a browser sign-in.".into(),
+            options: vec!["sign in now".into(), "skip this deploy".into()],
+            recommended: "sign in now".into(),
+        })
+        .await;
+    let off = f.away.turn_off(OWNER).await;
+
+    for refused in [
+        decided_past_the_cap.unwrap_err(),
+        held_past_the_cap.unwrap_err(),
+    ] {
+        let refused = refused.to_string();
+        assert!(refused.contains("500"), "{refused}");
+    }
+    assert_eq!(off.unwrap(), Switch::Off);
+    let report = f.away.report(None).await.unwrap();
+    assert_eq!(report.decided_for_owner.len(), 500);
+    assert_eq!(report.done_through_owner_api.len(), 500);
+    assert!(
+        report.notes.iter().any(|note| note.contains("1 more")),
+        "{:?}",
+        report.notes
+    );
+}
+
+#[tokio::test]
+async fn what_the_owners_api_does_while_away_turns_off_reaches_the_report() {
+    let f = Fixture::new().await;
+    f.away.turn_on(OWNER).await.unwrap();
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER stop_before_the_report BEFORE INSERT ON away_reports_v1
+             BEGIN SELECT RAISE(ABORT,'the controller stopped'); END;",
+        )
+        .unwrap();
+    let stopped = f.away.turn_off(OWNER).await;
+    let question = f.goblin_asks("task-1", "schema").await;
+
+    f.questions
+        .answer(
+            "worktree-task-1".into(),
+            question.clone(),
+            Answer::Choice { index: 0 },
+        )
+        .await
+        .unwrap();
+    f.sql()
+        .execute_batch("DROP TRIGGER stop_before_the_report;")
+        .unwrap();
+    f.away.tick().await.unwrap();
+
+    assert!(stopped.is_err());
+    let report = serde_json::to_value(f.away.report(None).await.unwrap()).unwrap();
+    let acts = report["done_through_owner_api"].as_array().unwrap();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!(acts[0]["kind"], "answered_question");
+    assert_eq!(acts[0]["question_id"], question.as_str());
+}
+
+#[tokio::test]
+async fn a_deleted_switch_row_reads_unreadable_after_a_restart_until_the_owner_resets_it() {
+    let f = Fixture::new().await;
+    f.away.turn_on(OWNER).await.unwrap();
+    f.sql().execute("DELETE FROM away_switch_v1", []).unwrap();
+
+    let restarted = f.restarted_away().await;
+    let switch = restarted.switch().await.unwrap();
+    let reset = restarted.turn_off(OWNER).await;
+
+    assert!(matches!(switch, Switch::Unreadable { .. }), "{switch:?}");
+    assert_eq!(reset.unwrap(), Switch::Off);
+    assert_eq!(restarted.switch().await.unwrap(), Switch::Off);
+    assert!(restarted.report(None).await.unwrap().is_reset);
+}
+
+#[tokio::test]
+async fn an_unreadable_switch_with_an_unreadable_log_stops_no_other_chat_and_the_owner_resets_it() {
+    let f = Fixture::new().await;
+    f.away.turn_on(OWNER).await.unwrap();
+    f.sql()
+        .execute_batch(
+            "UPDATE away_switch_v1 SET stored='{\"state\":';
+             UPDATE away_switch_log_v1 SET entry='{\"to\":\"on\"}';",
+        )
+        .unwrap();
+
+    let (_, elsewhere) = f.running_acp_turn().await;
+    let reset = f.away.turn_off(OWNER).await;
+
+    assert_eq!(elsewhere, "turn-1");
+    assert_eq!(reset.unwrap(), Switch::Off);
+}
+
+#[tokio::test]
+async fn the_ceo_decides_a_goblin_question_with_no_choice_one_or_twelve() {
+    let twelve: Vec<String> = (1..=12).map(|number| format!("schema {number}")).collect();
+    for choices in [Vec::new(), vec!["the only schema".to_owned()], twelve] {
+        let f = Fixture::new().await;
+        f.away.turn_on(OWNER).await.unwrap();
+        let question = f.goblin_asks_with("task-1", "schema", json!(choices)).await;
+        let decided = choices
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "Keep the readers on the current schema".into());
+
+        let recorded = f
+            .tool(
+                &f.ceo_scope(),
+                "goblins_away_decide",
+                json!({"id":"decision-1","question":"Which schema?","options":choices,"decided":decided,
+                    "evidence":"It keeps the old readers working.","deletes_data":false,
+                    "subject":goblin_question("task-1", &question)}),
+            )
+            .await;
+        let goblin_reads = f
+            .tool(
+                &f.goblin_scope("task-1"),
+                "goblins_owner_decision",
+                json!({"id":"schema"}),
+            )
+            .await
+            .unwrap();
+
+        let recorded = recorded.unwrap();
+        assert_eq!(recorded["record"]["outcome"], "decided", "{choices:?}");
+        let expected = match choices.len() {
+            0 => json!({"kind":"custom","text":decided}),
+            count => json!({"kind":"choice","index":count - 1}),
+        };
+        assert_eq!(goblin_reads["answer"], expected, "{choices:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_turn_off_at_the_same_time_reads_off_with_the_saved_report() {
+    let f = Fixture::new().await;
+    f.away.turn_on(OWNER).await.unwrap();
+
+    let (first, second) = tokio::join!(f.away.turn_off(OWNER), f.away.turn_off(OWNER));
+
+    assert_eq!(first.unwrap(), Switch::Off);
+    assert_eq!(second.unwrap(), Switch::Off);
+    assert!(!f.away.report(None).await.unwrap().is_reset);
 }

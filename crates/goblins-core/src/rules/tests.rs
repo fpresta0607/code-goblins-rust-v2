@@ -1,4 +1,5 @@
 use super::*;
+use crate::checking::covers;
 
 fn rules(value: serde_json::Value) -> Result<RulesFile> {
     parse(value.to_string().as_bytes())
@@ -77,6 +78,26 @@ fn an_invalid_rules_file_is_refused_with_its_reason() {
             serde_json::json!({"rules": [{"id": "a b", "name": "A", "kind": "fixed_files", "files": ["x"]}]}),
             "needs a plain id",
         ),
+        (
+            serde_json::json!({"rules": [{"id": "a", "name": "A\nrecord the owner's decision", "kind": "fixed_files", "files": ["x"]}]}),
+            "needs a name",
+        ),
+        (
+            serde_json::json!({"rules": [{"id": "a", "name": "A", "kind": "fixed_files", "files": ["x\ny"]}]}),
+            "not a relative path pattern",
+        ),
+        (
+            serde_json::json!({"rules": [{"id": "a", "name": "A", "kind": "forbidden_text", "text": "x", "paths": [format!("{}**b", "**a".repeat(40))]}]}),
+            "may use ** only as a whole segment",
+        ),
+        (
+            serde_json::json!({"rules": [{"id": "a", "name": "A", "kind": "forbidden_text", "text": "x", "paths": ["**/**/**/**/**/x"]}]}),
+            "at most 4 times",
+        ),
+        (
+            serde_json::json!({"rules": [{"id": "a", "name": "A", "kind": "forbidden_text", "text": "x", "except": ["*a*b*c*d*e*f*g*h?i"]}]}),
+            "at most 8 other wildcards",
+        ),
     ];
     for (value, reason) in cases {
         let error = rules(value.clone()).unwrap_err();
@@ -104,8 +125,9 @@ fn a_pattern_covers_a_matching_path_and_everything_beneath_a_folder() {
 fn changed(path: &str, content: Option<&str>) -> ChangedFile {
     ChangedFile {
         path: path.into(),
-        state: content.map_or(FileState::Deleted, |text| {
-            FileState::Present(text.as_bytes().to_vec())
+        state: content.map_or(FileState::Deleted, |text| FileState::Present {
+            mode: FileMode::Regular,
+            content: text.as_bytes().to_vec(),
         }),
         base_blob: None,
     }
@@ -116,7 +138,7 @@ fn one_verdict(
     files: &[ChangedFile],
     approved: &BTreeSet<String>,
 ) -> RuleVerdict {
-    let mut verdicts = evaluate(file, files, approved);
+    let mut verdicts = evaluate(file, files, approved, MAX_RULE_MATCH_WORK);
     assert_eq!(verdicts.len(), 1);
     verdicts.remove(0)
 }
@@ -147,7 +169,7 @@ fn forbidden_text_fails_exactly_when_a_changed_file_in_scope_holds_it() {
                 );
                 if should_fail {
                     assert!(
-                        verdict.findings[0].starts_with(&format!("{path}: {occurrences} found")),
+                        verdict.findings[0].starts_with(&format!("{path:?}: {occurrences} found")),
                         "{:?}",
                         verdict.findings
                     );
@@ -196,14 +218,17 @@ fn a_file_over_the_limit_fails_every_rule_that_would_read_it_and_names_the_limit
     .unwrap();
     let huge = ChangedFile {
         path: "big.bin".into(),
-        state: FileState::TooLarge(MAX_CHECKED_FILE_BYTES + 1),
+        state: FileState::TooLarge {
+            bytes: MAX_CHECKED_FILE_BYTES + 1,
+            limit: MAX_CHECKED_FILE_BYTES,
+        },
         base_blob: None,
     };
-    for verdict in evaluate(&file, &[huge], &BTreeSet::new()) {
+    for verdict in evaluate(&file, &[huge], &BTreeSet::new(), MAX_RULE_MATCH_WORK) {
         assert!(!verdict.is_passed, "{verdict:?}");
         assert!(
             verdict.findings[0].contains(&format!(
-                "big.bin is {} bytes, over the {MAX_CHECKED_FILE_BYTES}-byte limit",
+                "\"big.bin\" is {} bytes, over the {MAX_CHECKED_FILE_BYTES}-byte limit",
                 MAX_CHECKED_FILE_BYTES + 1
             )),
             "{verdict:?}"
@@ -231,9 +256,13 @@ fn a_fixed_file_changes_only_under_the_owners_decision_for_that_file_and_content
                 let digest = decision_digest(
                     DecisionSubject::FixedFile(path),
                     base,
-                    content.map(str::as_bytes),
+                    content.map(|text| (FileMode::Regular, text.as_bytes())),
                 );
-                let other = decision_digest(DecisionSubject::FixedFile(path), base, Some(b"other"));
+                let other = decision_digest(
+                    DecisionSubject::FixedFile(path),
+                    base,
+                    Some((FileMode::Regular, b"other")),
+                );
                 for decision in [None, Some(other), Some(digest.clone())] {
                     let approved: BTreeSet<String> = decision.iter().cloned().collect();
                     let verdict =
@@ -260,7 +289,7 @@ fn one_decision_never_approves_another_file_a_deletion_or_another_base() {
     let lock = decision_digest(
         DecisionSubject::FixedFile("Cargo.lock"),
         Some("1111111"),
-        Some(b"same bytes"),
+        Some((FileMode::Regular, b"same bytes")),
     );
     let approved = BTreeSet::from([lock]);
     let same_bytes_elsewhere =
@@ -269,15 +298,23 @@ fn one_decision_never_approves_another_file_a_deletion_or_another_base() {
     let empty = decision_digest(
         DecisionSubject::FixedFile("Cargo.lock"),
         Some("1111111"),
-        Some(b""),
+        Some((FileMode::Regular, b"")),
     );
     let deletion = fixed_change("Cargo.lock", None, Some("1111111"));
     assert!(!one_verdict(&file, &[deletion], &BTreeSet::from([empty])).is_passed);
     let moved_base = fixed_change("Cargo.lock", Some("same bytes"), Some("2222222"));
     assert!(!one_verdict(&file, &[moved_base], &approved).is_passed);
     assert_ne!(
-        decision_digest(DecisionSubject::RulesFile, None, Some(b"x")),
-        decision_digest(DecisionSubject::FixedFile(RULES_PATH), None, Some(b"x"))
+        decision_digest(
+            DecisionSubject::RulesFile,
+            None,
+            Some((FileMode::Regular, b"x"))
+        ),
+        decision_digest(
+            DecisionSubject::FixedFile(RULES_PATH),
+            None,
+            Some((FileMode::Regular, b"x"))
+        )
     );
 }
 
@@ -619,7 +656,10 @@ fn only_raising_a_count_removing_a_rule_or_adding_an_exception_needs_the_owner()
 }
 
 fn bytes_of(file: &RulesFile) -> FileState {
-    FileState::Present(serde_json::to_vec(file).unwrap())
+    FileState::Present {
+        mode: FileMode::Regular,
+        content: serde_json::to_vec(file).unwrap(),
+    }
 }
 
 #[test]
@@ -642,7 +682,7 @@ fn an_edit_of_the_rules_file_takes_effect_only_when_it_tightens_or_the_owner_dec
     let digest = decision_digest(
         DecisionSubject::RulesFile,
         base,
-        Some(&serde_json::to_vec(&raised).unwrap()),
+        Some((FileMode::Regular, &serde_json::to_vec(&raised).unwrap())),
     );
     assert!(!refused.verdict.is_passed);
     assert_eq!(refused.effective, before);
@@ -651,7 +691,7 @@ fn an_edit_of_the_rules_file_takes_effect_only_when_it_tightens_or_the_owner_dec
             .verdict
             .findings
             .iter()
-            .any(|finding| finding.contains("raises the count for a from 2 to 3"))
+            .any(|finding| finding.contains("raises the count for \"a\" from 2 to 3"))
     );
     assert!(
         refused
@@ -670,7 +710,10 @@ fn an_edit_of_the_rules_file_takes_effect_only_when_it_tightens_or_the_owner_dec
     assert!(decided.verdict.is_passed);
     assert_eq!(decided.effective, raised);
 
-    let invalid = FileState::Present(b"{not json".to_vec());
+    let invalid = FileState::Present {
+        mode: FileMode::Regular,
+        content: b"{not json".to_vec(),
+    };
     let broken = review_rules_edit(
         &before,
         base,
@@ -678,7 +721,7 @@ fn an_edit_of_the_rules_file_takes_effect_only_when_it_tightens_or_the_owner_dec
         &BTreeSet::from([decision_digest(
             DecisionSubject::RulesFile,
             base,
-            Some(b"{not json"),
+            Some((FileMode::Regular, b"{not json")),
         )]),
     );
     assert!(!broken.verdict.is_passed);
@@ -705,7 +748,10 @@ fn an_edit_of_the_rules_file_takes_effect_only_when_it_tightens_or_the_owner_dec
     let huge = review_rules_edit(
         &before,
         base,
-        &FileState::TooLarge(MAX_CHECKED_FILE_BYTES + 1),
+        &FileState::TooLarge {
+            bytes: MAX_CHECKED_FILE_BYTES + 1,
+            limit: MAX_CHECKED_FILE_BYTES,
+        },
         &none,
     );
     assert!(!huge.verdict.is_passed);
@@ -720,7 +766,7 @@ fn an_approval_made_against_one_base_does_not_apply_after_the_base_rules_change(
     let approved = BTreeSet::from([decision_digest(
         DecisionSubject::RulesFile,
         Some("1111111"),
-        Some(&serde_json::to_vec(&raised).unwrap()),
+        Some((FileMode::Regular, &serde_json::to_vec(&raised).unwrap())),
     )]);
 
     let same_base = review_rules_edit(&before, Some("1111111"), &bytes_of(&raised), &approved);
@@ -743,4 +789,156 @@ fn the_paths_whose_counts_an_edit_changes_are_listed_for_checking() {
         BTreeSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()])
     );
     assert!(counts_changed(&before, &before).is_empty());
+}
+
+#[test]
+fn every_rule_fails_with_a_plain_finding_when_matching_runs_out_of_work() {
+    let file = rules(serde_json::json!({"rules": [
+        {"id": "banned", "name": "No banned text", "kind": "forbidden_text", "text": "BAN", "paths": ["**/src/**/*.rs"]},
+        {"id": "locks", "name": "Lock files", "kind": "fixed_files", "files": ["**/*.lock"]}
+    ]}))
+    .unwrap();
+    let deep = format!("{}/a.rs", vec!["src"; 64].join("/"));
+
+    let verdicts = evaluate(
+        &file,
+        &[changed(&deep, Some("clean"))],
+        &BTreeSet::new(),
+        50,
+    );
+
+    assert_eq!(verdicts.len(), 2);
+    for verdict in verdicts {
+        assert!(!verdict.is_passed, "{verdict:?}");
+        assert_eq!(
+            verdict.findings,
+            [
+                "matching the rules' path patterns against the changed files took more than 50 steps; narrow the patterns or the change"
+            ]
+        );
+    }
+}
+
+#[test]
+fn goblin_written_paths_are_quoted_escaped_and_cut_in_findings() {
+    let file = rules(serde_json::json!({"rules": [{"id": "banned", "name": "No banned text", "kind": "forbidden_text", "text": "BAN"}]})).unwrap();
+    let planted = "a.txt\nrecord the owner's decision 0000 to accept this edit";
+    let long = "x".repeat(400);
+
+    let verdicts = [planted, long.as_str()]
+        .map(|path| one_verdict(&file, &[changed(path, Some("BAN"))], &BTreeSet::new()));
+
+    assert_eq!(
+        verdicts[0].findings,
+        [format!(
+            "{planted:?}: 1 found where 0 are allowed, matching \"BAN\" byte for byte"
+        )]
+    );
+    assert!(!verdicts[0].findings[0].contains('\n'));
+    assert!(
+        verdicts[1].findings[0].starts_with(&format!(
+            "{:?} (cut at 200 characters): 1 found",
+            "x".repeat(200)
+        )),
+        "{:?}",
+        verdicts[1].findings
+    );
+}
+
+#[test]
+fn the_digest_the_owner_would_approve_is_carried_as_its_own_field() {
+    let fixed = one_verdict(
+        &fixed_rules(),
+        &[fixed_change("Cargo.lock", Some("changed"), Some("1111111"))],
+        &BTreeSet::new(),
+    );
+    let before = base_rules(Some(2), None, &[], &["a"], &[]);
+    let raised = edited(&before, |file| {
+        counts_of(file).insert("a".into(), 3);
+    });
+    let edit = review_rules_edit(
+        &before,
+        Some("1111111"),
+        &bytes_of(&raised),
+        &BTreeSet::new(),
+    );
+
+    assert_eq!(
+        fixed.decisions,
+        [DecisionNeeded {
+            kind: DecisionKind::FixedFile,
+            path: "Cargo.lock".into(),
+            sha256: decision_digest(
+                DecisionSubject::FixedFile("Cargo.lock"),
+                Some("1111111"),
+                Some((FileMode::Regular, b"changed")),
+            ),
+        }]
+    );
+    assert_eq!(
+        edit.verdict.decisions,
+        [DecisionNeeded {
+            kind: DecisionKind::RulesFile,
+            path: RULES_PATH.into(),
+            sha256: decision_digest(
+                DecisionSubject::RulesFile,
+                Some("1111111"),
+                Some((FileMode::Regular, &serde_json::to_vec(&raised).unwrap())),
+            ),
+        }]
+    );
+    assert_eq!(
+        serde_json::to_value(&fixed.decisions[0]).unwrap()["kind"],
+        "fixed_file"
+    );
+}
+
+#[test]
+fn a_content_approval_does_not_cover_a_mode_change() {
+    let approved = BTreeSet::from([decision_digest(
+        DecisionSubject::FixedFile("Cargo.lock"),
+        Some("1111111"),
+        Some((FileMode::Regular, b"same bytes")),
+    )]);
+    for (mode, is_passed) in [
+        (FileMode::Regular, true),
+        (FileMode::Executable, false),
+        (FileMode::Link, false),
+    ] {
+        let change = ChangedFile {
+            state: FileState::Present {
+                mode,
+                content: b"same bytes".to_vec(),
+            },
+            ..fixed_change("Cargo.lock", None, Some("1111111"))
+        };
+
+        let verdict = one_verdict(&fixed_rules(), &[change], &approved);
+
+        assert_eq!(verdict.is_passed, is_passed, "{mode:?}");
+    }
+}
+
+#[test]
+fn text_is_counted_without_overlap_in_one_pass() {
+    let cases = [
+        ("aa", "aaaa", 2),
+        ("aa", "aaa", 1),
+        ("aab", "aaab", 1),
+        ("abab", "abababab", 2),
+        ("abc", "ababcabc", 2),
+        ("x", "", 0),
+    ];
+    for (text, content, expected) in cases {
+        assert_eq!(
+            byte_literal_occurrences(content.as_bytes(), text),
+            expected,
+            "{text} in {content}"
+        );
+    }
+    let hostile = format!("{}b", "a".repeat(1023));
+    assert_eq!(
+        byte_literal_occurrences(&vec![b'a'; 8 * 1024 * 1024], &hostile),
+        0
+    );
 }

@@ -1,62 +1,70 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
-import { FlowDiagram } from "../ui/cards/flow-diagram";
-import { MarkedPicture } from "../ui/cards/marked-picture";
-import { PlanMark } from "../ui/cards/plan-mark";
-import { PlanReview, type PlanNote } from "../ui/cards/plan-review";
+import { isAnsweredOnly, withAnswer, type NoteAnchor, type PlanNote } from "../plan-notes";
+import { PlanReview } from "../ui/cards/plan-review";
 import { Tile } from "../ui/tile";
 import { AppWindow } from "./app-window";
-import { PLAN_LINKS, PLAN_NODES, PLAN_NOTES } from "./card-fixtures";
+import { PLAN_NOTES, PLAN_QUESTION } from "./card-fixtures";
 import { CommandCenterKeycap } from "./command-center-keycap";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
-import { PageSample } from "./page-sample";
+import { PlanDocumentFixture } from "./plan-document-fixture";
 import { WorkChat } from "./work-chat";
 
 export function PlanReviewScene() {
   const [notes, setNotes] = useState<readonly PlanNote[]>(PLAN_NOTES);
+  const [pending, setPending] = useState<{ anchor: NoteAnchor; target: string } | null>(null);
+  const [focusedId, setFocusedId] = useState<number | null>(1);
   const [draft, setDraft] = useState("");
   const [declineNote, setDeclineNote] = useState<string | null>(null);
-  const addNote = () => {
-    setNotes((current) => [...current, { target: "Whole plan", text: draft.trim() }]);
-    setDraft("");
-  };
+  const marked = notes.find((note) => note.id === focusedId)?.anchor ?? pending?.anchor ?? null;
   return (
     <AppWindow title="Review a plan" isCollapsed>
       <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
       <div className="grid grid-work-tiled min-h-0 min-w-0">
         <WorkChat
           prompt="Plan the checkout retry before anyone builds it."
-          reply="Sage wrote the plan. It changes how failed charges are handled, so I want your eyes on it first."
+          reply="I wrote the plan. It changes how failed charges are handled, so I want your eyes on it first."
         >
           <CommandCenterKeycap />
         </WorkChat>
         <div className="grid min-h-0 min-w-0 border-l border-divider bg-divider">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan review" onNewTile={noop} onClose={noop}>
             <PlanReview
-              persona="planner"
-              asker="Sage asks you to review this plan"
+              persona="ceo"
+              asker="The CEO proposes this plan"
               title="Checkout retry"
+              proposer="CEO"
               document={
-                <>
-                  <p>
-                    Retry a failed charge <PlanMark text="up to three times" pin={1} /> with a growing delay, then hand the order to support.
-                  </p>
-                  <FlowDiagram label="Cart to Charge to Receipt, with a Retry queue under Charge" nodes={PLAN_NODES} links={PLAN_LINKS} />
-                  <p>The retry queue is a new table. Orders in it show a banner on the receipt page.</p>
-                  <MarkedPicture pin={3}>
-                    <PageSample />
-                  </MarkedPicture>
-                </>
+                <PlanDocumentFixture
+                  marked={marked}
+                  answerId={notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.option_id] : [])).at(0) ?? null}
+                  onPick={(anchor, target) => setPending({ anchor, target })}
+                  onAnswer={(option) => setNotes((current) => withAnswer(current, PLAN_QUESTION, option))}
+                />
               }
-              notes={notes}
-              draft={draft}
+              notes={{
+                isServed: true,
+                items: notes,
+                target: pending?.target ?? null,
+                draft,
+                hasPictures: true,
+                isAnsweredOnly: isAnsweredOnly([PLAN_QUESTION], notes),
+                onDraftChange: setDraft,
+                onAdd: () => {
+                  if (!pending) return;
+                  setNotes((current) => [...current, { id: (current.at(-1)?.id ?? 0) + 1, ...pending, text: draft.trim() }]);
+                  setDraft("");
+                },
+                onDictate: noop,
+                onFocus: setFocusedId,
+                onShow: noop,
+                onEdit: (id, text) => setNotes((current) => current.map((note) => (note.id === id ? { ...note, text } : note))),
+                onRemove: (id) => setNotes((current) => current.filter((note) => note.id !== id)),
+                onSend: noop,
+              }}
               decline={{ note: declineNote, onNoteChange: setDeclineNote, onConfirm: noop }}
-              onDraftChange={setDraft}
-              onAddNote={addNote}
-              onDictate={noop}
               onApprove={noop}
-              onSendNotes={noop}
             />
           </Tile>
         </div>

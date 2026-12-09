@@ -120,6 +120,134 @@ function proposePlan(fixture, chatId) {
   fixture.proposals.push({ id: "retry", chat_id: chatId, created_at_ms: Date.now(), plan_id: "plan-retry", title: "Checkout retry", node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
 }
 
+export const PLAN_PICTURE = { version: 1, kind: "image", title: "App icon", path: "docs/app-icon.png", sha256: createHash("sha256").update(PICTURE).digest("hex") };
+
+export function addRevisablePlan(fixture) {
+  proposePlan(fixture, addCeo(fixture).id);
+  fixture.proposals.at(-1).revision = 1;
+  const banner = fixture.proposalSpecs.get("retry").nodes.find((node) => node.id === "banner").task;
+  banner.instruction = `Show the banner on the account page, using the app icon.\n\n\`\`\`goblin-ui\n${JSON.stringify(PLAN_PICTURE)}\n\`\`\``;
+  fixture.pictures.set(PLAN_PICTURE.path, PICTURE);
+  fixture.isServingRevisions = true;
+}
+
+const WORDMARK = readFileSync(new URL("../src/assets/roster/brand/code-goblins-wordmark.png", import.meta.url));
+const widget = (title, path, bytes) => `\`\`\`goblin-ui\n${JSON.stringify({ version: 1, kind: "image", title, path, sha256: createHash("sha256").update(bytes).digest("hex") })}\n\`\`\``;
+const LONG_PLAN_STAGES = [
+  {
+    id: "research",
+    project: "atlas",
+    title: "Read the failed charges",
+    instruction: [
+      "Pull the last ninety days of failed charges from the payments log and group them by the reason the bank gave.",
+      "Most failures are soft declines that pass on a second try. Hard declines such as a stolen card must never be retried, and the report has to say how many of those there were.",
+      "Write the counts into the plan folder as a table, one row per reason, with the share of orders each reason affected.",
+    ].join("\n\n"),
+  },
+  {
+    id: "schema",
+    project: "atlas",
+    after: ["research"],
+    title: "Add the retry table",
+    instruction: [
+      "Add a table that holds one row per charge waiting to be retried: the order, the attempt number, the next time to try and the last reason the bank gave.",
+      "The table must survive a restart, so a retry that was due while the service was down is tried once when it comes back, not once per missed slot.",
+      "Index it by the next time to try, because the worker reads the oldest due rows first and nothing else.",
+    ].join("\n\n"),
+  },
+  {
+    id: "charge",
+    project: "atlas",
+    after: ["schema"],
+    title: "Retry failed charges",
+    instruction: [
+      "When a charge fails with a soft decline, write a retry row and try again after a growing delay: one hour, then six hours, then a day.",
+      "After the last attempt, mark the order as needing support and stop. A hard decline goes to support at once and is never retried.",
+      "Every attempt is logged with its reason, so support can see the whole history of an order without asking anyone.",
+    ].join("\n\n"),
+  },
+  {
+    id: "banner",
+    project: "studio",
+    after: ["schema"],
+    title: "Show the retry banner",
+    instruction: [
+      "Tell the customer the charge is being retried, in a banner on the account page, with the time of the next attempt.",
+      widget("App icon", "docs/app-icon.png", PICTURE),
+      "The banner goes away by itself once the charge succeeds, and it never asks the customer to type the card again unless the bank refused it outright.",
+    ].join("\n\n"),
+  },
+  {
+    id: "rollout",
+    project: "atlas",
+    after: ["charge", "banner"],
+    title: "Roll out the retries",
+    instruction: [
+      "Turn the retries on for one region first and watch the share of recovered orders for a week before turning them on anywhere else.",
+      widget("Wordmark", "docs/wordmark.png", WORDMARK),
+      "If recovered orders do not rise, or support tickets about double charges appear, turn the retries off and write up what went wrong before trying again.",
+    ].join("\n\n"),
+  },
+];
+export const LONG_PLAN_QUESTIONS = [
+  {
+    id: "schema-version",
+    question: "Which schema version should the retry table use?",
+    options: [
+      { id: "v1", label: "Keep v1" },
+      { id: "v2", label: "Move to v2" },
+    ],
+    recommended: "v2",
+    node_id: "schema",
+  },
+  {
+    id: "attempts",
+    question: "How many times should a charge be retried?",
+    options: [
+      { id: "two", label: "Two" },
+      { id: "three", label: "Three" },
+      { id: "five", label: "Five" },
+    ],
+    recommended: "three",
+    node_id: "charge",
+  },
+  {
+    id: "region",
+    question: "Where does the rollout start?",
+    options: [
+      { id: "eu", label: "Europe" },
+      { id: "us", label: "United States" },
+      { id: "all", label: "Everywhere at once" },
+    ],
+    node_id: "rollout",
+  },
+];
+
+export function addLongPlan(fixture) {
+  const chat = addCeo(fixture);
+  const task = (stage) => ({
+    project_id: stage.project,
+    title: stage.title,
+    instruction: stage.instruction,
+    base: "HEAD",
+    worker: { selection: { mode: "auto" } },
+    reviewer: { selection: { mode: "auto" } },
+    gate: { argv: ["cargo", "test"] },
+    repair_budget: { total: 3, per_signature: 3 },
+  });
+  fixture.proposalSpecs.set("launch", {
+    id: "plan-launch",
+    title: "Checkout retries",
+    max_active: 1,
+    nodes: LONG_PLAN_STAGES.map((stage) => ({ id: stage.id, ...(stage.after ? { depends_on: stage.after } : {}), task: task(stage) })),
+    questions: LONG_PLAN_QUESTIONS,
+  });
+  fixture.proposals.push({ id: "launch", chat_id: chat.id, created_at_ms: Date.now(), plan_id: "plan-launch", title: "Checkout retries", node_count: 5, project_ids: ["atlas", "studio"], state: "pending", revision: 1 });
+  fixture.pictures.set("docs/app-icon.png", PICTURE);
+  fixture.pictures.set("docs/wordmark.png", WORDMARK);
+  fixture.isServingRevisions = true;
+}
+
 function addQuest(fixture) {
   const commit = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
   const chat = (id, name, kind, state) => ({
@@ -229,6 +357,14 @@ export function addPictureToStream(fixture, turnId) {
   fixture.turnEvents.get(turnId).push(row({ id: turnId }, 2, "message", `The login flow is drawn here.\n\n\`\`\`goblin-ui\n${JSON.stringify(widget)}\n\`\`\``));
 }
 
+export function addBrowsers(fixture) {
+  fixture.projects.push({ id: "shop", name: "Shop", cwd: "/projects/shop", created_at_ms: 0 });
+  fixture.browsers = new Map([
+    ["atlas", { address: "http://localhost:3000/login", driver: { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 }, grantsControl: true, closeReason: null }],
+    ["shop", { address: "http://localhost:4000/", driver: { who: "nobody", chat_id: null, tool: null, refused: 0 }, grantsControl: true, closeReason: "the goblin's session ended" }],
+  ]);
+}
+
 export function addQuestWork(fixture) {
   fixture.projects.push({ id: QUEST_PROJECT, name: "Login timeout fix", cwd: "/worktrees/task-login-fix", created_at_ms: 0 });
   const turn = { id: "fix-turn", session_id: "fix-session", state: "completed", text: "Fix the login timeout.", created_at_ms: 5, updated_at_ms: 6 };
@@ -336,6 +472,8 @@ const FIXTURE_STATES = {
   "waiting-plan": (fixture) => {
     proposePlan(fixture, addCeo(fixture).id);
   },
+  "reviewing-plan": addRevisablePlan,
+  "reviewing-long-plan": addLongPlan,
   quests: (fixture) => {
     addCeo(fixture);
     addQuest(fixture);
@@ -375,6 +513,11 @@ const FIXTURE_STATES = {
     addQuestWork(fixture);
     addQuestHistory(fixture);
   },
+  browsers: (fixture) => {
+    addCeo(fixture);
+    addGoblin(fixture);
+    addBrowsers(fixture);
+  },
 };
 
 export function fixtureFor(state) {
@@ -397,6 +540,14 @@ async function perform(page, step) {
     await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
     return;
   }
+  if (step.kind === "select") {
+    const words = await page.getByText(step.text, { exact: true }).boundingBox();
+    await page.mouse.move(words.x + 2, words.y + words.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(words.x + words.width - 2, words.y + words.height / 2, { steps: 8 });
+    await page.mouse.up();
+    return;
+  }
   if (step.kind === "drag") {
     const title = await page.getByRole("region", { name: step.tile, exact: true }).locator("header").getByRole("heading", { name: step.tile, exact: true }).boundingBox();
     const over = await page.getByRole("region", { name: step.over, exact: true }).boundingBox();
@@ -414,6 +565,7 @@ function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
   if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
   if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
+  if (step.kind === "select") return `selecting ${step.text}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
 }
 
@@ -448,6 +600,7 @@ export async function driveFeature(browser, id, { theme, width, out }) {
     serviceWorkers: "block",
     storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: THEME_STORAGE_KEY, value: theme }] }] },
   });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(error.message));
   page.on("console", (message) => {
