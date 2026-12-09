@@ -81,7 +81,7 @@ fn names_the_decision_model(text: &str) -> bool {
         .any(|name| words.windows(name.len()).any(|window| window == *name))
 }
 
-fn digest_of(revision: i64, changes: &CardChanges, text: &str) -> Result<String> {
+fn digest_of(revision: i64, changes: &CardChanges, text: &str) -> serde_json::Result<String> {
     Ok(hex::encode(Sha256::digest(
         serde_json::to_vec(&(revision, changes, text))?.as_slice(),
     )))
@@ -308,49 +308,27 @@ impl DecisionService {
 
     pub async fn settle_card(&self, id: &str, digest: &str, is_applied: bool) -> Result<Settings> {
         let (id, digest) = (id.to_owned(), digest.to_owned());
-        let card: Option<(i64, String, String, String, String)> = {
-            let id = id.clone();
-            self.store
-                .call(move |db, _| {
-                    Ok(db
-                        .query_row(
-                            "SELECT settings_revision,digest,text,changes,state FROM decision_cards_v1 WHERE id=?1",
-                            [&id],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-                        )
-                        .optional()?)
-                })
-                .await?
-        };
-        let (revision, stored_digest, text, changes, state) =
-            card.context("no such decision model card")?;
-        let changes: CardChanges = serde_json::from_str(&changes)?;
-        ensure!(state == "pending", "this card was already {state}");
-        ensure!(
-            stored_digest == digest && digest_of(revision, &changes, &text)? == digest,
-            "the card pressed is not the card shown"
-        );
-        let current = self.settings().await?;
-        let provider = self
-            .provider_of(&current)
-            .context("the catalog has no callable provider")?;
-        let model = match &changes.model_id {
-            Some(id) => Some(
-                provider
-                    .model(id)
-                    .with_context(|| format!("{} lists no model {id}", provider.id))?,
-            ),
-            None => None,
-        };
-        let protocol = model.map(|model| model.protocol);
-        let (provider_id, address) = (provider.id.clone(), provider.api.clone());
-        let wanted: std::collections::BTreeSet<String> =
-            changes.project_ids.iter().cloned().collect();
+        let catalog = self.catalog.clone();
         Ok(self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
+                let (revision, stored_digest, text, changes, state): (i64, String, String, String, String) = tx
+                    .query_row(
+                        "SELECT settings_revision,digest,text,changes,state FROM decision_cards_v1 WHERE id=?1",
+                        [&id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| StateError::InvalidInput("no such decision model card".into()))?;
+                let changes: CardChanges = serde_json::from_str(&changes)?;
+                if state != "pending" {
+                    return Err(StateError::InvalidInput(format!("this card was already {state}")));
+                }
+                if stored_digest != digest || digest_of(revision, &changes, &text)? != digest {
+                    return Err(StateError::InvalidInput("the card pressed is not the card shown".into()));
+                }
                 let mut settings = read_settings(&tx)?;
                 let settled = if !is_applied {
                     "declined"
@@ -359,29 +337,42 @@ impl DecisionService {
                 } else {
                     "applied"
                 };
+                let changed = tx.execute(
+                    "UPDATE decision_cards_v1 SET state=?2,settled_at_ms=?3 WHERE id=?1 AND state='pending'",
+                    params![id, settled, now],
+                )?;
+                if changed != 1 {
+                    return Err(StateError::InvalidInput("another press settled this card first".into()));
+                }
                 if settled == "applied" {
+                    let provider = catalog
+                        .provider_or_first(settings.provider_id.as_deref())
+                        .ok_or_else(|| StateError::InvalidInput("the catalog has no callable provider".into()))?;
                     if let Some(model_id) = changes.model_id {
-                        if settings.enabled && settings.provider_id.as_deref() != Some(provider_id.as_str()) {
-                            settings.address = address;
+                        let model = provider.model(&model_id).ok_or_else(|| {
+                            StateError::InvalidInput(format!("{} lists no model {model_id}", provider.id))
+                        })?;
+                        if settings.enabled
+                            && settings.provider_id.as_deref() != Some(provider.id.as_str())
+                        {
+                            settings.address = provider.api.clone();
                         }
-                        settings.provider_id = Some(provider_id);
+                        settings.provider_id = Some(provider.id.clone());
+                        settings.protocol = Some(model.protocol);
                         settings.model_id = Some(model_id);
-                        settings.protocol = protocol;
                         settings.model_is_owner_choice = true;
                     }
                     if let Some(cap) = changes.daily_cap {
                         settings.daily_cap = cap;
                     }
+                    let wanted: std::collections::BTreeSet<String> =
+                        changes.project_ids.into_iter().collect();
                     super::replace_grants(&tx, &wanted, now, "owner")?;
                     settings.revision += 1;
                     settings.changed_at_ms = now;
                     settings.changed_by = ChangedBy::OwnerCard;
                     super::write_settings(&tx, &settings)?;
                 }
-                tx.execute(
-                    "UPDATE decision_cards_v1 SET state=?2,settled_at_ms=?3 WHERE id=?1 AND state='pending'",
-                    params![id, settled, now],
-                )?;
                 tx.commit()?;
                 if settled == "stale" {
                     return Err(StateError::InvalidInput(

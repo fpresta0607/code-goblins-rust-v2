@@ -157,6 +157,13 @@ pub struct ModelCatalog {
 }
 
 impl ModelCatalog {
+    pub fn provider_or_first(&self, id: Option<&str>) -> Option<&CatalogProvider> {
+        match id {
+            Some(id) => self.provider(id),
+            None => self.callable().next(),
+        }
+    }
+
     pub fn parse(document: &str) -> Result<Self> {
         let entries: BTreeMap<String, CatalogProvider> =
             serde_json::from_str(document).context("the provider catalog")?;

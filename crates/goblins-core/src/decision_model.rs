@@ -757,10 +757,8 @@ impl DecisionService {
     }
 
     fn provider_of(&self, settings: &Settings) -> Option<&CatalogProvider> {
-        match &settings.provider_id {
-            Some(id) => self.catalog.provider(id),
-            None => self.catalog.callable().next(),
-        }
+        self.catalog
+            .provider_or_first(settings.provider_id.as_deref())
     }
 
     fn resolve(&self, settings: &Settings, ceiling: Option<&Ceiling>) -> Option<Resolved<'_>> {

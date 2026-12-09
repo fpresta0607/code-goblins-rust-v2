@@ -1789,3 +1789,59 @@ async fn the_settings_reply_bounds_a_day_in_money_or_says_it_cannot() {
         );
     }
 }
+
+#[tokio::test]
+async fn pressing_apply_and_decline_together_settles_a_card_once() {
+    for is_apply_first in [true, false] {
+        let fixture = fixture("https://p.example.test/v1").await;
+        let before = fixture.turn_on(None).await;
+        let card = fixture
+            .service
+            .propose_card(CardChanges {
+                model_id: Some("dear".into()),
+                daily_cap: Some(50),
+                project_ids: vec!["vault".into()],
+            })
+            .await
+            .unwrap();
+
+        let (first, second) = tokio::join!(
+            fixture
+                .service
+                .settle_card(&card.id, &card.digest, is_apply_first),
+            fixture
+                .service
+                .settle_card(&card.id, &card.digest, !is_apply_first),
+        );
+        let after = fixture.service.settings().await.unwrap();
+        let card_id = card.id.clone();
+        let state: String = fixture
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT state FROM decision_cards_v1 WHERE id=?1",
+                    [card_id],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            u8::from(first.is_ok()) + u8::from(second.is_ok()),
+            1,
+            "{first:?} {second:?}"
+        );
+        match state.as_str() {
+            "applied" => {
+                assert_eq!(after.daily_cap, 50);
+                assert_eq!(after.revision, before.revision + 1);
+            }
+            "declined" => {
+                assert_eq!(after.daily_cap, before.daily_cap);
+                assert_eq!(after.revision, before.revision);
+            }
+            other => panic!("the card was left {other}"),
+        }
+    }
+}
