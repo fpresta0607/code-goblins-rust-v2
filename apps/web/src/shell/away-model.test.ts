@@ -295,3 +295,25 @@ test("every act done in the owner's name reads in plain words with the goblin it
   );
   assert.ok(view.acts[5].detail.length <= MESSAGE_LIMIT + 1 && view.acts[5].detail.endsWith("\u2026"), "a long message is bounded");});
 
+const UNSEEN_TITLES: readonly (readonly [string, string])[] = [
+  ["an empty title", ""],
+  ["a title of zero-width spaces", "\u200b\u200b"],
+  ["a title of spaces, a word joiner and a Hangul filler", " \u2060\u3164 "],
+];
+
+for (const [name, title] of UNSEEN_TITLES) {
+  test(`a landing and a merge train entry with ${name} are named by their quest id in the report`, () => {
+    const report: AwayReport = {
+      ...REPORT,
+      needs_owner: [
+        { kind: "landing", task_id: "login-fix", title, project_id: "atlas" },
+        { kind: "merge_train", entry_id: "land-login", task_id: "login-fix", project_id: "atlas", title, state: "uncertain", reason: null },
+      ],
+    };
+    assert.deepEqual(
+      reportView(report, NAMES).needsYou.map((line) => line.title),
+      ["login-fix", "login-fix"],
+    );
+  });
+}
+

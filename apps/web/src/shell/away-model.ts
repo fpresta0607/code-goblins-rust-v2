@@ -5,6 +5,7 @@ import type { CardFact } from "../ui/cards/fact-list";
 import type { DecisionLine } from "../ui/cards/decision-row";
 import type { ReportGoblin, ReportLine } from "../ui/cards/report-row";
 import type { ComposerMode } from "../ui/composer-mode.ts";
+import { entryTitle } from "./merge-train-model.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
 export type AwayPress = "on" | "off";
@@ -168,7 +169,7 @@ function needLine(need: AwayNeed, index: number, names: ReportNames): ReportLine
       return { id, icon: "key", title: firstLine(need.what), detail: said(CEO_GOBLIN, REASON_WORDS[need.why]), goblin: CEO_GOBLIN };
     case "landing": {
       const goblin = names.goblinForTask(need.task_id);
-      return { id, icon: "merge", title: need.title || need.task_id, detail: said(goblin, names.project(need.project_id), "waiting to land"), goblin };
+      return { id, icon: "merge", title: entryTitle(need), detail: said(goblin, names.project(need.project_id), "waiting to land"), goblin };
     }
     case "permission": {
       const goblin = names.goblinForChat(need.chat_id);
@@ -178,7 +179,7 @@ function needLine(need: AwayNeed, index: number, names: ReportNames): ReportLine
       return { id, icon: "plug", title: toWords(need.tool), detail: said(null, toWords(need.server_id), "call to approve"), goblin: null };
     case "merge_train": {
       const goblin = names.goblinForTask(need.task_id);
-      return { id, icon: "merge", title: need.title || need.task_id, detail: said(goblin, names.project(need.project_id), TRAIN_WORDS[need.state]), goblin };
+      return { id, icon: "merge", title: entryTitle(need), detail: said(goblin, names.project(need.project_id), TRAIN_WORDS[need.state]), goblin };
     }
   }
 }

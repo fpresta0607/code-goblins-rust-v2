@@ -27,6 +27,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/tasks\/[^/]+\/checks$/,
   /^\/v2\/tasks\/[^/]+\/edits$/,
   /^\/v2\/portfolio\/overlaps\/[^/]+\/decide$/,
+  /^\/v2\/merge-train(\/|$)/,
   /^\/v2\/projects\/[^/]+\/rules$/,
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
@@ -285,6 +286,27 @@ function answerSchedules(schedules, projects, method, parts, body) {
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
 const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
 const awayUnreadable = (reason) => `Away's switch cannot be read (${reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal`;
+
+export const TRAIN_REMOVAL_REFUSED_WHILE_AWAY = "Removing a merge train entry is the owner's alone, and while Away is on or its switch cannot be read Goblins does not do it; the owner turns Away off first";
+export const PLAIN_TRAIN_REMOVAL = "the owner removed it from the merge train";
+export const POSSIBLE_MERGE_REMOVAL = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
+const REMOVABLE_LANDINGS = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
+
+function storedLanding(projectId, entry, hasPossibleMerge) {
+  return {
+    ...entry,
+    project_id: projectId,
+    worktree_project_id: `task-${entry.task_id}`,
+    branch: `goblins/${entry.task_id}`,
+    fingerprint: "f".repeat(64),
+    gate: { id: "", argv: ["cargo", "test"], resources: { memory_bytes: 2 * gib, cpu_slots: 1, disk_bytes: 256 * 1024 ** 2, max_processes: 512, enforcement: "admission_only" }, priority: 0, environment_digest: "local-default-v1" },
+    body: `Goblins task ${entry.task_id}, verified and reviewed.\n\n${entry.title}\n`,
+    evidence: null,
+    gate_id: null,
+    away_decision: null,
+    has_possible_merge: hasPossibleMerge,
+  };
+}
 
 export function awayStretch(id, sinceMs = Date.now()) {
   return { id, since_ms: sinceMs, turned_on_by: { by: "owner_api" } };
@@ -703,6 +725,8 @@ export function createFixtureController() {
     rules: new Map(),
     edits: new Map(),
     overlapRefusals: new Map(),
+    trains: null,
+    possibleMerges: new Set(),
     isServingFiles: true,
     away: createAway(),
     projectFiles: new Map(),
@@ -1547,6 +1571,32 @@ export function createFixtureController() {
         else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
         else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
         else if (parts[2] === "tasks" && parts[4] === "edits" && parts.length === 5 && method === "GET" && fixture.edits.has(decodeURIComponent(parts[3]))) value = fixture.edits.get(decodeURIComponent(parts[3]));
+        else if (parts[2] === "merge-train" && parts.length === 3 && method === "GET" && fixture.trains) {
+          assert.deepEqual([...url.searchParams.keys()], ["project"], "a train is asked for by its project alone");
+          const projectId = url.searchParams.get("project");
+          assert.ok(projects.some((project) => project.id === projectId), "only a registered project's train is read");
+          value = fixture.trains.get(projectId) ?? { project_id: projectId, entries: [], open_not_listed: 0 };
+        } else if (parts[2] === "merge-train" && parts[4] === "remove" && parts.length === 5 && method === "POST" && fixture.trains) {
+          assert.deepEqual(body, {}, "a removal carries nothing but the entry its address names");
+          const id = decodeURIComponent(parts[3]);
+          const train = [...fixture.trains.values()].find((candidate) => candidate.entries.some((entry) => entry.id === id));
+          const entry = train?.entries.find((candidate) => candidate.id === id);
+          const refusal = ["on", "unreadable"].includes(fixture.away.switch.state)
+            ? [409, TRAIN_REMOVAL_REFUSED_WHILE_AWAY]
+            : !entry
+              ? [400, "no merge train entry has that id"]
+              : !REMOVABLE_LANDINGS.has(entry.state)
+                ? [400, "only a queued, verifying, merge-queued, uncertain or parked entry can be removed"]
+                : null;
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: refusal[0], json: { error: refusal[1] } });
+            return;
+          }
+          const hasPossibleMerge = ["requested", "uncertain"].includes(entry.state) && fixture.possibleMerges.has(id);
+          Object.assign(entry, { state: "removed", reason: hasPossibleMerge ? POSSIBLE_MERGE_REMOVAL : PLAIN_TRAIN_REMOVAL, note: null, deadline_ms: null });
+          value = { entry: storedLanding(train.project_id, entry, hasPossibleMerge) };
+        }
         else if (parts[2] === "portfolio" && parts[3] === "overlaps" && parts[5] === "decide" && parts.length === 6 && method === "POST" && fixture.edits.size > 0) {
           assert.deepEqual(Object.keys(body).sort(), ["continues", "reason"], "a decision carries the quest that continues and the reason alone");
           const id = decodeURIComponent(parts[4]);
