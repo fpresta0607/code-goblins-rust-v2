@@ -13,6 +13,7 @@
  * variable travels only in the body of the request that sets it. */
 import { z } from "zod";
 import { createRequester } from "./client.ts";
+import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
 
 const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
@@ -430,6 +431,8 @@ export const questPlanSchema = z.object({
           title: z.string().min(1),
           phase: z.enum(["pending", "dispatching", "linked", "uncertain", "stopped"]),
           reason: z.string().min(1).nullable(),
+          assignment: assignmentSchema.nullish(),
+          waits_for: waitsForSchema.nullish(),
         }),
       ),
     }),
