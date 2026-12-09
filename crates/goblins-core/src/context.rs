@@ -289,6 +289,8 @@ pub struct TaskContext {
 #[derive(Serialize, Deserialize)]
 struct RecordedPack {
     request: RetrieveRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    query_cut_from_bytes: Option<usize>,
     pack: ContextPack,
 }
 
@@ -301,6 +303,8 @@ pub(crate) struct PackOrder {
     project_id: String,
     base: String,
     query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    query_cut_from_bytes: Option<usize>,
     is_review: bool,
 }
 impl PackOrder {
@@ -313,13 +317,24 @@ impl PackOrder {
         parts: &[&str],
         is_review: bool,
     ) -> Self {
+        let mut query = parts.join("\n").replace('\0', " ");
+        let mut query_cut_from_bytes = None;
+        if query.len() > MAX_QUERY_BYTES {
+            query_cut_from_bytes = Some(query.len());
+            let mut end = MAX_QUERY_BYTES;
+            while !query.is_char_boundary(end) {
+                end -= 1;
+            }
+            query.truncate(end);
+        }
         Self {
             task_id: task_id.to_owned(),
             stage_id: stage_id.to_owned(),
             chat_id: chat_id.to_owned(),
             project_id: project_id.to_owned(),
             base: base.to_owned(),
-            query: parts.join("\n"),
+            query,
+            query_cut_from_bytes,
             is_review,
         }
     }
@@ -944,23 +959,25 @@ impl ContextService {
         self.projects.put_context(project_id, request, writer).await
     }
 
-    pub(crate) async fn record(
+    async fn record(
         &self,
-        task_id: &str,
-        stage_id: &str,
-        chat_id: &str,
+        order: &PackOrder,
         request: &RetrieveRequest,
         pack: &ContextPack,
         scrubber: &Scrubber,
     ) -> Result<()> {
         let mut recorded = serde_json::to_value(RecordedPack {
             request: request.clone(),
+            query_cut_from_bytes: order.query_cut_from_bytes,
             pack: pack.clone().without_text(),
         })?;
         scrubber.scrub_json(&mut recorded);
         let recorded = recorded.to_string();
-        let (task_id, stage_id, chat_id) =
-            (task_id.to_owned(), stage_id.to_owned(), chat_id.to_owned());
+        let (task_id, stage_id, chat_id) = (
+            order.task_id.clone(),
+            order.stage_id.clone(),
+            order.chat_id.clone(),
+        );
         self.store
             .call(move |db, clock| {
                 db.execute(
@@ -1034,15 +1051,7 @@ impl ContextService {
         let scrubber = self.held_scrubber(&order.project_id).await?;
         let request = order.request();
         let pack = self.retrieve(request.clone(), &scrubber).await?;
-        self.record(
-            &order.task_id,
-            &order.stage_id,
-            &order.chat_id,
-            &request,
-            &pack,
-            &scrubber,
-        )
-        .await?;
+        self.record(order, &request, &pack, &scrubber).await?;
         Ok(scrubber.scrub(&render(&pack)))
     }
 
@@ -1628,6 +1637,23 @@ mod tests {
             assert_eq!(quoted(&format!("x{character}y")), format!("| x{escape}y\n"));
         }
         assert_eq!(quoted("a\tb"), "| a\tb\n");
+    }
+
+    #[test]
+    fn a_stage_query_past_its_limit_is_cut_at_a_character_and_the_cut_is_kept() {
+        let long = "\u{e9}".repeat(MAX_QUERY_BYTES / 2 + 7);
+        let title = "Rebuild\0the cache";
+        let order = PackOrder::new("t", "s", "c", "p", &"a".repeat(40), &[title, &long], false);
+
+        let request = order.request();
+
+        assert!(validate(&request).is_ok());
+        assert!(request.query.len() > MAX_QUERY_BYTES - 2);
+        assert!(request.query.starts_with("Rebuild the cache\n"));
+        assert_eq!(
+            order.query_cut_from_bytes,
+            Some(title.len() + 1 + long.len())
+        );
     }
 
     #[test]
