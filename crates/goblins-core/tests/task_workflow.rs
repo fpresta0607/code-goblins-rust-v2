@@ -429,6 +429,62 @@ impl Fixture {
         )
         .await;
     }
+    fn stand_in_request(&self, instruction: &str) -> CreateTask {
+        let folder = self.root.path().join("stand-in");
+        fs::create_dir_all(&folder).unwrap();
+        let agent = folder.join("acp_agent.py");
+        fs::write(&agent, STAND_IN_AGENT).unwrap();
+        let mut request = self.request();
+        request.instruction = instruction.into();
+        for profile in [&mut request.worker, &mut request.reviewer] {
+            profile.kind = HarnessKind::Acp;
+            profile.executable = "/usr/bin/python3".into();
+            profile.options.acp_arguments = vec![agent.to_str().unwrap().into(), "task".into()];
+            profile
+                .options
+                .sandbox
+                .runtime_readonly_paths
+                .push(folder.clone());
+        }
+        request
+    }
+    async fn run_stand_in(&self, kind: TaskStepKind) {
+        let task = self.wait_running(kind).await;
+        let step = task.steps.last().unwrap();
+        let chat = self
+            .chats
+            .status(step.chat_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        let turn = chat
+            .turns
+            .iter()
+            .find(|turn| Some(&turn.id) == step.turn_id.as_ref())
+            .unwrap();
+        let address = self
+            .sessions
+            .status(&turn.session_id)
+            .await
+            .unwrap()
+            .address
+            .unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(self.root.path().join("terminals.json")).unwrap())
+                .unwrap();
+        let descriptor = PathBuf::from(terminals[&address]["argv"][2].as_str().unwrap());
+        let code = run_wrapper(&descriptor).await.unwrap();
+        assert_eq!(
+            code,
+            0,
+            "{kind:?}: {}",
+            fs::read_to_string(descriptor.with_file_name("result.json")).unwrap_or_default()
+        );
+        self.finish_session(&address, code);
+        self.tick().await;
+    }
+    async fn checks(&self) -> Value {
+        serde_json::to_value(self.tasks.checks("task").await.unwrap()).unwrap()
+    }
     async fn reopened_tasks(&self) -> Arc<TaskService> {
         TaskService::open(
             self.sessions.clone(),
@@ -448,6 +504,60 @@ fn resources() -> ResourceRequest {
         ..Default::default()
     }
 }
+const STAND_IN_AGENT: &str = include_str!("fixtures/acp_agent.py");
+
+fn stand_in_agent_runs(fixture: &Fixture) -> bool {
+    let Ok(bwrap) = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
+    else {
+        return false;
+    };
+    Command::new(bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--ro-bind",
+            "/lib64",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--",
+            "/usr/bin/true",
+        ])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn stage_checks(report: &Value, kind: &str, nth: usize) -> Vec<Value> {
+    report["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|stage| stage["kind"] == kind)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {kind} stage {nth} in {report}"))["checks"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn named_check(checks: &[Value], id: &str) -> Value {
+    checks
+        .iter()
+        .find(|check| check["id"] == id)
+        .unwrap_or_else(|| panic!("no check {id} in {checks:?}"))
+        .clone()
+}
+
 const APPROVED: &str =
     r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
 
@@ -2204,6 +2314,195 @@ async fn the_ceo_sees_every_unlanded_ready_task_and_is_told_how_much_of_a_long_l
     assert_eq!(by_project.work.len(), everything.work.len());
     assert!(elsewhere.work.is_empty());
     assert_eq!(elsewhere.not_listed.live, 0);
+}
+
+#[tokio::test]
+async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repair_runs() {
+    let fixture = Fixture::new().await;
+    if !stand_in_agent_runs(&fixture) {
+        return;
+    }
+    commit_files(
+        &fixture.source,
+        &[(
+            ".goblins/rules.json",
+            r#"{"rules":[{"id":"no-banned","name":"No banned text","kind":"forbidden_text","text":"BANNED"}]}"#,
+        )],
+    );
+    fixture
+        .tasks
+        .create(fixture.stand_in_request(
+            "Add the notes file.\nimplement writes notes.txt: a BANNED word\nrepair writes notes.txt: a plain word",
+        ))
+        .await
+        .unwrap();
+    fixture.run_stand_in(TaskStepKind::Plan).await;
+    fixture.run_stand_in(TaskStepKind::Implement).await;
+
+    fixture.finish_gate(0).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    assert_eq!(task.repairs_used, 1);
+    let report = fixture.checks().await;
+    assert_eq!(report["tier"], "standard");
+    let verify = stage_checks(&report, "verify", 0);
+    let gate = named_check(&verify, task.steps[2].gate_id.as_deref().unwrap());
+    assert_eq!(gate["result"], "passed");
+    assert_eq!(gate["ran_by"], json!({"kind":"engine"}));
+    assert!(gate.get("commit").is_none(), "{gate}");
+    let rule = named_check(&verify, "no-banned");
+    assert_eq!(rule["result"], "failed");
+    assert_eq!(rule["name"], "No banned text");
+    assert_eq!(
+        rule["evidence"]["findings"],
+        json!(["notes.txt: 1 occurrence of \"BANNED\""])
+    );
+    assert_eq!(rule["evidence"]["receipt_id"], gate["id"]);
+    let acceptance = named_check(&verify, "acceptance-first");
+    assert_eq!(acceptance["result"], "not_run");
+    assert!(acceptance.get("evidence").is_none());
+    assert!(
+        acceptance["summary"]
+            .as_str()
+            .unwrap()
+            .contains("standard tier")
+    );
+    let repair = fixture.stored_task()["actions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["turn"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        repair.contains("notes.txt: 1 occurrence of \"BANNED\""),
+        "{repair}"
+    );
+
+    fixture.run_stand_in(TaskStepKind::Repair).await;
+    fixture.finish_gate(0).await;
+    fixture.run_stand_in(TaskStepKind::Review).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    let report = fixture.checks().await;
+    assert_eq!(
+        named_check(&stage_checks(&report, "verify", 1), "no-banned")["result"],
+        "passed"
+    );
+    let review = stage_checks(&report, "review", 0);
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0]["result"], "passed");
+    assert_eq!(
+        review[0]["ran_by"],
+        json!({"kind":"goblin","step_id":task.steps.last().unwrap().id})
+    );
+}
+
+#[tokio::test]
+async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides() {
+    const RULES: &str = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":2}}]}"#;
+    let lowered = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":0}}]}"#;
+    let raised = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":3}}]}"#;
+
+    let lowering = Fixture::new().await;
+    if !stand_in_agent_runs(&lowering) {
+        return;
+    }
+    commit_files(
+        &lowering.source,
+        &[
+            (".goblins/rules.json", RULES),
+            ("notes.txt", "TODO\nTODO\n"),
+        ],
+    );
+    lowering
+        .tasks
+        .create(lowering.stand_in_request(&format!(
+            "Correct the notes and record the lower count.\nimplement writes notes.txt: done\nimplement writes .goblins/rules.json: {lowered}"
+        )))
+        .await
+        .unwrap();
+    lowering.run_stand_in(TaskStepKind::Plan).await;
+    lowering.run_stand_in(TaskStepKind::Implement).await;
+    lowering.finish_gate(0).await;
+    lowering.run_stand_in(TaskStepKind::Review).await;
+    assert_eq!(lowering.active().await.state, TaskState::Ready);
+    let verify = stage_checks(&lowering.checks().await, "verify", 0);
+    let edit = named_check(&verify, "rules-file");
+    assert_eq!(edit["result"], "passed", "{edit}");
+    assert_eq!(named_check(&verify, "todo")["result"], "passed");
+
+    let raising = Fixture::new().await;
+    commit_files(
+        &raising.source,
+        &[
+            (".goblins/rules.json", RULES),
+            ("notes.txt", "TODO\nTODO\n"),
+        ],
+    );
+    raising
+        .tasks
+        .create(raising.stand_in_request(&format!(
+            "Correct the notes and record the higher count.\nimplement writes notes.txt: TODO TODO TODO\nimplement writes .goblins/rules.json: {raised}"
+        )))
+        .await
+        .unwrap();
+    raising.run_stand_in(TaskStepKind::Plan).await;
+    raising.run_stand_in(TaskStepKind::Implement).await;
+    raising.finish_gate(0).await;
+    let task = raising.active().await;
+    assert_eq!(
+        task.checking.as_ref().unwrap().tier,
+        CheckingTier::Mechanical
+    );
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&raising.checks().await, "verify", 0);
+    let edit = named_check(&verify, "rules-file");
+    assert_eq!(edit["result"], "failed", "{edit}");
+    let findings = edit["evidence"]["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding == "rule todo raises the count for notes.txt from 2 to 3"),
+        "{findings:?}"
+    );
+    assert_eq!(named_check(&verify, "todo")["result"], "failed");
+    let digest = findings
+        .iter()
+        .find_map(|finding| finding.as_str()?.split("content sha256 ").nth(1))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    raising.run_stand_in(TaskStepKind::Repair).await;
+    raising.finish_gate(0).await;
+    assert_eq!(raising.active().await.state, TaskState::NeedsAttention);
+
+    raising
+        .tasks
+        .rule_decisions()
+        .record("source", &digest)
+        .await
+        .unwrap();
+    let resumed = raising
+        .tasks
+        .resume("task", ResumeTask::default())
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, TaskState::Verifying);
+    raising.finish_gate(0).await;
+    raising.run_stand_in(TaskStepKind::Review).await;
+
+    assert_eq!(raising.active().await.state, TaskState::Ready);
+    let verify = stage_checks(&raising.checks().await, "verify", 2);
+    let edit = named_check(&verify, "rules-file");
+    assert_eq!(edit["result"], "passed", "{edit}");
+    assert!(edit["summary"].as_str().unwrap().contains(&digest));
+    assert_eq!(named_check(&verify, "todo")["result"], "passed");
 }
 
 #[tokio::test]

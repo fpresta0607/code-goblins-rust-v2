@@ -29,6 +29,7 @@ pub mod semantic_index;
 pub mod session;
 pub mod speech;
 pub mod state;
+pub mod task_checks;
 mod task_messages;
 pub mod tasks;
 pub mod terminal;

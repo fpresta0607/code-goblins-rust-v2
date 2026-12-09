@@ -17,9 +17,10 @@ use crate::{
     projects::{
         ManagedWorktree, ProjectService, RegisterProject, bounded_text, git_read, validate_id,
     },
-    rules::{self, FEATURE_PREFIX, RULES_PATH},
+    rules::{self, FEATURE_PREFIX, RULES_PATH, RuleDecisions},
     session::{SessionError, SessionService},
     state::{StateError, StateStore, now_ms},
+    task_checks::{self, CheckStore, PassedGate, QuestChecks},
     workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -390,6 +391,8 @@ pub struct TaskService {
     projects: Arc<ProjectService>,
     bridge: Arc<BridgeService>,
     store: StateStore,
+    check_store: CheckStore,
+    rule_decisions: RuleDecisions,
     operations: Mutex<()>,
     scheduler: Mutex<()>,
 }
@@ -416,6 +419,8 @@ impl TaskService {
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));")?;
             tx.commit()?;Ok(())
         }).await?;
+        let check_store = CheckStore::open(store.clone()).await?;
+        let rule_decisions = RuleDecisions::open(store.clone()).await?;
         let service = Arc::new(Self {
             sessions,
             chats,
@@ -423,6 +428,8 @@ impl TaskService {
             projects,
             bridge,
             store,
+            check_store,
+            rule_decisions,
             operations: Mutex::new(()),
             scheduler: Mutex::new(()),
         });
@@ -606,6 +613,36 @@ impl TaskService {
     }
     pub async fn get(&self, id: &str) -> Result<TaskRecord> {
         Ok(self.load(id).await?.record)
+    }
+
+    pub fn rule_decisions(&self) -> &RuleDecisions {
+        &self.rule_decisions
+    }
+
+    pub async fn checks(&self, id: &str) -> Result<QuestChecks> {
+        let task = self.load(id).await?;
+        let tier = task
+            .record
+            .checking
+            .as_ref()
+            .with_context(|| {
+                format!("task {id} was created before checking tiers, so it records no checks")
+            })?
+            .tier;
+        let written = self.check_store.read(id).await?;
+        let gates = self
+            .gates
+            .recorded(&task.record.worktree_project_id)
+            .await?
+            .into_iter()
+            .map(|gate| (gate.id.clone(), gate))
+            .collect();
+        Ok(task_checks::report(
+            tier,
+            &task.record.steps,
+            &written,
+            &gates,
+        ))
     }
 
     /// Call after SessionService, ChatService and GateService ticks. Release the
@@ -1296,21 +1333,56 @@ impl TaskService {
                         {
                             return self.restart_freshness(task);
                         }
-                        if task
+                        let worktree = task
                             .record
-                            .checking
+                            .worktree
                             .as_ref()
-                            .is_some_and(|checking| checking.tier < CheckingTier::Critical)
-                        {
-                            let decision = decision_on_diff(task).await?;
-                            if let Some(checking) = &mut task.record.checking {
-                                checking.raise(decision, &gate.id);
-                            }
-                        }
-                        task.record.gate_id = Some(gate.id);
-                        task.record.verified_fingerprint = gate.verified_fingerprint;
-                        self.add_chat(task, TaskStepKind::Review, String::new())
+                            .context("task worktree is missing")?
+                            .path
+                            .clone();
+                        let approved = self
+                            .rule_decisions
+                            .approved(&task.record.project_id)
                             .await?;
+                        let outcome = task_checks::check_passed_gate(PassedGate {
+                            worktree: &worktree,
+                            base: &task.spec.base,
+                            instruction: &task.spec.instruction,
+                            tiering: &task.spec.tiering,
+                            gate: &gate,
+                            approved: &approved,
+                        })
+                        .await?;
+                        let mut checks = outcome.checks;
+                        if let Some(checking) = &mut task.record.checking {
+                            checking.raise(outcome.decision, &gate.id);
+                            checks.extend(task_checks::tier_checks(checking.tier));
+                        }
+                        self.check_store
+                            .write(
+                                &task.record.id,
+                                &task.record.steps[index].id,
+                                &gate.id,
+                                &checks,
+                            )
+                            .await?;
+                        if outcome.failures.is_empty() {
+                            task.record.gate_id = Some(gate.id);
+                            task.record.verified_fingerprint = gate.verified_fingerprint;
+                            self.add_chat(task, TaskStepKind::Review, String::new())
+                                .await?;
+                        } else {
+                            let signature = digest(&("project_rules", &outcome.failures))?;
+                            self.repair(
+                                task,
+                                signature,
+                                format!(
+                                    "The project's rules failed on the verified content.\n{}",
+                                    outcome.failures.join("\n")
+                                ),
+                            )
+                            .await?;
+                        }
                     }
                     "stale" => self.restart_freshness(task)?,
                     "failed" => {
@@ -2087,27 +2159,6 @@ async fn tier_at_creation(request: &CreateTask, cwd: &Path) -> Result<TaskTier> 
     Ok(tier)
 }
 
-async fn decision_on_diff(task: &StoredTask) -> Result<checking::TierDecision> {
-    let worktree = &task
-        .record
-        .worktree
-        .as_ref()
-        .context("task worktree is missing")?
-        .path;
-    let changes = rules::changed_since(worktree, &task.spec.base).await?;
-    let mut risk_paths = task.spec.tiering.risk_paths.clone();
-    if let Some(bytes) = rules::read_at(worktree, &task.spec.base).await? {
-        risk_paths.extend(rules::parse(&bytes)?.risk_patterns());
-    }
-    Ok(checking::decide_for_classes(
-        classify(&task.spec.instruction),
-        &task.spec.tiering.classes,
-        &changes.paths,
-        changes.lines,
-        &risk_paths,
-    ))
-}
-
 fn restrict_review(profile: &mut ChatCreateRequest) {
     profile.options.restricted_review = true;
     match profile.kind {
@@ -2173,7 +2224,7 @@ fn clip(value: &str, limit: usize) -> String {
     value[..end].to_owned()
 }
 
-fn parse_review(value: &str) -> Result<TaskReview> {
+pub(crate) fn parse_review(value: &str) -> Result<TaskReview> {
     bounded_text(value, MAX_STAGE_TEXT, false)?;
     let review: TaskReview = serde_json::from_str(value.trim()).context(
         "review must end with the exact JSON verdict object; no verdict was inferred from prose",

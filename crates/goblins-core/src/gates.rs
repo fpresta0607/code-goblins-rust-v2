@@ -147,6 +147,17 @@ impl GateService {
             .map(|g| g.record)
             .collect())
     }
+    pub async fn recorded(&self, project_id: &str) -> Result<Vec<GateRecord>> {
+        Ok(self
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 ORDER BY id",
+                vec![project_id.to_owned()],
+            )
+            .await?
+            .into_iter()
+            .map(|gate| gate.record)
+            .collect())
+    }
     pub async fn get(&self, project_id: &str, id: &str) -> Result<GateRecord> {
         self.projects.get(project_id).await?;
         Ok(self

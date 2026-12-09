@@ -103,6 +103,31 @@ if mode.startswith('agent-'):
             fail(request, -32601, 'Method not found')
     sys.exit(0)
 
+if mode == 'task':
+    import re
+    reply(read('initialize'), protocolVersion=1)
+    reply(read('session/new'), sessionId='task-session')
+    prompt = read('session/prompt')
+    text = prompt['params']['prompt'][0]['text']
+    if 'Repair only the reported issue' in text:
+        stage = 'repair'
+    elif 'Implement the requested work' in text:
+        stage = 'implement'
+    elif 'independent READ-ONLY review' in text:
+        stage = 'review'
+    else:
+        stage = 'plan'
+    for wanted, name, content in re.findall(r'^(implement|repair) writes (\S+): (.*)$', text, re.M):
+        if wanted == stage:
+            target = Path(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content + '\n')
+    answers = {'plan': 'Plan: follow the instruction.', 'implement': 'Done.', 'repair': 'Repaired.',
+               'review': json.dumps({'verdict': 'approved', 'summary': 'The change does what was asked.', 'findings': []})}
+    update('task-session', answers[stage])
+    reply(prompt, stopReason='end_turn')
+    sys.exit(0)
+
 reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''

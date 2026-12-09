@@ -159,6 +159,11 @@ impl RulesFile {
                 rule.id()
             );
             ensure!(
+                !crate::task_checks::ENGINE_CHECK_IDS.contains(&rule.id()),
+                "{RULES_PATH}: the id {} is reserved for a check the engine runs",
+                rule.id()
+            );
+            ensure!(
                 !rule.name().trim().is_empty()
                     && rule.name().len() <= MAX_NAME_BYTES
                     && !rule.name().contains('\0'),
@@ -889,6 +894,10 @@ mod tests {
             (
                 serde_json::json!({"rules": [{"id": "a b", "name": "A", "kind": "fixed_files", "files": ["x"]}]}),
                 "needs a plain id",
+            ),
+            (
+                serde_json::json!({"rules": [{"id": "rules-file", "name": "A", "kind": "fixed_files", "files": ["x"]}]}),
+                "reserved for a check the engine runs",
             ),
         ];
         for (value, reason) in cases {

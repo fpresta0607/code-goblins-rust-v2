@@ -34,7 +34,8 @@ A task freezes its source commit, worker/reviewer configurations, check command,
 
 The task passes through planning, implementation, verification, optional repair, and independent review. Every coding/review stage has its own conversation. Review receives the task requirement, current diff, and test evidence; it cannot supply an arbitrary state transition. Its response must match the review verdict schema.
 
-A failed deterministic command or rejected review consumes the repair budget.
+A failed deterministic command, a failed project rule or a rejected review consumes the repair budget.
+The project's rules are read from `.goblins/rules.json` at the base commit and checked over the changed files where the gate passes, and their results are kept as check rows tied to that gate's receipt.
 The request's limits default to three per failure signature and three overall, and the task's checking tier caps them: one repair for mechanical work, two for standard, and three for deep and critical.
 The tier is chosen once when the task is created, and each passed gate decides again on the real diff and may only raise it, recording the raise.
 Repeated freshness changes have a separate bounded restart count.
