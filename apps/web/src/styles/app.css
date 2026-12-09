@@ -437,6 +437,10 @@
   }
 }
 
+@utility copied-note {
+  translate: -50% calc(-100% - var(--space-2));
+}
+
 @utility composer-dock {
   padding: 0 var(--composer-inset) var(--composer-inset);
 }

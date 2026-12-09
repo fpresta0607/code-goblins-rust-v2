@@ -10,6 +10,7 @@ import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
 import { CeoArea } from "./ceo-area";
+import { CopiedNote } from "./copied-note";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
@@ -20,6 +21,7 @@ import { TileView } from "./tile-view";
 import { PREFERENCES } from "./preferences";
 import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { useShellData, type ShellData } from "./use-shell-data";
+import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
 import { useTileArea } from "./use-tile-area";
@@ -50,6 +52,7 @@ export function ShellApp() {
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);
+  const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
@@ -160,6 +163,7 @@ export function ShellApp() {
     isPhone,
     tiles,
     dictation,
+    copyText: copied.copy,
     firstRun,
     tour,
     moveTour,
@@ -181,6 +185,7 @@ export function ShellApp() {
     <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
+  const copiedNote = copied.notice && <CopiedNote key={copied.notice.id} notice={copied.notice} onGone={copied.clearNotice} />;
   const ceoArea = (ceoView: "home" | "chat") => (
     <CeoArea
       chat={ceoChat}
@@ -200,6 +205,7 @@ export function ShellApp() {
       <ShellContext.Provider value={shell}>
         <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
+          {copiedNote}
         </div>
       </ShellContext.Provider>
     );
@@ -219,6 +225,7 @@ export function ShellApp() {
           onOpenCeo={() => setView("ceo")}
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
+        {copiedNote}
       </div>
     </ShellContext.Provider>
   );

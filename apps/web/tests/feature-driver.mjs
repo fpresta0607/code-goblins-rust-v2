@@ -378,6 +378,14 @@ async function perform(page, step) {
     await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
     return;
   }
+  if (step.kind === "select") {
+    const words = await page.getByText(step.text, { exact: true }).boundingBox();
+    await page.mouse.move(words.x + 2, words.y + words.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(words.x + words.width - 2, words.y + words.height / 2, { steps: 8 });
+    await page.mouse.up();
+    return;
+  }
   if (step.kind === "drag") {
     const title = await page.getByRole("region", { name: step.tile, exact: true }).locator("header").getByRole("heading", { name: step.tile, exact: true }).boundingBox();
     const over = await page.getByRole("region", { name: step.over, exact: true }).boundingBox();
@@ -395,6 +403,7 @@ function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
   if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
   if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
+  if (step.kind === "select") return `selecting ${step.text}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
 }
 
@@ -429,6 +438,7 @@ export async function driveFeature(browser, id, { theme, width, out }) {
     serviceWorkers: "block",
     storageState: { cookies: [], origins: [{ origin, localStorage: [{ name: THEME_STORAGE_KEY, value: theme }] }] },
   });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(error.message));
   page.on("console", (message) => {

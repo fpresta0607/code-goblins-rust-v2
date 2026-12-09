@@ -8,6 +8,7 @@ import type { Decisions } from "../use-decisions";
 import type { Chat, Project, WorkspaceClient } from "../workspace-api";
 import type { CrewMember, CrewSources } from "./crew-model";
 import type { TourEvent, TourState } from "./tour-model";
+import type { CopiedPoint } from "./use-copy-on-select";
 import type { Dictation } from "./use-dictation";
 import type { FirstRun } from "./use-first-run";
 import type { TileArea } from "./use-tile-area";
@@ -32,6 +33,7 @@ export type Shell = {
   isPhone: boolean;
   tiles: TileArea;
   dictation: Dictation;
+  copyText: (text: string, at: CopiedPoint) => Promise<void>;
   firstRun: FirstRun;
   tour: TourState;
   moveTour: (event: TourEvent) => void;
