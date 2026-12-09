@@ -1602,7 +1602,7 @@ async fn terminal_ticket(
             observe,
             cols: r.cols,
             rows: r.rows,
-            phone_id: phone.map(|Extension(PhoneCaller(device))| device.id),
+            phone: phone.map(|Extension(PhoneCaller(device))| device),
         },
     );
     Ok(Json(
@@ -1647,13 +1647,17 @@ async fn terminal_ws(
             anyhow::anyhow!("terminal ticket expired or belongs to another session").into(),
         );
     }
-    if ticket.phone_id.is_some() != arrived_on_phone.is_some() {
+    if ticket.phone.is_some() != arrived_on_phone.is_some() {
         return Err(anyhow::anyhow!("terminal ticket was issued to another client").into());
     }
-    let ended = match &ticket.phone_id {
-        Some(phone) => c.app.phone_sessions.handle(phone),
+    let ended = match &ticket.phone {
+        Some(phone) => c.app.phone_sessions.hold(phone),
         None => CancellationToken::new(),
     };
+    let activity = ticket.phone.map(|phone| PhoneActivity {
+        app: c.app.clone(),
+        device_id: phone.id,
+    });
     if ended.is_cancelled() {
         return Err(anyhow::anyhow!("terminal ticket belongs to a revoked phone").into());
     }
@@ -1666,7 +1670,28 @@ async fn terminal_ws(
         .protocols(["goblins-terminal"])
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| terminal_socket(socket, reader, writer, ended)))
+        .on_upgrade(move |socket| terminal_socket(socket, reader, writer, ended, activity)))
+}
+
+struct PhoneActivity {
+    app: std::sync::Arc<crate::application::Application>,
+    device_id: String,
+}
+
+impl PhoneActivity {
+    async fn note(&self) {
+        if self.app.phone_sessions.touched(&self.device_id)
+            && let Err(error) = self.app.phone_devices.touch(self.device_id.clone()).await
+        {
+            eprintln!("phone last seen: {error}");
+        }
+    }
+}
+
+async fn noted(activity: &Option<PhoneActivity>) {
+    if let Some(activity) = activity {
+        activity.note().await;
+    }
 }
 
 async fn terminal_socket(
@@ -1674,6 +1699,7 @@ async fn terminal_socket(
     mut reader: terminal::TerminalReader,
     writer: terminal::TerminalWriter,
     ended: CancellationToken,
+    activity: Option<PhoneActivity>,
 ) {
     let (mut sink, mut source) = socket.split();
     loop {
@@ -1687,13 +1713,14 @@ async fn terminal_socket(
             input=source.next()=>{
                 match input {
                     Some(Ok(Message::Text(text)))=>{
+                        noted(&activity).await;
                         let Ok(input)=serde_json::from_str::<TerminalInput>(&text) else {break};
                         let closes=matches!(input,TerminalInput::Close);
                         if writer.send(input).await.is_err()||closes {break;}
                         continue;
                     },
-                    Some(Ok(Message::Ping(data)))=>Some(Message::Pong(data)),
-                    Some(Ok(Message::Pong(_)))=>continue,
+                    Some(Ok(Message::Ping(data)))=>{noted(&activity).await; Some(Message::Pong(data))},
+                    Some(Ok(Message::Pong(_)))=>{noted(&activity).await; continue},
                     _=>None,
                 }
             }

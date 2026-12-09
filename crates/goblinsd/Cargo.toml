@@ -27,6 +27,7 @@ qrcode = { version = "0.15", default-features = false, features = ["std", "svg"]
 agent-client-protocol = { version = "=5.6.1", features = ["process"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rusqlite.workspace = true
 tempfile.workspace = true
 tower.workspace = true

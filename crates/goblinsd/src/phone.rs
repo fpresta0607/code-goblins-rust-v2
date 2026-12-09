@@ -431,7 +431,8 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
     let Some(device) = caller else {
         return next.run(request).await;
     };
-    let ended = app.phone_sessions.handle(&device.id);
+    app.phone_sessions.seen(&device);
+    let held = device.clone();
     request.extensions_mut().insert(Client::Phone {
         device_id: device.id.clone(),
     });
@@ -445,6 +446,7 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
     if !is_stream {
         return response;
     }
+    let ended = app.phone_sessions.hold(&held);
     let (parts, body) = response.into_parts();
     Response::from_parts(
         parts,

@@ -17,9 +17,9 @@ const CODE_LIFETIME_MS: i64 = 10 * 60 * 1000;
 const WRONG_TRIES_THAT_VOID_A_CODE: i64 = 5;
 const BLIND_FAILURES_THAT_SLOW_PAIRING: i64 = 20;
 const BLIND_FAILURE_WINDOW_MS: i64 = 10 * 60 * 1000;
-const IDLE_LIFETIME_MS: i64 = 7 * DAY_MS;
+pub const IDLE_LIFETIME_MS: i64 = 7 * DAY_MS;
 const ABSOLUTE_LIFETIME_MS: i64 = 30 * DAY_MS;
-const LAST_SEEN_RESOLUTION_MS: i64 = 60 * 1000;
+pub const LAST_SEEN_RESOLUTION_MS: i64 = 60 * 1000;
 const MAX_LABEL_BYTES: usize = 128;
 const MAX_DEVICE_ROWS: i64 = 1024;
 const SECRET_BYTES: usize = 32;
@@ -381,6 +381,19 @@ impl PhoneDevices {
                     params![cookie, now, now.saturating_sub(IDLE_LIFETIME_MS)],
                     |r| r.get(0),
                 )?)
+            })
+            .await
+    }
+
+    pub async fn touch(&self, id: String) -> Result<()> {
+        self.0
+            .call(move |db, clock| {
+                db.execute(
+                    "UPDATE mobile_devices_v1 SET last_seen_at_ms=?2
+                     WHERE id=?1 AND kind='owner_phone' AND status='paired' AND last_seen_at_ms<?2",
+                    params![id, clock.now_ms()],
+                )?;
+                Ok(())
             })
             .await
     }

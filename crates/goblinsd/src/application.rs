@@ -83,7 +83,7 @@ pub(crate) struct TerminalTicket {
     pub observe: bool,
     pub cols: u16,
     pub rows: u16,
-    pub phone_id: Option<String>,
+    pub phone: Option<goblins_core::phone_devices::PhoneDevice>,
 }
 
 pub(crate) struct LaunchCodes {
@@ -425,7 +425,7 @@ impl Application {
             mobile,
             phone: crate::phone_listener::PhoneListener::new(sessions.store.clone()),
             phone_devices: goblins_core::phone_devices::PhoneDevices::new(sessions.store.clone()),
-            phone_sessions: crate::phone_sessions::PhoneSessions::default(),
+            phone_sessions: crate::phone_sessions::PhoneSessions::new(Arc::new(SystemClock)),
             catalog,
             agents,
             environment,
@@ -456,7 +456,7 @@ impl Application {
         self.tickets
             .lock()
             .await
-            .retain(|_, ticket| ticket.phone_id.as_deref() != Some(id.as_str()));
+            .retain(|_, ticket| ticket.phone.as_ref().is_none_or(|phone| phone.id != id));
         Ok(revoked)
     }
 
