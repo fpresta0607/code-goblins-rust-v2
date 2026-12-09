@@ -49,7 +49,7 @@ pub struct BridgeScope {
     pub server_ids: BTreeSet<String>,
     #[serde(default)]
     pub browser_ids: BTreeSet<String>,
-    /// Reviewers can read context but cannot change it or invoke external tools.
+    /// Reviewers cannot change context or invoke external tools, but can look at and act on their quest's own screen.
     #[serde(default)]
     pub read_only: bool,
 }

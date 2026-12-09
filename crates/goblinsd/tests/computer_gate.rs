@@ -130,16 +130,21 @@ impl Fixture {
     }
 
     async fn look(&self) -> anyhow::Result<Value> {
+        self.computer(
+            &Self::scope(),
+            json!({"operation_id": "look-1", "target": {"screen": true}, "action": "screenshot"}),
+        )
+        .await
+    }
+
+    async fn computer(&self, scope: &BridgeScope, arguments: Value) -> anyhow::Result<Value> {
         self.application
             .bridge
             .call(
-                &Self::scope(),
+                scope,
                 AgentToolCall {
                     name: "goblins_computer".into(),
-                    arguments: json!({"operation_id": "look-1", "target": {"screen": true}, "action": "screenshot"})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
+                    arguments: arguments.as_object().unwrap().clone(),
                 },
             )
             .await
@@ -230,4 +235,58 @@ async fn test_agent_without_tool_images_gets_no_computer_tools() {
             .join("state/screens/main/quest-1/x11/X47")
             .exists()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_read_only_review_scope_looks_at_and_acts_on_its_own_quests_screen_only() {
+    let f = Fixture::new().await;
+    f.application
+        .computer
+        .record_tool_pictures("fixture-agent", "1.0.0", true)
+        .await
+        .unwrap();
+    let review = |project_id: &str| BridgeScope {
+        project_id: project_id.into(),
+        read_only: true,
+        ..Fixture::scope()
+    };
+    let screens = f.root.path().join("state/screens/main");
+
+    let looked = f
+        .computer(
+            &review("quest-1"),
+            json!({"operation_id": "review-look", "target": {"screen": true}, "action": "screenshot"}),
+        )
+        .await
+        .unwrap();
+    let clicked = f
+        .computer(
+            &review("quest-1"),
+            json!({"operation_id": "review-click", "target": {"screen": true}, "action": "click", "x": 5, "y": 5}),
+        )
+        .await
+        .unwrap();
+    let named_another = f
+        .computer(
+            &review("quest-1"),
+            json!({"operation_id": "review-other", "target": {"screen": true, "project_id": "quest-2"}, "action": "screenshot"}),
+        )
+        .await;
+    let no_quest = f
+        .computer(
+            &review("main"),
+            json!({"operation_id": "review-main", "target": {"screen": true}, "action": "screenshot"}),
+        )
+        .await;
+
+    assert_eq!(looked["state"], "complete", "{looked}");
+    assert!(looked["picture"]["sha256"].is_string(), "{looked}");
+    assert_eq!(clicked["state"], "complete", "{clicked}");
+    assert!(screens.join("quest-1/x11/X47").exists());
+    let named_another = named_another.unwrap_err().to_string();
+    assert!(named_another.contains("own screen"), "{named_another}");
+    let no_quest = no_quest.unwrap_err().to_string();
+    assert!(no_quest.contains("belongs to a quest"), "{no_quest}");
+    assert!(!screens.join("quest-2").exists());
+    assert!(!screens.join("main").exists());
 }
