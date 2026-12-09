@@ -689,6 +689,7 @@ impl IntoResponse for ApiError {
             || self.0.is::<goblins_core::gates::CriticalMergeRefused>()
             || self.0.is::<goblins_core::tasks::LandingRefused>()
             || self.0.is::<goblins_core::projects::IgnoredFilesKept>()
+            || self.0.is::<goblins_core::gates::MergeHeld>()
         {
             StatusCode::CONFLICT
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::away::AwayError>() {

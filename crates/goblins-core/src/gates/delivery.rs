@@ -56,6 +56,8 @@ pub struct MergeRecord {
     pub error: Option<String>,
     pub fence: u64,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_onto: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,9 +253,11 @@ impl GateService {
                 record.state = "committed".into();
                 record.head = Some(head);
             }
-            Err(_) => {
+            Err(error) => {
                 record.state = "uncertain".into();
-                record.error=Some("commit stopped after durable intent; inspect Git status and log before another commit".into());
+                record.error = Some(format!(
+                    "commit stopped after durable intent; inspect Git status and log before another commit: {error:#}"
+                ));
             }
         }
         self.save_delivery(
@@ -461,6 +465,26 @@ impl GateService {
             .store
             .call(move |db, _| crate::tasks::checkout_owner(db, &merged))
             .await?;
+        let mut held = vec![project_id.to_owned()];
+        held.extend(owners.iter().map(|owner| owner.project_id.clone()));
+        if let Some((project_id, hold)) = self
+            .store
+            .call(move |db, _| {
+                for project_id in held {
+                    if let Some(hold) = crate::tasks::read_hold(db, &project_id)? {
+                        return Ok(Some((project_id, hold)));
+                    }
+                }
+                Ok(None)
+            })
+            .await?
+        {
+            return Err(MergeHeld {
+                project_id,
+                reason: hold.reason,
+            }
+            .into());
+        }
         let decisions = RuleDecisions::open(self.store.clone()).await?;
         for owner in owners {
             let tier = owner
@@ -534,6 +558,7 @@ impl GateService {
             error: None,
             fence: 0,
             created_at_ms: now_ms(),
+            merged_onto: None,
         };
         record.fence = self
             .delivery_intent(
@@ -597,14 +622,22 @@ impl GateService {
                 "PR HEAD changed while merging"
             );
             Ok::<_, anyhow::Error>(if observed["state"] == "MERGED" {
-                "merged"
+                (
+                    "merged",
+                    observed["mergeCommit"]["oid"].as_str().map(str::to_owned),
+                )
             } else {
-                "requested"
+                ("requested", None)
             })
         }
         .await;
         match result {
-            Ok(state) => record.state = state.into(),
+            Ok((state, commit)) => {
+                record.state = state.into();
+                if let Some(commit) = commit {
+                    record.merged_onto = self.base_of_merge(source, &commit).await;
+                }
+            }
             Err(_) => {
                 record.state = "uncertain".into();
                 record.error=Some("merge outcome is unconfirmed; inspect the PR or merge queue before another request".into());
@@ -635,6 +668,9 @@ impl GateService {
                 record.error=Some("PR HEAD changed after the request; the previous verification does not cover it".into());
             } else if observed["state"] == "MERGED" {
                 record.state = "merged".into();
+                if let Some(commit) = observed["mergeCommit"]["oid"].as_str() {
+                    record.merged_onto = self.base_of_merge(repo.source_checkout(), commit).await;
+                }
             }
             self.save_delivery(
                 "merge",
@@ -695,7 +731,7 @@ impl GateService {
             }))
     }
 
-    async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
+    pub(super) async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
         let repo = repo.clone();
         let fingerprint =
             tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
@@ -705,7 +741,7 @@ impl GateService {
         );
         Ok(())
     }
-    async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
+    pub(super) async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
         self.store
             .call(move |db, _| {
                 crate::away::require_readable(db)?;
@@ -724,7 +760,7 @@ impl GateService {
             .await?;
         Ok(())
     }
-    async fn delivery_intent(
+    pub(super) async fn delivery_intent(
         &self,
         kind: &str,
         project: &str,
@@ -771,7 +807,7 @@ impl GateService {
             })
             .await?)
     }
-    async fn delivery_record(
+    pub(super) async fn delivery_record(
         &self,
         kind: &str,
         project: &str,
@@ -783,7 +819,13 @@ impl GateService {
             saved.map(|(digest,text)|Ok((digest,serde_json::from_str(&text)?))).transpose()
         }).await?)
     }
-    async fn save_delivery(&self, kind: &str, project: &str, id: &str, data: Value) -> Result<()> {
+    pub(super) async fn save_delivery(
+        &self,
+        kind: &str,
+        project: &str,
+        id: &str,
+        data: Value,
+    ) -> Result<()> {
         let (kind, project, id) = (kind.to_owned(), project.to_owned(), id.to_owned());
         self.store.call(move|db,_| {db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,data.to_string()])?;Ok(())}).await?;
         Ok(())
@@ -797,7 +839,7 @@ async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {
             "view",
             url,
             "--json",
-            "url,headRefOid,isDraft,state,autoMergeRequest",
+            "url,headRefOid,isDraft,state,autoMergeRequest,mergeCommit",
         ]),
         64 * 1024,
         Duration::from_secs(30),
@@ -806,7 +848,7 @@ async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {
     .checked()?;
     Ok(serde_json::from_slice(&output)?)
 }
-fn private_text(directory: &Path, text: &str) -> Result<PathBuf> {
+pub(super) fn private_text(directory: &Path, text: &str) -> Result<PathBuf> {
     use std::io::Write;
     let path = directory.join(format!("{}.txt", Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();

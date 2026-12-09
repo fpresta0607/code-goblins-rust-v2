@@ -163,6 +163,12 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("GET", "/v2/merge-train", Reach::Phone),
     ("GET", "/v2/merge-train/{id}", Reach::Phone),
     ("POST", "/v2/merge-train/{id}/remove", Reach::Phone),
+    ("POST", "/v2/projects/{id}/merge-train/hold", Reach::Denied),
+    (
+        "POST",
+        "/v2/projects/{id}/merge-train/release",
+        Reach::Denied,
+    ),
     ("GET", "/v2/projects", Reach::Phone),
     ("POST", "/v2/projects", Reach::Denied),
     ("GET", "/v2/projects/{id}/quick-connect/ssh", Reach::Phone),

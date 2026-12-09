@@ -684,7 +684,11 @@ pub(crate) fn record_landing(
     now: i64,
 ) -> Result<i64, AwayError> {
     request.validate()?;
-    let stretch = read_switch(db)?.ceo_may_decide()?.clone();
+    let switch = read_switch(db)?;
+    let stretch = match &switch {
+        Switch::TurningOff { stretch, .. } => stretch.clone(),
+        switch => switch.ceo_may_decide()?.clone(),
+    };
     Ok(record_once(
         db,
         &stretch,

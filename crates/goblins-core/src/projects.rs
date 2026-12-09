@@ -1998,6 +1998,25 @@ impl ProjectService {
                 .into());
             }
         }
+        record.state = "cleanup_pending".into();
+        let intent = record.clone();
+        let data = serde_json::to_string(&intent)?;
+        let decided = self
+            .store
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                let decided = crate::away::read_switch(&tx)?.owners_step("Removing a worktree");
+                if decided.is_ok() {
+                    tx.execute(
+                        "UPDATE managed_worktrees_v1 SET data=?3 WHERE project_id=?1 AND id=?2",
+                        params![intent.project_id, intent.id, data],
+                    )?;
+                    tx.commit()?;
+                }
+                Ok(decided)
+            })
+            .await?;
+        decided.map_err(crate::away::AwayError::from)?;
         let output = git_read(
             &source,
             &[

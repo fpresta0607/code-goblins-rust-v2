@@ -870,11 +870,13 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     f.tick().await;
     f.task("notes", "ready");
     f.task("merge", "ready");
+    f.task("unbased", "ready");
     f.sql()
         .execute_batch(&format!(
             "INSERT INTO merge_train_ends_v1(entry_id,task_id,project_id,state,reason) VALUES
                 ('land-notes','notes','{PROJECT}','landed',NULL),
-                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed')"
+                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed'),
+                ('land-unbased','unbased','{PROJECT}','landed','the base it was verified on could not be read')"
         ))
         .unwrap();
 
@@ -890,6 +892,7 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     for line in [
         r#"- Task notes "Title of notes" in project source landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."#,
         r#"- Task merge "Title of merge" in project source has a landing outcome that could not be confirmed: "the merge outcome could not be confirmed". Nothing is retried, and its project's merge train holds until the owner inspects and removes the entry."#,
+        r#"- Task unbased "Title of unbased" in project source landed: its pull request merged, but "the base it was verified on could not be read". Its worktree stays until the owner removes it."#,
     ] {
         assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
     }

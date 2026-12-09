@@ -249,7 +249,7 @@ impl Fixture {
             kind: HarnessKind::Codex,
             executable: "/bin/true".into(),
             cwd: self.source.clone(),
-            model: None,
+            model: Some("fixture-worker".into()),
             resources: resources(),
             priority: 0,
             environment: Default::default(),
@@ -257,6 +257,7 @@ impl Fixture {
         };
         let mut reviewer = profile.clone();
         reviewer.id = "review-template".into();
+        reviewer.model = Some("fixture-reviewer".into());
         CreateTask {
             id: "task".into(),
             project_id: "source".into(),
@@ -267,6 +268,7 @@ impl Fixture {
             reviewer,
             implementer: None,
             repairer: None,
+            adversary: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {
@@ -493,6 +495,9 @@ impl Fixture {
             profile.executable = agent.clone();
             profile.options.acp_arguments = vec!["task".into()];
         }
+        request.worker.model = None;
+        request.reviewer.model = None;
+        request.reviewer.options.acp_arguments = vec!["task".into(), "review".into()];
         request
     }
     async fn run_stand_in(&self, kind: TaskStepKind) {
@@ -951,6 +956,7 @@ async fn stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_too
         ],
     });
     request.reviewer = request.worker.clone();
+    request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
     fixture
         .finish_chat(TaskStepKind::Plan, Some("Plan the isolated work."))
@@ -1396,6 +1402,8 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
         profile.executable = "/usr/bin/python3".into();
         profile.options.acp_arguments = vec!["-c".into(), ADAPTER.into(), profile.id.clone()];
     }
+    request.worker.model = None;
+    request.reviewer.model = None;
     request.gate.argv = vec![
         "/usr/bin/python3".into(),
         "-c".into(),
@@ -3877,6 +3885,52 @@ async fn a_gate_builds_through_a_tool_store() {
 }
 
 #[tokio::test]
+async fn a_reviewer_on_the_implementers_harness_and_model_is_refused_at_creation() {
+    let fixture = Fixture::new().await;
+    let mut same_as_worker = fixture.request();
+    same_as_worker.reviewer.model = same_as_worker.worker.model.clone();
+    let mut same_as_implementer = fixture.request();
+    let mut implementer = same_as_implementer.worker.clone();
+    implementer.model = Some("fixture-reviewer".into());
+    same_as_implementer.implementer = Some(implementer);
+
+    let refusals = [
+        fixture.tasks.create(same_as_worker).await.unwrap_err(),
+        fixture.tasks.create(same_as_implementer).await.unwrap_err(),
+    ];
+    let created = fixture.tasks.create(fixture.request()).await;
+
+    for refusal in refusals {
+        assert!(
+            refusal.to_string().contains(
+                "the reviewer must run on a different harness or model than the implementer"
+            ),
+            "{refusal:#}"
+        );
+    }
+    assert!(created.is_ok(), "{created:?}");
+}
+
+#[tokio::test]
+async fn an_adversary_on_the_implementers_agent_is_refused_at_creation() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    let mut adversary = request.worker.clone();
+    adversary.id = "adversary-template".into();
+    adversary.model = None;
+    request.adversary = Some(adversary);
+
+    let refused = fixture.tasks.create(request).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains(
+            "the adversary must run on a different harness or model than the implementer"
+        ),
+        "{refused:#}"
+    );
+}
+
+#[tokio::test]
 async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps_its_pack() {
     let fixture = Fixture::new().await;
     fs::create_dir_all(fixture.source.join(".goblins/notes")).unwrap();
@@ -3955,6 +4009,7 @@ async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps
         ],
     });
     request.reviewer = request.worker.clone();
+    request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
     let stage_scope = |chat: &str| -> BridgeScope {
         let raw: String = Connection::open(&fixture.database)

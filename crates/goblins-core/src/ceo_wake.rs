@@ -1153,6 +1153,9 @@ fn landing_end(end: &LandingEnd) -> String {
     );
     let reason = end.reason.as_deref().map(quoted).unwrap_or_default();
     match end.state.as_str() {
+        "landed" if end.reason.is_some() => format!(
+            "{task} landed: its pull request merged, but {reason}. Its worktree stays until the owner removes it."
+        ),
         "landed" => format!(
             "{task} landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."
         ),

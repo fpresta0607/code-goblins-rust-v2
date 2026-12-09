@@ -238,6 +238,10 @@ fn agent() -> Value {
     json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()})
 }
 
+fn review_agent() -> Value {
+    json!({"selection":{"mode":"explicit","profile_id":"fixture-review"},"resources":small_resources()})
+}
+
 fn git(project: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -306,11 +310,12 @@ impl Fixture {
             .await;
         let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
         let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        let review_profile = json!({"id":"fixture-review","label":"Fixture review","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/cat","capabilities":["structured_chat","streaming","resume","review","mcp_tools"]});
         fixture
             .ok(
                 "POST",
                 "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile,review_profile]}}),
             )
             .await;
         fixture
@@ -531,7 +536,7 @@ impl Fixture {
             "POST",
             "/v2/tasks",
             json!({"id":id,"project_id":"project","title":"Check the notes","instruction":instruction,
-                "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}}),
+                "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}}),
         )
         .await["task"]
             .clone()
@@ -553,7 +558,7 @@ impl Fixture {
             "POST",
             "/v2/tasks",
             json!({"id":"sign-in","project_id":"project","title":"Fix the sign-in","instruction":"Fix the sign-in check.",
-                "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},
+                "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},
                 "touches":["src/auth/login.rs"]}),
         )
         .await;
@@ -703,7 +708,7 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         "POST",
         "/v2/tasks",
         json!({"id":"deep","project_id":"project","title":"Check the notes","instruction":"Check the notes and change nothing.",
-            "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
+            "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
     )
     .await;
     f.settle_stage("deep", TaskStepKind::Plan, "Read the notes.")
@@ -747,8 +752,9 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         )
         .await;
     assert_eq!(land_status, StatusCode::CONFLICT, "{refused}");
+    let reason = refused["error"].as_str().unwrap();
     assert!(
-        refused["error"].as_str().unwrap().contains("deep tier"),
+        reason.contains("tier:acceptance-first") && !reason.contains("deep tier"),
         "{refused}"
     );
 }
@@ -850,6 +856,86 @@ async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its
     assert_eq!(other_status, StatusCode::BAD_REQUEST);
     assert_eq!(removed_status, StatusCode::OK, "{removed}");
     assert_eq!(removed["entry"]["state"], "removed");
+}
+
+#[tokio::test]
+async fn test_owner_holds_a_train_with_a_plain_reason_and_releases_it_through_the_routes() {
+    let f = Fixture::new().await;
+    let reason = format!("the default branch is broken {}", "x".repeat(995));
+
+    let (held_status, held) = f
+        .call(
+            "POST",
+            "/v2/projects/project/merge-train/hold",
+            Some(json!({"reason": reason})),
+        )
+        .await;
+    let listed = f
+        .call("GET", "/v2/merge-train?project=project", None)
+        .await
+        .1;
+    let (released_status, released) = f
+        .call(
+            "POST",
+            "/v2/projects/project/merge-train/release",
+            Some(json!({})),
+        )
+        .await;
+    let after = f
+        .call("GET", "/v2/merge-train?project=project", None)
+        .await
+        .1;
+
+    assert_eq!(reason.len(), 1024);
+    assert_eq!(held_status, StatusCode::OK, "{held}");
+    assert_eq!(held["hold"]["reason"], reason);
+    assert!(held["hold"]["held_at_ms"].is_i64(), "{held}");
+    assert_eq!(listed["hold"], held["hold"]);
+    assert_eq!(released_status, StatusCode::OK, "{released}");
+    assert_eq!(released, json!({"hold": null}));
+    assert_eq!(after["hold"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_hold_refuses_a_reason_that_is_not_one_plain_line() {
+    let f = Fixture::new().await;
+    let refused = [
+        "the branch\nis broken".to_owned(),
+        "the branch\ris broken".to_owned(),
+        "the branch\tis broken".to_owned(),
+        "the branch \u{1b}[31mis broken".to_owned(),
+        "the branch \u{85}is broken".to_owned(),
+        "the branch \u{202e}nekorb si".to_owned(),
+        "the branch \u{2066}is broken".to_owned(),
+        "the branch \u{200e}is broken".to_owned(),
+        "the branch \u{200b}is broken".to_owned(),
+        "the branch \u{2028}is broken".to_owned(),
+        "the branch\u{0}".to_owned(),
+        String::new(),
+        "   ".to_owned(),
+        "x".repeat(1025),
+    ];
+
+    for reason in refused {
+        let (status, body) = f
+            .call(
+                "POST",
+                "/v2/projects/project/merge-train/hold",
+                Some(json!({"reason": reason})),
+            )
+            .await;
+        let listed = f
+            .call("GET", "/v2/merge-train?project=project", None)
+            .await
+            .1;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reason:?}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("one line"),
+            "{reason:?}: {body}"
+        );
+        assert_eq!(listed["hold"], Value::Null, "{reason:?}");
+    }
 }
 
 #[tokio::test]
@@ -1102,7 +1188,7 @@ async fn a_critical_merge_decision_is_refused_to_anyone_but_the_owner() {
 async fn a_planned_node_names_the_kind_of_its_first_stage() {
     let f = Fixture::new().await;
     let template = json!({"project_id":"project","title":"Check the notes","instruction":"Check the notes.",
-        "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}});
+        "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}});
     f.ok(
         "POST",
         "/v2/portfolio/plans",
@@ -1235,13 +1321,13 @@ async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_polic
         disk_bytes: 0,
         ..Default::default()
     };
-    let profile = |id: &str| ChatCreateRequest {
+    let profile = |id: &str, model: &str| ChatCreateRequest {
         id: id.into(),
         title: None,
         kind: HarnessKind::Codex,
         executable: "/bin/true".into(),
         cwd: project.clone(),
-        model: None,
+        model: Some(model.into()),
         resources: resources(),
         priority: 0,
         environment: Default::default(),
@@ -1255,10 +1341,11 @@ async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_polic
             title: "Check the notes".into(),
             instruction: "Check the notes and change nothing.".into(),
             base: "HEAD".into(),
-            worker: profile("unrouted-worker"),
-            reviewer: profile("unrouted-review"),
+            worker: profile("unrouted-worker", "build"),
+            reviewer: profile("unrouted-review", "review"),
             implementer: None,
             repairer: None,
+            adversary: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {

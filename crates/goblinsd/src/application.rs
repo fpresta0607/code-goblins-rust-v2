@@ -267,6 +267,8 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
+        let git = crate::setup::version_of(std::path::Path::new("git")).await;
+        goblins_core::gates::train_git_version(git.as_deref())?;
         let secrets = StoreChoice::Recorded {
             fallback: sessions.state_dir.join("secrets"),
             record: sessions.state_dir.join("secret-store.json"),
@@ -871,6 +873,7 @@ impl Application {
                 }
             })
             .unwrap_or_default();
+        let adversary_template = request.reviewer.clone();
         let exclude = routing.values().cloned().collect::<Vec<_>>();
         let reviewer_policy = policy
             .as_ref()
@@ -888,6 +891,30 @@ impl Application {
             .await?;
         if let Some(choice) = review_choice {
             routing.insert("review".into(), choice);
+        }
+        let mut adversary = None;
+        if let Some(policy) = policy.as_ref().filter(|_| auto_reviewer) {
+            let order = policy.adversary_order();
+            let implementer = routing
+                .get("implement")
+                .or_else(|| routing.get("plan"))
+                .cloned()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let (agent, choice) = self
+                .resolve_task_agent(
+                    adversary_template.chat(
+                        format!("{}-adversary-template", request.id),
+                        request.project_id.clone(),
+                    ),
+                    Capability::Review,
+                    Some((policy, &order, &implementer)),
+                )
+                .await?;
+            adversary = Some(agent);
+            if let Some(choice) = choice {
+                routing.insert("adversarial_test".into(), choice);
+            }
         }
         let gate = RunGate {
             id: "verify".into(),
@@ -913,6 +940,7 @@ impl Application {
                 reviewer,
                 implementer,
                 repairer,
+                adversary,
                 skills,
                 routing,
                 gate,
