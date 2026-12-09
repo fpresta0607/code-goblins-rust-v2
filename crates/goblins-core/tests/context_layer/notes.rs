@@ -127,17 +127,18 @@ async fn agent_notes_are_marked_capped_and_one_per_task() {
     assert!(pinned.pinned);
     assert_eq!(pinned.author, NoteAuthor::Agent);
     assert_eq!(pinned.task_id.as_deref(), Some("task-a"));
-    let refusal = past_the_cap.unwrap_err().to_string();
-    assert!(refusal.contains("agent-000,"), "{refusal}");
-    assert!(!refusal.contains("title"), "{refusal}");
-    assert!(refusal.contains("agent-004"), "{refusal}");
-    assert!(!refusal.contains("agent-005"), "{refusal}");
-    assert!(!refusal.contains("agent-first"), "{refusal}");
-    assert!(!refusal.contains("rules"), "{refusal}");
-    assert_eq!(
-        f.projects.context("source").await.unwrap().len(),
-        MAX_NOTES + 1
-    );
+    assert_eq!(past_the_cap.unwrap().id, "agent-late");
+    let kept: Vec<String> = f
+        .projects
+        .context("source")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|note| note.id)
+        .collect();
+    assert_eq!(kept.len(), MAX_NOTES + 1);
+    assert!(!kept.contains(&"agent-000".to_owned()));
+    assert!(kept.contains(&"agent-first".to_owned()));
     assert_eq!(other_project.unwrap().project_id, "other");
 }
 

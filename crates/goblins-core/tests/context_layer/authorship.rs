@@ -1,5 +1,5 @@
 use crate::fixture::StageFixture;
-use goblins_core::projects::{MAX_NOTES, NoteAuthor, NoteWriter, WriteContext};
+use goblins_core::projects::{MAX_CEO_NOTES, MAX_NOTES, NoteAuthor, NoteWriter, WriteContext};
 use serde_json::json;
 
 fn owners(id: &str, body: &str, expected: Option<i64>, pinned: Option<bool>) -> WriteContext {
@@ -341,4 +341,90 @@ async fn a_note_from_before_authors_were_recorded_is_changed_and_removed_only_by
         "{read}"
     );
     assert_eq!(by_the_owner.author, NoteAuthor::Owner);
+}
+
+#[tokio::test]
+async fn a_full_goblin_share_makes_room_from_an_ended_task_and_the_ceo_has_its_own() {
+    let f = StageFixture::new(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
+    let open = f.planning("open", "Open task", "Keep working.").await;
+    f.tool(
+        &f.stage_scope(&open),
+        "goblins_context_write",
+        json!({"id":"agent-open","title":"Open","body":"Still working."}),
+    )
+    .await
+    .unwrap();
+    f.tasks
+        .create(f.request("done", "Done task", "Finish."))
+        .await
+        .unwrap();
+    f.tasks.cancel("done").await.unwrap();
+    f.tasks.tick().await.unwrap();
+    let database = rusqlite::Connection::open(&f.database).unwrap();
+    database
+        .execute(
+            "INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author,task_id) VALUES('source','agent-done','Done','Finished work.',1,'agent','done')",
+            [],
+        )
+        .unwrap();
+    for index in 0..MAX_NOTES - 2 {
+        database
+            .execute(
+                "INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author,chat_id) VALUES('source',?1,'Session','A session note.',2,'agent',?2)",
+                rusqlite::params![format!("agent-session-{index:02}"), format!("old-chat-{index:02}")],
+            )
+            .unwrap();
+    }
+    let late = f.session("late", "source").await;
+    let later = f.session("later", "source").await;
+    let ceo = f.ceo().await;
+
+    let made_room = f
+        .tool(
+            &late,
+            "goblins_context_write",
+            json!({"id":"agent-late","title":"Late","body":"Room was made."}),
+        )
+        .await;
+    let crowded = f
+        .tool(
+            &later,
+            "goblins_context_write",
+            json!({"id":"agent-later","title":"Later","body":"No room left."}),
+        )
+        .await;
+    let mut ceo_writes = Vec::new();
+    for index in 0..=MAX_CEO_NOTES {
+        ceo_writes.push(
+            f.tool(
+                &ceo,
+                "goblins_context_write",
+                json!({"id":format!("ceo-{index:02}"),"title":"Plan","body":"What the CEO decided."}),
+            )
+            .await,
+        );
+    }
+
+    assert!(made_room.is_ok(), "{made_room:?}");
+    let ids: Vec<String> = f
+        .projects
+        .context("source")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|note| note.id)
+        .collect();
+    assert!(!ids.contains(&"agent-done".to_owned()));
+    assert!(ids.contains(&"agent-open".to_owned()));
+    let refusal = crowded.unwrap_err().to_string();
+    assert!(refusal.contains("still open"), "{refusal}");
+    let (kept, refused) = ceo_writes.split_at(MAX_CEO_NOTES);
+    assert!(kept.iter().all(Result::is_ok), "{kept:?}");
+    assert!(
+        refused[0]
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("{MAX_CEO_NOTES} notes"))
+    );
 }

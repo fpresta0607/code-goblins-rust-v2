@@ -41,6 +41,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 };
 
 pub const MAX_NOTES: usize = 64;
+pub const MAX_CEO_NOTES: usize = 16;
 const NAMED_FOR_MERGING: usize = 5;
 const REPOSITORY_NOTES: &str = ".goblins/notes/";
 const REPOSITORY_NOTES_TREE: &str = ".goblins/notes";
@@ -109,9 +110,6 @@ impl NoteAuthor {
                 rusqlite::types::Type::Text,
             )),
         }
-    }
-    fn is_goblins(self) -> bool {
-        matches!(self, Self::Agent | Self::Ceo)
     }
     fn holder(self) -> &'static str {
         match self {
@@ -716,7 +714,9 @@ impl ProjectService {
             };
             let is_allowed = match &writer {
                 NoteWriter::Owner => true,
-                NoteWriter::Ceo { .. } => old.author == NoteAuthor::Agent && !old.pinned,
+                NoteWriter::Ceo { .. } => {
+                    matches!(old.author, NoteAuthor::Agent | NoteAuthor::Ceo) && !old.pinned
+                }
                 NoteWriter::Agent { .. } => false,
             };
             if !is_allowed {
@@ -1456,27 +1456,47 @@ fn over_cap(
     project_id: &str,
     author: NoteAuthor,
 ) -> crate::state::Result<Option<String>> {
-    let class = if author.is_goblins() {
-        "('agent','ceo')"
-    } else {
-        "('owner')"
+    let (class, limit) = match author {
+        NoteAuthor::Agent => ("agent", MAX_NOTES),
+        NoteAuthor::Ceo => ("ceo", MAX_CEO_NOTES),
+        _ => ("owner", MAX_NOTES),
     };
     let held: i64 = tx.query_row(
-        &format!(
-            "SELECT count(*) FROM context_entries_v1 WHERE project_id=?1 AND author IN {class}"
-        ),
-        [project_id],
+        "SELECT count(*) FROM context_entries_v1 WHERE project_id=?1 AND author=?2",
+        params![project_id, class],
         |r| r.get(0),
     )?;
-    if usize::try_from(held).unwrap_or(usize::MAX) < MAX_NOTES {
+    if usize::try_from(held).unwrap_or(usize::MAX) < limit {
         return Ok(None);
     }
-    if !author.is_goblins() {
-        return Ok(Some(format!(
-            "you already keep {MAX_NOTES} notes in this project, the most it holds for you; remove one before writing another"
-        )));
+    match author {
+        NoteAuthor::Agent => {}
+        NoteAuthor::Ceo => {
+            return Ok(Some(format!(
+                "the CEO already keeps {MAX_CEO_NOTES} notes in this project, the most it holds for the CEO; update one of them or remove one with goblins_context_remove"
+            )));
+        }
+        _ => {
+            return Ok(Some(format!(
+                "you already keep {MAX_NOTES} notes in this project, the most it holds for you; remove one before writing another"
+            )));
+        }
     }
-    let mut oldest = tx.prepare("SELECT id FROM context_entries_v1 WHERE project_id=?1 AND author IN ('agent','ceo') AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
+    let ended: Option<String> = tx
+        .query_row(
+            "SELECT c.id FROM context_entries_v1 c LEFT JOIN autonomous_tasks_v1 t ON t.id=c.task_id WHERE c.project_id=?1 AND c.author='agent' AND c.pinned=0 AND c.task_id IS NOT NULL AND (t.id IS NULL OR json_extract(t.stored,'$.record.state') IN ('ready','cancelled')) ORDER BY c.updated_at_ms,c.id LIMIT 1",
+            [project_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(ended) = ended {
+        tx.execute(
+            "DELETE FROM context_entries_v1 WHERE project_id=?1 AND id=?2",
+            params![project_id, ended],
+        )?;
+        return Ok(None);
+    }
+    let mut oldest = tx.prepare("SELECT id FROM context_entries_v1 WHERE project_id=?1 AND author='agent' AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
     let named = oldest
         .query_map(params![project_id, NAMED_FOR_MERGING as i64], |r| {
             Ok(crate::context::label(&r.get::<_, String>(0)?))
@@ -1488,7 +1508,7 @@ fn over_cap(
         )
     } else {
         format!(
-            "this project already keeps {MAX_NOTES} notes that goblins wrote, the most it holds for them; the CEO or the owner can remove one of the oldest unpinned ones, {}, before a new note fits",
+            "this project already keeps {MAX_NOTES} notes that goblins wrote, the most it holds for them, and each belongs to a task still open or to a session; the CEO or the owner can remove one of the oldest unpinned ones, {}, before a new note fits",
             named.join(", ")
         )
     }))

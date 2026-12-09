@@ -85,8 +85,8 @@ A writable task stage reads and saves the notes of the project its task serves, 
 A stage saves only under an ID that begins with `agent-`, so it adds to the project's notes without replacing the owner's, and its notes can be told apart.
 A read-only planning or review stage cannot save notes.
 The CEO reads and saves the notes of its own project only; it has no access to another project's notes and asks that project's goblins to record what matters.
-A project keeps at most 64 notes that goblins wrote and, separately, 64 notes the owner wrote.
-A task keeps one goblin note and a session outside a task keeps one; when goblins have filled their share, the refusal names the oldest unpinned goblin notes, which the CEO with `goblins_context_remove` or the owner can remove.
+A project keeps at most 64 notes that goblins wrote in tasks and sessions, 16 that the CEO wrote and 64 that the owner wrote, each counted on its own.
+A task keeps one goblin note and a session outside a task keeps one; when goblins have filled their share, a new note replaces the oldest unpinned note of a task that has ended, and only when every one belongs to a task still open or to a session is the write refused, naming the oldest by id, which the CEO with `goblins_context_remove` or the owner can remove.
 The owner removes any note with `DELETE /v2/projects/{id}/context/{note}`; only the owner changes a pinned note.
 
 ## CEO and worker messages
