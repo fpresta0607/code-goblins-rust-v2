@@ -78,7 +78,7 @@ Approve and decline carry no revision yet, and dictation on the card stays off u
 The owner then read a picture of the plan review card and could not tell how it works: what Approve and Decline mean, whether a note is added or sent, why the note field has no arrow to add a note to the selection on the left, whether questions in a long page (V1's Scrawl pages) can be answered with one press and travel with the notes, and whether the tile can go full screen and flex.
 That round is merged as `b117a09` and its rules are in `DESIGN.md`: the note field says what it attaches to and adds with an arrow, the actions are named Approve plan, Decline plan and Send notes to the CEO with one line each, a question sits in its stage and is answered with one press, and every tile kind can maximize over the CEO's column.
 For questions the engine must add `spec.questions` to a plan (at most eight, each `{id, question, options[2..8], recommended?, node_id}`, kept with the revision) and accept the revise anchor `{kind: "question", question_id, option_id}`, one per question, whose text equals the option's label.
-He also asked that the application run lean, watch its own data over time and keep it clean, with retention and the context layer, "whether it's from Redis or SQL", well managed; a read-only audit of everything the engine writes, with a design for retention and housekeeping, is running, and its result belongs here as a design section for gates D07, F06, G09 and H08.
+He also asked that the application run lean, watch its own data over time and keep it clean, with retention and the context layer, "whether it's from Redis or SQL", well managed; the audit of everything the engine writes and the design for retention and housekeeping are in the section "Design for retention and housekeeping"; its step 1 starts when an engine build slot is free.
 Also running: the Away screens with those notes (`worktree-agent-ae99bf03fef23b0d1`), the workshop notes (`worktree-agent-acb782ae17c9541a3`), notes on a plan review card for gate E08, the web half of the Browser tile against the fixture controller, and the app update's transition function in the desktop crate.
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
@@ -597,6 +597,65 @@ The record in `shows_v1` is `{seq, chat_id, quest_id, stage, goblin, origin, kin
 Routes: `GET /v2/shows?after_seq=`, `GET /v2/shows/pictures/{sha256}` and `PUT /v2/shows/quiet`.
 Rejected: a CEO turn per show, which costs tokens and waits on the single wake; a show as a turn, which would read as the owner's; twenty tiles, which would hold twenty streams; pictures read from the worktree at display time, which would change or vanish; and server thumbnails, which need an image decoder.
 Not established: whether real agents send picture blocks; the size of the chats reply at twenty goblins; whether the name the CEO calls the owner is a setting; and the AG-UI event for outside clients.
+
+## Design for retention and housekeeping
+
+Made from the code on December 8 by a read-only audit and design pass for gates D07, F06, G09 and H08, after the owner asked that the application run lean, watch its own data over time and keep it clean, with retention and the context layer, "whether it's from Redis or SQL", well managed; none of it is built.
+It extends the storage design and the lean prompt design above.
+
+What grows today, largest and unbounded first; nothing was run, so sizes are the limits the code states.
+Worktrees with their build output, under `<state>/worktrees` (`projects.rs`): one per task, removed only on the owner's press, which refuses unlanded or dirty work; cancel and restart keep them.
+Build and package caches: one `target` or `node_modules` per worktree, and the sandbox home and `/tmp` are memory with no size.
+Agent and engine versions (`<state>/agents/<id>/<version>`, up to 4 GiB unpacked, and `versions/<commit>`): one per update, never removed.
+Turn folders (`<state>/chats/<chat>/<turn>`, journal capped at 32 MiB): one per turn, never deleted.
+SQLite rows: 85 tables, and nothing deletes tasks, chats, turns, sessions, gates, events, bridge tokens or tool results of up to 4 MiB each; ten tables forbid delete by trigger.
+The SQLite file (`state.rs`): one connection, WAL, `synchronous=FULL`, no `auto_vacuum` and no `VACUUM`, mode 0600; it never shrinks, and nineteen modules have no table version.
+Work per tick: most passes read partial indexes, and `crates/goblinsd/tests/ceo_under_load.rs` holds them flat behind 5,000 finished items, but it skips the agent pass, where `agents/observe.rs` `observe_turns` scans all of `harness_turns` every second, `reconcile` rewrites every unfinished turn every second, and `ceo_wake.rs` loads every CEO turn.
+List routes: the web shell polls chats and tasks every 2.5 seconds, and both parse every stored row on the tick's thread.
+Logs and Herdr: `<state>/desktop-engine.log` is appended and never rotated, and the engine never asks Herdr to forget a terminal.
+Git: a fetch per task, and a local and a remote branch per delivery that are never deleted.
+Notes and prompts: 512 KiB a note with no count cap; a prompt cuts notes at 32 KiB silently, adds every skill whole and stops at 256 KiB.
+Redis: `goblins:orch:v1:*` lives 15 seconds and `goblins:vec:v1:*:doc:*` an hour with 512 chunks a project, but the index key has no TTL, `maxmemory` is never read, and SQLite lists the index after its vectors expire; without Redis, SQLite serves, and the repository index is SQLite text of 8 MiB a project.
+Temporary files (`.write-*`, `.staging-*`, `.registry-*`, `shipping/*.md`, `speech-tmp/*`) go on success and on failure but never after a crash, and sixteen test files keep a `TempDir` in a static that never drops.
+Backups are by hand, cover the database and the identity only, and have no restore; web drafts stop at 30.
+
+The policy: `crates/goblins-core/policy/retention.json` is the seed, `owner_settings_v1` holds the owner's changes, and Settings shows both.
+Regenerable things are deleted oldest first: crash leftovers after a day, versions other than current, previous and candidate, caches over the limit, and a landed clean worktree after 3 days.
+History is archived: a task whose worktree is removed, with its chats, sessions, gates and turn folders, after 14 days.
+Protected things have no action at all: unlanded or dirty work and its branches, whatever a live task, an open plan, the bound CEO chat or an uncertain operation refers to, and the owner's decisions, receipts, notes and secrets.
+
+One pass: `housekeeping.rs` runs last in `Application::tick`.
+Its state is one row, and one pure `next(state, facts, policy, now)` returns one action a tick, of at most 64 rows, 2,000 directory entries or 8 MiB.
+A unit goes copied, verified, removed, and each action can be repeated, so a crash resumes.
+
+The archive: one versioned, owner-only SQLite file per month under `<state>/archive`.
+A unit is one such task or an idle chat: its rows and turn files as gzip with a SHA-256.
+Live rows and folders go only after the copy reads back equal; `archive_index_v1` keeps one small live row per unit, and a read route returns it in the live record shapes.
+Delete triggers on archived tables allow a delete only for an id in `archive_moved_v1`, and the newest `harness_turns` row stays, because `away.rs` stores its rowid.
+
+SQLite: new files get `auto_vacuum=INCREMENTAL` and a WAL size limit; the pass frees 256 pages a tick and truncates the WAL when idle; one `VACUUM` at start converts an existing file when free space is twice its size.
+Redis: two functions in `redis_cache.rs` become the only writers and both require a TTL; the pass scans 100 keys a tick, expires strays, drops unused indexes and deletes a manifest whose vectors are gone.
+Measurement: `storage_samples_v1` gets one row per day, kind and project from a cursor walk every six hours; `GET /v2/storage` keeps the contract's fields and adds optional ones, and `clear` runs the pass now.
+Limits: one pure `disk_level` gives `ok`, `warn` (a card and a clear) or `hold` (the existing floor) and reads the state disk too; a gate reserves the largest build measured for its project, not 256 MiB; project and goblin budgets are checked at stage boundaries, where the task waits with a card and nothing is killed; the sandbox `/tmp` gets a size; and an archive month is deleted only after a newer verified snapshot or on the owner's press.
+
+Steps, each mergeable alone:
+
+1. Lean tick: index the turn update time, save on change, read only open CEO turns (`harness/service.rs`, `agents/observe.rs`, `ceo_wake.rs`). Test: the step test includes the agent pass and counts writes.
+2. Every module uses `state::migrate`. Test: each refuses a newer state.
+3. Policy, samples and the storage routes: `retention.rs`, `storage.rs`, `crates/goblinsd/src/usage_api.rs`, `apps/web/src/settings-api.ts`. Tests: `may_remove` over every combination of facts, and replies that parse against the web contract.
+4. The pass for regenerable things and Redis: `housekeeping.rs`, `crates/goblinsd/src/application.rs`, `redis_cache.rs`. Test: every bounded sequence with a stop between actions converges.
+5. The archive: `archive.rs`. Tests: a unit is always live or archived, and steps are equal behind 100 and 5,000 tasks.
+6. SQLite upkeep in `state.rs`. Test: the file shrinks after an archive.
+7. Disk levels and budgets: `resources.rs`, `tasks.rs`, `gates.rs`. Test: `disk_level` over every threshold.
+8. Shared caches as data: `crates/goblins-core/catalog/tool-caches.json` and `harness/sandbox.rs`. Test: two worktrees share one store.
+9. `goblinsd snapshot` and `restore` over the whole state tree. Test: a restore equals its snapshot.
+10. The Settings storage view.
+
+Shapes: a policy kind is `kind, class, keep_days, keep_count, action`; `housekeeping_v1` is `state, unit, cursor, next_due_ms`; `archive_index_v1` is `kind, id, project_id, settled_at_ms, month, bytes, sha256`; `storage_samples_v1` is `day, kind, project_id, bytes, files`.
+`GET /v2/storage` adds `reclaimable_bytes`, `disk {free_bytes, floor_bytes, level}`, `projects`, `trend` and `held`; new routes are `GET` and `POST /v2/storage/retention`, `GET /v2/storage/archive/{kind}/{id}` and `POST /v2/storage/archive/delete {operation_id, through_month}`.
+Rejected: moving rows through `ATTACH`, which is not atomic across files under WAL; a flag on archived rows, which keeps the file and the lists growing; `VACUUM` while serving; and deleting the owner's branches.
+Not established: whether Herdr bounds its finished terminals; the size of each agent's own transcripts; whether Bubblewrap accepts a size for a temporary file system; whether one build cache is safe for goblins building at once; and whether the Redis account may `SCAN`.
+The development machine showed the same faults on December 8: build folders, a stale `target` in `/var/tmp` and crash dumps filled the disk, which the note on disk below records.
 
 ## How to work here without losing time
 
