@@ -366,8 +366,7 @@ async fn starter_agents_are_offered_not_seeded_and_a_missing_program_is_not_read
 }
 
 #[test]
-fn every_agent_that_reads_a_provider_variable_is_a_registry_agent_signed_in_by_a_catalog_provider()
-{
+fn each_provider_key_signs_in_exactly_its_pinned_registry_agents_through_catalog_variables() {
     let reads: BTreeMap<String, BTreeSet<String>> =
         serde_json::from_str(include_str!("../catalog/agent-variables.json")).unwrap();
     let providers: BTreeMap<String, goblins_core::environment::Provider> =
@@ -377,55 +376,49 @@ fn every_agent_that_reads_a_provider_variable_is_a_registry_agent_signed_in_by_a
         .into_iter()
         .map(|agent| agent.id)
         .collect();
-    let set_by_a_provider = |name: &String| {
-        providers
-            .values()
-            .any(|provider| provider.variables.contains(name))
-    };
-    let signed_in_by = |provider: &str| -> BTreeSet<&str> {
-        reads
-            .iter()
-            .filter(|(_, names)| {
-                providers[provider]
-                    .variables
-                    .iter()
-                    .any(|name| names.contains(name))
-            })
-            .map(|(agent, _)| agent.as_str())
-            .collect()
-    };
+    let signed_in_by: BTreeMap<&str, BTreeSet<&str>> = providers
+        .iter()
+        .map(|(id, provider)| {
+            let agents = reads
+                .iter()
+                .filter(|(_, names)| provider.variables.iter().any(|name| names.contains(name)))
+                .map(|(agent, _)| agent.as_str())
+                .collect();
+            (id.as_str(), agents)
+        })
+        .collect();
+    let pinned: BTreeMap<&str, BTreeSet<&str>> = [
+        ("alibaba", vec!["opencode"]),
+        ("anthropic", vec!["claude-acp", "opencode", "pi-acp"]),
+        ("deepseek", vec!["opencode", "pi-acp"]),
+        ("google", vec!["gemini", "opencode", "pi-acp"]),
+        ("groq", vec!["opencode", "pi-acp"]),
+        ("mistral", vec!["opencode", "pi-acp"]),
+        ("moonshotai", vec!["opencode", "pi-acp"]),
+        ("openai", vec!["codex-acp", "opencode", "pi-acp"]),
+        ("openrouter", vec!["opencode", "pi-acp"]),
+        ("xai", vec!["opencode", "pi-acp"]),
+        ("zai", vec!["opencode"]),
+    ]
+    .into_iter()
+    .map(|(provider, agents)| (provider, agents.into_iter().collect()))
+    .collect();
 
     for (agent, names) in &reads {
         assert!(
             registry.contains(agent),
             "{agent} is not in the registry seed"
         );
-        assert!(
-            names.iter().any(set_by_a_provider),
-            "no catalog provider signs in {agent}"
-        );
-    }
-    for agent in ["gemini", "opencode"] {
-        for name in &reads[agent] {
+        for name in names {
             assert!(
-                set_by_a_provider(name),
+                providers
+                    .values()
+                    .any(|provider| provider.variables.contains(name)),
                 "{agent} reads {name}, which no catalog provider sets"
             );
         }
     }
-    for (provider, agents) in [
-        ("openrouter", vec!["opencode", "pi-acp"]),
-        ("google", vec!["gemini", "opencode", "pi-acp"]),
-        ("anthropic", vec!["claude-acp", "opencode", "pi-acp"]),
-        ("openai", vec!["codex-acp", "opencode", "pi-acp"]),
-        ("zai", vec!["opencode"]),
-    ] {
-        assert_eq!(
-            signed_in_by(provider),
-            agents.into_iter().collect(),
-            "{provider}"
-        );
-    }
+    assert_eq!(signed_in_by, pinned);
 }
 
 #[tokio::test]
