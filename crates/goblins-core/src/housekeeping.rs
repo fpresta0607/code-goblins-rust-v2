@@ -707,6 +707,7 @@ impl Housekeeping {
             .await??;
         let action = next(&state, &observed, &policy, now_ms);
         if action == Action::Wait {
+            self.store.upkeep(false).await?;
             return Ok(());
         }
         if let Action::Remove { unit, .. } = &action {
@@ -718,6 +719,7 @@ impl Housekeeping {
         }
         let outcome = self.perform(&action, now_ms).await?;
         let after = apply(&state, &action, &outcome, now_ms);
+        let is_pass_over = state.phase != Phase::Idle && after.phase == Phase::Idle;
         self.store
             .call(move |db, _| {
                 let tx = db.transaction()?;
@@ -727,6 +729,7 @@ impl Housekeeping {
                 Ok(())
             })
             .await?;
+        self.store.upkeep(is_pass_over).await?;
         Ok(())
     }
 

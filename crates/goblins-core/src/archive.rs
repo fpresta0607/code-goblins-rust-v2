@@ -1543,4 +1543,49 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn the_state_file_shrinks_after_an_archive() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                for index in 0..40 {
+                    let id = format!("bulky-{index:02}");
+                    insert_task(&tx, &at, &id, SETTLED + index, true);
+                    tx.execute(
+                        "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.plan',?2) WHERE id=?1",
+                        params![id, "p".repeat(100 * 1024)],
+                    )?;
+                }
+                anchor(&tx);
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.upkeep(true).await.unwrap();
+        let size = || std::fs::metadata(root.join("state.sqlite3")).unwrap().len();
+        let before = size();
+        let mut cursor = None;
+        loop {
+            match archive.step(cursor.clone(), NOW).await.unwrap() {
+                Step::Examined(next) => cursor = Some(next),
+                Step::Finished => break,
+                Step::Working => {}
+                Step::Held { why, .. } => panic!("{why}"),
+            }
+        }
+
+        for _ in 0..64 {
+            store.upkeep(true).await.unwrap();
+        }
+        let after = size();
+
+        assert!(before > 4_000_000, "{before}");
+        assert!(after < before / 2, "{before} then {after}");
+    }
 }
