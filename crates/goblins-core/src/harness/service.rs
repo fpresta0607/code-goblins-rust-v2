@@ -642,6 +642,7 @@ impl ChatService {
                     .await?
             }
         };
+        let installed_folder = self.installed_folder(&executable).await?;
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,
@@ -650,6 +651,7 @@ impl ChatService {
             super::sandbox::LaunchedProgram {
                 executable: &executable,
                 account: account.home(),
+                installed_folder: installed_folder.as_deref(),
             },
             &options,
             self.tool_mounts().await?,
@@ -819,6 +821,7 @@ impl ChatService {
             self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
                 .await?;
         }
+        let installed_folder = self.installed_folder(&chat.spec.executable).await?;
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,
@@ -827,6 +830,7 @@ impl ChatService {
             super::sandbox::LaunchedProgram {
                 executable: &chat.spec.executable,
                 account: account.home(),
+                installed_folder: installed_folder.as_deref(),
             },
             &chat.spec.options,
             self.tool_mounts().await?,
@@ -1240,6 +1244,13 @@ impl ChatService {
             resuming,
         )
         .await?)
+    }
+
+    async fn installed_folder(&self, executable: &Path) -> Result<Option<PathBuf>> {
+        let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
+            return Ok(None);
+        };
+        Ok(crate::agents::installed_folder(&self.store, &agents, executable).await?)
     }
 
     async fn account_for(

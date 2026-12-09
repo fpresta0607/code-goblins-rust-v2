@@ -41,7 +41,7 @@ pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
 pub(crate) use probe::{agent_process, async_agent_process};
-pub(crate) use programs::{CurrentProgram, current_program};
+pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
     AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
 };

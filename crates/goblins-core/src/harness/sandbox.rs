@@ -564,6 +564,7 @@ fn admit_mount(state: &Path, path: &Path, agent: Option<&std::ffi::OsStr>) -> Re
 pub(super) struct LaunchedProgram<'a> {
     pub executable: &'a Path,
     pub account: &'a str,
+    pub installed_folder: Option<&'a Path>,
 }
 
 pub(super) async fn contain(
@@ -578,6 +579,7 @@ pub(super) async fn contain(
     let LaunchedProgram {
         executable,
         account,
+        installed_folder,
     } = launched;
     if options.sandbox.mode == SandboxMode::FullAccess {
         return Ok(Containment::Uncontained);
@@ -589,14 +591,17 @@ pub(super) async fn contain(
     let mut launching = None;
     let agents = state.join("agents");
     if let Ok(inside) = executable.strip_prefix(&agents) {
-        let mut parts = inside.components();
-        if let (Some(agent), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
-            readable.push(agents.join(agent).join(version));
-            let agent_home = agent_home(&agents, agent, account);
-            crate::controller::private_dir(&agent_home)?;
-            home = Some(agent_home);
-            launching = Some(agent.as_os_str());
-        }
+        let (Some(agent), Some(folder)) = (inside.components().next(), installed_folder) else {
+            return Err(HarnessError::Invalid(
+                "a program in the agents folder runs only from an installed version of its agent"
+                    .into(),
+            ));
+        };
+        readable.push(folder.to_owned());
+        let agent_home = agent_home(&agents, agent, account);
+        crate::controller::private_dir(&agent_home)?;
+        home = Some(agent_home);
+        launching = Some(agent.as_os_str());
     }
     let descriptor = options.mcp_bridge.as_ref().and_then(|bridge| {
         bridge
