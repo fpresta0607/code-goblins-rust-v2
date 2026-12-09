@@ -215,14 +215,16 @@ fn reach(address: SocketAddr) -> Result<Url, Problem> {
     Url::parse(&format!("{origin}/")).map_err(|_| wsl::loopback_blocked())
 }
 
-fn proof_from_port(home: &Url, nonce: &str) -> Option<String> {
+fn proof_from_port(home: &Url, nonce: &str, code_sha256: &str) -> Option<String> {
     let origin = home.origin().ascii_serialization();
     let response = connection::client()
         .ok()?
         .post(home.join("v2/engine-proof").ok()?)
         .header("origin", &origin)
         .header("content-type", "application/json")
-        .body(format!("{{\"nonce\":\"{nonce}\"}}"))
+        .body(format!(
+            "{{\"nonce\":\"{nonce}\",\"code_sha256\":\"{code_sha256}\"}}"
+        ))
         .send()
         .ok()?
         .error_for_status()
@@ -673,13 +675,18 @@ impl Engine {
 
     fn open_home(&self, target: Target, home: Url) -> Result<Url, Problem> {
         let nonce = native_windows::nonce().ok_or_else(Problem::launch_refused)?;
-        let answers = self.host(&target, "open", &[("NONCE", &nonce)], ANSWER);
+        let opening = home.origin().ascii_serialization();
+        let answers = self.host(
+            &target,
+            "open",
+            &[("NONCE", &nonce), ("OPENING", &opening)],
+            ANSWER,
+        );
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = Some(target);
         let answers = answers.map_err(|_| Problem::launch_refused())?;
-        if !wsl::is_engine(&answers, proof_from_port(&home, &nonce).as_deref()) {
-            return Err(wsl::port_taken());
-        }
-        wsl::launched(home, &answers).ok_or_else(Problem::launch_refused)
+        wsl::proved_home(home.clone(), &answers, |code| {
+            proof_from_port(&home, &nonce, &native_windows::sha256(code.as_bytes())?)
+        })
     }
 
     /// An idle engine would hold the WSL virtual machine and its memory for

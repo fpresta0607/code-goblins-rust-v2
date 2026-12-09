@@ -124,6 +124,15 @@ impl LaunchCodes {
         });
         found.and_then(|index| outstanding.remove(index)).is_some()
     }
+
+    pub(crate) async fn holds(&self, code_sha256: &[u8]) -> bool {
+        let now = self.clock.now_ms();
+        let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
+        outstanding
+            .iter()
+            .any(|(kept, _)| verify_slices_are_equal(kept.as_ref(), code_sha256).is_ok())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -852,6 +861,24 @@ mod tests {
 
         assert!(just_before);
         assert!(!at_expiry);
+    }
+
+    #[tokio::test]
+    async fn only_a_live_unspent_code_is_held() {
+        let (clock, codes) = launch_codes();
+        let live = mint(&codes).await;
+        let spent = mint(&codes).await;
+        assert!(codes.redeem(&spent).await);
+        let held = |code: &str| digest(&SHA256, code.as_bytes()).as_ref().to_vec();
+
+        let is_live_held = codes.holds(&held(&live)).await;
+        let is_spent_held = codes.holds(&held(&spent)).await;
+        let is_unknown_held = codes.holds(&held("never minted")).await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let is_expired_held = codes.holds(&held(&live)).await;
+
+        assert!(is_live_held);
+        assert!(!is_spent_held && !is_unknown_held && !is_expired_held);
     }
 
     #[tokio::test]

@@ -451,28 +451,88 @@ async fn no_unauthenticated_response_carries_a_credential() {
     assert!(holds(&page, "id=\"root\""), "the page is served");
 }
 
-#[tokio::test]
-async fn the_engine_signs_a_well_formed_nonce_with_its_token() {
-    let f = Fixture::new().await;
-    let nonce = "0123456789abcdef".repeat(4);
-    let key = hmac::Key::new(hmac::HMAC_SHA256, OWNER_TOKEN.as_bytes());
-    let expected = hex::encode(hmac::sign(
-        &key,
-        format!("goblins-engine-proof:{nonce}").as_bytes(),
-    ));
+fn code_sha256(code: &str) -> String {
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        code.as_bytes(),
+    ))
+}
 
-    let (status, proof) = f
-        .send(
+fn expected_proof(nonce: &str, code: &str, address: &str) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, OWNER_TOKEN.as_bytes());
+    let signed = format!("goblins-engine-proof:{nonce}{}{address}", code_sha256(code));
+    hex::encode(hmac::sign(&key, signed.as_bytes()))
+}
+
+impl Fixture {
+    async fn prove(&self, origin: &str, nonce: &str, code_sha256: &str) -> (StatusCode, Vec<u8>) {
+        self.send(
             "POST",
             "/v2/engine-proof",
-            &[("Origin", ORIGIN)],
-            json!({"nonce": nonce}).to_string(),
+            &[("Origin", origin)],
+            json!({"nonce": nonce, "code_sha256": code_sha256}).to_string(),
         )
-        .await;
+        .await
+    }
+}
+
+#[tokio::test]
+async fn an_engine_proof_holds_for_one_live_code_and_the_engine_address_only() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let code = f.mint().await;
+    let other = f.mint().await;
+
+    let (status, answer) = f.prove(ORIGIN, &nonce, &code_sha256(&code)).await;
+    let (_, for_other) = f.prove(ORIGIN, &nonce, &code_sha256(&other)).await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_of(&proof), json!({"proof": expected}));
-    assert!(!holds(&proof, OWNER_TOKEN));
+    let proof = json_of(&answer)["proof"].as_str().unwrap().to_owned();
+    assert_eq!(proof, expected_proof(&nonce, &code, ORIGIN));
+    assert_ne!(
+        proof,
+        expected_proof(&nonce, &other, ORIGIN),
+        "a proof for one code does not verify for another"
+    );
+    assert_ne!(
+        proof,
+        expected_proof(&nonce, &code, "http://127.0.0.1:32128"),
+        "a proof for one address does not verify for another"
+    );
+    assert_ne!(json_of(&for_other)["proof"], json!(proof));
+    assert!(!holds(&answer, OWNER_TOKEN) && !holds(&answer, &code));
+    assert_eq!(
+        f.redeem(&code).await.0,
+        StatusCode::OK,
+        "proving spends no code"
+    );
+}
+
+#[tokio::test]
+async fn the_engine_refuses_a_proof_for_a_code_it_does_not_hold() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let spent = f.mint().await;
+    assert_eq!(f.redeem(&spent).await.0, StatusCode::OK);
+
+    let refusals = [
+        f.prove(ORIGIN, &nonce, &code_sha256(&spent)).await,
+        f.prove(ORIGIN, &nonce, &code_sha256("never minted")).await,
+    ];
+
+    assert_eq!(refusals[0].0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refusals[0], refusals[1],
+        "unknown and spent codes look alike"
+    );
+    assert_eq!(json_of(&refusals[0].1).get("proof"), None);
+}
+
+#[tokio::test]
+async fn a_malformed_or_cross_origin_proof_request_is_refused() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let code = code_sha256(&f.mint().await);
     for refused in [
         String::new(),
         nonce[1..].to_owned(),
@@ -480,24 +540,18 @@ async fn the_engine_signs_a_well_formed_nonce_with_its_token() {
         nonce.to_uppercase(),
         nonce.replace('a', "g"),
     ] {
-        let (status, _) = f
-            .send(
-                "POST",
-                "/v2/engine-proof",
-                &[("Origin", ORIGIN)],
-                json!({"nonce": refused}).to_string(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            f.prove(ORIGIN, &refused, &code).await.0,
+            StatusCode::BAD_REQUEST,
+            "nonce {refused}"
+        );
+        assert_eq!(
+            f.prove(ORIGIN, &nonce, &refused).await.0,
+            StatusCode::BAD_REQUEST,
+            "code digest {refused}"
+        );
     }
-    let (status, _) = f
-        .send(
-            "POST",
-            "/v2/engine-proof",
-            &[("Origin", "http://127.0.0.1:32128")],
-            json!({"nonce": nonce}).to_string(),
-        )
-        .await;
+    let (status, _) = f.prove("http://127.0.0.1:32128", &nonce, &code).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 

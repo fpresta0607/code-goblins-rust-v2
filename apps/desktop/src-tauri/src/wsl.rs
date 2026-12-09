@@ -712,6 +712,20 @@ pub fn launched(home: Url, answers: &Answers) -> Option<Url> {
     connection::launched(home, answers.get("code")?)
 }
 
+pub fn proved_home(
+    home: Url,
+    answers: &Answers,
+    mut from_port: impl FnMut(&str) -> Option<String>,
+) -> Result<Url, Problem> {
+    let opened = launched(home, answers).ok_or_else(Problem::launch_refused)?;
+    let code = &answers["code"];
+    let mut is_signed = || is_engine(answers, from_port(code).as_deref());
+    if !is_signed() || !is_signed() {
+        return Err(port_taken());
+    }
+    Ok(opened)
+}
+
 pub fn is_engine(answers: &Answers, from_port: Option<&str>) -> bool {
     let (Some(expected), Some(from_port)) = (answers.get("proof"), from_port) else {
         return false;
@@ -1741,6 +1755,58 @@ mod tests {
             assert!(!is_engine(&told(&lines), Some(&proof)), "{lines}");
         }
         assert!(!is_engine(&told("code=0\n"), Some(&answered["proof"])));
+    }
+
+    #[test]
+    fn home_opens_only_once_the_port_has_signed_the_minted_code_twice() {
+        let home = Url::parse("http://127.0.0.1:42837/").unwrap();
+        let answered = answers(OPEN).expect("recorded answers");
+        let proof = answered["proof"].clone();
+        let other = "f".repeat(64);
+        let opened = launched(home.clone(), &answered).unwrap();
+        for (case, replies, expected, asked) in [
+            (
+                "signed both times",
+                [Some(proof.clone()), Some(proof.clone())],
+                Ok(opened),
+                2,
+            ),
+            (
+                "another program answers first",
+                [Some(other.clone()), Some(proof.clone())],
+                Err(port_taken()),
+                1,
+            ),
+            (
+                "another program takes the port before navigating",
+                [Some(proof.clone()), Some(other.clone())],
+                Err(port_taken()),
+                2,
+            ),
+            (
+                "no answer",
+                [None, Some(proof.clone())],
+                Err(port_taken()),
+                1,
+            ),
+        ] {
+            let mut offered = Vec::new();
+
+            let result = proved_home(home.clone(), &answered, |code| {
+                offered.push(code.to_owned());
+                replies[offered.len() - 1].clone()
+            });
+
+            assert_eq!(result, expected, "{case}");
+            assert_eq!(offered, vec![answered["code"].clone(); asked], "{case}");
+        }
+        let mut offered = 0;
+        let refused = proved_home(home, &told(&format!("code=0\nproof={proof}\n")), |_| {
+            offered += 1;
+            Some(proof.clone())
+        });
+        assert_eq!(refused, Err(Problem::launch_refused()));
+        assert_eq!(offered, 0, "a malformed code is never offered to the port");
     }
 
     #[test]
