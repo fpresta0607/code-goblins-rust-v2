@@ -227,3 +227,39 @@ for (const { name, decision, expected } of TEXT_CASES) {
     assert.deepEqual(notificationText(decision, SOURCES), expected);
   });
 }
+
+const UNSEEN_PROJECT_NAMES: readonly (readonly [string, string])[] = [
+  ["an empty project name", ""],
+  ["a project name of spaces", "   "],
+  ["a project name of zero-width spaces", "​​"],
+  ["a project name of tag characters", "\u{e0041}\u{e0042}"],
+];
+
+const WAITING_IN_ATLAS: readonly Decision[] = [
+  {
+    kind: "landing",
+    id: "landing:land-search",
+    landing: {
+      projectId: "atlas",
+      need: "uncertain",
+      readFailure: null,
+      entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+    },
+  },
+  { kind: "question", id: "question:atlas:q", createdAtMs: 0, question: { id: "q", project_id: "atlas", prompt: "Which first?", choices: [], recommended: null, answer: null, created_at_ms: 0 } },
+  {
+    kind: "approval",
+    id: "approval:op",
+    createdAtMs: 0,
+    approval: { operation_id: "op", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: {}, created_at_ms: 0 },
+  },
+];
+
+for (const [name, projectName] of UNSEEN_PROJECT_NAMES) {
+  for (const decision of WAITING_IN_ATLAS) {
+    test(`a ${decision.kind} notification in a project with ${name} is titled with the project id`, () => {
+      const sources = { ...SOURCES, projects: [{ id: "atlas", name: projectName, cwd: "/projects/atlas", created_at_ms: 0 }] };
+      assert.equal(notificationText(decision, sources).title, "atlas");
+    });
+  }
+}

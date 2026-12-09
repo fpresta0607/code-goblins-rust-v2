@@ -1,10 +1,15 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
 import { toWords } from "../stream-items.ts";
 import { memberForChat, questMember, type CrewSources } from "./crew-model.ts";
-import { entryTitle, NEED_WORDS } from "./merge-train-model.ts";
+import { entryTitle, hasVisibleCharacter, NEED_WORDS } from "./merge-train-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
 export type WaitingLine = { text: string; note?: string };
+
+export function projectTitle(projectId: string, sources: Pick<CrewSources, "projects">): string {
+  const name = sources.projects.find((project) => project.id === projectId)?.name;
+  return name !== undefined && hasVisibleCharacter(name) ? name : projectId;
+}
 
 export function askedLine(decision: Decision): string {
   switch (decision.kind) {
@@ -31,16 +36,15 @@ export function waitingLine(queue: readonly Decision[]): WaitingLine | null {
 /** Who a card is from and what it wants, from what the controller reports.
  * A question carries no asker, so it is named for its project and wears the neutral goblin. */
 export function summarizeDecision(decision: Decision, sources: CrewSources): DecisionSummary {
-  const projectName = (projectId: string) => sources.projects.find((project) => project.id === projectId)?.name ?? projectId;
   switch (decision.kind) {
     case "permission": {
       const member = memberForChat(decision.permission.chat_id, sources);
       return { persona: member?.persona ?? "general", title: member?.title ?? "Goblin", detail: "Asks to run a tool" };
     }
     case "question":
-      return { persona: "general", title: projectName(decision.question.project_id), detail: "Needs your call" };
+      return { persona: "general", title: projectTitle(decision.question.project_id, sources), detail: "Needs your call" };
     case "approval":
-      return { persona: "general", title: projectName(decision.approval.project_id), detail: "Asks to run a tool" };
+      return { persona: "general", title: projectTitle(decision.approval.project_id, sources), detail: "Asks to run a tool" };
     case "plan":
       return { persona: memberForChat(decision.proposal.chat_id, sources)?.persona ?? "general", title: decision.proposal.title, detail: "Proposes a plan" };
     case "landing": {
