@@ -735,6 +735,10 @@ impl ProjectService {
         }))
     }
 
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
     pub async fn register(&self, request: RegisterProject) -> Result<Project> {
         validate_id(&request.id)?;
         bounded_text(&request.name, 128, false)?;

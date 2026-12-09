@@ -373,7 +373,7 @@ impl TaskState {
         Self::Reviewing,
         Self::Cancelling,
     ];
-    fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         Self::ACTIVE.contains(&self)
     }
 }

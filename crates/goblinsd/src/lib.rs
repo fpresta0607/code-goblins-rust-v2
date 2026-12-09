@@ -6,6 +6,8 @@ pub mod away_api;
 pub mod decision_api;
 pub mod engine_challenge;
 pub mod environment_api;
+pub mod frame_socket;
+pub mod screens_api;
 
 pub mod acp_registry;
 pub mod setup;

@@ -84,6 +84,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("GET", "/v2/agents", Reach::Phone),
     ("GET", "/v2/agents/{id}", Reach::Phone),
     ("GET", "/v2/agents/{id}/models", Reach::Phone),
+    ("POST", "/v2/agents/{id}/tool-pictures", Reach::Denied),
     ("POST", "/v2/agents/{id}/install", Reach::Denied),
     ("POST", "/v2/agents/{id}/probe", Reach::Denied),
     ("POST", "/v2/agents/{id}/update", Reach::Denied),
@@ -303,6 +304,15 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     (
         "POST",
         "/v2/projects/{id}/environment/{name}/remove",
+        Reach::Denied,
+    ),
+    ("DELETE", "/v2/screens/{project_id}", Reach::Denied),
+    ("POST", "/v2/screens/{project_id}/ticket", Reach::Denied),
+    ("GET", "/v2/screens/{project_id}/ws", Reach::Denied),
+    ("GET", "/v2/computer/{project_id}/actions", Reach::Denied),
+    (
+        "GET",
+        "/v2/computer/{project_id}/pictures/{sha256}",
         Reach::Denied,
     ),
     ("GET", "/v2/phone", Reach::Denied),

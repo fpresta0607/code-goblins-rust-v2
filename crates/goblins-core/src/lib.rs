@@ -22,6 +22,7 @@ pub mod orchestration;
 pub mod overlap;
 pub mod phone;
 pub mod phone_devices;
+pub mod pictures;
 pub mod playbooks;
 pub mod portfolio;
 pub mod portfolio_queue;
@@ -47,6 +48,11 @@ pub mod workspace;
 
 pub mod bridge;
 pub mod checking;
+pub mod computer;
 pub mod context;
+pub mod driving;
+pub mod qualification_picture;
+pub mod screen_connector;
+pub mod screens;
 
 pub mod worker_ledger;

@@ -145,6 +145,8 @@ pub(super) enum Containment {
         home: Option<PathBuf>,
         #[serde(default)]
         tools: ToolMounts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<PathBuf>,
     },
     Uncontained,
 }

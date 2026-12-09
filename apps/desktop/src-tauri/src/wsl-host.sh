@@ -17,7 +17,7 @@ installer() {
 
 # A tool found only on a mounted Windows drive is a Windows program.
 probe() {
-  for name in git python3 bwrap node npx openssl; do
+  for name in git python3 bwrap node npx openssl Xvfb pasta; do
     found=$(command -v "$name" 2>/dev/null) || found=
     case "$found" in
       '' | /mnt/*) echo "tool.$name=missing" ;;

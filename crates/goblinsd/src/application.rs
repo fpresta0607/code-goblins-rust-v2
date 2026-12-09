@@ -71,7 +71,10 @@ pub struct Application {
     pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
     pub attachments: goblins_core::attachments::AttachmentService,
+    pub computer: Arc<goblins_core::computer::ComputerService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
+    pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
+    pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
@@ -362,7 +365,8 @@ impl Application {
         let owner_home = std::env::var_os("HOME")
             .context("HOME is not set, so the engine cannot find your tool stores")?;
         let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
-        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
+        let chats =
+            ChatService::open(sessions.clone(), executable.clone(), sandbox.clone()).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
             secret_store.clone(),
@@ -390,6 +394,20 @@ impl Application {
             origin,
         )
         .await?;
+        let screens = goblins_core::screens::ScreenService::new(
+            sessions.store.clone(),
+            &sessions.state_dir,
+            sandbox,
+            vec![executable.to_string_lossy().into_owned(), "screen".into()],
+            goblins_core::screens::DisplayName::hold(goblins_core::screens::GOBLIN_DISPLAY),
+        )?;
+        let computer = goblins_core::computer::ComputerService::open(
+            sessions.store.clone(),
+            projects.clone(),
+            screens,
+        )
+        .await?;
+        bridge.attach_computer(computer.clone())?;
         let portfolio = goblins_core::portfolio::Portfolio::open(sessions.store.clone()).await?;
         let questions =
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
@@ -449,10 +467,16 @@ impl Application {
             shows,
             speech,
             attachments,
+            computer,
             executable,
             dispatch_policy_path,
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
+            screen_tickets: crate::frame_socket::Tickets::default(),
+            screen_viewers: crate::frame_socket::Viewers::new(
+                crate::frame_socket::VIEWERS_PER_TARGET,
+                crate::frame_socket::VIEWERS,
+            ),
             launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
     }
@@ -576,6 +600,7 @@ impl Application {
                 "attachments",
                 self.attachments.sweep(goblins_core::state::now_ms()).await,
             ),
+            ("computer", self.computer.tick().await),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {
