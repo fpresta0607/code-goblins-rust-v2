@@ -19,7 +19,8 @@ ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
 TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
 SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
-KEYRING_TEST_PACKAGES = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin")
+SOURCE_CHECK_NEEDS = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin", "bubblewrap",
+                      "kernel.apparmor_restrict_unprivileged_userns=0")
 WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
 PRODUCT_VERSION_FIELDS = (
     ("Cargo.toml", ("workspace", "package", "version")),
@@ -302,7 +303,7 @@ def jobs_missing_test_packages(workflow: str) -> list[str]:
     jobs = WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n")
     return [name for name, body in jobs
             if any(script in body for script in SOURCE_CHECK_SCRIPTS)
-            and not all(package in body for package in KEYRING_TEST_PACKAGES)]
+            and not all(need in body for need in SOURCE_CHECK_NEEDS)]
 
 
 def product_versions(texts: dict[str, str]) -> dict[str, str | None]:
@@ -497,20 +498,21 @@ class RepositoryRuleTests(unittest.TestCase):
             "Do not add comments to code; express the constraint as a name, a type, a test or a static rule, or raise the record only with the owner's approval."))
 
     def test_source_check_job_matching(self):
-        install = "      - run: sudo apt-get install -y " + " ".join(KEYRING_TEST_PACKAGES) + "\n"
+        install = "      - run: sudo apt-get install -y " + " ".join(SOURCE_CHECK_NEEDS) + "\n"
         check = "      - run: sh scripts/check.sh\n"
         package = "      - run: sh scripts/package-dev.sh /out\n"
         workflow = ("on:\n  push:\n    paths: ['scripts/check.sh']\njobs:\n"
                     "  ready:\n    steps:\n" + install + "\n" + check
                     + "  bare:\n    steps:\n" + check
                     + "  short:\n    steps:\n" + install.replace(" gnome-keyring", "") + package
+                    + "  unsandboxed:\n    steps:\n" + install.replace(" bubblewrap", "") + check
                     + "  other:\n    steps:\n      - run: cargo build\n")
-        self.assertEqual(jobs_missing_test_packages(workflow), ["bare", "short"])
+        self.assertEqual(jobs_missing_test_packages(workflow), ["bare", "short", "unsandboxed"])
 
     def test_every_job_that_runs_the_source_checks_installs_their_packages(self):
         self.assert_no_problems([
-            f"{path}: the job {job} runs the source checks without installing {' '.join(KEYRING_TEST_PACKAGES)}, "
-            "which the keyring tests need. Add the install step before the checks."
+            f"{path}: the job {job} runs the source checks without {' '.join(SOURCE_CHECK_NEEDS)}, "
+            "which the keyring and sandbox tests need. Add the install step and the namespace setting before the checks."
             for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
             for job in jobs_missing_test_packages(text)])
 
