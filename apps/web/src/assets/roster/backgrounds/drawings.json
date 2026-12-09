@@ -1,0 +1,20 @@
+{
+  "workshop-regular-drawing.png": {
+    "scene": "workshop-regular.webp",
+    "scene_sha256": "340254f8a3bcf02dec2c77418fd5af5fad07c79b4decfdfd77036442272980dc",
+    "script_sha256": "79ffa27900dd28de49cf0769409084f9232ba0b00746084ee3f434ae8a02400e",
+    "drawing_sha256": "0d1f1ff03f03c0b7e65bd0b786a90d30ee3f6af33589fef9b580594de9b5e3b4"
+  },
+  "workshop-working-drawing.png": {
+    "scene": "workshop-working.webp",
+    "scene_sha256": "793e5e7e94f3778dfa829a531e1284a615bdec9f93afd99d6b6ec5871a673198",
+    "script_sha256": "79ffa27900dd28de49cf0769409084f9232ba0b00746084ee3f434ae8a02400e",
+    "drawing_sha256": "8a405354ff627793d362ad3fd235021f247a8ec08ac142fa98fa31345436bf81"
+  },
+  "workshop-afk-drawing.png": {
+    "scene": "workshop-afk.webp",
+    "scene_sha256": "d634baae2237b361dfa0b1817eca93e839de6146b56a1ab983a93347ccc92e20",
+    "script_sha256": "79ffa27900dd28de49cf0769409084f9232ba0b00746084ee3f434ae8a02400e",
+    "drawing_sha256": "961864504d55ab8a6caacd076e86432eaef06fe9bd2cf5036475bd06afa2d97c"
+  }
+}

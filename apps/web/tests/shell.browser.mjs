@@ -8,6 +8,7 @@ import { chromium, expect } from "@playwright/test";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
 import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
+import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { contrastOverWall, failing } from "./wall-contrast.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -799,56 +800,70 @@ try {
   await page.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-  const wallFixture = fixtureFor("crew");
-  addCheckoutReview(wallFixture);
-  addLongCeoConversation(wallFixture);
-  const wallPage = await openPage(wallFixture);
-  const fetchedArt = [];
-  wallPage.on("response", (response) => {
-    const name = /\/assets\/(workshop-[a-z]+)-[\w-]+\.webp$/.exec(response.url())?.[1];
-    if (name) fetchedArt.push(`${name} ${response.status()}`);
-  });
-  const wall = wallPage.locator('[data-feature="wall"]');
-  const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
-  const wallScene = () =>
-    wall.evaluate(async (node) => {
-      const picture = new Image();
-      picture.src = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)[1];
-      await picture.decode();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
+  for (const theme of ["night", "light"]) {
+    const wallFixture = fixtureFor("crew");
+    addCheckoutReview(wallFixture);
+    addLongCeoConversation(wallFixture);
+    const wallPage = await openPage(wallFixture);
+    await wallPage.addInitScript(([key, value]) => localStorage.setItem(key, value), [THEME_STORAGE_KEY, theme]);
+    const fetchedArt = [];
+    wallPage.on("response", (response) => {
+      const name = /\/assets\/(workshop-[a-z]+(?:-drawing)?)-[\w-]+\.(?:webp|png)$/.exec(response.url())?.[1];
+      if (name) fetchedArt.push(`${name} ${response.status()}`);
     });
-  const expectReadable = async (label, scope) => {
-    await wallPage.mouse.move(0, 0);
-    await settle(wallPage);
-    assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
-  };
-  await wallPage.goto(origin);
-  await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
-  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home draws the regular scene, and it decodes whole");
-  await expectReadable("Home", "main");
-  await wallPage.setViewportSize(PHONE);
-  await expect(wallCrew).toHaveCount(0);
-  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home on a phone draws the same scene");
-  await expectReadable("Home on a phone", ".ui");
-  assert.deepEqual(fetchedArt, ["workshop-regular 200"], "Home fetches its own scene once, and neither the working nor the Away scene");
+    const art = (scene) => (theme === "night" ? `workshop-${scene} 200` : `workshop-${scene}-drawing 200`);
+    const wall = wallPage.locator('[data-feature="wall"]');
+    const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
+    const wallScene = () =>
+      wall.evaluate(async (node) => {
+        const isLight = document.documentElement.dataset.theme === "light";
+        const picture = new Image();
+        if (isLight) picture.crossOrigin = "anonymous";
+        picture.src = /url\("([^"]+)"\)/.exec(isLight ? getComputedStyle(node, "::after").maskImage : getComputedStyle(node).backgroundImage)[1];
+        await picture.decode();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}`, painted: getComputedStyle(node).backgroundImage === "none" ? "drawing" : "scene" };
+      });
+    const drawn = (scene) => ({ scene, size: SCENE_SIZE, painted: theme === "night" ? "scene" : "drawing" });
+    const expectReadable = async (label, scope) => {
+      await wallPage.mouse.move(0, 0);
+      await settle(wallPage);
+      assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${theme}, ${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
+    };
+    await wallPage.goto(origin);
+    await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+    assert.deepEqual(await wallScene(), drawn("regular"), `${theme}: Home draws the regular scene, and it decodes whole`);
+    await expectReadable("Home", "main");
+    await wallPage.setViewportSize(PHONE);
+    await expect(wallCrew).toHaveCount(0);
+    assert.deepEqual(await wallScene(), drawn("regular"), `${theme}: Home on a phone draws the same scene`);
+    await expectReadable("Home on a phone", ".ui");
+    assert.deepEqual(fetchedArt, [art("regular")], `${theme}: Home fetches its own scene once, and neither the working nor the Away scene nor the other theme's`);
 
-  await wallPage.setViewportSize(DESKTOP);
-  await wallCrew.getByRole("button", { name: /^CEO/ }).click();
-  await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
-  assert.deepEqual(await wallScene(), { scene: "working", size: SCENE_SIZE }, "an open conversation draws the working scene");
-  await expectReadable("the CEO's conversation down to the composer", "main");
-  await wallCrew.getByRole("button", { name: /^Login tests/ }).click();
-  await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
-  await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
-  await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
-  assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
-  await expectReadable("the CEO's column and two goblin tiles", "main");
-  await wallPage.setViewportSize(PHONE);
-  await expect(wallCrew).toHaveCount(0);
-  await expectReadable("a goblin's stream and plan on a phone", ".ui");
-  assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
-  await wallPage.close();
+    await wallPage.setViewportSize(DESKTOP);
+    await wallCrew.getByRole("button", { name: /^CEO/ }).click();
+    await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
+    assert.deepEqual(await wallScene(), drawn("working"), `${theme}: an open conversation draws the working scene`);
+    await expectReadable("the CEO's conversation down to the composer", "main");
+    await wallCrew.getByRole("button", { name: /^Login tests/ }).click();
+    await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
+    await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
+    await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+    assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
+    await expectReadable("the CEO's column and two goblin tiles", "main");
+    await wallPage.setViewportSize(PHONE);
+    await expect(wallCrew).toHaveCount(0);
+    await expectReadable("a goblin's stream and plan on a phone", ".ui");
+    assert.deepEqual(fetchedArt, [art("regular"), art("working")], `${theme}: open work fetches the working scene once, and never the Away scene`);
+
+    await wallPage.setViewportSize(DESKTOP);
+    await wallCrew.getByRole("button", { name: "Away", exact: true }).click();
+    await expect(wall).toHaveAttribute("data-scene", "afk");
+    assert.deepEqual(await wallScene(), drawn("afk"), `${theme}: Away draws the Away scene behind the open work`);
+    await expectReadable("the CEO's column and two goblin tiles while Away", "main");
+    assert.deepEqual(fetchedArt, [art("regular"), art("working"), art("afk")], `${theme}: Away fetches its scene once`);
+    await wallPage.close();
+  }
 
   assert.deepEqual(errors, []);
   console.log(

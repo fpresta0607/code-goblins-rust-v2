@@ -20,7 +20,6 @@
   --jade-600: #0f9a5f;
   --jade-700: #0f7a4f;
   --sky-300: #72beff;
-  --sky-500: #2f8fff;
   --sky-600: #237ae0;
   --lavender-300: #c59aff;
   --lavender-500: #8b5cf6;
@@ -90,6 +89,7 @@
   --composer-hero-glow: 0 0 40px color-mix(in srgb, var(--jade-300) 18%, transparent), 0 0 96px color-mix(in srgb, var(--lavender-500) 30%, transparent);
   --wall-veil-top: 70%;
   --wall-veil-foot: 30%;
+  --color-wall-ink: color-mix(in srgb, var(--color-text) 5%, transparent);
 
   /* Semantic: gaps */
   --gap-inline: var(--space-2);
@@ -173,10 +173,10 @@
   --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
   --color-compacting: var(--lavender-600);
   --color-sprite-skin: var(--jade-500);
-  --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
+  --gradient-brand: linear-gradient(105deg, var(--jade-600) 0%, var(--sky-600) 52%, var(--lavender-600) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;
   --composer-away-glow: none;
-  --wall-veil-top: 70%;
-  --wall-veil-foot: 30%;
+  --wall-veil-top: 40%;
+  --wall-veil-foot: 0%;
 }

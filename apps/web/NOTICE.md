@@ -37,6 +37,8 @@ The files are copied unmodified from that package.
 Nineteen personas come from the V1 crew in `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`, directory `frontend/public/assets`, under its MIT license (`LICENSE.code-goblins`).
 Navigator, Observability and Toolsmith extend that cast and were generated for Code Goblins by the owner.
 The package's sprite sheets and the original V1 sheets stay on the asset branch and are not shipped in the app.
+`backgrounds/workshop-<mode>-drawing.png` (regular, working and afk) are the light theme's walls: 1672x941 one-bit masks that `scripts/make-wall-drawings.mjs` draws from the scene of the same name, one character of the script's own 5 by 7 pixel font per 6 by 9 cell, chosen by how sharply the scene's colors change in that cell.
+They are derived from the roster above and carry its terms; `backgrounds/drawings.json` records the digests of each scene, the script and the drawing.
 
 The owner chose this roster for V2 on December 8, 2026.
 A goblin plays a loop only for a state the controller reports, and reduced-motion preferences show the still portraits.

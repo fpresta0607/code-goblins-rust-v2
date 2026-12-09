@@ -111,6 +111,8 @@ const USES: readonly Use[] = [
   { foreground: "--color-focus", background: "--color-tint", over: "--color-canvas", minimum: LARGE_TEXT_OR_MARK },
   ...everySurface("--color-edge", LARGE_TEXT_OR_MARK),
   ...SURFACES.flatMap((surface) => [0.3, 0.4].map((share) => ({ foreground: "--color-text", background: "--color-waiting", share, over: surface, minimum: TEXT }))),
+  ...["--color-text", "--color-muted", "--color-danger", "--color-waiting", "--color-working", "--color-compacting"].map((foreground) => ({ foreground, background: "--color-wall-ink", over: "--color-canvas", minimum: TEXT })),
+  ...["--color-action", "--color-focus", "--color-edge"].map((foreground) => ({ foreground, background: "--color-wall-ink", over: "--color-canvas", minimum: LARGE_TEXT_OR_MARK })),
 ];
 
 function backgrounds(use: Use, theme: Theme): Rgba[] {
