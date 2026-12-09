@@ -57,7 +57,7 @@ The round's items: an explicit git directory for every engine git call in a work
 The largest open security item, confirmed again by that review: `crates/goblinsd/src/control.rs` writes the instance token into the page it serves without authentication, and a sandboxed agent shares the network, so an agent can fetch the page and call any owner route.
 A design for an owner session that the page does not carry is in the section "Design for the owner session" and is not built, and the sandbox on by default (the first four steps of its design, further down) is being built on `~/goblins-target-b`.
 Until both land, an owner decision, a permission answer and the Away switch are only as strong as that token.
-The Browser tile (gate E07) has its design in the section "Design for the Browser tile", and a read-only design pass is running for the app updater with the one update checker (gate H07); its result belongs in this document as a design section.
+The Browser tile (gate E07) and the app update (gate H07) each have a design section further down; neither is built.
 Web workers running: the Away row wired to the engine's routes, and tile swap by drag with the recorded contrast check and goblin mentions.
 Pushes are held while a desktop qualification run is in flight when its verdict is wanted, as it was for the smoke fix.
 
@@ -482,6 +482,45 @@ Rejected: a child webview, which is unstable in Tauri, sits on the Windows side 
 Open, and to settle in step 1 before the port exists: a goblin shares the network, so it could attach to the browser's debugging port directly, bypassing the refusal and reading any project's session.
 The candidate fix is a browser started with a debugging pipe and no port, behind an engine socket whose address carries a secret that only the connector's arguments hold.
 Not established: Chromium under Bubblewrap in WSL 2 and on macOS; a screencast from the headless build; Playwright MCP reusing the existing page beside a second client; and a page a goblin paints to look like a sign-in form, which the tile must label as the goblin's page.
+
+## Design for the app update and its rollback
+
+Made from the code at `976c3d3` on December 8 by a read-only design pass for gate H07; none of it is built.
+It rests on these facts.
+Every package is signed with minisign, bound to its file and version, and listed in `latest.json` or `preview.json` (`.github/workflows/release.yml` 1025 to 1060, `scripts/update-manifest.py`).
+The Tauri updater plugin 2.14.1 needs Tauri 2.13, offers only higher versions, verifies the minisign signature before installing, and with `requireSignedVersion` refuses a package signed for another version; it installs a deb through `pkexec`, runs `msiexec /i /passive` and exits on Windows, and deletes the old macOS bundle after the swap.
+A Windows major upgrade removes the old product, refuses an older MSI and ignores the fourth version field.
+The WSL engine is already verified, installed beside the old one and returned to when it exits before answering, but only once found stopped (`apps/desktop/src-tauri/src/engine_windows.rs` 590 to 657, `wsl-host.sh` 88 to 142).
+On macOS and Linux the engine runs inside the package and calls its own path, so a swap would change running turns (`engine_unix.rs` 91 to 102).
+An older build already refuses a newer schema, so a return needs the earlier state (`crates/goblins-core/src/state.rs` 193).
+The elevated Windows entry accepts two fixed words, and a turn cannot write the state or install folders.
+
+The mechanism, on every platform: the shell calls the plugin from Rust only.
+`tauri.conf.json` holds the update public key, which the release gate compares with `TAURI_UPDATER_PUBLIC_KEY`, and `requireSignedVersion`.
+Two addresses are compiled in: `releases/latest/download/latest.json`, which GitHub never points at a pre-release, and, for a pre-release build, `releases/download/preview/preview.json`, which a small workflow replaces when the owner publishes.
+The package goes first and never touches the engine, which runs from `versions/<version>` outside it.
+The new shell installs its engine beside the old one, probes it, stops the old one only when no turn is queued or running, starts the new one, and records `Switched` in `update.json` when an engine of its own version answers.
+Otherwise it selects the previous engine and Home, still in `versions/`, restores the state copied before migration, and says why.
+Quests, queued messages and terminal names carry across in the engine's state.
+On Windows the MSI installs in passive mode, so Windows Installer itself asks for consent once, naming the signed publisher; on macOS the bundle is swapped in place and the shell restarts; on Linux the deb installs through `pkexec`, and where nothing can ask for the password the row fails with that reason and the release address.
+
+Steps:
+
+1. Engine: `goblinsd stop --when-quiet`, under the lock `when_quiet` takes. Tests: an active turn refuses, an idle engine stops, and Herdr jobs stay.
+2. Engine: copy each database before migrating, and `state restore`. Test: a restore returns the old bytes.
+3. Engine: the checker and its routes (new `crates/goblins-core/src/updates.rs`), reading the manifest every six hours on the controller tick, agents through the registry code and Herdr Core against its pin; connectors and the browser stay unchecked until Goblins installs one. Tests: one notice when the set grows; applying the app records the ask and installs nothing.
+4. Desktop: `update.rs` with one `next(state, event)`. States: `Idle`, `Pending`, `WaitingForQuiet`, `Switching`, `Switched`, `Returned`, `RolledBack`. Events: `Asked`, `PackageInstalled`, `PackageFailed`, `Probed`, `Activity`, `EngineAnswered`, `EngineFailed`, `Restart`. Invariants: only `Asked` leaves `Idle`; only an empty `Activity` enters `Switching`; outside `Switching` the selected engine has answered before; the previous folder stays until `Switched`; a returned version needs a new `Asked`; `Pending` is always a higher version. Tests: a bounded exploration as in `crates/goblins-core/src/agents/life.rs`, and `specs/tla/AgentUpdate.tla` gains a `Return` step that only a new `AppUpdate.cfg` enables.
+5. Desktop, Unix: run the engine from a versioned copy (`engine_unix.rs`). Tests: Linux and macOS runners with a stub engine.
+6. Desktop, Windows: split install from select in `wsl-host.sh`, drive steps 1 and 2, and persist the returned version. Tests: recorded output, and the live checks by hand.
+7. Desktop, release and web: the configured plugin, `update.json`, the notice, the gate check and the preview workflow.
+
+Routes: `GET /v2/updates` keeps today's fields and gains `unchecked[]`, `waiting_for[]`, `is_new` per update and the state `needs_sign_in`; the apply and preference routes are unchanged; `POST /v2/updates/notice/seen` is new.
+`GET /v2/updates/app/shell` answers 204: the page opens it after an app apply, and the shell cancels the navigation and reads the ask.
+For the shell only, through the engine's own client: `GET /v2/updates/app/ask`, `POST /v2/updates/app/report` and `POST /v2/engine/stop-when-quiet`.
+Rejected: `createUpdaterArtifacts`, because it signs inside a job that runs npm code; returning the Windows shell, which needs downgrades allowed or an uninstall with two consents; and a watcher left by the old shell, because Windows exits the shell at install.
+A limit the owner has not decided on: no platform returns the shell package itself, so a new shell that cannot start at all waits for him to install the previous one, while the engine and its state do roll back.
+The contract says the app "rolls back if the new one does not start", so either that sentence is narrowed to the engine and state or a way to return the shell is designed.
+Not established: whether release files download without a sign-in; whether a new engine can adopt terminals when the Herdr pin moves; and, provable only on a real machine, the consent prompt, an upgrade between real MSI versions, the engine copy under the macOS hardened runtime, `pkexec`, and a return with a terminal open.
 
 ## How to work here without losing time
 
