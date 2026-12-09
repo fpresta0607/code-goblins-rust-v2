@@ -227,7 +227,6 @@ fn main() {
             let retry = app.handle().clone();
             let current_page: Arc<Mutex<Option<Url>>> = Arc::new(Mutex::new(None));
             let loaded_page = current_page.clone();
-            let asking_page = current_page.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
@@ -276,10 +275,9 @@ fn main() {
                     }
                     NewWindowResponse::Deny
                 })
-                .on_permission_request(move |_, kind| {
-                    let page = asking_page.lock().ok().and_then(|page| page.clone());
+                .on_permission_request(move |webview, kind| {
                     let engine = engine_origin.lock().ok().and_then(|engine| engine.clone());
-                    permission::answer(kind, page.as_ref(), engine.as_ref())
+                    permission::answer_from_webview(kind, webview.url(), engine.as_ref())
                 })
                 .build()?;
             #[cfg(windows)]

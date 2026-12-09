@@ -20,6 +20,14 @@ pub fn answer(
     }
 }
 
+pub fn answer_from_webview<E>(
+    kind: PermissionKind,
+    live: Result<Url, E>,
+    engine: Option<&Url>,
+) -> PermissionResponse {
+    answer(kind, live.ok().as_ref(), engine)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +88,32 @@ mod tests {
                 answer(PermissionKind::Microphone, asking.as_ref(), engine),
                 expected,
                 "{asking:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_recorded_earlier_grants_nothing_once_the_webview_shows_another() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let recorded = connection::launched(home.clone(), &"0123456789abcdef".repeat(4)).unwrap();
+        let unreadable: Result<Url, ()> = Err(());
+        assert_eq!(
+            answer(PermissionKind::Microphone, Some(&recorded), Some(&home)),
+            PermissionResponse::Allow
+        );
+
+        for (live, reported) in [
+            (Ok(connection::offline()), "the packaged page"),
+            (
+                Url::parse("http://127.0.0.1:4730/").map_err(|_| ()),
+                "another port",
+            ),
+            (unreadable, "an address the webview cannot report"),
+        ] {
+            assert_eq!(
+                answer_from_webview(PermissionKind::Microphone, live, Some(&home)),
+                PermissionResponse::Deny,
+                "{reported}"
             );
         }
     }
