@@ -2,7 +2,7 @@
 //! No cached value is used for execution, ownership, admission or permission.
 use crate::{
     projects::{ProjectService, validate_id},
-    redis_cache::Redis,
+    redis_cache::{Redis, Ttl},
     state::{Schema, StateStore},
 };
 use anyhow::{Result, ensure};
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const LIMIT: usize = 256;
-const TTL_SECONDS: &str = "15";
+const CACHED_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,12 +201,7 @@ impl Orchestration {
             .await?;
         let key = format!("goblins:orch:v1:{namespace}:{scope_key}");
         if let Some(expected) = expected {
-            let command = redis::cmd("GETRANGE")
-                .arg(&key)
-                .arg(0)
-                .arg(MAX_BYTES)
-                .to_owned();
-            match redis.request::<Vec<u8>>(&command).await {
+            match redis.read_bytes(&key, MAX_BYTES).await {
                 Ok(bytes) => {
                     if bytes.len() <= MAX_BYTES
                         && digest(&bytes) == expected
@@ -237,12 +232,11 @@ impl Orchestration {
         let snapshot = &result.snapshot;
         let bytes = serde_json::to_vec(snapshot)?;
         if bytes.len() <= MAX_BYTES {
-            let command = redis::cmd("SETEX")
-                .arg(&key)
-                .arg(TTL_SECONDS)
-                .arg(&bytes)
-                .to_owned();
-            if redis.request::<()>(&command).await.is_ok() {
+            if redis
+                .put_value(&key, &bytes, Ttl::new(CACHED_FOR)?)
+                .await
+                .is_ok()
+            {
                 let rev = snapshot.revision;
                 let hash = digest(&bytes);
                 self.store.call(move |db, _| {
@@ -450,10 +444,10 @@ mod tests {
         }
 
         redis
-            .request::<()>(
+            .raw::<()>(
                 redis::cmd("SETEX")
                     .arg(&key)
-                    .arg(TTL_SECONDS)
+                    .arg(CACHED_FOR.as_secs())
                     .arg(b"wrong scope".as_slice()),
             )
             .await
@@ -475,12 +469,9 @@ mod tests {
         assert_eq!(new.snapshot.observations[0].state, "ready");
         assert!(new.snapshot.revision > first.snapshot.revision);
 
+        redis.raw::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
         redis
-            .request::<()>(redis::cmd("DEL").arg(&key))
-            .await
-            .unwrap();
-        redis
-            .request::<()>(redis::cmd("HSET").arg(&key).arg("wrong").arg("type"))
+            .raw::<()>(redis::cmd("HSET").arg(&key).arg("wrong").arg("type"))
             .await
             .unwrap();
         let fallback = observations
@@ -490,7 +481,7 @@ mod tests {
         assert_eq!(fallback.source, "sqlite");
         assert_eq!(fallback.snapshot, new.snapshot);
         assert!(observations.diagnostics().redis_errors > 0);
-        let _: () = redis.request(redis::cmd("DEL").arg(&key)).await.unwrap();
+        let _: () = redis.raw(redis::cmd("DEL").arg(&key)).await.unwrap();
         let cached = observations
             .current(&projects, Some("alpha"))
             .await
@@ -498,13 +489,13 @@ mod tests {
         assert_eq!(cached.source, "sqlite");
 
         let expires: bool = redis
-            .request(redis::cmd("PEXPIRE").arg(&key).arg(1))
+            .raw(redis::cmd("PEXPIRE").arg(&key).arg(1))
             .await
             .unwrap();
         assert!(expires);
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
-                let exists: bool = redis.request(redis::cmd("EXISTS").arg(&key)).await.unwrap();
+                let exists: bool = redis.raw(redis::cmd("EXISTS").arg(&key)).await.unwrap();
                 if !exists {
                     break;
                 }
@@ -523,16 +514,13 @@ mod tests {
         // Release validation gives this test a disposable Redis instance and runs
         // live checks serially because eviction and pause affect the entire server.
         let admin = Redis::configured().unwrap();
-        let before: redis::InfoDict = admin
-            .request(redis::cmd("INFO").arg("stats"))
-            .await
-            .unwrap();
+        let before: redis::InfoDict = admin.raw(redis::cmd("INFO").arg("stats")).await.unwrap();
         let mut eviction = redis::cmd("CONFIG");
         eviction.arg(("SET", "maxmemory-policy", "volatile-ttl", "maxmemory", "1"));
-        admin.request::<()>(&eviction).await.unwrap();
-        let still_cached = admin.request::<bool>(redis::cmd("EXISTS").arg(&key)).await;
+        admin.raw::<()>(&eviction).await.unwrap();
+        let still_cached = admin.raw::<bool>(redis::cmd("EXISTS").arg(&key)).await;
         admin
-            .request::<()>(redis::cmd("CONFIG").arg((
+            .raw::<()>(redis::cmd("CONFIG").arg((
                 "SET",
                 "maxmemory",
                 "0",
@@ -541,10 +529,7 @@ mod tests {
             )))
             .await
             .unwrap();
-        let after: redis::InfoDict = admin
-            .request(redis::cmd("INFO").arg("stats"))
-            .await
-            .unwrap();
+        let after: redis::InfoDict = admin.raw(redis::cmd("INFO").arg("stats")).await.unwrap();
         assert!(
             !still_cached.unwrap(),
             "Redis should evict the expiring snapshot"
@@ -561,9 +546,9 @@ mod tests {
 
         // The harness operates an isolated instance. Drop only the specific
         // cache socket opened by this test, from a separate admin connection.
-        let client_id: i64 = redis.request(redis::cmd("CLIENT").arg("ID")).await.unwrap();
+        let client_id: i64 = redis.raw(redis::cmd("CLIENT").arg("ID")).await.unwrap();
         let disconnected: i64 = admin
-            .request(redis::cmd("CLIENT").arg("KILL").arg("ID").arg(client_id))
+            .raw(redis::cmd("CLIENT").arg("KILL").arg("ID").arg(client_id))
             .await
             .unwrap();
         assert_eq!(disconnected, 1);
@@ -583,12 +568,12 @@ mod tests {
         .await
         .expect("the native cache must reconnect without restarting Goblins");
         assert_eq!(recovered.snapshot, new.snapshot);
-        let active_client_id: i64 = redis.request(redis::cmd("CLIENT").arg("ID")).await.unwrap();
+        let active_client_id: i64 = redis.raw(redis::cmd("CLIENT").arg("ID")).await.unwrap();
         assert_ne!(client_id, active_client_id);
 
         let errors_before = observations.diagnostics().redis_errors;
         admin
-            .request::<()>(redis::cmd("CLIENT").arg(("PAUSE", "3000", "ALL")))
+            .raw::<()>(redis::cmd("CLIENT").arg(("PAUSE", "3000", "ALL")))
             .await
             .unwrap();
         let during_outage = observations
@@ -623,9 +608,6 @@ mod tests {
         .await
         .expect("Redis should serve the updated snapshot after the pause");
 
-        redis
-            .request::<()>(redis::cmd("DEL").arg(&key))
-            .await
-            .unwrap();
+        redis.raw::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
     }
 }

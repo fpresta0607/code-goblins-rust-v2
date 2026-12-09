@@ -359,6 +359,11 @@ impl Fixture {
     async fn tick(&self) {
         self.service.tick().await.unwrap();
         self.application.tick().await.unwrap();
+        self.application
+            .tasks
+            .finish_context_builds()
+            .await
+            .unwrap();
     }
 
     fn exit_terminal(&self, address: &str) {
@@ -1114,6 +1119,36 @@ async fn a_planned_node_names_the_kind_of_its_first_stage() {
 }
 
 #[tokio::test]
+async fn the_owner_removes_a_project_note_and_an_unknown_note_is_refused() {
+    let f = Fixture::new().await;
+    f.ok(
+        "POST",
+        "/v2/projects/project/context",
+        json!({"id":"rules","title":"Rules","body":"Run make check."}),
+    )
+    .await;
+
+    let (removed, reply) = f
+        .call("DELETE", "/v2/projects/project/context/rules", None)
+        .await;
+    let (unknown, refusal) = f
+        .call("DELETE", "/v2/projects/project/context/never-written", None)
+        .await;
+    let (_, left) = f.call("GET", "/v2/projects/project/context", None).await;
+
+    assert!(removed.is_success(), "{reply}");
+    assert_eq!(reply["removed"]["id"], "rules");
+    assert!(!unknown.is_success());
+    assert!(
+        refusal
+            .to_string()
+            .contains("there is no note never-written"),
+        "{refusal}"
+    );
+    assert_eq!(left["entries"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_is_named() {
     let f = Fixture::new().await;
     fs::write(
@@ -1165,4 +1200,74 @@ async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_
         assert!(confirmed.is_success(), "{removed}");
         assert!(!worktree.path.exists(), "{removed}");
     }
+}
+
+#[tokio::test]
+async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_policy() {
+    use goblins_core::{
+        gates::RunGate,
+        harness::{ChatCreateRequest, HarnessKind},
+        resources::ResourceRequest,
+        tasks::{CreateTask, RepairBudget},
+    };
+    let f = Fixture::new().await;
+    f.create_task("routed", "Check the notes and change nothing.")
+        .await;
+    let project = f.root.path().join("project");
+    let resources = || ResourceRequest {
+        memory_bytes: 1024 * 1024,
+        disk_bytes: 0,
+        ..Default::default()
+    };
+    let profile = |id: &str| ChatCreateRequest {
+        id: id.into(),
+        title: None,
+        kind: HarnessKind::Codex,
+        executable: "/bin/true".into(),
+        cwd: project.clone(),
+        model: None,
+        resources: resources(),
+        priority: 0,
+        environment: Default::default(),
+        options: Default::default(),
+    };
+    f.application
+        .tasks
+        .create(CreateTask {
+            id: "unrouted".into(),
+            project_id: "project".into(),
+            title: "Check the notes".into(),
+            instruction: "Check the notes and change nothing.".into(),
+            base: "HEAD".into(),
+            worker: profile("unrouted-worker"),
+            reviewer: profile("unrouted-review"),
+            implementer: None,
+            repairer: None,
+            skills: Vec::new(),
+            routing: Default::default(),
+            gate: RunGate {
+                id: "verify-template".into(),
+                argv: vec!["/bin/true".into()],
+                resources: resources(),
+                priority: 0,
+                environment_digest: "route-v1".into(),
+            },
+            repair_budget: RepairBudget::default(),
+            tiering: Default::default(),
+        })
+        .await
+        .unwrap();
+
+    let (routed, route) = f.call("GET", "/v2/tasks/routed/route", None).await;
+    let (unrouted, _) = f.call("GET", "/v2/tasks/unrouted/route", None).await;
+    fs::write(f.root.path().join("state/dispatch-policy.json"), "{").unwrap();
+    let (broken, refusal) = f.call("GET", "/v2/tasks/routed/route", None).await;
+
+    assert_eq!(routed, StatusCode::OK, "{route}");
+    assert_eq!(unrouted, StatusCode::NOT_FOUND);
+    assert_eq!(broken, StatusCode::INTERNAL_SERVER_ERROR, "{refusal}");
+    assert_eq!(
+        refusal,
+        json!({"error": "the dispatch policy cannot be read; the detail is in the engine's log"})
+    );
 }

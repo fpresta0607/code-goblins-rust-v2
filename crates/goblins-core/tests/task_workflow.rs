@@ -14,7 +14,7 @@ use goblins_core::{
     orchestration::Orchestration,
     portfolio::{CeoBinding, Portfolio},
     portfolio_queue::PortfolioQueue,
-    projects::{ProjectService, RegisterProject},
+    projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
     shows::ShowsService,
@@ -204,6 +204,19 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let environment = goblins_core::environment::EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(goblins_core::secrets::SecretStore::new(
+                goblins_core::secrets::StoreChoice::File {
+                    directory: root.path().join("secrets"),
+                },
+            )),
+            projects.clone(),
+            &state_dir,
+        )
+        .await
+        .unwrap();
+        chats.attach_environment(environment).unwrap();
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
@@ -299,6 +312,7 @@ impl Fixture {
         self.chats.tick().await.unwrap();
         self.gates.tick().await.unwrap();
         self.tasks.tick().await.unwrap();
+        self.tasks.finish_context_builds().await.unwrap();
     }
     async fn active(&self) -> TaskRecord {
         self.tasks.get("task").await.unwrap()
@@ -656,8 +670,10 @@ async fn restart_after_child_dispatch_keeps_exact_stage_and_turn_identity_withou
     let fixture = Fixture::new().await;
     fixture.start().await;
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     let before = fixture.stored_task();
     fixture.tasks.tick().await.unwrap(); // Child intent committed; coordinator acknowledgment is about to be lost.
+    fixture.tasks.finish_context_builds().await.unwrap();
     Connection::open(&fixture.database)
         .unwrap()
         .execute(
@@ -713,7 +729,7 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
 async fn repair_budget_is_durable_and_caps_three_code_changes_across_repeated_failures() {
     let fixture = Fixture::new().await;
     let mut request = fixture.request();
-    request.tiering.classes = vec![TaskClass::Deep];
+    request.tiering.classes = vec![TaskClass::Architecture];
     fixture.tasks.create(request).await.unwrap();
     fixture
         .finish_chat(TaskStepKind::Plan, Some("Plan the deep change."))
@@ -859,6 +875,7 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     let fixture = Fixture::new().await;
     fixture.through_implementation().await;
     fixture.tasks.tick().await.unwrap(); // Persist/enqueue the gate without letting the session scheduler launch it.
+    fixture.tasks.finish_context_builds().await.unwrap();
     let launches = fixture.calls("terminal.run");
     let task = fixture.tasks.cancel("task").await.unwrap();
     assert_eq!(task.state, TaskState::Cancelled);
@@ -904,6 +921,7 @@ async fn task_id_conflicts_do_not_create_another_worktree_and_base_head_is_froze
         ],
     );
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     let task = fixture.active().await;
     assert_eq!(
         fs::read_to_string(task.worktree.unwrap().path.join("README.md")).unwrap(),
@@ -1274,7 +1292,9 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
         request.worker.options.pi_rpc = kind == HarnessKind::Pi;
         fixture.tasks.create(request).await.unwrap();
         fixture.tasks.tick().await.unwrap();
+        fixture.tasks.finish_context_builds().await.unwrap();
         fixture.tasks.tick().await.unwrap();
+        fixture.tasks.finish_context_builds().await.unwrap();
         let task = fixture.active().await;
         assert_eq!(task.state, TaskState::Planning, "{:?}", task.last_error);
         let chat = fixture
@@ -1557,6 +1577,7 @@ async fn durable_takeover_intents_pause_tasks_before_session_enqueue_and_explici
         .await
         .unwrap();
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
     assert!(fixture.sessions.status(&takeover.session_id).await.is_err());
     assert!(
@@ -1595,6 +1616,7 @@ async fn durable_takeover_intents_pause_tasks_before_session_enqueue_and_explici
         .await
         .unwrap();
     manual.tasks.tick().await.unwrap();
+    manual.tasks.finish_context_builds().await.unwrap();
     assert_eq!(manual.active().await.state, TaskState::NeedsAttention);
     manual
         .chats
@@ -1965,10 +1987,12 @@ async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_s
         .await
         .unwrap();
     fixture.tasks.create(next).await.unwrap();
+    fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     let next_context: String = Connection::open(&fixture.database)
         .unwrap()
         .query_row(
-            "SELECT json_extract(stored,'$.context') FROM autonomous_tasks_v1 WHERE id='next-task'",
+            "SELECT json_extract(stored,'$.actions[0].turn.text') FROM autonomous_tasks_v1 WHERE id='next-task'",
             [],
             |row| row.get(0),
         )
@@ -2595,7 +2619,7 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     lowering
         .tasks
         .create(lowering.stand_in_request(&format!(
-            "Correct the notes and record the lower count.\nimplement writes notes.txt: done\nimplement writes .goblins/rules.json: {lowered}"
+            "Typo pass: correct the notes and record the lower count.\nimplement writes notes.txt: done\nimplement writes .goblins/rules.json: {lowered}"
         )))
         .await
         .unwrap();
@@ -2620,7 +2644,7 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     raising
         .tasks
         .create(raising.stand_in_request(&format!(
-            "Correct the notes and record the higher count.\nimplement writes notes.txt: TODO TODO TODO\nimplement writes .goblins/rules.json: {raised}"
+            "Typo pass: correct the notes and record the higher count.\nimplement writes notes.txt: TODO TODO TODO\nimplement writes .goblins/rules.json: {raised}"
         )))
         .await
         .unwrap();
@@ -3140,7 +3164,7 @@ async fn a_classifier_answer_of_mechanical_never_lowers_the_tier_and_repairs_fol
             2,
         ),
         (
-            "Rename the fixture helper.",
+            "Rename the fixture helper to fixture_support.",
             TaskClass::Mechanical,
             CheckingTier::Mechanical,
             1,
@@ -3844,4 +3868,226 @@ async fn a_gate_builds_through_a_tool_store() {
 
     assert_eq!(status, "passed", "{printed}");
     assert!(worktree.join("target/debug/tiny").exists(), "{printed}");
+}
+
+#[tokio::test]
+async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps_its_pack() {
+    let fixture = Fixture::new().await;
+    fs::create_dir_all(fixture.source.join(".goblins/notes")).unwrap();
+    fs::write(
+        fixture.source.join(".goblins/notes/cache.md"),
+        "Committed cache index advice.
+",
+    )
+    .unwrap();
+    fs::write(
+        fixture.source.join("cache.rs"),
+        "pub fn rebuild_cache_index() -> bool {
+    true
+}
+",
+    )
+    .unwrap();
+    git(&fixture.source, &["add", "."]);
+    git(
+        &fixture.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "notes and code",
+        ],
+    );
+    fixture
+        .projects
+        .refresh_repository_index("source")
+        .await
+        .unwrap();
+    for (id, body, pinned) in [
+        ("rules", "Pinned cache index rule.", Some(true)),
+        ("unpinned", "Unpinned cache index advice.", None),
+    ] {
+        fixture
+            .projects
+            .put_context(
+                "source",
+                WriteContext {
+                    id: id.into(),
+                    title: id.into(),
+                    body: body.into(),
+                    expected_updated_at_ms: None,
+                    pinned,
+                },
+                NoteWriter::Owner,
+            )
+            .await
+            .unwrap();
+    }
+    let mut request = fixture.request();
+    let path = fixture
+        .bridge
+        .prepare(BridgeScope {
+            chat_id: request.worker.id.clone(),
+            project_id: "source".into(),
+            server_ids: BTreeSet::new(),
+            browser_ids: BTreeSet::new(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    request.worker.options.mcp_bridge = Some(goblins_core::harness::McpBridgeConfig {
+        command: "/bin/true".into(),
+        args: vec![
+            "mcp".into(),
+            "--bridge".into(),
+            path.to_str().unwrap().into(),
+        ],
+    });
+    request.reviewer = request.worker.clone();
+    fixture.tasks.create(request).await.unwrap();
+    let stage_scope = |chat: &str| -> BridgeScope {
+        let raw: String = Connection::open(&fixture.database)
+            .unwrap()
+            .query_row(
+                "SELECT scope FROM chat_bridges_v1 WHERE chat_id=?1",
+                [chat],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let planning = fixture.wait_running(TaskStepKind::Plan).await;
+    let planning = stage_scope(planning.steps[0].chat_id.as_deref().unwrap());
+    let planned = tool(
+        &fixture.bridge,
+        &planning,
+        "goblins_context_get",
+        json!({"id":"note:unpinned"}),
+    )
+    .await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the cache index work."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    let task = fixture.wait_running(TaskStepKind::Review).await;
+    let review = stage_scope(task.steps.last().unwrap().chat_id.as_deref().unwrap());
+
+    let listed = tool(&fixture.bridge, &review, "goblins_context_list", json!({}))
+        .await
+        .unwrap();
+    let searched = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_context_search",
+        json!({"query":"cache"}),
+    )
+    .await
+    .unwrap();
+    let pinned = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_context_get",
+        json!({"id":"note:rules"}),
+    )
+    .await;
+    let unpinned = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_context_get",
+        json!({"id":"note:unpinned"}),
+    )
+    .await;
+    let committed = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_context_get",
+        json!({"id":"note:.goblins/notes/cache.md"}),
+    )
+    .await;
+    let recorded = tool(&fixture.bridge, &review, "goblins_context_pack", json!({}))
+        .await
+        .unwrap();
+    let asked = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_context_pack",
+        json!({"query":"cache index"}),
+    )
+    .await
+    .unwrap();
+    let code = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_repository_search",
+        json!({"query":"rebuild_cache_index"}),
+    )
+    .await
+    .unwrap();
+    let written = tool(
+        &fixture.bridge,
+        &review,
+        "goblins_context_write",
+        json!({"id":"agent-review","title":"Review","body":"A review note."}),
+    )
+    .await;
+
+    assert!(review.read_only);
+    assert!(planned.is_ok(), "{planned:?}");
+    let ids = |reply: &Value| -> Vec<String> {
+        reply["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(&listed), ["rules"]);
+    assert!(listed["repository"].as_array().unwrap().is_empty());
+    assert_eq!(ids(&searched), ["rules"]);
+    assert!(pinned.is_ok(), "{pinned:?}");
+    assert!(
+        unpinned
+            .unwrap_err()
+            .to_string()
+            .contains("reads only the notes the owner pinned")
+    );
+    assert!(committed.is_err());
+    for pack in [&recorded, &asked] {
+        let text = pack["context"].as_str().unwrap();
+        assert!(text.contains("Pinned cache index rule."), "{text}");
+        assert!(!text.contains("Unpinned cache index advice."), "{text}");
+        assert!(!text.contains("Committed cache index advice."), "{text}");
+    }
+    assert!(
+        code["context"]
+            .as_str()
+            .unwrap()
+            .contains("rebuild_cache_index")
+    );
+    assert!(written.is_err());
+}
+
+async fn tool(
+    bridge: &BridgeService,
+    scope: &BridgeScope,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    bridge
+        .call(
+            scope,
+            AgentToolCall {
+                name: name.into(),
+                arguments: arguments.as_object().unwrap().clone(),
+            },
+        )
+        .await
 }

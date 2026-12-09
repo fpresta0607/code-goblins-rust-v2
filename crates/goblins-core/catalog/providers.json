@@ -4,6 +4,64 @@
     "name": "OpenRouter",
     "env": [
       "OPENROUTER_API_KEY"
+    ],
+    "api": "https://openrouter.ai/api/v1",
+    "currency": "USD",
+    "price_source": "The public model list of December 8, 2026",
+    "models": [
+      {
+        "id": "z-ai/glm-5.3-flash",
+        "name": "GLM 5.3 Flash",
+        "protocol": "chat_schema",
+        "input_price": 0.1,
+        "output_price": 0.35,
+        "tool_call": true,
+        "structured_output": true,
+        "open_weights": true,
+        "dated_ms": 1796688000000
+      },
+      {
+        "id": "qwen/qwen3.8-flash",
+        "name": "Qwen 3.8 Flash",
+        "protocol": "chat_schema",
+        "input_price": 0.1,
+        "output_price": 0.35,
+        "tool_call": true,
+        "structured_output": true,
+        "open_weights": true,
+        "dated_ms": 1796688000000
+      },
+      {
+        "id": "z-ai/glm-5.4",
+        "name": "GLM 5.4",
+        "protocol": "chat_schema",
+        "input_price": 1.4,
+        "output_price": 4.4,
+        "tool_call": true,
+        "structured_output": true,
+        "open_weights": true,
+        "dated_ms": 1796688000000
+      },
+      {
+        "id": "qwen/qwen4-max",
+        "name": "Qwen 4 Max",
+        "protocol": "chat_schema",
+        "input_price": 1.4,
+        "output_price": 4.4,
+        "tool_call": true,
+        "structured_output": true,
+        "open_weights": false,
+        "dated_ms": 1796688000000
+      },
+      {
+        "id": "typesafe/jev-1.14",
+        "name": "JEV 1.14",
+        "protocol": "system_one",
+        "tool_call": false,
+        "structured_output": false,
+        "open_weights": false,
+        "dated_ms": 1796688000000
+      }
     ]
   },
   "anthropic": {
