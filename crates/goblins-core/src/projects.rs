@@ -2341,7 +2341,9 @@ mod tests {
         )
         .unwrap();
 
-        db.execute_batch(SCHEMA.migrations[1]).unwrap();
+        for migration in &SCHEMA.migrations[1..] {
+            db.execute_batch(migration).unwrap();
+        }
 
         let authors: Vec<(String, String, bool)> = db
             .prepare("SELECT id,author,pinned FROM context_entries_v1 ORDER BY id")
