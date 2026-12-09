@@ -2,7 +2,7 @@
 
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
-    bridge::BridgeScope, projects::RegisterProject, resources::ResourcePolicy,
+    bridge::BridgeScope, driving::Driver, projects::RegisterProject, resources::ResourcePolicy,
     session::SessionService, workflow::WorkflowService,
 };
 use goblinsd::{
@@ -28,7 +28,13 @@ use tokio_tungstenite::{
 };
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{ConnectionExt as _, CreateGCAux, ImageFormat},
+    protocol::{
+        Event,
+        xproto::{
+            ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, EventMask, ImageFormat,
+            KeyButMask,
+        },
+    },
     rust_connection::{DefaultStream, RustConnection},
     wrapper::ConnectionExt as _,
 };
@@ -176,9 +182,7 @@ impl Fixture {
 }
 
 fn paint_noise(socket: &Path) {
-    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
-    let (stream, _) = DefaultStream::from_unix_stream(stream).unwrap();
-    let connection = RustConnection::connect_to_stream(stream, 0).unwrap();
+    let connection = display(socket);
     let screen = &connection.setup().roots[0];
     let (root, width, height, depth) = (
         screen.root,
@@ -211,6 +215,58 @@ fn paint_noise(socket: &Path) {
             .unwrap();
     }
     connection.sync().unwrap();
+}
+
+fn display(socket: &Path) -> RustConnection {
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let (stream, _) = DefaultStream::from_unix_stream(stream).unwrap();
+    RustConnection::connect_to_stream(stream, 0).unwrap()
+}
+
+fn report_presses(socket: &Path, presses: tokio::sync::mpsc::UnboundedSender<&'static str>) {
+    let connection = display(socket);
+    let root = connection.setup().roots[0].root;
+    connection
+        .change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new()
+                .event_mask(EventMask::KEY_PRESS | EventMask::BUTTON_PRESS),
+        )
+        .unwrap();
+    connection.sync().unwrap();
+    presses.send("watching").unwrap();
+    while let Ok(event) = connection.wait_for_event() {
+        let pressed = match event {
+            Event::KeyPress(_) => "key",
+            Event::ButtonPress(_) => "button",
+            _ => continue,
+        };
+        if presses.send(pressed).is_err() {
+            return;
+        }
+    }
+}
+
+async fn next_press(
+    presses: &mut tokio::sync::mpsc::UnboundedReceiver<&'static str>,
+) -> &'static str {
+    tokio::time::timeout(WAIT, presses.recv())
+        .await
+        .expect("the display saw no press")
+        .unwrap()
+}
+
+fn is_anything_held(socket: &Path) -> bool {
+    let connection = display(socket);
+    let root = connection.setup().roots[0].root;
+    let keys = connection.query_keymap().unwrap().reply().unwrap().keys;
+    let pointer = connection.query_pointer(root).unwrap().reply().unwrap();
+    let buttons = KeyButMask::BUTTON1
+        | KeyButMask::BUTTON2
+        | KeyButMask::BUTTON3
+        | KeyButMask::BUTTON4
+        | KeyButMask::BUTTON5;
+    keys.iter().any(|byte| *byte != 0) || u16::from(pointer.mask) & u16::from(buttons) != 0
 }
 
 async fn next_text(viewer: &mut Viewer, kind: &str) -> Value {
@@ -442,4 +498,75 @@ async fn test_a_noisy_screen_comes_out_at_half_size_and_says_so() {
     assert_eq!(noisy["picture"]["width"], 640, "{noisy}");
     assert_eq!(noisy["picture"]["height"], 400, "{noisy}");
     assert_eq!(noisy["note"], goblins_core::computer::HALF_SIZE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
+    let f = Fixture::new().await;
+    let socket = f
+        ._root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("screens/main/quest-1/x11/X47");
+    let screen = f
+        .application
+        .computer
+        .screens()
+        .running("quest-1")
+        .await
+        .unwrap();
+    let (reporter, mut presses) = tokio::sync::mpsc::unbounded_channel();
+    let watched = socket.clone();
+    std::thread::spawn(move || report_presses(&watched, reporter));
+    assert_eq!(next_press(&mut presses).await, "watching");
+
+    for is_closing in [false, true] {
+        while presses.try_recv().is_ok() {}
+        let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+        send(&mut viewer, json!({"type": "take"})).await;
+        driver_until(&mut viewer, |driver| driver["who"] == "owner").await;
+        send(
+            &mut viewer,
+            json!({"type": "key", "action": "down", "key": "a"}),
+        )
+        .await;
+        send(
+            &mut viewer,
+            json!({"type": "pointer", "action": "down", "x": 100, "y": 100, "button": "left"}),
+        )
+        .await;
+        let mut pressed = BTreeSet::new();
+        while pressed.len() < 2 {
+            pressed.insert(next_press(&mut presses).await);
+        }
+        let checked = socket.clone();
+        let was_held = tokio::task::spawn_blocking(move || is_anything_held(&checked))
+            .await
+            .unwrap();
+
+        if is_closing {
+            viewer.close(None).await.unwrap();
+        } else {
+            send(&mut viewer, json!({"type": "release"})).await;
+        }
+        tokio::time::timeout(
+            WAIT,
+            screen
+                .driving
+                .watch()
+                .wait_for(|state| state.who == Driver::Goblin),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let checked = socket.clone();
+        let is_held = tokio::task::spawn_blocking(move || is_anything_held(&checked))
+            .await
+            .unwrap();
+
+        assert!(was_held, "closing: {is_closing}");
+        assert!(!is_held, "closing: {is_closing}");
+    }
 }

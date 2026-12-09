@@ -1,6 +1,6 @@
 use serde::Serialize;
-use std::collections::BTreeSet;
-use tokio::sync::{Mutex, MutexGuard, watch};
+use std::{collections::BTreeSet, sync::Arc};
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
 pub const TAKE_CONTROL: &str = "Taking control stops the goblin's goblins_computer actions until you release it. Programs the goblin already started keep running and can still draw on this screen and act on it.";
 
@@ -22,12 +22,12 @@ pub struct DriverState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerDrives;
 
-pub struct GoblinTurn<'a> {
-    _turn: MutexGuard<'a, ()>,
+pub struct GoblinTurn {
+    _turn: OwnedMutexGuard<()>,
 }
 
 pub struct Driving {
-    turn: Mutex<()>,
+    turn: Arc<Mutex<()>>,
     state: watch::Sender<DriverState>,
     refused: std::sync::Mutex<BTreeSet<String>>,
 }
@@ -35,7 +35,7 @@ pub struct Driving {
 impl Default for Driving {
     fn default() -> Self {
         Self {
-            turn: Mutex::new(()),
+            turn: Arc::new(Mutex::new(())),
             state: watch::Sender::new(DriverState {
                 who: Driver::Goblin,
                 chat_id: None,
@@ -48,8 +48,8 @@ impl Default for Driving {
 }
 
 impl Driving {
-    pub async fn goblin(&self, chat_id: &str, tool: &str) -> Result<GoblinTurn<'_>, OwnerDrives> {
-        let turn = self.turn.lock().await;
+    pub async fn goblin(&self, chat_id: &str, tool: &str) -> Result<GoblinTurn, OwnerDrives> {
+        let turn = self.turn.clone().lock_owned().await;
         if self.state.borrow().who == Driver::Owner {
             let refused = {
                 let mut refused = self.refused.lock().unwrap_or_else(|held| held.into_inner());

@@ -1,7 +1,7 @@
 use crate::{
     pictures::{PICTURE_RETENTION_MS, PictureRef, PictureStore, SWEPT_PER_PASS},
     projects::{ProjectService, validate_id},
-    screens::ScreenService,
+    screens::{Screen, ScreenService},
     state::{Schema, StateStore},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -281,7 +281,7 @@ impl ComputerService {
     }
 
     pub async fn act(
-        &self,
+        self: &Arc<Self>,
         project_id: &str,
         chat_id: &str,
         mut arguments: Map<String, Value>,
@@ -324,10 +324,29 @@ impl ComputerService {
             ));
         }
         drop(operations);
-        let outcome = screen.act(&action).await;
-        drop(turn);
+        let performing = Arc::clone(self);
+        let project = project_id.to_owned();
+        let record = tokio::spawn(async move {
+            let record = performing
+                .perform(&project, &operation_id, &screen, &action)
+                .await;
+            drop(turn);
+            record
+        })
+        .await??;
+        self.reply(record).await
+    }
+
+    async fn perform(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+        screen: &Screen,
+        action: &ScreenAction,
+    ) -> Result<ActionRecord> {
+        let outcome = screen.act(action).await;
         let shown_width = match action {
-            ScreenAction::Zoom { width, .. } => width,
+            ScreenAction::Zoom { width, .. } => *width,
             _ => screen.width,
         };
         let (state, picture, error) = match outcome {
@@ -352,10 +371,8 @@ impl ComputerService {
         let is_halved = picture
             .as_ref()
             .is_some_and(|picture| picture.width < u32::from(shown_width));
-        let record = self
-            .finish(project_id, &operation_id, state, picture, is_halved, error)
-            .await?;
-        self.reply(record).await
+        self.finish(project_id, operation_id, state, picture, is_halved, error)
+            .await
     }
 
     async fn begin(

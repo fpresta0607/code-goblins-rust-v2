@@ -37,6 +37,8 @@ for line in sys.stdin:
         arguments=p.get('arguments',{})
         with (folder/'acts.jsonl').open('a') as log: log.write(json.dumps(arguments)+'\n')
         if arguments.get('text')=='lose the answer': sys.exit(3)
+        if arguments.get('text')=='wait at the gate':
+            open(folder/'arrived','w').close(); open(folder/'gate').read()
         seen+=1
         result={'content':[{'type':'image','data':base64.b64encode(picture(seen)).decode(),'mimeType':'image/png'}],'isError':False}
     else: result={}
@@ -362,4 +364,68 @@ async fn an_action_whose_picture_made_room_answers_that_it_is_no_longer_kept() {
         goblins_core::shows::MADE_ROOM
     );
     assert!(replayed.get("goblins_pictures").is_none(), "{replayed}");
+}
+
+fn fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answer() {
+    let f = Fixture::new().await;
+    f.act("open", json!({"action": "screenshot"})).await;
+    let x11 = f.state().join("screens/main/quest-1/x11");
+    for name in ["arrived", "gate"] {
+        fifo(&x11.join(name));
+    }
+    let computer = f.computer.clone();
+    let acting = tokio::spawn(async move {
+        let mut arguments = Map::new();
+        arguments.insert("operation_id".into(), "gated".into());
+        arguments.insert("target".into(), json!({"screen": true}));
+        arguments.insert("action".into(), "type".into());
+        arguments.insert("text".into(), "wait at the gate".into());
+        computer.act("quest-1", "chat-1", arguments).await
+    });
+    let arrived = x11.join("arrived");
+    tokio::task::spawn_blocking(move || fs::read(arrived).unwrap())
+        .await
+        .unwrap();
+
+    acting.abort();
+    let dropped = acting.await;
+    let screen = f.screens.running("quest-1").await.unwrap();
+    let mut take = std::pin::pin!(screen.driving.take());
+    let is_taken_early = take
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        .is_ready();
+    let while_acting = f
+        .computer
+        .record("quest-1", "gated")
+        .await
+        .unwrap()
+        .unwrap();
+    let gate = x11.join("gate");
+    tokio::task::spawn_blocking(move || fs::write(gate, b"open").unwrap())
+        .await
+        .unwrap();
+    take.await;
+    let resolved = f
+        .computer
+        .record("quest-1", "gated")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(dropped.unwrap_err().is_cancelled());
+    assert!(
+        !is_taken_early,
+        "the owner took control while the connector was still typing"
+    );
+    assert_eq!(serde_json::to_value(while_acting.state).unwrap(), "pending");
+    assert_eq!(serde_json::to_value(resolved.state).unwrap(), "complete");
+    assert!(resolved.picture.is_some());
 }

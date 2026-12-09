@@ -18,8 +18,8 @@ use goblins_core::{
     screens::{OwnerInput, SCREEN_MEDIA_TYPE, Screen, browser_key_symbol},
 };
 use serde_json::json;
-use std::sync::Arc;
-use tokio::sync::watch;
+use std::{collections::BTreeSet, sync::Arc};
+use tokio::sync::{Mutex, watch};
 
 pub const SCREEN_PROTOCOL: &str = "goblins-screen";
 pub const SCREEN_LIMITS: FrameLimits = FrameLimits {
@@ -90,7 +90,10 @@ async fn socket(
             "this quest has no screen running",
         ));
     };
-    let source: Arc<dyn FrameSource> = Arc::new(ScreenFrames { screen });
+    let source: Arc<dyn FrameSource> = Arc::new(ScreenFrames {
+        screen,
+        held: Mutex::new(Held::default()),
+    });
     Ok(upgrade
         .protocols([SCREEN_PROTOCOL])
         .max_message_size(SCREEN_LIMITS.max_inbound_bytes)
@@ -121,6 +124,60 @@ async fn picture(
 
 struct ScreenFrames {
     screen: Arc<Screen>,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    buttons: BTreeSet<u8>,
+    keys: BTreeSet<u32>,
+}
+
+impl ScreenFrames {
+    async fn pass(&self, input: OwnerInput) -> anyhow::Result<()> {
+        let mut held = self.held.lock().await;
+        self.screen.input(input).await?;
+        match input {
+            OwnerInput::Pointer { .. } => {}
+            OwnerInput::Button { button, is_pressed } => {
+                if is_pressed {
+                    held.buttons.insert(button);
+                } else {
+                    held.buttons.remove(&button);
+                }
+            }
+            OwnerInput::Key { symbol, is_pressed } => {
+                if is_pressed {
+                    held.keys.insert(symbol);
+                } else {
+                    held.keys.remove(&symbol);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn let_go(&self) -> anyhow::Result<()> {
+        let held = std::mem::take(&mut *self.held.lock().await);
+        let mut lifted = Ok(());
+        for input in held
+            .buttons
+            .into_iter()
+            .map(|button| OwnerInput::Button {
+                button,
+                is_pressed: false,
+            })
+            .chain(held.keys.into_iter().map(|symbol| OwnerInput::Key {
+                symbol,
+                is_pressed: false,
+            }))
+        {
+            if let Err(error) = self.screen.input(input).await {
+                lifted = Err(error);
+            }
+        }
+        lifted
+    }
 }
 
 fn pointer_inputs(input: &PointerInput) -> Vec<OwnerInput> {
@@ -183,15 +240,16 @@ impl FrameSource for ScreenFrames {
 
     fn release(&self) -> Pending<'_, ()> {
         Box::pin(async move {
+            let lifted = self.let_go().await;
             self.screen.driving.release().await;
-            Ok(())
+            lifted
         })
     }
 
     fn pointer(&self, input: PointerInput) -> Pending<'_, ()> {
         Box::pin(async move {
             for owner in pointer_inputs(&input) {
-                self.screen.input(owner).await?;
+                self.pass(owner).await?;
             }
             Ok(())
         })
@@ -200,12 +258,11 @@ impl FrameSource for ScreenFrames {
     fn key(&self, input: KeyInput) -> Pending<'_, ()> {
         Box::pin(async move {
             if let Some(symbol) = browser_key_symbol(&input.key) {
-                self.screen
-                    .input(OwnerInput::Key {
-                        symbol,
-                        is_pressed: input.action == KeyAction::Down,
-                    })
-                    .await?;
+                self.pass(OwnerInput::Key {
+                    symbol,
+                    is_pressed: input.action == KeyAction::Down,
+                })
+                .await?;
             }
             Ok(())
         })
