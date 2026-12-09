@@ -58,6 +58,7 @@ export type FeatureId =
   | "dictation"
   | "copied"
   | "send-now"
+  | "shell-mode"
   | "command-center-button"
   | "alert"
   | "crew-faces"
@@ -249,6 +250,7 @@ export const FEATURES = {
     },
   },
   "goblin-mentions": { name: "Goblin mentions", mark: "goblin-mentions", state: "crew", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Ask @" }]) },
+  "shell-mode": { name: "Shell command", mark: "shell-mode", state: "ready", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "!cargo test" }]) },
   "send-now": {
     name: "Send now",
     mark: "send-now",

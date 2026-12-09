@@ -9,6 +9,9 @@ const cases: [string, string, boolean, boolean, SendKeyKind][] = [
   ["typed text is sent even while a turn runs", "also cover the expired case", true, false, "send"],
   ["typed text with no turn running sends", "hello", false, false, "send"],
   ["typed text goes into the running turn when the engine offers it", "also cover the expired case", true, true, "now"],
+  ["a command is run, never sent into the turn", "!cargo test", true, true, "run"],
+  ["a command with no turn running is run", " !ls", false, false, "run"],
+  ["the mark alone already shows the run key", "!", true, false, "run"],
 ];
 
 for (const [name, draft, canStop, canSendNow, expected] of cases) {

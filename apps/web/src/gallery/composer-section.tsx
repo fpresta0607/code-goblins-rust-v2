@@ -55,6 +55,15 @@ export function ComposerSection() {
           <Composer variant="dock" mode="ask" draft="" placeholder="Tell the CEO" canSend={false} onDraftChange={noop} onSend={noop} />
         </div>
       </GalleryGroup>
+      <GalleryGroup title="A draft that opens with an exclamation mark is a command, and the key runs it in a terminal">
+        <div className="flex flex-wrap gap-6">
+          <ComposerFixture variant="hero" initialMode="ask" placeholder="Tell the CEO what to build" initialDraft="!cargo test login" />
+        </div>
+        <div className="grid max-w-composer gap-4">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="!cargo test login" isTurnRunning canSendNow />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="!" />
+        </div>
+      </GalleryGroup>
       <GalleryGroup title="Typing a slash lists the skills and commands the agent reported">
         <div className="grid max-w-composer gap-4 pt-slash-menu">
           <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="/" commands={SLASH_COMMANDS} />

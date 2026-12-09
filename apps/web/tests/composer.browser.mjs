@@ -113,6 +113,9 @@ try {
   await page.goto(origin);
   await heroField.waitFor();
 
+  await heroField.fill("!ls");
+  await expect(page.getByRole("button", { name: "Run", exact: true }), "Home's key reads Run for a command").toBeEnabled();
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
   await heroField.fill("Draft for later");
   await page.reload();
   await expect(heroField).toHaveValue("Draft for later");
@@ -246,6 +249,51 @@ try {
   await review("mention-unserved");
   await pipField.fill("");
 
+  const starts = () => posts("/v2/sessions");
+  const messagesBeforeShell = posts("/queue").length + posts("/steer").length;
+  const run = pipTile.getByRole("button", { name: "Run", exact: true });
+  pipChat.live_steering.available = true;
+  await pipField.fill("Then check the logs");
+  await sendNow.waitFor();
+  await pipField.fill("!");
+  await expect(run, "the mark alone has nothing to run").toBeDisabled();
+  await expect(sendNow).toHaveCount(0);
+  await pipField.press("Enter");
+  await pipField.fill("! cargo test login");
+  await expect(run).toBeEnabled();
+  await expect(pipTile.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await review("shell-mode");
+  fixture.sessionStartRefusal = "no job slot is free";
+  await pipField.press("Enter");
+  await pipTile.getByText("no job slot is free", { exact: true }).waitFor();
+  await expect(pipField, "a command the engine refused stays in the field").toHaveValue("! cargo test login");
+  const [refused] = starts().map((request) => request.body);
+  fixture.sessionStartRefusal = null;
+  await pipField.press("Control+Enter");
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await terminal.getByText("Starting", { exact: true }).waitFor();
+  await expect(pipField).toHaveValue("");
+  await expect(pipTile.getByText("no job slot is free", { exact: true })).toHaveCount(0);
+  assert.equal(starts().length, 2);
+  const started = starts().at(-1).body;
+  assert.deepEqual(Object.keys(started).sort(), ["argv", "cwd", "id"], "a command sends only what the engine's session start accepts");
+  assert.match(started.id, /^terminal-[0-9a-f-]{36}$/);
+  assert.equal(started.id, refused.id, "the same command sent again keeps its ID, so the engine can refuse a repeat");
+  assert.equal(started.cwd, pipChat.cwd);
+  assert.deepEqual(started.argv, ["bash", "-lc", "cargo test login"]);
+  assert.equal(posts("/queue").length + posts("/steer").length, messagesBeforeShell, "a command never reaches the goblin");
+  await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
+  await dockField.fill("!git status");
+  await expect(ceo.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
+  await dockField.press("Enter");
+  await terminal.getByText("Starting", { exact: true }).waitFor();
+  assert.deepEqual(starts().at(-1).body.argv, ["bash", "-lc", "git status"]);
+  assert.equal(starts().at(-1).body.cwd, ceoChat.cwd);
+  await expect(dockField).toHaveValue("");
+  await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
+  pipChat.live_steering.available = false;
+
   assert.equal(pipTurn.state, "running");
   await pipField.fill("keep these words");
   await pipField.press("Control+a");
@@ -297,7 +345,7 @@ try {
   assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "Ask @Pip to rerun the suite", "a goblin mention reaches the CEO as the goblin's name in the text");
 
   assert.deepEqual(errors, []);
-  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

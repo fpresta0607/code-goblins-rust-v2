@@ -247,6 +247,8 @@ export function Composer({
         {dictate(false)}
         {keyKind === "now" ? (
           <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
+        ) : keyKind === "run" ? (
+          <GlyphKey data-feature="shell-mode" glyph="run" label={SEND_KEY_LABELS.run} disabled={!canSend} onClick={onSend} />
         ) : (
           <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
         )}
@@ -272,9 +274,15 @@ export function Composer({
         </span>
         <span className="flex flex-none items-center gap-2">
           {dictate(true)}
-          <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
-            {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
-          </Keycap>
+          {keyKind === "run" ? (
+            <Keycap data-feature="shell-mode" isLarge icon="terminal" disabled={!canSend} onClick={onSend}>
+              {SEND_KEY_LABELS.run}
+            </Keycap>
+          ) : (
+            <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
+              {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
+            </Keycap>
+          )}
         </span>
       </div>
     </div>

@@ -584,6 +584,7 @@ export function createFixtureController() {
     ceoFixture: null,
     ceoStartError: null,
     projectRegisterError: null,
+    sessionStartRefusal: null,
     failedOnPurpose: new Set(),
     head: "abc123def456",
     // ACP permission requests still waiting, and the last decision posted for one.
@@ -997,6 +998,11 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/sessions" && method === "GET")
           value = { sessions };
         else if (url.pathname === "/v2/sessions" && method === "POST") {
+          if (fixture.sessionStartRefusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: fixture.sessionStartRefusal } });
+            return;
+          }
           const session = {
             ...sessions[0],
             ...body,
