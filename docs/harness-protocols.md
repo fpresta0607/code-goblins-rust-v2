@@ -70,7 +70,7 @@ Pi gets only its dedicated session storage directory.
 The owner's tool stores, listed in `catalog/tool-stores.json` and changed on the owner's routes, are mounted read-only at their own paths, with their `bin` folders first on `PATH` and their home variables pointing at them; `docs/operations.md` lists them.
 A verification gate is launched as Bubblewrap itself, with `--clearenv`, the base variables, the worktree writable, its `.git` and Git common folder read-only, the tool stores and a home under `gates/<project>/home`.
 
-The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS sessions are not sandboxed yet, and the engine's status says so.
+The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS the sandbox is unavailable until its own back end exists, so only a chat under the owner's full-access grant runs there.
 
 A subscription login made outside the sandbox is not visible inside it, and no request can mount a login folder or a runtime folder into it.
 

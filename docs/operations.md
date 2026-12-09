@@ -345,7 +345,7 @@ At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
 The engine looks for such a bus in its own `DBUS_SESSION_BUS_ADDRESS` and among the abstract sockets in `/proc/net/unix` whose name contains `dbus`; a bus under another name is not found.
 The Bubblewrap it found at start is used for every launch only because it and every folder above it belong to root and nobody else can write them.
-On macOS the same field says that sessions there are not sandboxed yet: every session there runs with the owner's account, as if it had full access, and the status says so instead of claiming a sandbox.
+On macOS the same field says the sandbox is unavailable because the sandbox for macOS is not built yet, with the step to grant a chat full access or run Goblins on Linux or in WSL: every agent shows as not ready, routing refuses them, no probe, sign-in, install, gate, takeover or sandboxed chat starts, and only a chat under your recorded full-access grant runs, with your account's access.
 
 Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
 An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.

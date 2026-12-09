@@ -38,7 +38,6 @@ const OWNER_VARIABLES: [&str; 6] = [
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SandboxStatus {
     Ready,
-    NotSandboxedYet { reason: String },
     Unavailable { reason: String, step: String },
 }
 
@@ -48,31 +47,36 @@ pub struct Sandbox {
     owner_home: PathBuf,
 }
 
+fn platform_refusal(target: &str) -> Option<SandboxStatus> {
+    match target {
+        "linux" => None,
+        "macos" => Some(unavailable(
+            "The sandbox for macOS is not built yet, so Goblins on macOS launches an agent only under your full-access grant",
+            "Grant the chat full access to run it with your account, or run Goblins on Linux or in WSL",
+        )),
+        _ => Some(unavailable(
+            "This system has no sandbox Goblins supports",
+            "Run Goblins on Linux or in WSL",
+        )),
+    }
+}
+
 impl Sandbox {
     pub async fn start(bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
-        let (status, bwrap) = if cfg!(target_os = "macos") {
-            let reason = "Sessions on macOS are not sandboxed yet: agents run with your account's access to its files";
-            (
-                SandboxStatus::NotSandboxedYet {
-                    reason: reason.into(),
-                },
-                None,
-            )
-        } else if cfg!(target_os = "linux") {
-            let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
-            let sockets = std::fs::read_to_string("/proc/net/unix");
-            match check(bwrap, session_bus.as_deref(), sockets.as_deref().ok()).await {
-                Ok(program) => (SandboxStatus::Ready, Some(program)),
-                Err(status) => (status, None),
+        Self::start_on(std::env::consts::OS, bwrap, owner_home).await
+    }
+
+    pub async fn start_on(target: &str, bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
+        let (status, bwrap) = match platform_refusal(target) {
+            Some(refused) => (refused, None),
+            None => {
+                let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+                let sockets = std::fs::read_to_string("/proc/net/unix");
+                match check(bwrap, session_bus.as_deref(), sockets.as_deref().ok()).await {
+                    Ok(program) => (SandboxStatus::Ready, Some(program)),
+                    Err(status) => (status, None),
+                }
             }
-        } else {
-            (
-                unavailable(
-                    "This system has no sandbox Goblins supports",
-                    "Run Goblins on Linux, in WSL or on macOS",
-                ),
-                None,
-            )
         };
         Arc::new(Self {
             status,
@@ -89,17 +93,14 @@ impl Sandbox {
         &self.owner_home
     }
 
-    pub(super) fn is_contained(&self) -> bool {
-        !matches!(self.status, SandboxStatus::NotSandboxedYet { .. })
-    }
-
     pub(super) fn program(&self) -> Result<PathBuf> {
-        match (&self.bwrap, self.refusal()) {
-            (Some(program), _) => Ok(program.clone()),
-            (None, Some(refusal)) => Err(HarnessError::Invalid(refusal)),
-            (None, None) => Err(HarnessError::Invalid(
-                "this chat asks for a sandbox, and sessions on this system are not sandboxed yet"
-                    .into(),
+        match (&self.bwrap, &self.status) {
+            (Some(program), SandboxStatus::Ready) => Ok(program.clone()),
+            (_, SandboxStatus::Unavailable { reason, step }) => {
+                Err(HarnessError::Invalid(format!("{reason}. {step}")))
+            }
+            (None, SandboxStatus::Ready) => Err(HarnessError::Invalid(
+                "the sandbox is ready without a Bubblewrap program".into(),
             )),
         }
     }
@@ -107,7 +108,7 @@ impl Sandbox {
     pub(crate) fn refusal(&self) -> Option<String> {
         match &self.status {
             SandboxStatus::Unavailable { reason, step } => Some(format!("{reason}. {step}")),
-            SandboxStatus::Ready | SandboxStatus::NotSandboxedYet { .. } => None,
+            SandboxStatus::Ready => None,
         }
     }
 }
@@ -385,9 +386,6 @@ impl Sandbox {
         argv: &[String],
         tools: &ToolMounts,
     ) -> Result<Vec<String>> {
-        if !self.is_contained() {
-            return Ok(argv.to_vec());
-        }
         let program = self.program()?;
         let state = state.canonicalize()?;
         let readable = project_records(projects, &state, cwd).await?;
@@ -441,13 +439,6 @@ impl Sandbox {
         for folder in [&home, &links] {
             crate::controller::private_dir(folder)?;
         }
-        if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
-            return Ok(SandboxedCommand::uncontained(
-                program,
-                arguments.to_vec(),
-                environment,
-            ));
-        }
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared, !is_terminal);
         environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
@@ -487,13 +478,6 @@ impl Sandbox {
         arguments: Vec<String>,
         tools: &ToolMounts,
     ) -> Result<SandboxedCommand> {
-        if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
-            return Ok(SandboxedCommand::uncontained(
-                npm,
-                arguments,
-                &BTreeMap::new(),
-            ));
-        }
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared, true);
         environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
@@ -585,7 +569,7 @@ pub(super) async fn contain(
     options: &HarnessOptions,
     tools: ToolMounts,
 ) -> Result<Containment> {
-    if options.sandbox.mode == SandboxMode::FullAccess || !sandbox.is_contained() {
+    if options.sandbox.mode == SandboxMode::FullAccess {
         return Ok(Containment::Uncontained);
     }
     let program = sandbox.program()?;

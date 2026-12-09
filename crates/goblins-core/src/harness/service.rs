@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, SandboxStatus, ToolStore,
-    ToolStoreSource, digest, goblin_names, tool_stores, types::*, validate_id, wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, ToolStore, ToolStoreSource, digest,
+    goblin_names, tool_stores, types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -417,7 +417,7 @@ impl ChatService {
         wrapper::validate_environment(&request.environment)?;
         if request.options.sandbox.mode == SandboxMode::FullAccess {
             self.live_grant(&request.id, None, &request.cwd).await?;
-        } else if !matches!(self.sandbox.status(), SandboxStatus::NotSandboxedYet { .. }) {
+        } else {
             self.sandbox.program()?;
             super::sandbox::admit_project(&self.sessions.state_dir.canonicalize()?, &request.cwd)?;
         }
