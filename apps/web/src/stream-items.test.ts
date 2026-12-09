@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describeTool, FOLD_MIN_TOOLS, formatDuration, helperState, reportedCommands, streamBlocks, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
+import { describeTool, finishedMessage, FOLD_MIN_TOOLS, formatDuration, helperState, reportedCommands, streamBlocks, toWords, turnStreamItems, turnWorkingPhase, type StreamItem, type StreamTurn } from "./stream-items.ts";
 import type { ChatEvent } from "./workspace-api";
 
 const TURN: StreamTurn = { id: "turn", text: "Fix the login tests", state: "completed", error: null };
@@ -90,6 +90,21 @@ test("a tool update renames a running row and leaves it running", () => {
   );
   assert.deepEqual(reply(items)[0], { kind: "action", id: "turn:1", icon: "file", verb: "Read", target: "src/auth/session.rs", status: "running" });
 });
+
+const UNENDED_CASES: readonly (readonly [string, string])[] = [
+  ["running", "running"],
+  ["cancelling", "running"],
+  ["completed", "unfinished"],
+  ["failed", "unfinished"],
+  ["cancelled", "unfinished"],
+];
+
+for (const [state, expected] of UNENDED_CASES) {
+  test(`a call that never reported its end in a ${state} turn is ${expected}`, () => {
+    const [row] = reply(turnStreamItems({ ...TURN, state }, journal([{ kind: "tool_start", data: { id: "a", name: "Bash" } }])));
+    assert.equal(row.kind === "action" && row.status, expected);
+  });
+}
 
 test("a tool end with no start is still one finished row", () => {
   const items = turnStreamItems(TURN, journal([{ kind: "tool_end", text: "cargo check", data: { exit_code: 0 } }]));
@@ -279,6 +294,55 @@ for (const { name, state, rows, activity } of ACTIVITY_CASES) {
 test("an empty journal on a running turn is the question and the working line", () => {
   assert.deepEqual(kinds(turnStreamItems({ ...TURN, state: "running" }, [])), ["user", "working"]);
 });
+
+const STEP = "Reading the login tests";
+const STEP_CASES: readonly { name: string; state: string; rows: Parameters<typeof journal>[0]; expected: ReturnType<typeof turnWorkingPhase> }[] = [
+  { name: "a running turn says the step its engine reported", state: "running", rows: [{ kind: "text_delta", text: "On it" }], expected: { kind: "working", word: STEP } },
+  { name: "a running turn that is thinking says the reported step", state: "running", rows: [{ kind: "thought_delta", text: "Hm" }], expected: { kind: "working", word: STEP } },
+  { name: "a turn that is compacting says so", state: "running", rows: [{ kind: "compaction", data: { status: "running" } }], expected: { kind: "compacting" } },
+  { name: "a queued turn says it is queued", state: "queued", rows: [], expected: { kind: "working", word: "Queued" } },
+  { name: "a turn being stopped says it is stopping", state: "cancelling", rows: [], expected: { kind: "stopping" } },
+  { name: "a finished turn has no working line", state: "completed", rows: [{ kind: "message", text: "Done." }], expected: null },
+];
+
+for (const { name, state, rows, expected } of STEP_CASES) {
+  test(`${name}, with a step reported`, () => {
+    const last = turnStreamItems({ ...TURN, state }, journal(rows), STEP).at(-1);
+    assert.deepEqual(last?.kind === "working" ? last.phase : null, expected);
+  });
+}
+
+const FINISHED_CASES: readonly { name: string; state: string; rows: Parameters<typeof journal>[0]; expected: ReturnType<typeof finishedMessage> }[] = [
+  {
+    name: "a finished message is its words and the time its journal ended",
+    state: "completed",
+    rows: [
+      { kind: "text_delta", text: "Found it.", at: 5000 },
+      { kind: "tool_start", data: { id: "a", name: "Bash" }, at: 6000 },
+      { kind: "tool_end", data: { id: "a" }, at: 7000 },
+      { kind: "message", text: "Fixed.", at: 9000 },
+    ],
+    expected: { text: "Found it.\n\nFixed.", finishedAtMs: 9000 },
+  },
+  {
+    name: "a picture in a finished message is not copied as text",
+    state: "completed",
+    rows: [{ kind: "message", text: ["Here.", "```goblin-ui", JSON.stringify({ version: 1, kind: "metrics", title: "Suite", items: [{ label: "passed", value: "14" }] }), "```"].join("\n"), at: 4000 }],
+    expected: { text: "Here.", finishedAtMs: 4000 },
+  },
+  { name: "a running turn has not finished", state: "running", rows: [{ kind: "text_delta", text: "On it", at: 1000 }], expected: null },
+  { name: "a finished turn with no words has no message", state: "completed", rows: [{ kind: "tool_start", data: { id: "a", name: "Bash" }, at: 1000 }, { kind: "tool_end", data: { id: "a" }, at: 2000 }], expected: null },
+  { name: "a failed turn did not finish its message", state: "failed", rows: [{ kind: "text_delta", text: "Trying", at: 1000 }], expected: null },
+  { name: "a stopped turn did not finish its message", state: "cancelled", rows: [{ kind: "text_delta", text: "Trying", at: 1000 }], expected: null },
+];
+
+for (const { name, state, rows, expected } of FINISHED_CASES) {
+  test(name, () => {
+    const turn = { ...TURN, state };
+    const events = journal(rows);
+    assert.deepEqual(finishedMessage(turn, turnStreamItems(turn, events), events), expected);
+  });
+}
 
 const DURATION_CASES: readonly (readonly [number, string])[] = [
   [800, "0.8s"],

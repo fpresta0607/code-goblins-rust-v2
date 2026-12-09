@@ -18,7 +18,7 @@ function SetupState({ name, children }: { name: string; children: ReactNode }) {
 export function SetupStates() {
   return (
     <GalleryGroup title="Setup: each card in each state">
-      <div className="wall-tile grid items-start gap-6 rounded-surface p-6 ring-1 ring-divider xl:grid-cols-2">
+      <div className="grid items-start gap-6 rounded-surface p-6 ring-1 ring-divider xl:grid-cols-2">
         <SetupState name="every agent state">
           <SetupAgentsCard agents={ready(SETUP_AGENTS_EVERY_STATE)} onAct={noop} onContinue={noop} />
         </SetupState>

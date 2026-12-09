@@ -8,6 +8,7 @@ import { visualParts, type Widget } from "./visual-schema.ts";
 import type { ChatEvent, ChatTurn } from "./workspace-api";
 
 export type ToolStatus = "running" | "done" | "failed";
+export type CallStatus = ToolStatus | "unfinished";
 export type Attachment = { icon: IconName; label: string; detail: string };
 export type ToolContent =
   | { kind: "text"; text: string }
@@ -16,8 +17,8 @@ export type ToolContent =
   | { kind: "attachment"; attachment: Attachment };
 export type ToolLocation = { path: string; line?: number };
 export type ToolDetail = { command?: string; content: readonly ToolContent[]; locations: readonly ToolLocation[]; isTruncated: boolean };
-export type ActionItem = { kind: "action"; id: string; icon: IconName; verb: string; target: string; status: ToolStatus; durationMs?: number; detail?: ToolDetail };
-export type ConnectorItem = { kind: "connector"; id: string; server: string; tool: string; status: ToolStatus; durationMs?: number; detail?: ToolDetail };
+export type ActionItem = { kind: "action"; id: string; icon: IconName; verb: string; target: string; status: CallStatus; durationMs?: number; detail?: ToolDetail };
+export type ConnectorItem = { kind: "connector"; id: string; server: string; tool: string; status: CallStatus; durationMs?: number; detail?: ToolDetail };
 export type ToolItem = ActionItem | ConnectorItem;
 export type PermissionState = "waiting" | "answered" | "cancelled" | "expired";
 export type NoticeSeverity = "info" | "warning" | "error";
@@ -522,16 +523,17 @@ function collectDrafts(events: readonly ChatEvent[]): Draft[] {
   return drafts;
 }
 
-function toolItem(id: string, draft: ToolDraft): ToolItem {
+function toolItem(id: string, draft: ToolDraft, isTurnActive: boolean): ToolItem {
   const description = describeTool(draft.name, draft.text, { kind: draft.toolKind, tool: draft.tool, path: draft.locations.at(0)?.path });
+  const status: CallStatus = draft.status === "running" && !isTurnActive ? "unfinished" : draft.status;
   const timing = draft.durationMs === undefined ? {} : { durationMs: draft.durationMs };
   const isCommand = description.kind === "action" && description.icon === "terminal" && description.target !== "";
   const hasDetail = draft.content.length > 0 || draft.locations.length > 1;
   const detail: { detail?: ToolDetail } = hasDetail
     ? { detail: { ...(isCommand ? { command: description.target } : {}), content: draft.content, locations: draft.locations, isTruncated: draft.isTruncated } }
     : {};
-  if (description.kind === "connector") return { kind: "connector", id, server: description.server, tool: description.tool, status: draft.status, ...timing, ...detail };
-  return { kind: "action", id, icon: description.icon, verb: description.verb, target: description.target, status: draft.status, ...timing, ...detail };
+  if (description.kind === "connector") return { kind: "connector", id, server: description.server, tool: description.tool, status, ...timing, ...detail };
+  return { kind: "action", id, icon: description.icon, verb: description.verb, target: description.target, status, ...timing, ...detail };
 }
 
 function textItems(id: string, text: string, isStreaming: boolean): StreamItem[] {
@@ -591,15 +593,24 @@ export function turnWorkingPhase(turnState: string): WorkingPhase | null {
   return null;
 }
 
-function activityPhase(turnState: string, drafts: readonly Draft[]): WorkingPhase | null {
+function activityPhase(turnState: string, drafts: readonly Draft[], step: string | null): WorkingPhase | null {
   const phase = turnWorkingPhase(turnState);
   if (turnState !== "running") return phase;
   if (drafts.some((draft) => draft.kind === "compaction" && draft.status === "running")) return { kind: "compacting" };
+  if (step) return { kind: "working", word: step };
   const last = drafts.at(-1);
   return last?.kind === "thought" && last.isOpen ? { kind: "working", word: "Thinking" } : phase;
 }
 
-export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[]): StreamItem[] {
+export type FinishedMessage = { text: string; finishedAtMs: number };
+
+export function finishedMessage(turn: Pick<StreamTurn, "state">, items: readonly StreamItem[], events: readonly ChatEvent[]): FinishedMessage | null {
+  const lastEvent = events.at(-1);
+  const text = items.flatMap((item) => (item.kind === "text" ? [item.text] : [])).join("\n\n");
+  return turn.state === "completed" && lastEvent && text ? { text, finishedAtMs: lastEvent.created_at_ms } : null;
+}
+
+export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[], step: string | null = null): StreamItem[] {
   const isActive = ACTIVE_TURN_STATES.includes(turn.state);
   const drafts = collectDrafts(events);
   const reply: StreamItem[] = [];
@@ -620,7 +631,7 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[]):
         reply.push({ kind: "attachment", id, attachment: draft.attachment });
         break;
       case "tool":
-        reply.push(toolItem(id, draft));
+        reply.push(toolItem(id, draft, isActive));
         break;
       case "plan":
         if (draft.isRemoved) reply.push({ kind: "note", id, tone: "muted", text: "Plan removed" });
@@ -660,7 +671,7 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[]):
   if (turn.state === "uncertain") items.push({ kind: "note", id: `${turn.id}:uncertain`, tone: "danger", text: "Ended without a confirmed result" });
   if (turn.state === "cancelled") items.push({ kind: "note", id: `${turn.id}:cancelled`, tone: "muted", text: "Stopped" });
   if (turn.state === "completed" && reply.length === 0) items.push({ kind: "note", id: `${turn.id}:empty`, tone: "muted", text: "No reply recorded" });
-  const phase = activityPhase(turn.state, drafts);
+  const phase = activityPhase(turn.state, drafts, step);
   if (phase) items.push({ kind: "working", id: `${turn.id}:working`, phase, activity: goblinActivity(turn.state, events.at(-1)) });
   return items;
 }

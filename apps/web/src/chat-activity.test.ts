@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { currentStep } from "./chat-activity.ts";
+import { currentStep, turnStep } from "./chat-activity.ts";
 import type { ChatTurn } from "./workspace-api";
 
 const turn = (id: string, state: string): ChatTurn => ({ id, session_id: "session", state, text: "", created_at_ms: 1, updated_at_ms: 1 });
@@ -19,6 +19,19 @@ test("a step from a turn that has finished is not current", () => {
   assert.equal(currentStep({ turns: [turn("t2", "completed")], activity: activity() }), null);
   assert.equal(currentStep({ turns: [turn("t3", "running")], activity: activity() }), null);
 });
+
+const TURN_STEP_CASES: readonly (readonly [string, string, string, string | null])[] = [
+  ["the running turn the engine reported it for", "t2", "running", "Running cargo test login"],
+  ["another turn of the same conversation", "t1", "running", null],
+  ["the turn once it has finished", "t2", "completed", null],
+];
+
+for (const [name, turnId, state, expected] of TURN_STEP_CASES) {
+  test(`the reported step belongs to ${name}: ${JSON.stringify(expected)}`, () => {
+    const chat = { turns: [turn("t1", turnId === "t1" ? state : "completed"), turn("t2", turnId === "t2" ? state : "completed")], activity: activity() };
+    assert.equal(turnStep(chat, turnId), expected);
+  });
+}
 
 const UNREADABLE: readonly (readonly [string, Record<string, unknown>])[] = [
   ["an empty step", { label: "" }],
