@@ -14,10 +14,10 @@ export function DecisionModelStates() {
   return (
     <StateGrid title="Decision model">
       <StateTile icon="settings" name="Settings" detail="decision model on">
-        <DecisionModelSection model={ready(DECISION_MODEL)} decisions={ready(DECISIONS)} isBusy={false} failure={null} timeZone={GALLERY_TIME_ZONE} actions={IDLE_ACTIONS} />
+        <DecisionModelSection model={ready(DECISION_MODEL)} decisions={ready(DECISIONS)} isBusy={false} failure={null} staleError="" timeZone={GALLERY_TIME_ZONE} actions={IDLE_ACTIONS} />
       </StateTile>
       <StateTile icon="settings" name="Settings" detail="unpriced model, off">
-        <DecisionModelSection model={ready(UNPRICED_MODEL)} decisions={ready([])} isBusy={false} failure={null} timeZone={GALLERY_TIME_ZONE} actions={IDLE_ACTIONS} />
+        <DecisionModelSection model={ready(UNPRICED_MODEL)} decisions={ready([])} isBusy={false} failure={null} staleError="" timeZone={GALLERY_TIME_ZONE} actions={IDLE_ACTIONS} />
       </StateTile>
       <StateTile icon="settings" name="Settings" detail="needs a key, press refused">
         <DecisionModelSection
@@ -25,6 +25,7 @@ export function DecisionModelStates() {
           decisions={{ status: "loading" }}
           isBusy={false}
           failure="the decision model settings changed since revision 6; read them again"
+          staleError=""
           timeZone={GALLERY_TIME_ZONE}
           actions={IDLE_ACTIONS}
         />
@@ -35,6 +36,7 @@ export function DecisionModelStates() {
           decisions={{ status: "loading" }}
           isBusy={false}
           failure={null}
+          staleError=""
           actions={IDLE_ACTIONS}
         />
       </StateTile>

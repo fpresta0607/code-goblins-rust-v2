@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Icon } from "../../Icon";
-import type { Decision, DecisionModel } from "../../decision-model-api";
+import type { Ceiling, Decision, DecisionModel } from "../../decision-model-api";
 import { AccountLine } from "../cards/account-line";
 import { CheckOption } from "../cards/check-option";
 import { failureMoment, grantedDetail, grantedNames, providerOf, sentLine } from "../decision-model-rules";
@@ -15,20 +15,29 @@ import { ModelChoiceRow } from "./model-choice-row";
 import { ModelDecisionRow } from "./model-decision-row";
 import { ModelSwitchRow } from "./model-switch-row";
 import { SendConfirm } from "./send-confirm";
-import type { DecisionModelActions } from "./use-decision-model";
 
 type Confirming = { kind: "on" } | { kind: "grant"; projectId: string; name: string };
 
-type DecisionModelSectionProps = {
+export type DecisionModelActions = {
+  onSetEnabled: (isEnabled: boolean) => void;
+  onChooseModel: (modelId: string | null) => void;
+  onSetCap: (cap: number) => void;
+  onSetCeiling: (ceiling: Ceiling | null) => void;
+  onSetGranted: (projectId: string, isGranted: boolean) => void;
+  onRetry: () => void;
+};
+
+export type DecisionModelSectionProps = {
   model: Loadable<DecisionModel>;
   decisions: Loadable<readonly Decision[]>;
   isBusy: boolean;
   failure: string | null;
+  staleError: string;
   timeZone?: string;
   actions: DecisionModelActions;
 };
 
-export function DecisionModelSection({ model, decisions, isBusy, failure, timeZone, actions }: DecisionModelSectionProps) {
+export function DecisionModelSection({ model, decisions, isBusy, failure, staleError, timeZone, actions }: DecisionModelSectionProps) {
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   if (model.status === "loading" || model.status === "unavailable") return null;
   if (model.status === "error") {
@@ -52,6 +61,7 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, timeZo
   };
   return (
     <ListGroup label="Decision model" data-feature="settings-decision-model">
+      {staleError && <StateLine kind="error" text={staleError} onRetry={actions.onRetry} />}
       <ModelSwitchRow model={settings} isBusy={isBusy} onPress={pressSwitch} />
       {confirming?.kind === "on" && (
         <SendConfirm text={sentLine(granted, provider)} confirmLabel="Turn on" isBusy={isBusy} onConfirm={confirm(() => actions.onSetEnabled(true))} onCancel={() => setConfirming(null)} />

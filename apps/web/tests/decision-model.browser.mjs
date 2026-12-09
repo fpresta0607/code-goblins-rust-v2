@@ -128,8 +128,11 @@ const reopenSettings = async () => {
 };
 const openCommandCenter = async () => {
   if ((await commandCenter.count()) > 0) return;
-  await openLauncher();
-  await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
+  if ((await crew.count()) === 0) await page.getByRole("button", { name: /^Command Center/ }).first().click();
+  else {
+    await openLauncher();
+    await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
+  }
   await commandCenter.waitFor();
 };
 const showConfirm = async (press) => {
@@ -152,6 +155,10 @@ try {
   await expect(card).toContainText(`Briefs from ${LEDGER.name} will be sent to ${PROVIDER}`);
   await review("decision-model-card", '[data-feature="command-center"]', card, openCommandCenter);
 
+  await openSettings();
+  await expect(project(LEDGER.name)).toHaveAttribute("aria-checked", "false");
+  await expect(section.getByText("14 of 200 calls", { exact: true })).toBeVisible();
+  const shownSection = await section.elementHandle();
   const applied = answered("/v2/decision-model/cards/card-widen/apply");
   await card.getByRole("button", { name: "Apply", exact: true }).click();
   await applied;
@@ -159,6 +166,23 @@ try {
   await expect(commandCenter.getByText("Nothing needs you", { exact: true })).toBeVisible();
   assert.deepEqual(writes(), [{ path: "/v2/decision-model/cards/card-widen/apply", body: { digest: proposal.digest } }], "apply sends the card's digest alone");
   assert.equal(settingsOf().daily_cap, 100);
+  await expect(project(LEDGER.name), "the open Settings section reads again once a card is applied").toHaveAttribute("aria-checked", "true");
+  await expect(section.getByText("14 of 100 calls", { exact: true })).toBeVisible();
+  assert.ok(await shownSection.evaluate((node) => node.isConnected), "without being drawn again");
+
+  const readAfter = async (change) => {
+    change(settingsOf());
+    settingsOf().revision += 1;
+    const read = page.waitForRequest((request) => request.method() === "GET" && new URL(request.url()).pathname === "/v2/decision-model");
+    await (await read).response();
+  };
+  await readAfter((now) => Object.assign(now, { daily_cap: 150 }));
+  await expect(section.getByText("14 of 150 calls", { exact: true }), "a change made behind the app's back shows at the next read").toBeVisible();
+  await readAfter((now) => Object.assign(now, { daily_cap: 100 }));
+  await expect(section.getByText("14 of 100 calls", { exact: true })).toBeVisible();
+  assert.ok(await shownSection.evaluate((node) => node.isConnected), "and the section is never drawn again for it");
+  await settings.getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(settings).toHaveCount(0);
 
   const declinedCard = proposedCard(settingsOf(), "card-decline");
   fixture.decisionModel.cards.push(declinedCard);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient } from "../decision-model-api";
 import { createOperationIntents } from "../operation-intents";
@@ -55,8 +55,14 @@ export function ShellApp() {
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const [showsClient] = useState(() => createShowsClient(token));
   const [decisionModelClient] = useState(() => createDecisionModelClient(token));
+  const [decisionModelVersion, setDecisionModelVersion] = useState(0);
+  const invalidateDecisionModel = useCallback(() => setDecisionModelVersion((version) => version + 1), []);
+  const decisionModel = useMemo(
+    () => ({ client: decisionModelClient, version: decisionModelVersion, invalidate: invalidateDecisionModel }),
+    [decisionModelClient, decisionModelVersion, invalidateDecisionModel],
+  );
   const data = useShellData(api, showsClient);
-  const decisions = useDecisions(api, intents, decisionModelClient);
+  const decisions = useDecisions(api, intents, decisionModel);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);
@@ -185,6 +191,7 @@ export function ShellApp() {
     crewSources,
     shows: data.shows,
     showsClient,
+    decisionModel,
     decisions,
     waitingCount,
     away,

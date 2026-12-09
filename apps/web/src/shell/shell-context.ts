@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { DraftStore } from "../chat-drafts";
+import type { DecisionModelLink } from "../decision-model-api";
 import type { OperationIntents } from "../operation-intents";
 import type { ShowsClient } from "../shows-api";
 import type { Theme } from "../theme";
@@ -30,6 +31,7 @@ export type Shell = {
   crewSources: CrewSources;
   shows: ShowFeed | null;
   showsClient: ShowsClient;
+  decisionModel: DecisionModelLink;
   decisions: Decisions;
   waitingCount: number;
   away: Away;

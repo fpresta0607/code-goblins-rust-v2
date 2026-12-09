@@ -276,3 +276,4 @@ export function createDecisionModelClient(token: string) {
   };
 }
 export type DecisionModelClient = ReturnType<typeof createDecisionModelClient>;
+export type DecisionModelLink = { client: DecisionModelClient; version: number; invalidate: () => void };

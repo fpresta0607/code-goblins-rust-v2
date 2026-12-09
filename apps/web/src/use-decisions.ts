@@ -1,20 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DecisionModelClient, ModelCard } from "./decision-model-api";
+import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
+import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
 import { loadableFromError } from "./ui/loadable";
 import { errorMessage, usePolled } from "./use-polled";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
 
-const POLL_INTERVAL_MS = 2500;
+export const POLL_INTERVAL_MS = 2500;
 const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
 const NO_MODEL_PROPOSALS: readonly ModelProposal[] = [];
 
 /** Everything waiting on the owner, read from the controller, and the calls
  * that answer it. An answer is sent once; the card leaves when the controller
  * stops reporting it, not when the request returns. */
-export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelClient) {
+export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink) {
   const sources = usePolled(async (signal) => {
     const [permissions, questions, approvals, proposals, plans] = await Promise.all([
       api.acpPermissions(signal),
@@ -27,15 +28,16 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   }, POLL_INTERVAL_MS);
   const modelProposals = usePolled(async (signal): Promise<readonly ModelProposal[]> => {
     try {
-      const cards = await decisionModel.cards(signal);
+      const cards = await decisionModel.client.cards(signal);
       if (cards.length === 0) return NO_MODEL_PROPOSALS;
-      const model = await decisionModel.settings(signal);
+      const model = await decisionModel.client.settings(signal);
       return cards.map((card) => ({ card, model }));
     } catch (error) {
       if (loadableFromError(error).status === "unavailable") return NO_MODEL_PROPOSALS;
       throw error;
     }
   }, POLL_INTERVAL_MS);
+  useReloadWhenChanged(String(decisionModel.version), modelProposals.refresh);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
@@ -91,9 +93,9 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     settleModelCard: (id: string, card: ModelCard, isApplied: boolean) =>
       answer(id, async () => {
         try {
-          return await (isApplied ? decisionModel.applyCard(card) : decisionModel.declineCard(card));
+          return await (isApplied ? decisionModel.client.applyCard(card) : decisionModel.client.declineCard(card));
         } finally {
-          modelProposals.refresh();
+          decisionModel.invalidate();
         }
       }),
     approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),

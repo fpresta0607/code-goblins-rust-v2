@@ -1,5 +1,5 @@
 import { readDecisionModel, readDecisions, readQuestRoute, type DecisionModel, type ModelCard, type QuestRoute } from "../decision-model-api";
-import type { DecisionModelActions } from "../ui/settings/use-decision-model";
+import type { DecisionModelActions } from "../ui/settings/decision-model-section";
 import DECISIONS_REPLY from "./decision-model-decisions.json" with { type: "json" };
 import SETTINGS_REPLY from "./decision-model.json" with { type: "json" };
 import { noop } from "./fixtures";
