@@ -228,6 +228,7 @@ The acceptance check `tier:acceptance-first` passes only once the latest indepen
 The Deep and Critical tiers, and a task with no recorded tier, are refused until the merge train and the owner's approval land them.
 While Away is on, the CEO's landing records its decision, with the subject `{kind: "landing", task_id}` and its evidence, in the same transaction as the entry; `goblins_away_decide` refuses that subject, so no other path decides a landing.
 An unreadable Away switch refuses every landing.
+The owner's landing route and the removal of a merge train entry are steps only the owner takes, so while Away is on or its switch cannot be read both are refused, and the owner turns Away off first.
 The landing id is the entry's id: repeating the same call returns the same entry, and an id that already lands another task is refused.
 Each controller tick starts the first queued entry of a project when the project has no active entry, and drives it one step: commit the verified fingerprint on the branch `goblins/<task id>`, run the task's gate again on the new head, ship a pull request that is not a draft, merge it with the exact head, and read the merge status while a merge queue holds it.
 The pull request's title, the squash commit's subject and its body are the engine's own text: the task title's first line and the task's instruction, with hidden characters removed, every mention and issue reference broken and clipped to what the host accepts, so no commit message a goblin wrote on the branch reaches the default branch.

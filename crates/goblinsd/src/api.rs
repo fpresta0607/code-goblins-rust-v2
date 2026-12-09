@@ -1682,6 +1682,7 @@ async fn land_task(
     Path(id): Path<String>,
     Json(request): Json<OwnerLanding>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Landing a task").await?;
     let request = goblins_core::tasks::LandRequest {
         id: request.id,
         evidence: None,
@@ -1713,6 +1714,10 @@ async fn remove_merge_train_entry(
     State(c): State<Control>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Removing a merge train entry")
+        .await?;
     Ok(Json(
         json!({"entry": c.app.tasks.remove_landing(&id).await?}),
     ))
