@@ -2,9 +2,9 @@
 //! opaque chunk identities; SQLite owns the exact authorized source excerpts.
 use crate::{
     projects::{ProjectService, bounded_text},
-    redis_cache::Redis,
+    redis_cache::{Redis, Ttl, VectorIndex},
     repository_index::{MAX_HITS, RepositoryHit, RepositorySearch, head},
-    state::Schema,
+    state::{Schema, StateStore},
 };
 use anyhow::{Context, Result, ensure};
 use redis::Value as RedisValue;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 const MAX_CHUNKS: usize = 512;
 const CHUNK_BYTES: usize = 1600;
-const TTL: &str = "3600";
+const VECTORS_LIVE: Duration = Duration::from_secs(60 * 60);
 const MAX_REPLY: usize = 8 * 1024 * 1024;
 const SEMANTIC_RESERVE: usize = 5;
 static REBUILDS: Semaphore = Semaphore::const_new(1);
@@ -236,60 +236,32 @@ impl Index {
         }
     }
 
-    async fn ensure(&self, redis: &Redis, dimension: usize) -> Result<()> {
-        let mut info = redis::cmd("FT.INFO");
-        info.arg(&self.name);
-        if redis.request::<()>(&info).await.is_ok() {
-            return Ok(());
-        }
-        let create = redis
-            .request::<()>(
-                redis::cmd("FT.CREATE")
-                    .arg(&self.name)
-                    .arg(&["ON", "HASH", "PREFIX", "1"])
-                    .arg(&self.prefix)
-                    .arg(&[
-                        "SCHEMA",
-                        "scope",
-                        "TAG",
-                        "embedding",
-                        "VECTOR",
-                        "HNSW",
-                        "6",
-                        "TYPE",
-                        "FLOAT32",
-                        "DIM",
-                    ])
-                    .arg(dimension)
-                    .arg(&["DISTANCE_METRIC", "COSINE"]),
+    async fn ensure(
+        &self,
+        redis: &Redis,
+        store: &StateStore,
+        model: &str,
+        dimension: usize,
+    ) -> Result<()> {
+        redis
+            .ensure_index(
+                store,
+                &VectorIndex {
+                    name: &self.name,
+                    prefix: &self.prefix,
+                    model,
+                    dimension,
+                },
             )
-            .await;
-        if create.is_err() && redis.request::<()>(&info).await.is_ok() {
-            // Another client can create the same deterministic index first.
-            return Ok(());
-        }
-        create
+            .await
     }
 
     async fn put(&self, redis: &Redis, scope: &str, id: &str, vector: &[f32]) -> Result<()> {
         ensure!(is_digest(id) && is_digest(scope), "invalid vector identity");
         let key = format!("{}{scope}:{id}", self.prefix);
-        let bytes = vector_bytes(vector)?;
-        // One atomic operation ensures a crash cannot leave a permanent hash.
-        let script = "redis.call('HSET',KEYS[1],'scope',ARGV[1],'embedding',ARGV[3]); return redis.call('EXPIRE',KEYS[1],ARGV[2])";
-        let reply: i64 = redis
-            .request(
-                redis::cmd("EVAL")
-                    .arg(script)
-                    .arg(1)
-                    .arg(key)
-                    .arg(scope)
-                    .arg(TTL)
-                    .arg(bytes),
-            )
-            .await?;
-        ensure!(reply == 1, "Redis did not set vector expiry");
-        Ok(())
+        redis
+            .put_vectors(&key, scope, &vector_bytes(vector)?, Ttl::new(VECTORS_LIVE)?)
+            .await
     }
 
     async fn nearest(&self, redis: &Redis, scope: &str, vector: &[f32]) -> Result<Vec<String>> {
@@ -408,7 +380,7 @@ impl ProjectService {
                 if let Some(previous) = dimension {
                     ensure!(previous == size, "embedding dimension changed during build");
                 } else {
-                    index.ensure(redis, size).await?;
+                    index.ensure(redis, &self.store, &identity, size).await?;
                     dimension = Some(size);
                 }
                 for (chunk, vector) in batch.iter().zip(vectors) {
@@ -616,9 +588,12 @@ mod tests {
             return;
         }
         let redis = Redis::configured().expect("Redis 8 qualification requires a client");
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
         let namespace = hash(Uuid::new_v4().as_bytes());
-        let index = Index::new(&namespace, &"a".repeat(64), 8);
-        index.ensure(&redis, 8).await.unwrap();
+        let model = "a".repeat(64);
+        let index = Index::new(&namespace, &model, 8);
+        index.ensure(&redis, &store, &model, 8).await.unwrap();
         let scope = "b".repeat(64);
         let other = "c".repeat(64);
         let id = "d".repeat(64);

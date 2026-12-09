@@ -2,7 +2,7 @@
 //! No cached value is used for execution, ownership, admission or permission.
 use crate::{
     projects::{ProjectService, validate_id},
-    redis_cache::Redis,
+    redis_cache::{Redis, Ttl},
     state::{Schema, StateStore},
 };
 use anyhow::{Result, ensure};
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const LIMIT: usize = 256;
-const TTL_SECONDS: &str = "15";
+const CACHED_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -237,12 +237,11 @@ impl Orchestration {
         let snapshot = &result.snapshot;
         let bytes = serde_json::to_vec(snapshot)?;
         if bytes.len() <= MAX_BYTES {
-            let command = redis::cmd("SETEX")
-                .arg(&key)
-                .arg(TTL_SECONDS)
-                .arg(&bytes)
-                .to_owned();
-            if redis.request::<()>(&command).await.is_ok() {
+            if redis
+                .put_value(&key, &bytes, Ttl::new(CACHED_FOR)?)
+                .await
+                .is_ok()
+            {
                 let rev = snapshot.revision;
                 let hash = digest(&bytes);
                 self.store.call(move |db, _| {
@@ -453,7 +452,7 @@ mod tests {
             .request::<()>(
                 redis::cmd("SETEX")
                     .arg(&key)
-                    .arg(TTL_SECONDS)
+                    .arg(CACHED_FOR.as_secs())
                     .arg(b"wrong scope".as_slice()),
             )
             .await
