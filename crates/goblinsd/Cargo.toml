@@ -26,6 +26,7 @@ agent-client-protocol = { version = "=5.6.1", features = ["process"] }
 
 [dev-dependencies]
 base64 = "0.22"
+libc.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 tower.workspace = true

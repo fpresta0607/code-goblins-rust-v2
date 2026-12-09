@@ -44,17 +44,13 @@ fn answer(status: StatusCode, error: &str) -> Response {
 }
 
 async fn ticket(State(c): State<Control>, Path(project_id): Path<String>) -> ApiResult<Response> {
-    if c.app
-        .computer
-        .screens()
-        .running(&project_id)
-        .await
-        .is_none()
-    {
-        return Ok(answer(
-            StatusCode::NOT_FOUND,
-            "this quest has no screen running",
-        ));
+    let screens = c.app.computer.screens();
+    if screens.running(&project_id).await.is_none() {
+        let said = match screens.ended(&project_id).await {
+            Some(reason) => format!("this quest's screen ended: {reason}"),
+            None => "this quest has no screen running".into(),
+        };
+        return Ok(answer(StatusCode::NOT_FOUND, &said));
     }
     let ticket = c.app.screen_tickets.mint(project_id.clone()).await?;
     Ok(Json(json!({

@@ -108,6 +108,16 @@ fn children(parent: u32) -> Vec<u32> {
         .collect()
 }
 
+fn descendants(parent: u32) -> Vec<u32> {
+    let mut found = children(parent);
+    let mut next = 0;
+    while let Some(&pid) = found.get(next) {
+        found.extend(children(pid));
+        next += 1;
+    }
+    found
+}
+
 fn is_png(picture: &[u8], width: u16, height: u16) -> bool {
     picture.starts_with(b"\x89PNG\r\n\x1a\n")
         && picture[16..20] == u32::from(width).to_be_bytes()
@@ -307,4 +317,45 @@ async fn test_screen_ends_with_its_quest() {
         "the ended screen's sandbox still runs"
     );
     let _ = &f.store;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_screen_whose_display_dies_reads_as_ended_with_a_reason() {
+    let f = Fixture::new().await;
+    let screen = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let display = descendants(screen.process_id().unwrap())
+        .into_iter()
+        .find(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim() == "Xvfb")
+        })
+        .expect("the screen runs no Xvfb");
+
+    assert_eq!(
+        unsafe { libc::kill(i32::try_from(display).unwrap(), libc::SIGKILL) },
+        0
+    );
+    let reason = tokio::time::timeout(WAIT, screen.ended().wait_for(Option::is_some))
+        .await
+        .expect("the screen never read as ended")
+        .unwrap()
+        .clone()
+        .unwrap();
+
+    assert!(reason.contains("the virtual display stopped"), "{reason}");
+    assert!(!screen.is_running());
+    assert!(f.screens.running("quest-1").await.is_none());
+    assert_eq!(
+        f.screens.ended("quest-1").await.as_deref(),
+        Some(reason.as_str())
+    );
+    let again = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    assert!(again.is_running());
 }

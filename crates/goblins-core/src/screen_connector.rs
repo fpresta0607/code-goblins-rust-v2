@@ -1,7 +1,7 @@
 use crate::{
     computer::{ScreenAction, character_symbol, key_symbol},
     pictures::{MAX_PICTURE_BYTES, png},
-    screens::{OwnerInput, SCREEN_MEDIA_TYPE, SCREEN_SOCKETS},
+    screens::{ENDED_FILE, OwnerInput, SCREEN_MEDIA_TYPE, SCREEN_SOCKETS},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::Engine;
@@ -492,7 +492,19 @@ pub async fn serve(number: u16, width: u16, height: u16) -> Result<()> {
     }
     .serve(rmcp::transport::stdio())
     .await?;
-    service.waiting().await?;
-    display_server.kill().await?;
-    Ok(())
+    tokio::select! {
+        waited = service.waiting() => {
+            waited?;
+            display_server.kill().await?;
+            Ok(())
+        }
+        stopped = display_server.wait() => {
+            let reason = match stopped {
+                Ok(status) => format!("the virtual display stopped ({status})"),
+                Err(error) => format!("the virtual display stopped: {error}"),
+            };
+            std::fs::write(Path::new(SCREEN_SOCKETS).join(ENDED_FILE), &reason)?;
+            Err(anyhow!(reason))
+        }
+    }
 }

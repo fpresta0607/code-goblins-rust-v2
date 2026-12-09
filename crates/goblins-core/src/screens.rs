@@ -12,7 +12,7 @@ use base64::Engine;
 use rmcp::{
     Peer, ServiceExt,
     model::{CallToolRequestParams, CallToolResult, ContentBlock},
-    service::{RoleClient, RunningService},
+    service::{QuitReason, RoleClient, RunningServiceCancellationToken},
     transport::TokioChildProcess,
 };
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 pub const SCREEN_WIDTH: u16 = 1280;
 pub const SCREEN_HEIGHT: u16 = 800;
@@ -37,6 +37,8 @@ pub const GOBLIN_DISPLAY: u16 = 47;
 pub const SCREEN_MEDIA_TYPE: &str = "image/png";
 const SCREENS_FOLDER: &str = "screens";
 const SOCKETS_FOLDER: &str = "x11";
+pub const ENDED_FILE: &str = "ended";
+const ENDED_REASON_BYTES: u64 = 1024;
 const START_LIMIT: Duration = Duration::from_secs(20);
 const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
@@ -112,7 +114,9 @@ pub struct Screen {
     folder: PathBuf,
     process_id: Option<u32>,
     peer: Peer<RoleClient>,
-    service: Mutex<Option<RunningService<RoleClient, ()>>>,
+    closing: std::sync::Mutex<Option<RunningServiceCancellationToken>>,
+    ended: watch::Receiver<Option<String>>,
+    watching: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Screen {
@@ -180,7 +184,11 @@ impl Screen {
     }
 
     pub fn is_running(&self) -> bool {
-        !self.peer.is_transport_closed()
+        !self.peer.is_transport_closed() && self.ended.borrow().is_none()
+    }
+
+    pub fn ended(&self) -> watch::Receiver<Option<String>> {
+        self.ended.clone()
     }
 
     pub fn process_id(&self) -> Option<u32> {
@@ -188,10 +196,28 @@ impl Screen {
     }
 
     async fn end(&self) -> Result<()> {
-        if let Some(mut service) = self.service.lock().await.take() {
-            service.close().await?;
+        self.close();
+        if let Some(watching) = self.watching.lock().await.take() {
+            watching.await?;
         }
         remove_folder(&self.folder)
+    }
+
+    fn close(&self) {
+        if let Some(closing) = self
+            .closing
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .take()
+        {
+            closing.cancel();
+        }
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -314,6 +340,21 @@ fn sockets_folder(sockets: &Path) -> Result<()> {
     Ok(())
 }
 
+fn ended_reason(sockets: &Path) -> String {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let mut said = Vec::new();
+    let read = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(sockets.join(ENDED_FILE))
+        .and_then(|file| file.take(ENDED_REASON_BYTES).read_to_end(&mut said));
+    let said = String::from_utf8_lossy(&said);
+    match read {
+        Ok(_) if !said.trim().is_empty() => said.trim().to_owned(),
+        _ => "the screen's connector stopped without saying why".into(),
+    }
+}
+
 fn empty_sockets(sockets: &Path) -> Result<()> {
     for entry in std::fs::read_dir(sockets)? {
         let entry = entry?;
@@ -326,13 +367,15 @@ fn empty_sockets(sockets: &Path) -> Result<()> {
     Ok(())
 }
 
+type ScreenSlot = Arc<Mutex<Option<Arc<Screen>>>>;
+
 pub struct ScreenService {
     store: StateStore,
     state_dir: PathBuf,
     sandbox: Arc<Sandbox>,
     connector: Vec<String>,
     display: Arc<DisplayName>,
-    screens: Mutex<BTreeMap<String, Arc<Screen>>>,
+    screens: Mutex<BTreeMap<String, ScreenSlot>>,
 }
 
 impl ScreenService {
@@ -360,30 +403,52 @@ impl ScreenService {
         &self.display
     }
 
-    pub async fn running(&self, project_id: &str) -> Option<Arc<Screen>> {
+    async fn slot(&self, project_id: &str) -> ScreenSlot {
         self.screens
             .lock()
             .await
-            .get(project_id)
+            .entry(project_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    async fn latest(&self, project_id: &str) -> Option<Arc<Screen>> {
+        let slot = self.screens.lock().await.get(project_id).cloned()?;
+        slot.lock().await.clone()
+    }
+
+    pub async fn running(&self, project_id: &str) -> Option<Arc<Screen>> {
+        self.latest(project_id)
+            .await
             .filter(|screen| screen.is_running())
-            .cloned()
+    }
+
+    pub async fn ended(&self, project_id: &str) -> Option<String> {
+        self.latest(project_id)
+            .await
+            .and_then(|screen| screen.ended.borrow().clone())
     }
 
     pub async fn open(&self, project_id: &str, cwd: &Path) -> Result<Arc<Screen>> {
         if let Some(refusal) = self.display.refusal() {
             return Err(anyhow!("{refusal}"));
         }
-        let mut screens = self.screens.lock().await;
-        if let Some(screen) = screens.get(project_id).filter(|screen| screen.is_running()) {
+        let slot = self.slot(project_id).await;
+        let mut held = slot.lock().await;
+        if let Some(screen) = held.as_ref().filter(|screen| screen.is_running()) {
             return Ok(screen.clone());
         }
-        if let Some(ended) = screens.remove(project_id) {
+        if let Some(ended) = held.take() {
             ended.end().await?;
         }
         let state = self.state_dir.canonicalize()?;
         let sockets = screen_sockets(&state, &cwd.canonicalize()?)?
             .context("a goblin screen belongs to a quest's own worktree")?;
         empty_sockets(&sockets)?;
+        let folder = sockets
+            .parent()
+            .context("a screen's sockets sit in its folder")?
+            .to_owned();
         let argv = self.sandbox.screen_launch(
             &sockets,
             &self.connector,
@@ -402,25 +467,38 @@ impl ScreenService {
             .await
             .context("the goblin screen did not start in time")?
             .map_err(|_| anyhow!("the goblin screen did not start"))?;
+        let peer = service.peer().clone();
+        let closing = service.cancellation_token();
+        let (ending, ended) = watch::channel(None);
+        let watched = sockets.clone();
+        let watching = tokio::spawn(async move {
+            let reason = match service.waiting().await {
+                Ok(QuitReason::Cancelled) => "Goblins closed the screen".to_owned(),
+                _ => ended_reason(&watched),
+            };
+            ending.send_replace(Some(reason));
+        });
         let screen = Arc::new(Screen {
             project_id: project_id.into(),
             width: SCREEN_WIDTH,
             height: SCREEN_HEIGHT,
             driving: Driving::default(),
-            folder: sockets
-                .parent()
-                .context("a screen's sockets sit in its folder")?
-                .to_owned(),
+            folder,
             process_id,
-            peer: service.peer().clone(),
-            service: Mutex::new(Some(service)),
+            peer,
+            closing: std::sync::Mutex::new(Some(closing)),
+            ended,
+            watching: Mutex::new(Some(watching)),
         });
-        screens.insert(project_id.into(), screen.clone());
+        *held = Some(screen.clone());
         Ok(screen)
     }
 
     pub async fn stop(&self, project_id: &str) -> Result<bool> {
-        let Some(screen) = self.screens.lock().await.remove(project_id) else {
+        let Some(slot) = self.screens.lock().await.get(project_id).cloned() else {
+            return Ok(false);
+        };
+        let Some(screen) = slot.lock().await.take() else {
             return Ok(false);
         };
         screen.end().await?;

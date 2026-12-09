@@ -404,7 +404,13 @@ async fn main() -> Result<()> {
             width,
             height,
         } => {
-            return goblins_core::screen_connector::serve(*display, *width, *height).await;
+            if let Err(error) =
+                goblins_core::screen_connector::serve(*display, *width, *height).await
+            {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
         }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;

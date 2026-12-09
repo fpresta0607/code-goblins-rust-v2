@@ -10,19 +10,28 @@ use goblins_core::{
 use serde_json::{Map, Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, PermissionsExt},
+        },
+    },
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
     },
+    task::{Context, Poll, Waker},
 };
 use tempfile::TempDir;
 
 const STAND_IN_SCREEN: &str = r#"#!/usr/bin/python3
-import base64,json,struct,sys,zlib
+import base64,json,os,struct,sys,zlib
 from pathlib import Path
 folder=Path('/tmp/.X11-unix')
+if '/quest-held/x11 ' in open('/proc/self/mountinfo').read():
+    os.mkfifo(folder/'hold'); open(folder/'hold').read()
 def chunk(kind,data): return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
 def picture(seen):
     rows=b''.join(b'\x00'+bytes([seen%256,40,40])*8 for _ in range(5))
@@ -367,7 +376,6 @@ async fn an_action_whose_picture_made_room_answers_that_it_is_no_longer_kept() {
 }
 
 fn fifo(path: &Path) {
-    use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 }
@@ -400,7 +408,7 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
     let mut take = std::pin::pin!(screen.driving.take());
     let is_taken_early = take
         .as_mut()
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        .poll(&mut Context::from_waker(Waker::noop()))
         .is_ready();
     let while_acting = f
         .computer
@@ -428,4 +436,48 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
     assert_eq!(serde_json::to_value(while_acting.state).unwrap(), "pending");
     assert_eq!(serde_json::to_value(resolved.state).unwrap(), "complete");
     assert!(resolved.picture.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_quests_screen_is_reachable_while_the_first_is_starting() {
+    let f = Fixture::new().await;
+    f.act("open", json!({"action": "screenshot"})).await;
+    let held_quest = f.state().join("worktrees/main/quest-held");
+    let held_sockets = f.state().join("screens/main/quest-held/x11");
+    fs::create_dir_all(&held_quest).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&held_sockets)
+        .unwrap();
+    let watcher = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    assert!(watcher >= 0);
+    let created =
+        unsafe { tokio::io::unix::AsyncFd::register(OwnedFd::from_raw_fd(watcher)) }.unwrap();
+    let folder = std::ffi::CString::new(held_sockets.as_os_str().as_bytes()).unwrap();
+    assert!(unsafe { libc::inotify_add_watch(watcher, folder.as_ptr(), libc::IN_CREATE) } >= 0);
+    let screens = f.screens.clone();
+    let mut starting =
+        tokio::spawn(async move { screens.open("quest-held", &held_quest).await.map(|_| ()) });
+    tokio::select! {
+        readable = created.readable() => drop(readable.unwrap()),
+        started = &mut starting => panic!("the held screen was not held: {started:?}"),
+    }
+
+    let mut reaching = std::pin::pin!(f.screens.running("quest-1"));
+    let reached = reaching
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()));
+    let hold = held_sockets.join("hold");
+    tokio::task::spawn_blocking(move || fs::write(hold, b"go").unwrap())
+        .await
+        .unwrap();
+    let started = starting.await.unwrap();
+
+    assert!(
+        matches!(reached, Poll::Ready(Some(_))),
+        "the running screen waited for another quest's screen to start"
+    );
+    started.unwrap();
+    assert!(f.screens.running("quest-held").await.is_some());
 }
