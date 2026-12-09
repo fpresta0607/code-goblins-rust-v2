@@ -854,6 +854,10 @@ async fn run_case(name: &str, root: PathBuf) {
             )
             .await
         }
+        "test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges" => {
+            Box::pin(markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges(fixture))
+                .await
+        }
         "test_the_update_waits_while_the_task_is_not_ready" => {
             Box::pin(the_update_waits_while_the_task_is_not_ready(fixture)).await
         }
@@ -2338,6 +2342,74 @@ async fn a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files(
     );
 }
 
+async fn markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges(fixture: Fixture) {
+    let source = fixture.source.clone();
+    let lines = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    for name in ["narrow.txt", "wide.txt", "conflicts.md"] {
+        fs::write(source.join(name), lines).unwrap();
+    }
+    fs::write(
+        source.join(".gitattributes"),
+        "wide.txt conflict-marker-size=10\n",
+    )
+    .unwrap();
+    git(&source, &["add", "--all"]);
+    git(
+        &source,
+        &["commit", "--quiet", "-m", "Add the shared files"],
+    );
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture
+        .ready_writing(
+            "task",
+            "source",
+            &source,
+            PLANNED,
+            &[
+                ("notes.txt", "the line\n"),
+                (
+                    "narrow.txt",
+                    "<<<<<<< ours\na\n=======\nA\n>>>>>>> theirs\nb\nc\nd\ne\nf\ng\nh\n",
+                ),
+                (
+                    "wide.txt",
+                    "<<<<<<<<<< ours\na\n==========\nA\n>>>>>>>>>> theirs\nb\nc\nd\ne\nf\ng\nh\n",
+                ),
+            ],
+        )
+        .await;
+    fs::write(source.join("narrow.txt"), "a\nb\nc\nd\ne\nf\ng\nupstream\n").unwrap();
+    fs::write(source.join("wide.txt"), "a\nb\nc\nd\ne\nf\ng\nupstream\n").unwrap();
+    fs::write(
+        source.join("conflicts.md"),
+        "<<<<<<< a conflict looks like this\n=======\n>>>>>>> in a file\n",
+    )
+    .unwrap();
+    git(
+        &source,
+        &["commit", "--quiet", "-am", "Change the shared files"],
+    );
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-notes").await;
+
+    let state = fixture.settle("land-notes").await;
+
+    let failed = fixture.tasks.landing("land-notes").await.unwrap();
+    assert_eq!(state, EntryState::Failed, "{failed:?}");
+    let reason = failed.reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("conflict marker lines remain")
+            && reason.contains("narrow.txt")
+            && reason.contains("wide.txt")
+            && !reason.contains("conflicts.md"),
+        "{reason}"
+    );
+    assert!(failed.returned, "{failed:?}");
+    assert_eq!(fixture.task().await.state, TaskState::Repairing);
+    assert_eq!(fixture.gh_calls("create"), 0);
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
 async fn the_update_waits_while_the_task_is_not_ready(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let source = fixture.source.clone();
@@ -2656,6 +2728,11 @@ fn test_a_tracked_file_the_tip_turns_into_a_folder_merges_without_returning_the_
 #[test]
 fn test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files() {
     isolated_case("test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files");
+}
+
+#[test]
+fn test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges() {
+    isolated_case("test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges");
 }
 
 #[test]
