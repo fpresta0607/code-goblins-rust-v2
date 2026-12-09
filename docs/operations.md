@@ -231,7 +231,10 @@ The landing id is the entry's id: repeating the same call returns the same entry
 Each controller tick starts the first queued entry of a project when the project has no active entry, and drives it one step: commit the verified fingerprint on the branch `goblins/<task id>`, run the task's gate again on the new head, ship a pull request that is not a draft, merge it with the exact head, and read the merge status while a merge queue holds it.
 Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-verify`, `<id>-ship`, `<id>-merge`), so a restart repeats a lookup and never a push or a merge.
 A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
-A failed step makes the entry `failed` and frees the train; the task keeps its work and can be landed again with a new landing id.
+A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`; such an error never fails the entry, and one project's errors never hold another project's train.
+A failed step makes the entry `failed` and frees the train, and the task keeps its work.
+It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
+While a merge of the task's pull request may have happened, only the owner lands it again.
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
 Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.

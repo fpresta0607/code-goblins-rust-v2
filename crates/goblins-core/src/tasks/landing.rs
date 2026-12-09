@@ -3,9 +3,10 @@ use crate::{
     away::{self, AwayError, DecisionRequest, Subject},
     checking::CheckingTier,
     gates::{CommitRequest, CriticalMergeRefused, MergeRequest, RunGate, ShipRequest},
-    projects::{bounded_text, validate_id},
+    projects::{ManagedWorktree, bounded_text, git_read, validate_id},
     state::{Result as StateResult, Schema, StateError},
     task_checks::{CheckOutcome, QuestChecks},
+    workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -39,13 +40,15 @@ pub(crate) const SCHEMA: Schema = Schema {
         "UPDATE merge_train_v1 SET state='landed',data=json_set(data,'$.state','landed') WHERE state='cleaned_up';
      DROP INDEX merge_train_open_v1;
      CREATE INDEX merge_train_open_v1 ON merge_train_v1(project_id,position)
-        WHERE state NOT IN ('landed','cleaned_up','failed','removed');"],
+        WHERE state NOT IN ('landed','cleaned_up','failed','removed');",
+        "CREATE INDEX merge_train_by_task_v1 ON merge_train_v1(task_id,position);"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
 const MAX_EVIDENCE_BYTES: usize = 4000;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
+const MAX_NOTE_BYTES: usize = 1024;
 const REFERENCE_BREAK: char = '\u{200B}';
 const CLOSING_KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -163,6 +166,8 @@ pub struct Entry {
     pub gate_id: Option<String>,
     pub reason: Option<String>,
     pub away_decision: Option<i64>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl Entry {
@@ -193,6 +198,9 @@ pub enum Event {
     },
     Unconfirmed {
         reason: String,
+    },
+    Retry {
+        note: String,
     },
     Removed,
 }
@@ -226,6 +234,7 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
     use EntryState::*;
     let mut next = entry.clone();
     next.state = match (entry.state, event) {
+        (Queued, Event::Start) if entry.head.is_some() => Verifying,
         (Queued, Event::Start) => Committing,
         (Committing, Event::Committed { head }) => {
             next.head = Some(head.clone());
@@ -260,12 +269,19 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             next.reason = Some(reason.clone());
             Uncertain
         }
+        (Committing | Verifying | Shipping | Merging | Requested, Event::Retry { note })
+            if entry.note.as_ref() != Some(note) =>
+        {
+            next.note = Some(note.clone());
+            return Some(next);
+        }
         (Queued | Uncertain | AwaitingOwner, Event::Removed) => {
             next.reason = Some("the owner removed it from the merge train".into());
             Removed
         }
         _ => return None,
     };
+    next.note = None;
     Some(next)
 }
 
@@ -347,6 +363,17 @@ pub(crate) fn open_entries(db: &Connection) -> StateResult<Vec<Entry>> {
         .query_map([], |row| row.get::<_, String>(0))?
         .map(|data| Ok(serde_json::from_str(&data?)?))
         .collect()
+}
+
+fn last_ended(db: &Connection, task_id: &str) -> StateResult<Option<Entry>> {
+    db.query_row(
+        "SELECT data FROM merge_train_v1 WHERE task_id=?1 AND state IN ('failed','removed') ORDER BY position DESC LIMIT 1",
+        [task_id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|data| serde_json::from_str(&data).map_err(StateError::from))
+    .transpose()
 }
 
 fn sql_states(states: &[EntryState]) -> StateResult<String> {
@@ -540,14 +567,33 @@ impl TaskService {
             .verified_fingerprint
             .clone()
             .ok_or_else(|| refuse(task_id, "it has no verified fingerprint"))?;
-        if let Err(error) = self
+        let worktree = record
+            .worktree
+            .as_ref()
+            .ok_or_else(|| refuse(task_id, "its worktree is no longer retained"))?;
+        let committed = match self
             .gates
             .assert_fresh(&record.worktree_project_id, &gate_id)
             .await
         {
+            Ok(_) => None,
+            Err(error) => match self.committed_head(task_id, worktree, &fingerprint).await? {
+                Some(head) => Some(head),
+                None => bail!(refuse(
+                    task_id,
+                    format!("its verification receipt is stale: {error}")
+                )),
+            },
+        };
+        if lander == Lander::Ceo
+            && self
+                .gates
+                .may_have_merged(&record.worktree_project_id)
+                .await?
+        {
             bail!(refuse(
                 task_id,
-                format!("its verification receipt is stale: {error}")
+                "a merge of its pull request may already have happened, so only the owner lands it again, after he inspects the pull request"
             ));
         }
         let decision = match (lander, &request.evidence) {
@@ -582,10 +628,11 @@ impl TaskService {
                 without_references(&clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES))
             ),
             evidence: request.evidence,
-            head: None,
+            head: committed,
             gate_id: None,
             reason: None,
             away_decision: None,
+            note: None,
         };
         self.store
             .call(move |db, clock| {
@@ -597,6 +644,47 @@ impl TaskService {
                 Ok(entry)
             })
             .await?
+    }
+
+    async fn committed_head(
+        &self,
+        task_id: &str,
+        worktree: &ManagedWorktree,
+        fingerprint: &str,
+    ) -> Result<Option<String>> {
+        let task = task_id.to_owned();
+        let prior = self.store.call(move |db, _| last_ended(db, &task)).await?;
+        let Some(head) = prior
+            .filter(|prior| prior.fingerprint == fingerprint)
+            .and_then(|prior| prior.head)
+        else {
+            return Ok(None);
+        };
+        let repo = self.projects.worktree_repo(worktree).await?;
+        let inspected = repo.clone();
+        let (info, current) = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>((
+                workspace::inspect(&inspected)?,
+                workspace::fingerprint(&inspected)?,
+            ))
+        })
+        .await??;
+        let status = git_read(
+            &repo,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
+            64 * 1024,
+        )
+        .await?
+        .checked()?;
+        Ok((info.head.as_deref() == Some(head.as_str())
+            && current.digest == fingerprint
+            && status.is_empty())
+        .then_some(head))
     }
 
     pub async fn landing(&self, id: &str) -> Result<Entry> {
@@ -633,25 +721,37 @@ impl TaskService {
                 .await?;
         }
         let entries = self.store.call(|db, _| open_entries(db)).await?;
+        let mut unrecorded = Vec::new();
         for entry in entries {
             let Some(due) = due(entry.state) else {
                 continue;
             };
-            if let Some(event) = self.perform(&entry, due).await? {
-                let id = entry.id.clone();
-                self.store
-                    .call(move |db, _| in_transaction(db, |tx| record(tx, &id, &event)))
-                    .await?;
+            let event = match self.perform(&entry, due).await {
+                Ok(Some(event)) => event,
+                Ok(None) => continue,
+                Err(error) => Event::Retry {
+                    note: clip(&format!("{error:#}"), MAX_NOTE_BYTES),
+                },
+            };
+            let id = entry.id.clone();
+            if let Err(error) = self
+                .store
+                .call(move |db, _| in_transaction(db, |tx| record(tx, &id, &event)))
+                .await
+            {
+                unrecorded.push(format!("{}: {error:#}", entry.id));
             }
         }
+        ensure!(
+            unrecorded.is_empty(),
+            "the merge train could not record {}",
+            unrecorded.join("; ")
+        );
         Ok(())
     }
 
     async fn perform(&self, entry: &Entry, due: Due) -> Result<Option<Event>> {
         let project = &entry.worktree_project_id;
-        let failed = |error: anyhow::Error| Event::Failed {
-            reason: clip(&format!("{error:#}"), 1024),
-        };
         let unconfirmed = |reason: Option<String>| Event::Unconfirmed {
             reason: reason.unwrap_or_else(|| "the outcome could not be confirmed".into()),
         };
@@ -663,19 +763,17 @@ impl TaskService {
                     message: format!("{}\n\nGoblins task {}.\n", entry.title, entry.task_id),
                     expected_fingerprint: entry.fingerprint.clone(),
                 };
-                match self.gates.commit(project, request).await {
-                    Ok(commit) => match (commit.state.as_str(), commit.head) {
-                        ("committed", Some(head)) => Event::Committed { head },
-                        _ => unconfirmed(commit.error),
-                    },
-                    Err(error) => failed(error),
+                let commit = self.gates.commit(project, request).await?;
+                match (commit.state.as_str(), commit.head) {
+                    ("committed", Some(head)) => Event::Committed { head },
+                    _ => unconfirmed(commit.error),
                 }
             }
             Due::Verify => {
                 let mut request = entry.gate.clone();
                 request.id = entry.operation("verify");
                 match self.gates.run(project, request).await {
-                    Err(error) => failed(error),
+                    Err(error) => return Err(error),
                     Ok(gate) => match gate.status.as_str() {
                         "dispatching" | "queued" | "running" | "cancelling" => return Ok(None),
                         "passed" => match (gate.head, gate.verified_fingerprint) {
@@ -715,15 +813,13 @@ impl TaskService {
                     draft: false,
                     branch: Some(entry.branch.clone()),
                 };
-                match self.gates.ship(project, request).await {
-                    Ok(ship) => match ship.state.as_str() {
-                        "created" => Event::Shipped,
-                        "failed" => Event::Failed {
-                            reason: ship.error.unwrap_or_default(),
-                        },
-                        _ => unconfirmed(ship.error),
+                let ship = self.gates.ship(project, request).await?;
+                match ship.state.as_str() {
+                    "created" => Event::Shipped,
+                    "failed" => Event::Failed {
+                        reason: ship.error.unwrap_or_default(),
                     },
-                    Err(error) => failed(error),
+                    _ => unconfirmed(ship.error),
                 }
             }
             Due::Merge => {
@@ -744,7 +840,7 @@ impl TaskService {
                         Ok(refused) => Event::NeedsOwner {
                             reason: refused.to_string(),
                         },
-                        Err(error) => failed(error),
+                        Err(error) => return Err(error),
                     },
                 }
             }
@@ -797,6 +893,7 @@ mod tests {
         HeadChanged,
         Refused,
         Unconfirmed,
+        Error,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -896,10 +993,19 @@ mod tests {
     fn answers(due: Due) -> &'static [Answer] {
         use Answer::*;
         match due {
-            Due::Commit | Due::Ship => &[Done, Refused, Unconfirmed],
-            Due::Verify => &[Done, Running, OtherHead, OtherContent, Refused, Unconfirmed],
-            Due::Merge => &[Done, Requested, Critical, Refused, Unconfirmed],
-            Due::MergeStatus => &[Done, Requested, HeadChanged, Unconfirmed],
+            Due::Commit => &[Done, Error, Unconfirmed],
+            Due::Ship => &[Done, Refused, Error, Unconfirmed],
+            Due::Verify => &[
+                Done,
+                Running,
+                OtherHead,
+                OtherContent,
+                Refused,
+                Error,
+                Unconfirmed,
+            ],
+            Due::Merge => &[Done, Requested, Critical, Error, Unconfirmed],
+            Due::MergeStatus => &[Done, Requested, HeadChanged, Error, Unconfirmed],
         }
     }
 
@@ -907,6 +1013,7 @@ mod tests {
         let reason = || format!("{answer:?}");
         Some(match (due, answer) {
             (_, Answer::Running) | (Due::MergeStatus, Answer::Requested) => return None,
+            (_, Answer::Error) => Event::Retry { note: reason() },
             (_, Answer::Unconfirmed) => Event::Unconfirmed { reason: reason() },
             (_, Answer::Refused | Answer::HeadChanged) => Event::Failed { reason: reason() },
             (Due::Commit, _) => Event::Committed { head: HEAD.into() },
@@ -934,6 +1041,9 @@ mod tests {
 
     fn invoke(world: &mut World, task: &str, operation: &str, due: Due, chosen: Answer) -> Answer {
         let stored = world.answers.get(operation).copied();
+        if chosen == Answer::Error {
+            return chosen;
+        }
         let answer = match (stored, due) {
             (Some(Answer::Requested), Due::MergeStatus) => chosen,
             (Some(stored), _) => stored,
@@ -995,6 +1105,7 @@ mod tests {
             gate_id: None,
             reason: None,
             away_decision: None,
+            note: None,
         }
     }
 
@@ -1007,8 +1118,10 @@ mod tests {
                     return None;
                 }
                 let attempt = rows.iter().filter(|row| row.task_id == task).count();
+                let mut entry = landing(task, project, attempt);
+                entry.head = last_ended(db, task).unwrap().and_then(|prior| prior.head);
                 let request = Enqueue {
-                    entry: landing(task, project, attempt),
+                    entry,
                     decision: None,
                 };
                 enqueue(db, request, 0).unwrap();
@@ -1052,6 +1165,7 @@ mod tests {
         after: &[Row],
         ended: &[(String, String)],
         world: &World,
+        action: Action,
         at: &dyn Fn() -> String,
     ) {
         for project in PROJECTS {
@@ -1110,6 +1224,9 @@ mod tests {
                     at()
                 );
             }
+            if let Action::Tick(_, Answer::Error) = action {
+                assert_eq!(row.state, old.state, "an error moved an entry: {}", at());
+            }
             if row.state == EntryState::Landed && old.state != EntryState::Landed {
                 assert_eq!(
                     world.answers.get(&format!("{}-merge", row.id)),
@@ -1131,6 +1248,18 @@ mod tests {
             "an operation ran twice: {}",
             at()
         );
+        for (task, _) in TASKS {
+            let commits = world
+                .answers
+                .iter()
+                .filter(|(operation, answer)| {
+                    operation.starts_with(&format!("{task}-"))
+                        && operation.ends_with("-commit")
+                        && **answer == Answer::Done
+                })
+                .count();
+            assert!(commits <= 1, "task {task} was committed twice: {}", at());
+        }
     }
 
     fn reached(
@@ -1164,6 +1293,18 @@ mod tests {
         if after.iter().any(|row| row.id.ends_with("-1")) {
             found.push("a second entry for a task that did not land");
         }
+        if let Action::Tick(_, Answer::Error) = action {
+            found.push("a step retried after an error");
+        }
+        if after.iter().any(|row| {
+            row.state == EntryState::Verifying
+                && row.id.ends_with("-1")
+                && !before
+                    .iter()
+                    .any(|old| old.id == row.id && old.state != EntryState::Queued)
+        }) {
+            found.push("a landing resumed from its committed head");
+        }
         if matches!(action, Action::Tick(..))
             && done == Some(Due::Merge)
             && before.iter().any(|row| row.state == EntryState::Merging)
@@ -1190,7 +1331,7 @@ mod tests {
                 let after = rows(db);
                 let ended = ends(db);
                 let at = || format!("{trace} -> {action:?}");
-                check(&before, &after, &ended, &next_world, &at);
+                check(&before, &after, &ended, &next_world, action, &at);
                 covered.extend(reached(&before, &after, action, done));
                 let key = (
                     after,
@@ -1231,6 +1372,8 @@ mod tests {
                 "a parked critical entry",
                 "a second entry for a task that did not land",
                 "a merge that is uncertain",
+                "a step retried after an error",
+                "a landing resumed from its committed head",
             ])
         );
     }

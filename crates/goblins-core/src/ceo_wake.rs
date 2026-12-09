@@ -1047,7 +1047,7 @@ fn landing_end(end: &LandingEnd) -> String {
         ),
         "removed" => format!("{task} was removed from the merge train by the owner."),
         _ => format!(
-            "{task} did not land: {reason}. Its work stays in its worktree; land it again once the cause is dealt with."
+            "{task} did not land: {reason}. Its work stays in its worktree, with any commit the landing made; once the cause is dealt with, land it again with a new landing id and it resumes from that commit."
         ),
     }
 }
