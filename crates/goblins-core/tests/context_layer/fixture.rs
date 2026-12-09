@@ -4,6 +4,7 @@ use goblins_core::{
     harness::{ChatCreateRequest, ChatService, HarnessKind},
     integrations::IntegrationService,
     mcp::McpService,
+    portfolio::{CeoBinding, Portfolio},
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
@@ -174,6 +175,28 @@ impl StageFixture {
             bridge,
             tasks,
         }
+    }
+
+    pub async fn session(&self, chat_id: &str, project_id: &str) -> BridgeScope {
+        let mut chat = self.request(chat_id, "Session", "Talk.").worker;
+        chat.id = chat_id.into();
+        chat.cwd = self.projects.get(project_id).await.unwrap().cwd;
+        self.chats.create(chat).await.unwrap();
+        self.chat_scope(chat_id, project_id)
+    }
+
+    pub async fn ceo(&self) -> BridgeScope {
+        let scope = self.session("ceo", "source").await;
+        Portfolio::open(self.projects.store.clone())
+            .await
+            .unwrap()
+            .bind(CeoBinding {
+                project_id: "source".into(),
+                chat_id: "ceo".into(),
+            })
+            .await
+            .unwrap();
+        scope
     }
 
     pub fn request(&self, id: &str, title: &str, instruction: &str) -> CreateTask {

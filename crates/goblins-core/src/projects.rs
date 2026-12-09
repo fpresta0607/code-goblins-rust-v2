@@ -31,6 +31,7 @@ pub(crate) const SCHEMA: Schema = Schema {
               CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));",
         "ALTER TABLE context_entries_v1 ADD COLUMN author TEXT NOT NULL DEFAULT 'owner' CHECK(author IN ('owner','ceo','agent'));
               ALTER TABLE context_entries_v1 ADD COLUMN task_id TEXT;
+              ALTER TABLE context_entries_v1 ADD COLUMN chat_id TEXT;
               ALTER TABLE context_entries_v1 ADD COLUMN goblin TEXT;
               ALTER TABLE context_entries_v1 ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1));
               UPDATE context_entries_v1 SET author='agent' WHERE id LIKE 'agent-%';
@@ -42,7 +43,7 @@ pub const MAX_NOTES: usize = 64;
 const NAMED_FOR_MERGING: usize = 5;
 const REPOSITORY_NOTES: &str = ".goblins/notes/";
 const MAX_REPOSITORY_NOTE_BYTES: usize = 64 * 1024;
-const NOTE_FIELDS: &str = "project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned";
+const NOTE_FIELDS: &str = "project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned,chat_id";
 
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
@@ -101,6 +102,14 @@ impl NoteAuthor {
             )),
         }
     }
+    fn holder(self) -> &'static str {
+        match self {
+            Self::Owner => "the owner",
+            Self::Ceo => "the CEO",
+            Self::Agent => "another goblin's task or session",
+            Self::Repository => "the repository",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +120,7 @@ pub enum NoteWriter {
     },
     Agent {
         task_id: Option<String>,
+        chat_id: String,
         goblin: Option<String>,
     },
 }
@@ -122,16 +132,47 @@ impl NoteWriter {
             Self::Agent { .. } => NoteAuthor::Agent,
         }
     }
-    fn may_change(&self, author: NoteAuthor) -> bool {
-        match self {
-            Self::Owner => author != NoteAuthor::Repository,
-            Self::Ceo { .. } => matches!(author, NoteAuthor::Ceo | NoteAuthor::Agent),
-            Self::Agent { .. } => author == NoteAuthor::Agent,
+    fn refusal(&self, old: &ContextEntry) -> Option<String> {
+        if old.pinned && *self != Self::Owner {
+            return Some(format!(
+                "note {} is pinned by the owner, so only the owner changes it; the owner must unpin it first",
+                old.id
+            ));
         }
+        let is_allowed = match self {
+            Self::Owner => old.author != NoteAuthor::Repository,
+            Self::Ceo { .. } => matches!(old.author, NoteAuthor::Ceo | NoteAuthor::Agent),
+            Self::Agent {
+                task_id: Some(task),
+                ..
+            } => old.author == NoteAuthor::Agent && old.task_id.as_deref() == Some(task),
+            Self::Agent {
+                task_id: None,
+                chat_id,
+                ..
+            } => {
+                old.author == NoteAuthor::Agent
+                    && old.task_id.is_none()
+                    && old.chat_id.as_deref() == Some(chat_id)
+            }
+        };
+        (!is_allowed).then(|| {
+            format!(
+                "note {} belongs to {}; write in your own note",
+                old.id,
+                old.author.holder()
+            )
+        })
     }
     fn task_id(&self) -> Option<&str> {
         match self {
             Self::Agent { task_id, .. } => task_id.as_deref(),
+            Self::Owner | Self::Ceo { .. } => None,
+        }
+    }
+    fn chat_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent { chat_id, .. } => Some(chat_id),
             Self::Owner | Self::Ceo { .. } => None,
         }
     }
@@ -156,6 +197,8 @@ pub struct ContextEntry {
     pub pinned: bool,
     pub origin: String,
     pub sha256: String,
+    #[serde(skip)]
+    pub chat_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -560,7 +603,7 @@ impl ProjectService {
             let old=tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,request.id],context_row).optional()?;
             let pinned = request.pinned.unwrap_or(old.as_ref().is_some_and(|old| old.pinned));
             if let Some(old)=&old {
-                if !writer.may_change(old.author) { return Err(StateError::InvalidInput(format!("note {} belongs to the {}; write a note of your own", old.id, old.author.word()))); }
+                if let Some(refusal) = writer.refusal(old) { return Err(StateError::InvalidInput(refusal)); }
                 if old.title==request.title && old.body==request.body && old.pinned==pinned { return Ok(old.clone()); }
                 if request.expected_updated_at_ms!=Some(old.updated_at_ms) { return Err(StateError::InvalidInput("context changed; reload before saving".into())); }
             } else {
@@ -581,12 +624,12 @@ impl ProjectService {
                 if let Some(kept) = kept { return Err(StateError::InvalidInput(format!("task {task_id} already keeps its note as {kept}; one note per task, so update that note"))); }
             }
             let is_only_pinning = old.as_ref().is_some_and(|old| old.title==request.title && old.body==request.body);
-            let (author, task_id, goblin) = match &old {
-                Some(old) if is_only_pinning => (old.author, old.task_id.clone(), old.goblin.clone()),
-                _ => (writer.author(), writer.task_id().map(str::to_owned), writer.goblin().map(str::to_owned)),
+            let (author, task_id, chat_id, goblin) = match &old {
+                Some(old) if is_only_pinning => (old.author, old.task_id.clone(), old.chat_id.clone(), old.goblin.clone()),
+                _ => (writer.author(), writer.task_id().map(str::to_owned), writer.chat_id().map(str::to_owned), writer.goblin().map(str::to_owned)),
             };
             let updated_at_ms = clock.now_ms().max(old.map_or(0,|e|e.updated_at_ms.saturating_add(1)));
-            tx.execute("INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(project_id,id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at_ms=excluded.updated_at_ms,author=excluded.author,task_id=excluded.task_id,goblin=excluded.goblin,pinned=excluded.pinned",params![project_id,request.id,request.title,request.body,updated_at_ms,author.word(),task_id,goblin,pinned])?;
+            tx.execute("INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned,chat_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(project_id,id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at_ms=excluded.updated_at_ms,author=excluded.author,task_id=excluded.task_id,goblin=excluded.goblin,pinned=excluded.pinned,chat_id=excluded.chat_id",params![project_id,request.id,request.title,request.body,updated_at_ms,author.word(),task_id,goblin,pinned,chat_id])?;
             let saved = tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,request.id],context_row)?;
             tx.commit()?; Ok(saved)
         }).await?)
@@ -699,6 +742,7 @@ impl ProjectService {
                 goblin: None,
                 pinned: false,
                 origin: format!("{path} at {revision}"),
+                chat_id: None,
             });
         }
         Ok(notes)
@@ -721,7 +765,7 @@ impl ProjectService {
         ensure!(!expression.is_empty(), "search needs a word");
         let project_id = project_id.map(str::to_owned);
         Ok(self.store.call(move |db,_| {
-            let mut s=db.prepare("SELECT c.project_id,c.id,c.title,c.body,c.updated_at_ms,c.author,c.task_id,c.goblin,c.pinned FROM context_search_v1 f JOIN context_entries_v1 c ON c.rowid=f.rowid WHERE context_search_v1 MATCH ?1 AND (?2 IS NULL OR c.project_id=?2) ORDER BY bm25(context_search_v1) LIMIT 40")?;
+            let mut s=db.prepare("SELECT c.project_id,c.id,c.title,c.body,c.updated_at_ms,c.author,c.task_id,c.goblin,c.pinned,c.chat_id FROM context_search_v1 f JOIN context_entries_v1 c ON c.rowid=f.rowid WHERE context_search_v1 MATCH ?1 AND (?2 IS NULL OR c.project_id=?2) ORDER BY bm25(context_search_v1) LIMIT 40")?;
             Ok(s.query_map(params![expression,project_id],context_row)?.collect::<std::result::Result<Vec<_>,_>>()?)
         }).await?)
     }
@@ -1271,6 +1315,7 @@ fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {
         task_id: row.get(6)?,
         goblin: row.get(7)?,
         pinned: row.get(8)?,
+        chat_id: row.get(9)?,
         origin: "local".into(),
     })
 }
@@ -1415,3 +1460,4 @@ pub(crate) async fn run_read(
         .await
         .context("local tool timed out")?
 }
+

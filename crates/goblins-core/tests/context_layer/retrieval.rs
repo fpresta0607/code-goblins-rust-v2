@@ -54,6 +54,7 @@ pub async fn indexed() -> Indexed {
                 },
                 NoteWriter::Agent {
                     task_id: Some(format!("{project}-task")),
+                    chat_id: format!("{project}-chat"),
                     goblin: Some("Pip".into()),
                 },
             )

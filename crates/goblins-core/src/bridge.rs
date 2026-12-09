@@ -255,6 +255,7 @@ impl BridgeService {
                 owner.project_id,
                 NoteWriter::Agent {
                     task_id: Some(owner.task_id),
+                    chat_id: scope.chat_id.clone(),
                     goblin,
                 },
                 true,
@@ -266,6 +267,7 @@ impl BridgeService {
                 scope.project_id.clone(),
                 NoteWriter::Agent {
                     task_id: None,
+                    chat_id: scope.chat_id.clone(),
                     goblin,
                 },
                 false,

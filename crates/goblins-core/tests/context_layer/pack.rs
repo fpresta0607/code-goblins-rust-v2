@@ -40,6 +40,7 @@ async fn crowded(indexed: &Indexed) {
                 ),
                 NoteWriter::Agent {
                     task_id: Some(format!("earlier-{index}")),
+                    chat_id: format!("earlier-{index}-chat"),
                     goblin: Some("Bree".into()),
                 },
             )

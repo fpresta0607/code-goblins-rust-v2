@@ -15,6 +15,7 @@ fn note(id: &str, body: &str) -> WriteContext {
 fn goblin_of(task: &str) -> NoteWriter {
     NoteWriter::Agent {
         task_id: Some(task.into()),
+        chat_id: format!("{task}-chat"),
         goblin: Some("Pip".into()),
     }
 }
