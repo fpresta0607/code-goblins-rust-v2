@@ -14,29 +14,32 @@ const LAST_DECISIONS = 5;
 
 export function useDecisionModelSettings(): DecisionModelSectionProps {
   const { client, version, invalidate, wasServed, lastSettings } = useShell().decisionModel;
-  const polled = usePolled(async (signal): Promise<Loadable<DecisionModel>> => {
+  const polled = usePolled(async (signal): Promise<{ read: Loadable<DecisionModel>; version: number }> => {
     try {
       const settings = await client.settings(signal);
       wasServed.current = true;
       lastSettings.current = settings;
-      return ready(settings);
+      return { read: ready(settings), version };
     } catch (error) {
       const unserved = loadableFromError(error);
-      if (unserved.status === "unavailable" && !wasServed.current) return unserved;
+      if (unserved.status === "unavailable" && !wasServed.current) return { read: unserved, version };
       throw new Error(failureWithStatus(error));
     }
   }, POLL_INTERVAL_MS);
   const { refresh } = polled;
   useReloadWhenChanged(String(version), refresh);
-  const [written, setWritten] = useState<DecisionModel | null>(null);
-  const last = polled.value?.status === "ready" ? polled.value.data : lastSettings.current;
+  const [written, setWritten] = useState<{ settings: DecisionModel; version: number } | null>(null);
+  const value = polled.value?.read ?? null;
+  const isWrittenNewer = written !== null && (polled.value === null || polled.value.version <= written.version);
+  if (written && !isWrittenNewer) setWritten(null);
+  const last = value?.status === "ready" ? value.data : lastSettings.current;
   const read: Loadable<DecisionModel> =
     polled.error && last
       ? ready(last)
-      : polled.error && (wasServed.current || polled.value === null)
+      : polled.error && (wasServed.current || value === null)
         ? { status: "error", message: polled.error }
-        : (polled.value ?? { status: "loading" });
-  const model = written && read.status === "ready" && written.revision > read.data.revision ? ready(written) : read;
+        : (value ?? { status: "loading" });
+  const model = written && isWrittenNewer && read.status === "ready" ? ready(written.settings) : read;
   const shown = model.status === "ready" ? model.data : null;
   const decisions = useLoadable(shown ? (signal) => client.decisions(LAST_DECISIONS, signal) : null, "decision-model-decisions");
   const operation = useOperationPress<"decision-model">();
@@ -45,7 +48,7 @@ export function useDecisionModelSettings(): DecisionModelSectionProps {
     if (!shown) return;
     void operation.press({ key: `${shown.revision}:${key}`, scope: "decision-model" }, async () => {
       try {
-        setWritten(await send(shown));
+        setWritten({ settings: await send(shown), version });
       } finally {
         invalidate();
       }

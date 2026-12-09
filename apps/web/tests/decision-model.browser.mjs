@@ -459,6 +459,32 @@ try {
   await expect(section.getByText("1 USD ceiling", { exact: true })).toBeVisible();
   await expect(section.getByRole("alert")).toHaveCount(0);
 
+  await sectionButton("Raise cap").click();
+  await expect(section.getByText("14 of 100 calls", { exact: true })).toBeVisible();
+  await readAfter((now) => Object.assign(now, { daily_cap: 25, revision: 1 }));
+  await expect(section.getByText("14 of 25 calls", { exact: true }), "settings reset to a lower revision show at the next read, not the last write's reply").toBeVisible();
+
+  const older = structuredClone(settingsOf());
+  let releaseOlder = () => {};
+  const olderHeld = new Promise((resolve) => {
+    releaseOlder = resolve;
+  });
+  let isOlderRead = true;
+  const holdOlder = async (route) => {
+    if (route.request().method() !== "GET" || !isOlderRead) return route.fallback();
+    isOlderRead = false;
+    await olderHeld;
+    await route.fulfill({ json: { decision_model: older } });
+  };
+  await page.route("**/v2/decision-model", holdOlder);
+  await page.waitForRequest((request) => request.method() === "GET" && new URL(request.url()).pathname === "/v2/decision-model");
+  await sectionButton("Raise cap").click();
+  await expect(section.getByText("14 of 50 calls", { exact: true })).toBeVisible();
+  await readAfter((now) => Object.assign(now, { daily_cap: 500 }));
+  releaseOlder();
+  await expect(section.getByText("14 of 500 calls", { exact: true }), "a write made while an older read was on its way ends with the engine's newest settings").toBeVisible();
+  await page.unroute("**/v2/decision-model", holdOlder);
+
   const unpriced = structuredClone(DECISION_MODEL);
   const { last_failure: _failure, ...rest } = unpriced;
   serveDecisionModel(fixture, {
