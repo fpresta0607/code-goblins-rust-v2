@@ -40,6 +40,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
       return { title: summary.persona === "ceo" ? "CEO" : "Goblin", body: summary.title };
     case "permission":
     case "approval":
+    case "decision-model":
       return { title: summary.title, body: summary.detail };
   }
 }

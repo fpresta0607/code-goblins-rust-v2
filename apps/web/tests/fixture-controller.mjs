@@ -34,6 +34,8 @@ const UNSERVED_ROUTES = [
   /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
+  /^\/v2\/decision-model(\/|$)/,
+  /^\/v2\/tasks\/[^/]+\/route$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
 const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
@@ -146,6 +148,99 @@ function answerPhone(phone, method, parts, body) {
     return { value: { device } };
   }
   throw new Error(`Unexpected fixture phone API: ${method} /v2/phone/${path}`);
+}
+
+const galleryJson = (name) => JSON.parse(readFileSync(new URL(`../src/gallery/${name}`, import.meta.url), "utf8"));
+export const DECISION_MODEL = galleryJson("decision-model.json").decision_model;
+export const DECISION_MODEL_DECISIONS = galleryJson("decision-model-decisions.json").decisions;
+export const QUEST_ROUTE = galleryJson("quest-route.json").route;
+const SETTINGS_CHANGE_FIELDS = ["confidence_floor", "daily_cap", "enabled", "lane_may_go_down", "model_id", "provider_id", "revision", "uses"];
+export const STALE_CARD = "the decision model settings changed since this card was written, so it applies nothing";
+export const staleSettings = (revision) => `the decision model settings changed since revision ${revision}; read them again`;
+
+export function modelCard(id, revision, text, changes, atMs = Date.now()) {
+  return { id, at_ms: atMs, digest: digestOf(JSON.stringify([revision, changes, text])), text, changes, revision };
+}
+
+export function serveDecisionModel(fixture, { settings = structuredClone(DECISION_MODEL), decisions = structuredClone(DECISION_MODEL_DECISIONS), cards = [], routes = new Map() } = {}) {
+  fixture.decisionModel = { settings, decisions, cards, routes };
+  return fixture.decisionModel;
+}
+
+function isOverCeiling(choice, ceiling, currency) {
+  if (ceiling === null) return false;
+  if (choice.input_price === undefined || currency !== ceiling.currency) return true;
+  return Math.max(choice.input_price, choice.output_price) > ceiling.per_million;
+}
+
+const ownChoiceOf = (settings) => (settings.model?.is_owner_choice ? settings.model.id : null);
+
+function settleModel(settings, { ownChoice, ...change }) {
+  const at = Date.now();
+  Object.assign(settings, change, { revision: settings.revision + 1 });
+  settings.choices = settings.choices.map((choice) => ({ ...choice, is_owner_choice: choice.id === ownChoice, is_over_ceiling: isOverCeiling(choice, settings.ceiling, settings.price_list?.currency) }));
+  settings.model = settings.choices.find((choice) => choice.is_owner_choice) ?? settings.choices.find((choice) => !choice.is_over_ceiling) ?? null;
+  settings.projects = settings.projects.map((project) => (project.may_send && project.granted_at_ms === undefined ? { ...project, granted_by: "owner", granted_at_ms: at } : project));
+  const sends = settings.projects.some((project) => project.may_send);
+  settings.state = !settings.enabled ? "off" : settings.model === null ? "needs_model" : !settings.provider?.key_is_set ? "needs_key" : !sends ? "needs_projects" : settings.window.calls >= settings.daily_cap ? "over_cap" : "on";
+}
+
+function grantOnly(settings, projectIds) {
+  return settings.projects.map(({ id, name, may_send, granted_by, granted_at_ms }) =>
+    projectIds.includes(id) ? (may_send ? { id, name, may_send, granted_by, granted_at_ms } : { id, name, may_send: true }) : { id, name, may_send: false },
+  );
+}
+
+function answerDecisionModel(model, method, parts, body, url) {
+  const { settings } = model;
+  const path = parts.slice(3).join("/");
+  const reply = () => ({ value: { decision_model: settings } });
+  if (parts[2] === "tasks") {
+    const route = model.routes.get(decodeURIComponent(parts[3]));
+    return route ? { value: { route } } : { status: 404, error: "this task has no recorded route" };
+  }
+  if (method === "GET" && path === "") return reply();
+  if (method === "GET" && path === "decisions") return { value: { decisions: model.decisions.slice(0, Number(url.searchParams.get("limit"))) } };
+  if (method === "GET" && path === "cards") return { value: { cards: model.cards.map(({ revision: _revision, ...card }) => card) } };
+  if (method === "POST" && path === "") {
+    assert.deepEqual(Object.keys(body).sort(), SETTINGS_CHANGE_FIELDS, "a change carries the whole of the settings");
+    if (body.revision !== settings.revision) return { status: 400, error: staleSettings(body.revision) };
+    if (body.model_id !== null) assert.equal(body.provider_id, settings.provider.id, "a model is chosen with its provider");
+    if (body.model_id !== null && !settings.choices.some((choice) => choice.id === body.model_id)) return { status: 400, error: `${settings.provider.id} lists no model ${body.model_id}` };
+    const { revision: _revision, provider_id: _provider, model_id: ownChoice, ...change } = body;
+    settleModel(settings, { ...change, ownChoice });
+    return reply();
+  }
+  if (method === "POST" && path === "projects") {
+    assert.deepEqual(Object.keys(body).sort(), ["project_ids", "revision"], "a grant carries the revision and the whole list of projects");
+    if (body.revision !== settings.revision) return { status: 400, error: staleSettings(body.revision) };
+    const unknown = body.project_ids.find((projectId) => !settings.projects.some((project) => project.id === projectId));
+    if (unknown !== undefined) return { status: 400, error: `${unknown} is not a registered project` };
+    settleModel(settings, { projects: grantOnly(settings, body.project_ids), ownChoice: ownChoiceOf(settings) });
+    return reply();
+  }
+  if (method === "POST" && path === "ceiling") {
+    assert.deepEqual(Object.keys(body), ["ceiling"], "a ceiling carries the ceiling alone");
+    settleModel(settings, { ceiling: body.ceiling, ownChoice: ownChoiceOf(settings) });
+    return reply();
+  }
+  if (method === "POST" && parts[3] === "cards" && parts.length === 6 && ["apply", "decline"].includes(parts[5])) {
+    assert.deepEqual(Object.keys(body), ["digest"], "a press on a card carries its digest alone");
+    const card = model.cards.find((candidate) => candidate.id === decodeURIComponent(parts[4]));
+    if (!card) return { status: 400, error: "no such decision model card" };
+    if (card.digest !== body.digest) return { status: 400, error: "the card pressed is not the card shown" };
+    model.cards = model.cards.filter((candidate) => candidate !== card);
+    if (parts[5] === "decline") return reply();
+    if (card.revision !== settings.revision) return { status: 400, error: STALE_CARD };
+    const { model_id: modelId, daily_cap: cap, project_ids: projectIds } = card.changes;
+    settleModel(settings, {
+      ...(cap === undefined ? {} : { daily_cap: cap }),
+      projects: grantOnly(settings, projectIds),
+      ownChoice: modelId ?? ownChoiceOf(settings),
+    });
+    return reply();
+  }
+  throw new Error(`Unexpected fixture decision model API: ${method} ${url.pathname}`);
 }
 
 export const SAMPLE_SITE_PICTURE = readFileSync(new URL("../src/gallery/sample-site.jpg", import.meta.url));
@@ -629,6 +724,7 @@ export function createFixtureController() {
     browserSockets: [],
     browserMessages: [],
     phone: null,
+    decisionModel: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -853,6 +949,15 @@ export function createFixtureController() {
         }
         else if (parts[2] === "phone" && fixture.phone) {
           const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
+        else if ((parts[2] === "decision-model" || (parts[2] === "tasks" && parts[4] === "route" && parts.length === 5)) && fixture.decisionModel) {
+          const reply = answerDecisionModel(fixture.decisionModel, method, parts, body, url);
           if (reply.error) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: reply.status, json: { error: reply.error } });

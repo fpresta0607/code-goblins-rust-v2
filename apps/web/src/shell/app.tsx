@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
+import { createDecisionModelClient } from "../decision-model-api";
 import { createOperationIntents } from "../operation-intents";
 import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
@@ -53,8 +54,9 @@ export function ShellApp() {
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const [showsClient] = useState(() => createShowsClient(token));
+  const [decisionModelClient] = useState(() => createDecisionModelClient(token));
   const data = useShellData(api, showsClient);
-  const decisions = useDecisions(api, intents);
+  const decisions = useDecisions(api, intents, decisionModelClient);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);

@@ -36,7 +36,9 @@ export type FixtureState =
   | "waiting-evidence"
   | "phone-not-set-up"
   | "phone-running"
-  | "phone-not-running";
+  | "phone-not-running"
+  | "decision-model"
+  | "decision-model-unpriced";
 
 export type FeatureId =
   | "home"
@@ -77,6 +79,9 @@ export type FeatureId =
   | "phone-setup"
   | "phone-not-running"
   | "phone-unserved"
+  | "settings-decision-model"
+  | "settings-decision-model-unpriced"
+  | "settings-decision-model-confirm"
   | "whats-new"
   | "whats-new-change"
   | TileContent["kind"]
@@ -294,6 +299,14 @@ export const FEATURES = {
   "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
   "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
   "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
+  "settings-decision-model": { name: "Decision model", mark: "settings-decision-model", state: "decision-model", reach: inSettings() },
+  "settings-decision-model-unpriced": { name: "Unpriced decision model", mark: "settings-decision-model", state: "decision-model-unpriced", reach: inSettings() },
+  "settings-decision-model-confirm": {
+    name: "Briefs confirmation",
+    mark: "settings-decision-model-confirm",
+    state: "decision-model-unpriced",
+    reach: inSettings(press("Turn on decision model", { within: "settings" })),
+  },
   "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
   "whats-new-change": {
     name: "What's New next change",
@@ -394,6 +407,7 @@ export const FEATURES = {
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
+  "decision-model-card": { name: "Decision model card", mark: "decision-model-card", state: "decision-model", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
   "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },

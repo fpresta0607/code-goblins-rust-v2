@@ -1,3 +1,4 @@
+import type { DecisionModel, ModelCard } from "./decision-model-api";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
 import { producedPart, visualParts, type ProducedPart } from "./visual-schema.ts";
@@ -7,7 +8,10 @@ export type Decision =
   | { kind: "permission"; id: string; createdAtMs: number; permission: AcpPermission }
   | { kind: "question"; id: string; createdAtMs: number; question: OwnerQuestion }
   | { kind: "approval"; id: string; createdAtMs: number; approval: Approval }
-  | { kind: "plan"; id: string; createdAtMs: number; proposal: PortfolioProposalSummary };
+  | { kind: "plan"; id: string; createdAtMs: number; proposal: PortfolioProposalSummary }
+  | { kind: "decision-model"; id: string; createdAtMs: number; card: ModelCard; model: DecisionModel };
+
+export type ModelProposal = { card: ModelCard; model: DecisionModel };
 
 export type DecisionSources = {
   permissions: readonly AcpPermission[];
@@ -15,6 +19,7 @@ export type DecisionSources = {
   approvals: readonly Approval[];
   proposals: readonly PortfolioProposalSummary[];
   submittedPlanIds: readonly string[];
+  modelProposals: readonly ModelProposal[];
 };
 
 const byAge = (a: Decision, b: Decision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
@@ -41,7 +46,8 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const plans = sources.proposals
     .filter((proposal) => proposal.state === "pending" && !sources.submittedPlanIds.includes(proposal.plan_id))
     .map(planDecision);
-  return [...permissions, ...[...questions, ...approvals, ...plans].sort(byAge)];
+  const modelCards = sources.modelProposals.map(({ card, model }): Decision => ({ kind: "decision-model", id: `decision-model:${card.id}`, createdAtMs: card.at_ms, card, model }));
+  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards].sort(byAge)];
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {

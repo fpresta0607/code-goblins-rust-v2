@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { createSettingsClient } from "../../settings-api";
+import { DecisionModelLive } from "./decision-model-live";
 import { SettingsPanel } from "./settings-panel";
 import { useSettings } from "./use-settings";
 
@@ -13,5 +14,9 @@ type SettingsLiveProps = {
 export function SettingsLive({ token, onOpenTerminal, children }: SettingsLiveProps) {
   const client = useMemo(() => createSettingsClient(token), [token]);
   const settings = useSettings(client, onOpenTerminal);
-  return <SettingsPanel {...settings}>{children}</SettingsPanel>;
+  return (
+    <SettingsPanel {...settings} decisionModel={<DecisionModelLive token={token} />}>
+      {children}
+    </SettingsPanel>
+  );
 }
