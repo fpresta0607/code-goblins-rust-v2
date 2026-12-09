@@ -24,6 +24,7 @@ const SHIMS: &str = "/run/goblins";
 const OPENER: &str = "/run/goblins/xdg-open";
 const INSTALL_HOME: &str = "/tmp/home";
 pub(crate) const LINK_OUTBOX: &str = "/run/goblins/links";
+const TERMINAL_PROGRAM: [&str; 2] = ["/usr/bin/env", "--default-signal=INT,QUIT"];
 const OWNER_VARIABLES: [&str; 6] = [
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -159,7 +160,7 @@ async fn check(
             INSTALL_STEP,
         ));
     };
-    let mut arguments = base_arguments(SandboxNetwork::Shared);
+    let mut arguments = base_arguments(SandboxNetwork::Shared, true);
     arguments.extend(["--".into(), "/bin/true".into()]);
     let run = crate::agents::async_agent_process(&program)
         .args(arguments)
@@ -257,11 +258,30 @@ fn inner_environment<'a>(
 }
 
 pub(crate) struct AgentRun<'a> {
+    pub is_terminal: bool,
     pub agent: &'a str,
     pub version: &'a Path,
     pub program: &'a Path,
     pub arguments: &'a [String],
     pub environment: &'a BTreeMap<String, String>,
+}
+
+pub(crate) fn leave_interrupts_to_the_program(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between fork and exec the hook only calls signal(), which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+}
+
+fn terminal_arguments(args: &mut Vec<String>, is_terminal: bool) {
+    if is_terminal {
+        args.extend(TERMINAL_PROGRAM.map(str::to_owned));
+    }
 }
 
 fn tool_arguments(args: &mut Vec<String>, tools: &ToolMounts, path_front: &[&str]) {
@@ -365,7 +385,7 @@ impl Sandbox {
             admit_mount(&state, path, None)?;
         }
         let mut args = vec![program.to_string_lossy().into_owned()];
-        args.extend(base_arguments(SandboxNetwork::Shared));
+        args.extend(base_arguments(SandboxNetwork::Shared, true));
         args.push("--clearenv".into());
         for name in crate::child_process::BASE_ENVIRONMENT {
             let is_left_out = OWNER_VARIABLES.contains(&name)
@@ -400,6 +420,7 @@ impl Sandbox {
         run: AgentRun,
     ) -> Result<SandboxedCommand> {
         let AgentRun {
+            is_terminal,
             agent,
             version,
             program,
@@ -419,7 +440,7 @@ impl Sandbox {
             ));
         }
         let executable = self.program()?;
-        let mut args = base_arguments(SandboxNetwork::Shared);
+        let mut args = base_arguments(SandboxNetwork::Shared, !is_terminal);
         inner_environment(&mut args, environment)?;
         bind(&mut args, version, version, false);
         bind(&mut args, &home, &home, true);
@@ -441,8 +462,9 @@ impl Sandbox {
             "--chdir".into(),
             home.to_string_lossy().into_owned(),
             "--".into(),
-            program.to_string_lossy().into_owned(),
         ]);
+        terminal_arguments(&mut args, is_terminal);
+        args.push(program.to_string_lossy().into_owned());
         args.extend(arguments.iter().cloned());
         Ok(SandboxedCommand::contained(executable, args))
     }
@@ -462,7 +484,7 @@ impl Sandbox {
             ));
         }
         let executable = self.program()?;
-        let mut args = base_arguments(SandboxNetwork::Shared);
+        let mut args = base_arguments(SandboxNetwork::Shared, true);
         bind(&mut args, staging, staging, true);
         bind_file(&mut args, npm, tools);
         args.extend(["--dir".into(), INSTALL_HOME.into()]);
@@ -633,7 +655,7 @@ pub(super) fn prepare(
     if policy.network == SandboxNetwork::Disabled && d.options.mcp_bridge.is_some() {
         return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
     }
-    let mut args = base_arguments(policy.network);
+    let mut args = base_arguments(policy.network, !d.interactive);
     inner_environment(&mut args, &d.environment.set)?;
     for name in &d.environment.unset {
         args.extend(["--unsetenv".into(), name.clone()]);
@@ -693,16 +715,16 @@ pub(super) fn prepare(
         "--chdir".into(),
         d.cwd.to_string_lossy().into_owned(),
         "--".into(),
-        d.executable.to_string_lossy().into_owned(),
     ]);
+    terminal_arguments(&mut args, d.interactive);
+    args.push(d.executable.to_string_lossy().into_owned());
     args.extend(provider_args);
     Ok(SandboxedCommand::contained(executable, args))
 }
 
-fn base_arguments(network: SandboxNetwork) -> Vec<String> {
+fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
     let mut args = [
         "--die-with-parent",
-        "--new-session",
         "--unshare-user",
         "--unshare-pid",
         "--unshare-ipc",
@@ -720,6 +742,9 @@ fn base_arguments(network: SandboxNetwork) -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec();
+    if is_own_session {
+        args.push("--new-session".into());
+    }
     if network == SandboxNetwork::Disabled {
         args.push("--unshare-net".into());
     }

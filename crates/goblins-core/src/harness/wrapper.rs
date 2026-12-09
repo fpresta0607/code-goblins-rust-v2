@@ -124,14 +124,13 @@ async fn execute_interactive(d: &LaunchDescriptor, directory: &Path) -> Result<T
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
     let launch = super::sandbox::prepare(d, args, &generated)?;
-    // Herdr owns the foreground process group. In an ordinary inherited PTY,
-    // Ctrl+C reaches both this wrapper and the native application. Observe it
-    // here so an application that handles Ctrl+C can finish its own turn and
-    // we can still persist its exit receipt. Do not create a group or forward
-    // the signal again: the terminal has already delivered it to the child.
-    #[cfg(unix)]
+    // Herdr's Ctrl+C reaches this wrapper, Bubblewrap and the application in
+    // one foreground group; only the application may act on it.
     let _interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut command = Command::new(&launch.executable);
+    if launch.is_contained {
+        super::sandbox::leave_interrupts_to_the_program(command.as_std_mut());
+    }
     command
         .args(&launch.args)
         .current_dir(&d.cwd)

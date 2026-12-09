@@ -12,7 +12,9 @@ pub use permission::{
     PermissionCard, PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
 };
 mod sandbox;
-pub(crate) use sandbox::{AgentRun, LINK_OUTBOX, agent_home, upgrade_stored_sandboxes};
+pub(crate) use sandbox::{
+    AgentRun, LINK_OUTBOX, agent_home, leave_interrupts_to_the_program, upgrade_stored_sandboxes,
+};
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;
 mod steering;

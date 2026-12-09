@@ -217,7 +217,7 @@
     "crates/goblins-core/src/harness/service.rs": 16,
     "crates/goblins-core/src/harness/steering.rs": 4,
     "crates/goblins-core/src/harness/types.rs": 26,
-    "crates/goblins-core/src/harness/wrapper.rs": 18,
+    "crates/goblins-core/src/harness/wrapper.rs": 15,
     "crates/goblins-core/src/herdr.rs": 34,
     "crates/goblins-core/src/integrations/agents.rs": 18,
     "crates/goblins-core/src/integrations/dispatch.rs": 7,

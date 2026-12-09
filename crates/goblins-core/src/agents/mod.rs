@@ -587,6 +587,7 @@ impl AgentService {
             self.chats.wrapper_program(),
             &self.chats.tool_mounts().await?,
             crate::harness::AgentRun {
+                is_terminal: false,
                 agent: &record.agent_id,
                 version: &record.directory,
                 program,

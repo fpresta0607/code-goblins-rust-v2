@@ -131,6 +131,7 @@ fn login_launch(
         ));
     }
     Ok(LoginLaunch {
+        is_contained: false,
         program: program.to_owned(),
         arguments: record
             .arguments
@@ -312,6 +313,7 @@ impl AgentService {
             self.chats.wrapper_program(),
             &self.chats.tool_mounts().await?,
             crate::harness::AgentRun {
+                is_terminal: true,
                 agent: &agent_id,
                 version: &launch.directory,
                 program: &login.program,
@@ -322,6 +324,7 @@ impl AgentService {
         login.program = contained.executable;
         login.arguments = contained.args;
         login.environment = contained.environment;
+        login.is_contained = contained.is_contained;
         write_json(&descriptor, &login)?;
         let cwd = crate::harness::agent_home(&self.directory, &agent_id);
         self.sessions

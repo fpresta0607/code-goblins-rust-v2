@@ -346,14 +346,7 @@ async fn compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_wit
             Some(json!({"expected_revision":catalog["revision"],"document":catalog["document"]})),
         )
         .await;
-    daemon
-        .request(
-            Method::POST,
-            "/v2/chats/composition-chat/full-access",
-            Some(json!({"cwd": daemon.project})),
-        )
-        .await;
-    daemon.request(Method::POST,"/v2/chats",Some(json!({"id":"composition-chat","project_id":"app","selection":{"mode":"explicit","profile_id":"codex"},"resources":{"memory_bytes":16*1024*1024,"disk_bytes":1024*1024},"timeout_seconds":45,"sandbox":{"mode":"full_access"}}))).await;
+    daemon.request(Method::POST,"/v2/chats",Some(json!({"id":"composition-chat","project_id":"app","selection":{"mode":"explicit","profile_id":"codex"},"resources":{"memory_bytes":16*1024*1024,"disk_bytes":1024*1024},"timeout_seconds":45}))).await;
     let message = json!({"id":"turn-1","text":"This is an isolated native-protocol fixture.\nPreserve this newline.\n"});
     daemon
         .request(
