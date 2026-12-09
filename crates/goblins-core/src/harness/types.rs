@@ -113,7 +113,9 @@ pub enum SandboxMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullAccessGrant {
     pub chat_id: String,
+    pub cwd: PathBuf,
     pub granted_at_ms: i64,
+    pub ends_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -437,7 +437,7 @@ async fn full_access_is_granted_only_on_the_owners_route_never_through_a_bridge(
         .clone()
         .oneshot(with_capability(
             "/v2/chats/chat-full/full-access",
-            json!({}),
+            json!({"cwd": f.project}),
         ))
         .await
         .unwrap();
@@ -452,7 +452,11 @@ async fn full_access_is_granted_only_on_the_owners_route_never_through_a_bridge(
         .unwrap();
     let before = goblins_core::state::now_ms();
     let (status, granted) = f
-        .call("POST", "/v2/chats/chat-full/full-access", None)
+        .call(
+            "POST",
+            "/v2/chats/chat-full/full-access",
+            Some(json!({"cwd": f.project})),
+        )
         .await;
 
     assert_eq!(by_route.status(), StatusCode::FORBIDDEN);

@@ -322,8 +322,10 @@ Job resource requests default to admission reservations. To require OS limits, s
 Every chat and task agent runs in the Bubblewrap profile unless the owner granted its chat full access.
 The `sandbox` option has a `mode` and a `network`.
 The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `full_access` for Full.
-`full_access` runs the agent with the owner's account and needs the owner's grant for that exact chat, made with `POST /v2/chats/{id}/full-access` before the chat is created.
-That route takes only the instance token, records the grant with the chat it covers and the time, and has no agent bridge tool, so a task stage or a CEO plan cannot obtain full access.
+`full_access` runs the agent with the owner's account and needs the owner's grant, made with `POST /v2/chats/{id}/full-access` and a body `{"cwd": "<folder>"}` before the chat is created.
+A grant covers exactly one chat and the folder it names: the chat created next under that ID takes it for its own instance, so a chat created again under the same ID, or one in another folder, does not inherit it.
+A grant ends eight hours after it was made; after that every turn and takeover of the chat is refused until the owner grants it again, and a grant is deleted with its chat.
+That route takes only the instance token and has no agent bridge tool, so a task stage or a CEO plan cannot obtain full access.
 `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces.
 A request cannot name mounts.
 The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, an installed agent's writable home under `agents/<id>/home/default` in the state folder, and read-only the agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
@@ -336,7 +338,7 @@ Verification gates are not run in the profile yet: a gate starts its command in 
 
 At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, or the session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
-On macOS the same field says that sessions there are not sandboxed yet.
+On macOS the same field says that sessions there are not sandboxed yet: every session there runs with the owner's account, as if it had full access, and the status says so instead of claiming a sandbox.
 
 Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
 An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.

@@ -23,6 +23,7 @@ use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
 const SANDBOX_SCHEMA: i64 = 5;
+const FULL_ACCESS_LIFETIME_MS: i64 = 8 * 60 * 60 * 1000;
 
 enum ChatRole {
     Goblin,
@@ -85,7 +86,9 @@ impl ChatService {
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS full_access_grants_v1(chat_id TEXT PRIMARY KEY,granted_at_ms INTEGER NOT NULL);")?;
+            connection.execute_batch("DROP TABLE IF EXISTS full_access_grants_v1;
+                CREATE TABLE IF NOT EXISTS full_access_grants_v2(chat_id TEXT PRIMARY KEY,instance_id TEXT,cwd TEXT NOT NULL,granted_at_ms INTEGER NOT NULL,ends_at_ms INTEGER NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS full_access_ends_with_its_chat AFTER DELETE ON harness_chats BEGIN DELETE FROM full_access_grants_v2 WHERE chat_id=OLD.id; END;")?;
             connection.execute_batch(goblin_names::NAMING_INDEXES)?;
             if version < SANDBOX_SCHEMA {
                 let tx = connection.transaction()?;
@@ -121,27 +124,67 @@ impl ChatService {
         &self.sandbox
     }
 
-    pub async fn grant_full_access(&self, chat_id: &str) -> Result<FullAccessGrant> {
+    pub async fn grant_full_access(&self, chat_id: &str, cwd: &Path) -> Result<FullAccessGrant> {
         validate_id(chat_id)?;
-        let chat_id = chat_id.to_owned();
-        Ok(self
+        let cwd = cwd.canonicalize()?;
+        let _guard = self.operations.lock().await;
+        let instance_id = match load_chat(&self.store, chat_id).await? {
+            Some(chat) if chat.spec.cwd != cwd => {
+                return Err(HarnessError::Invalid(
+                    "the grant must name the folder the chat works in".into(),
+                ));
+            }
+            Some(chat) => Some(chat.instance_id),
+            None => None,
+        };
+        let grant = FullAccessGrant {
+            chat_id: chat_id.to_owned(),
+            cwd,
+            granted_at_ms: now_ms(),
+            ends_at_ms: now_ms() + FULL_ACCESS_LIFETIME_MS,
+        };
+        let stored = grant.clone();
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT OR REPLACE INTO full_access_grants_v2(chat_id,instance_id,cwd,granted_at_ms,ends_at_ms) VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        stored.chat_id,
+                        instance_id,
+                        stored.cwd.to_string_lossy(),
+                        stored.granted_at_ms,
+                        stored.ends_at_ms
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(grant)
+    }
+
+    async fn live_grant(&self, chat_id: &str, instance_id: Option<&str>, cwd: &Path) -> Result<()> {
+        let (chat_id, instance_id, cwd) = (
+            chat_id.to_owned(),
+            instance_id.map(str::to_owned),
+            cwd.to_string_lossy().into_owned(),
+        );
+        let live: bool = self
             .store
             .call(move |db, clock| {
-                db.execute(
-                    "INSERT OR IGNORE INTO full_access_grants_v1(chat_id,granted_at_ms) VALUES(?1,?2)",
-                    params![chat_id, clock.now_ms()],
-                )?;
-                let granted_at_ms = db.query_row(
-                    "SELECT granted_at_ms FROM full_access_grants_v1 WHERE chat_id=?1",
-                    [&chat_id],
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM full_access_grants_v2 WHERE chat_id=?1 AND instance_id IS ?2 AND cwd=?3 AND ends_at_ms>?4)",
+                    params![chat_id, instance_id, cwd, clock.now_ms()],
                     |row| row.get(0),
-                )?;
-                Ok(FullAccessGrant {
-                    chat_id,
-                    granted_at_ms,
-                })
+                )?)
             })
-            .await?)
+            .await?;
+        if live {
+            Ok(())
+        } else {
+            Err(HarnessError::Invalid(
+                "full access needs the owner's live grant for this chat and its folder, made with POST /v2/chats/{id}/full-access".into(),
+            ))
+        }
     }
 
     pub fn attach_environment(&self, environment: Arc<EnvironmentService>) -> Result<()> {
@@ -219,24 +262,7 @@ impl ChatService {
         }
         wrapper::validate_environment(&request.environment)?;
         if request.options.sandbox.mode == SandboxMode::FullAccess {
-            let chat_id = request.id.clone();
-            let granted: Option<i64> = self
-                .store
-                .call(move |db, _| {
-                    Ok(db
-                        .query_row(
-                            "SELECT granted_at_ms FROM full_access_grants_v1 WHERE chat_id=?1",
-                            [chat_id],
-                            |row| row.get(0),
-                        )
-                        .optional()?)
-                })
-                .await?;
-            if granted.is_none() {
-                return Err(HarnessError::Invalid(
-                    "full access needs the owner's grant for this chat, made with POST /v2/chats/{id}/full-access before the chat is created".into(),
-                ));
-            }
+            self.live_grant(&request.id, None, &request.cwd).await?;
         } else if !matches!(self.sandbox.status(), SandboxStatus::NotSandboxedYet { .. }) {
             self.sandbox.program()?;
             super::sandbox::admit_project(&self.sessions.state_dir.canonicalize()?, &request.cwd)?;
@@ -302,6 +328,10 @@ impl ChatService {
                 tx.execute(
                     "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
                     params![value.spec.id, serde_json::to_string(&value)?],
+                )?;
+                tx.execute(
+                    "UPDATE full_access_grants_v2 SET instance_id=?2 WHERE chat_id=?1 AND instance_id IS NULL",
+                    params![value.spec.id, value.instance_id],
                 )?;
                 if let ChatRole::Ceo {
                     project_to_bind: Some(project_id),
@@ -434,6 +464,10 @@ impl ChatService {
                 }
             }
             environment.set.extend(current.environment);
+        }
+        if options.sandbox.mode == SandboxMode::FullAccess {
+            self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
+                .await?;
         }
         let containment = super::sandbox::contain(
             &self.sandbox,
@@ -594,6 +628,10 @@ impl ChatService {
         self.ensure_quiescent(turns.iter().chain(&takeovers))
             .await?;
         let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
+        if chat.spec.options.sandbox.mode == SandboxMode::FullAccess {
+            self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
+                .await?;
+        }
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,

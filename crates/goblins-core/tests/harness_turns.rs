@@ -275,7 +275,7 @@ async fn create(chats: &ChatService, root: &Path) {
     create_goblin(chats, root, "chat-one").await;
 }
 async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord {
-    chats.grant_full_access(id).await.unwrap();
+    chats.grant_full_access(id, root).await.unwrap();
     let request: ChatCreateRequest = serde_json::from_value(json!({"id":id,"kind":"codex",
         "executable":executables().0,"cwd":root,"options":{"sandbox":{"mode":"full_access"}}}))
     .unwrap();
@@ -1029,7 +1029,10 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
     let (sessions, chats) = services(root.path()).await;
     let project = root.path().join("project");
     fs::create_dir(&project).unwrap();
-    chats.grant_full_access("chat-full").await.unwrap();
+    chats
+        .grant_full_access("chat-full", &project)
+        .await
+        .unwrap();
     for (id, sandbox, mode, contained) in [
         ("chat-unsaid", json!({}), "project_write", true),
         (
@@ -1081,27 +1084,58 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
 }
 
 #[tokio::test]
-async fn full_access_needs_the_owners_grant_recorded_with_its_scope_and_time() {
+async fn full_access_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
     let root = tempfile::tempdir().unwrap();
-    let (_sessions, chats) = services(root.path()).await;
+    let (sessions, chats) = services(root.path()).await;
+    let other = root.path().join("other");
+    fs::create_dir(&other).unwrap();
     let request = || -> ChatCreateRequest {
         serde_json::from_value(json!({"id": "chat-full", "kind": "codex",
             "executable": executables().0, "cwd": root.path(),
             "options": {"sandbox": {"mode": "full_access"}}}))
         .unwrap()
     };
+    let database = || rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let first_turn = || TurnRequest {
+        id: "first".into(),
+        text: "Work".into(),
+    };
     let before = goblins_core::state::now_ms();
 
-    let refused = chats.create(request()).await.unwrap_err();
-    let grant = chats.grant_full_access("chat-full").await.unwrap();
-    let repeated = chats.grant_full_access("chat-full").await.unwrap();
-    let created = chats.create(request()).await;
+    let ungranted = chats.create(request()).await.unwrap_err();
+    chats.grant_full_access("chat-full", &other).await.unwrap();
+    let elsewhere = chats.create(request()).await.unwrap_err();
+    let grant = chats
+        .grant_full_access("chat-full", root.path())
+        .await
+        .unwrap();
+    chats.create(request()).await.unwrap();
+    database()
+        .execute(
+            "UPDATE full_access_grants_v2 SET ends_at_ms=?1",
+            [before - 1],
+        )
+        .unwrap();
+    let ended = chats.turn("chat-full", first_turn()).await.unwrap_err();
+    database()
+        .execute("DELETE FROM harness_chats WHERE id='chat-full'", [])
+        .unwrap();
+    let held: i64 = database()
+        .query_row("SELECT count(*) FROM full_access_grants_v2", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let recreated = chats.create(request()).await.unwrap_err();
 
-    assert!(refused.to_string().contains("owner's grant"), "{refused}");
+    for refused in [&ungranted, &elsewhere, &ended, &recreated] {
+        assert!(refused.to_string().contains("live grant"), "{refused}");
+    }
     assert_eq!(grant.chat_id, "chat-full");
+    assert_eq!(grant.cwd, root.path().canonicalize().unwrap());
     assert!(grant.granted_at_ms >= before);
-    assert_eq!(repeated, grant);
-    assert!(created.is_ok(), "{created:?}");
+    assert!(grant.ends_at_ms > grant.granted_at_ms);
+    assert_eq!(held, 0);
+    drop(sessions);
 }
 
 #[cfg(target_os = "linux")]
@@ -1428,7 +1462,7 @@ async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::
     let script = root.join("acp-agent.py");
     fs::write(&script, ACP_FIXTURE).unwrap();
     let (sessions, chats) = services(root).await;
-    chats.grant_full_access("acp-usage").await.unwrap();
+    chats.grant_full_access("acp-usage", root).await.unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
         "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10,
@@ -1755,7 +1789,10 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
             fs::write(root.path().join("disconnect"), "").unwrap();
         }
         let (sessions, chats) = services(root.path()).await;
-        chats.grant_full_access("pi-live").await.unwrap();
+        chats
+            .grant_full_access("pi-live", root.path())
+            .await
+            .unwrap();
         let profile = serde_json::from_value(json!({"id":"pi-live","kind":"pi","executable":pi,
             "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10,
             "sandbox":{"mode":"full_access"}}}))

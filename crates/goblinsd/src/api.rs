@@ -1057,16 +1057,23 @@ async fn create_chat(
     let request = c.app.resolve_chat(r).await?;
     Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FullAccessRequest {
+    cwd: std::path::PathBuf,
+}
+
 async fn grant_full_access(
     State(c): State<Control>,
     Path(id): Path<String>,
+    Json(request): Json<FullAccessRequest>,
 ) -> ApiResult<Json<Value>> {
     c.app
         .away
         .owners_step("Granting a chat full access")
         .await?;
     Ok(Json(
-        json!({"grant": c.app.chats.grant_full_access(&id).await?}),
+        json!({"grant": c.app.chats.grant_full_access(&id, &request.cwd).await?}),
     ))
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
