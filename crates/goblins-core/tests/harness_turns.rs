@@ -1772,6 +1772,51 @@ async fn steps_to_create_a_goblin_after(finished: usize) -> u64 {
 }
 
 #[tokio::test]
+async fn a_tick_rewrites_no_turn_that_did_not_change() {
+    for (case, is_receipt_for_another_turn, settled_state) in [
+        ("a running turn", false, TurnState::Running),
+        (
+            "an uncertain turn whose receipt names another turn",
+            true,
+            TurnState::Uncertain,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        create(&chats, root.path()).await;
+        let request = TurnRequest {
+            id: "first".into(),
+            text: "Work".into(),
+        };
+        chats.turn("chat-one", request).await.unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        if is_receipt_for_another_turn {
+            let terminals: Value =
+                serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap())
+                    .unwrap();
+            let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+            write_json(
+                &launch.with_file_name("result.json"),
+                &json!({"version":1,"turn_id":"another","state":"completed","provider_session_id":null,"exit_code":0,"error":null}),
+            )
+            .unwrap();
+            finish(root.path());
+            sessions.tick().await.unwrap();
+        }
+        chats.tick().await.unwrap();
+        let settled = chats.status("chat-one").await.unwrap().turns.remove(0);
+
+        let before = sessions.store.rows_written();
+        chats.tick().await.unwrap();
+        let written = sessions.store.rows_written() - before;
+
+        assert_eq!(settled.state, settled_state, "{case}");
+        assert_eq!(written, 0, "{case}");
+    }
+}
+
+#[tokio::test]
 async fn creating_a_goblin_reads_the_goblins_in_play_not_every_finished_session() {
     let few = steps_to_create_a_goblin_after(100).await;
     let many = steps_to_create_a_goblin_after(2_000).await;

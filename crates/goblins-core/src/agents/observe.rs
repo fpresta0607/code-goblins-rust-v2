@@ -11,7 +11,6 @@ use crate::{harness::FinishedTurn, state::now_ms};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
 
 /// One entry of an agent's journal.
 #[derive(Debug, Clone, Serialize)]
@@ -82,12 +81,12 @@ impl AgentService {
             "source": if turn.is_some() { "turn" } else { "probe" }
         });
         if let Some(turn) = turn {
-            data["chat_id"] = turn.chat_id.clone().into();
+            data["chat_id"] = turn.position.chat_id.clone().into();
             data["turn_id"] = turn.turn_id.clone().into();
-            data["finished_at_ms"] = turn.finished_at_ms.into();
+            data["finished_at_ms"] = turn.position.updated_at_ms.into();
         }
         let (agent_id, version) = (agent_id.to_owned(), version.to_owned());
-        let turn = turn.map(|turn| (turn.chat_id.clone(), turn.turn_id.clone()));
+        let turn = turn.map(|turn| (turn.position.chat_id.clone(), turn.turn_id.clone()));
         let data = data.to_string();
         Ok(self
             .store
@@ -124,10 +123,9 @@ impl AgentService {
     /// Journal the turns that failed for a stated reason since the last look,
     /// and take an agent out of routing when the reason means it cannot work.
     async fn observe_turns(&self) -> Result<()> {
-        let since = self.turns_seen_until.load(Ordering::Acquire);
-        for turn in self.chats.finished_turns(since).await? {
-            self.turns_seen_until
-                .fetch_max(turn.finished_at_ms, Ordering::AcqRel);
+        let mut seen = self.turns_seen_until.lock().await;
+        for turn in self.chats.finished_turns(&seen).await? {
+            seen.clone_from(&turn.position);
             let Ok(inside) = turn.executable.strip_prefix(&self.directory) else {
                 continue;
             };

@@ -60,6 +60,7 @@ pub struct WakeStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(PartialEq)]
 struct Cursor {
     observation_seq: i64,
     message_seq: i64,
@@ -236,7 +237,7 @@ impl CeoWake {
         if let Some(mut wake) = pending {
             if !wake.is_enqueued {
                 if let Some(ceo) = ceo.filter(|ceo| ceo.chat_id != wake.chat_id) {
-                    if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+                    if !chats.has_turns(&ceo.chat_id).await? {
                         return Ok(());
                     }
                     wake.chat_id = ceo.chat_id.clone();
@@ -253,13 +254,7 @@ impl CeoWake {
                 }
                 return self.deliver(chats, wake).await;
             }
-            let chat = chats.status(&wake.chat_id).await?;
-            let is_outstanding = chat.message_queue.iter().any(|m| m.id == wake.id)
-                || chat
-                    .turns
-                    .iter()
-                    .any(|turn| turn.id == wake.id && !turn.state.is_terminal());
-            if is_outstanding {
+            if chats.is_open(&wake.chat_id, &wake.id).await? {
                 return Ok(());
             }
             self.0
@@ -272,7 +267,7 @@ impl CeoWake {
         let Some(ceo) = ceo else {
             return Ok(());
         };
-        if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+        if !chats.has_turns(&ceo.chat_id).await? {
             return Ok(());
         }
         let started_chat = ceo.chat_id.clone();
@@ -455,6 +450,9 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             is_enqueued: false,
         })
     };
+    if from == to && wake.is_none() {
+        return Ok(None);
+    }
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![

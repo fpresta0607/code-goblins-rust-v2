@@ -44,7 +44,7 @@ pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
 use crate::{
     controller::private_dir,
     environment::{EnvironmentError, EnvironmentService},
-    harness::{ChatService, HarnessError},
+    harness::{ChatService, HarnessError, TurnPosition},
     integrations::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
         host_platform, parse_registry, seeded_agents,
@@ -58,7 +58,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicI64},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -264,8 +264,8 @@ pub struct AgentService {
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
-    /// The finish time of the newest failed turn the controller has looked at.
-    turns_seen_until: AtomicI64,
+    /// The position of the newest finished turn the controller has looked at.
+    turns_seen_until: Mutex<TurnPosition>,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -379,12 +379,10 @@ impl AgentService {
             config,
             mutations: Mutex::new(()),
             registry: Mutex::new(None),
-            turns_seen_until: AtomicI64::new(0),
+            turns_seen_until: Mutex::new(TurnPosition::default()),
         };
-        let seen = service.journaled_turns_until().await?;
-        service
-            .turns_seen_until
-            .store(seen, std::sync::atomic::Ordering::Release);
+        service.turns_seen_until.lock().await.updated_at_ms =
+            service.journaled_turns_until().await?;
         service.fail_interrupted_installs().await?;
         for status in service.statuses().await? {
             service

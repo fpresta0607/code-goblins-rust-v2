@@ -91,19 +91,22 @@ db.execute("CREATE TEMP TABLE n(i INTEGER PRIMARY KEY)")
 db.executemany("INSERT INTO n VALUES(?)", ((i,) for i in range(1, int(sys.argv[2]) + 1)))
 old_chats = "(SELECT DISTINCT (i-1)/1000 AS k FROM n)"
 done = "NOT EXISTS(SELECT 1 FROM harness_turns u WHERE u.chat_id=c.id AND json_extract(u.stored,'$.record.state')<>'completed')"
+CEO_TURNS_BELOW_THE_CHAT_LIMIT = 900
+finished_earlier = "'$.record.updated_at_ms',json_extract(t.stored,'$.record.updated_at_ms')-i"
 statements = [
     "INSERT INTO projects_v1(id,name,cwd,created_at_ms) SELECT p.id||'-h'||i,p.name,p.cwd||'-h'||i,p.created_at_ms FROM projects_v1 p,n WHERE p.id LIKE 'task-%'",
     "INSERT INTO sessions(id,request_digest,priority,created_at_ms,data) SELECT s.id||'-h'||i,s.request_digest,s.priority,s.created_at_ms,json_set(s.data,'$.record.id',s.id||'-h'||i,'$.request.id',s.id||'-h'||i) FROM sessions s,n WHERE json_extract(s.data,'$.record.launch_state')='finished'",
     f"INSERT INTO harness_chats(id,stored) SELECT c.id||'-h'||i,json_set(c.stored,'$.spec.id',c.id||'-h'||i) FROM harness_chats c,n WHERE c.id<>'ceo' AND {done}",
-    f"INSERT INTO harness_turns(chat_id,id,ordinal,stored) SELECT t.chat_id||'-h'||i,t.id,t.ordinal,json_set(t.stored,'$.record.session_id',json_extract(t.stored,'$.record.session_id')||'-h'||i,'$.session_request.id',json_extract(t.stored,'$.session_request.id')||'-h'||i) FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id,n WHERE c.id<>'ceo' AND {done}",
+    f"INSERT INTO harness_turns(chat_id,id,ordinal,stored) SELECT t.chat_id||'-h'||i,t.id,t.ordinal,json_set(t.stored,'$.record.session_id',json_extract(t.stored,'$.record.session_id')||'-h'||i,'$.session_request.id',json_extract(t.stored,'$.session_request.id')||'-h'||i,{finished_earlier}) FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id,n WHERE c.id<>'ceo' AND {done}",
     "INSERT INTO gates_v1(project_id,id,data) SELECT g.project_id,g.id||'-h'||i,json_set(g.data,'$.record.id',g.id||'-h'||i,'$.record.session_id',json_extract(g.data,'$.record.session_id')||'-h'||i,'$.request.id',json_extract(g.data,'$.request.id')||'-h'||i) FROM gates_v1 g,n WHERE json_extract(g.data,'$.record.status')='passed'",
     "INSERT INTO autonomous_tasks_v1(id,stored) SELECT t.id||'-h'||i,json_set(t.stored,'$.record.id',t.id||'-h'||i,'$.record.worktree_project_id',json_extract(t.stored,'$.record.worktree_project_id')||'-h'||i) FROM autonomous_tasks_v1 t,n WHERE json_extract(t.stored,'$.record.state')='ready'",
     "INSERT INTO portfolio_proposals_v1(id,body) SELECT p.id||'-h'||i,json_set(p.body,'$.id',p.id||'-h'||i,'$.spec.id',json_extract(p.body,'$.spec.id')||'-h'||i) FROM portfolio_proposals_v1 p,n",
     "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,note,resolved_at_ms) SELECT r.proposal_id||'-h'||i,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposal_resolutions_v1 r,n",
     "INSERT INTO portfolio_plans_v1(id,body) SELECT p.id||'-h'||i,json_set(p.body,'$.spec.id',p.id||'-h'||i,'$.record.id',p.id||'-h'||i) FROM portfolio_plans_v1 p,n WHERE json_extract(p.body,'$.record.finished_at_ms') IS NOT NULL",
     f"INSERT INTO harness_chats(id,stored) SELECT 'ceo-old-'||k,json_set(c.stored,'$.spec.id','ceo-old-'||k) FROM harness_chats c,{old_chats} WHERE c.id='ceo'",
-    "INSERT INTO harness_turns(chat_id,id,ordinal,stored) SELECT 'ceo-old-'||((i-1)/1000),'ceo-wake-h'||i,(i-1)%1000,json_set(t.stored,'$.record.id','ceo-wake-h'||i) FROM (SELECT stored FROM harness_turns WHERE chat_id='ceo' AND id LIKE 'ceo-wake-%' AND json_extract(stored,'$.record.state')='completed' LIMIT 1) t,n",
+    f"INSERT INTO harness_turns(chat_id,id,ordinal,stored) SELECT 'ceo-old-'||((i-1)/1000),'ceo-wake-h'||i,(i-1)%1000,json_set(t.stored,'$.record.id','ceo-wake-h'||i,{finished_earlier}) FROM (SELECT stored FROM harness_turns WHERE chat_id='ceo' AND id LIKE 'ceo-wake-%' AND json_extract(stored,'$.record.state')='completed' LIMIT 1) t,n",
     "INSERT INTO harness_message_queue_v1(chat_id,id,ordinal,stored) SELECT 'ceo-old-'||((i-1)/1000),'ceo-wake-h'||i,(i-1)%1000,json_set(q.stored,'$.record.id','ceo-wake-h'||i) FROM (SELECT stored FROM harness_message_queue_v1 WHERE chat_id='ceo' AND json_extract(stored,'$.record.state')='dispatched' LIMIT 1) q,n",
+    f"INSERT INTO harness_turns(chat_id,id,ordinal,stored) SELECT 'ceo','ceo-wake-c'||i,(SELECT MAX(ordinal) FROM harness_turns WHERE chat_id='ceo')+i,json_set(t.stored,'$.record.id','ceo-wake-c'||i,{finished_earlier}) FROM (SELECT stored FROM harness_turns WHERE chat_id='ceo' AND id LIKE 'ceo-wake-%' AND json_extract(stored,'$.record.state')='completed' LIMIT 1) t,n WHERE i<={CEO_TURNS_BELOW_THE_CHAT_LIMIT}",
     f"INSERT INTO portfolio_ceo_history_v1(project_id,chat_id,replaced_at_ms) SELECT 'alpha','ceo-old-'||k,1 FROM {old_chats}",
     "INSERT INTO task_messages_v1(task_id,chat_id,request_id,sender,body,created_at_ms) SELECT (SELECT id FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state')='ready' LIMIT 1),'history','report-'||i,'worker','Progress.',1 FROM n",
     "INSERT INTO task_message_receipts_v1 SELECT seq,'ceo',1 FROM task_messages_v1",
@@ -145,6 +148,11 @@ fn task(project: &str, title: &str, instruction: &str) -> Value {
     let agent = json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
     json!({"project_id":project,"title":title,"instruction":instruction,
         "worker":agent,"reviewer":agent,"gate":{"argv":["/bin/true"],"resources":small_resources()}})
+}
+
+struct Work {
+    steps: u64,
+    rows_written: u64,
 }
 
 struct Fixture {
@@ -259,12 +267,17 @@ impl Fixture {
     async fn tick(&self) {
         self.service.tick().await.unwrap();
         self.application.tick().await.unwrap();
+        self.application.agents.tick().await.unwrap();
     }
 
-    async fn sqlite_steps_of_one_pass(&self) -> u64 {
-        let before = self.service.store.steps();
+    async fn work_of_one_pass(&self) -> Work {
+        let store = &self.service.store;
+        let (steps, rows_written) = (store.steps(), store.rows_written());
         self.tick().await;
-        self.service.store.steps() - before
+        Work {
+            steps: store.steps() - steps,
+            rows_written: store.rows_written() - rows_written,
+        }
     }
 
     fn terminals(&self) -> Vec<Value> {
@@ -550,7 +563,12 @@ fn reported_changes(wake: &str) -> usize {
         .count()
 }
 
-async fn sqlite_steps_of_a_pass_behind_history(history: usize) -> u64 {
+struct PassesBehindHistory {
+    quiet: Work,
+    finishing_a_turn: Work,
+}
+
+async fn passes_behind_history(history: usize) -> PassesBehindHistory {
     let f = Fixture::new(4).await;
     let finished = f
         .approved_plan(
@@ -580,28 +598,48 @@ async fn sqlite_steps_of_a_pass_behind_history(history: usize) -> u64 {
     assert_eq!(f.live_terminals(), 2);
     f.seed_history(history);
 
-    let steps = f.sqlite_steps_of_one_pass().await;
-
+    let quiet = f.work_of_one_pass().await;
     assert_eq!(f.live_terminals(), 2);
-    steps
+    f.agents_act(|_, step| matches!(step, Step::Turn(_)));
+    let finishing_a_turn = f.work_of_one_pass().await;
+
+    PassesBehindHistory {
+        quiet,
+        finishing_a_turn,
+    }
 }
 
 const STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS: u64 = 64;
 
 #[tokio::test]
-async fn a_pass_does_not_grow_behind_ten_or_five_thousand_finished_items() {
+async fn a_pass_does_the_same_work_behind_a_hundred_or_five_thousand_finished_items_and_a_quiet_one_writes_nothing()
+ {
     let _serial = SERIAL.lock().await;
 
-    let short_history = sqlite_steps_of_a_pass_behind_history(10).await;
-    let long_history = sqlite_steps_of_a_pass_behind_history(5_000).await;
+    let short_history = passes_behind_history(100).await;
+    let long_history = passes_behind_history(5_000).await;
 
-    println!(
-        "one pass with live work: {short_history} SQLite steps behind 10 finished items, {long_history} behind 5000"
-    );
-    assert!(
-        long_history.abs_diff(short_history) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
-        "{long_history} SQLite steps behind 5000 finished items, {short_history} behind 10"
-    );
+    for (pass, short, long) in [
+        ("quiet", &short_history.quiet, &long_history.quiet),
+        (
+            "finishing a turn",
+            &short_history.finishing_a_turn,
+            &long_history.finishing_a_turn,
+        ),
+    ] {
+        println!(
+            "{pass} pass with live work: {} SQLite steps and {} rows written behind 100 finished items, {} and {} behind 5000",
+            short.steps, short.rows_written, long.steps, long.rows_written
+        );
+        assert!(
+            long.steps.abs_diff(short.steps) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+            "{pass} pass: {} SQLite steps behind 5000 finished items, {} behind 100",
+            long.steps,
+            short.steps
+        );
+        assert_eq!(long.rows_written, short.rows_written, "{pass} pass");
+    }
+    assert_eq!(short_history.quiet.rows_written, 0);
 }
 
 const MACHINE_FULL: &str =
@@ -639,7 +677,7 @@ async fn a_quiet_pass_with_waiting_work(plans: usize, waiting_per_plan: usize) -
     .await;
     f.count_plan_writes();
 
-    let steps = f.sqlite_steps_of_one_pass().await;
+    let steps = f.work_of_one_pass().await.steps;
 
     assert_eq!(f.application.tasks.list().await.unwrap().len(), 2);
     let reasons: Vec<Option<String>> = f

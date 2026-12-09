@@ -46,7 +46,7 @@ pub struct RunGate {
 fn default_environment() -> String {
     "local-default-v1".into()
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateRecord {
     pub id: String,
     pub project_id: String,
@@ -255,6 +255,7 @@ impl GateService {
             gate.record.status = "queued".into();
             self.save(gate).await?;
         }
+        let before = gate.record.clone();
         let session = self
             .sessions
             .status_matching(&gate.record.session_id, &gate.request)
@@ -316,6 +317,9 @@ impl GateService {
                 }
             }
             _ => return Ok(()),
+        }
+        if gate.record == before {
+            return Ok(());
         }
         gate.record.updated_at_ms = now_ms();
         self.save(gate).await?;

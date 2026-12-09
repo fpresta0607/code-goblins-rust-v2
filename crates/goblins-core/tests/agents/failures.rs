@@ -158,6 +158,84 @@ async fn a_failure_that_does_not_stop_the_agent_working_is_journaled_and_leaves_
     );
 }
 
+const STEPS_A_DEEPER_INDEX_CAN_ADD: u64 = 64;
+
+async fn steps_of_a_look_behind(finished: usize) -> u64 {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture.turn("chat-1").await;
+    fixture.service.tick().await.unwrap();
+    let mut database = rusqlite::Connection::open(fixture.path("state/state.sqlite3")).unwrap();
+    let history = database.transaction().unwrap();
+    for number in 0..finished {
+        let chat = format!("finished-{number}");
+        let turn = json!({"record":{"state":"completed","updated_at_ms":number}});
+        history
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,'{}')",
+                [&chat],
+            )
+            .unwrap();
+        history
+            .execute(
+                "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,'turn',0,?2)",
+                rusqlite::params![chat, turn.to_string()],
+            )
+            .unwrap();
+    }
+    history.commit().unwrap();
+
+    let before = fixture.sessions.store.steps();
+    fixture.service.tick().await.unwrap();
+    fixture.sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn the_controller_reads_no_turn_that_finished_before_its_last_look() {
+    let few = steps_of_a_look_behind(100).await;
+    let many = steps_of_a_look_behind(5_000).await;
+
+    assert!(
+        many <= few + STEPS_A_DEEPER_INDEX_CAN_ADD,
+        "SQLite steps of a look behind 100 and 5000 older turns: {few}, {many}"
+    );
+}
+
+#[tokio::test]
+async fn more_failed_turns_than_one_look_takes_in_the_same_millisecond_are_each_journaled_once() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture.limit("The model is overloaded, please try later.");
+    fixture.turn("chat-1").await;
+    fixture.service.tick().await.unwrap();
+    let copies = 300;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{copies})
+             INSERT INTO harness_chats(id,stored) SELECT 'copy-'||i,stored FROM harness_chats,n WHERE id='chat-1';
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{copies})
+             INSERT INTO harness_turns(chat_id,id,ordinal,stored)
+             SELECT 'copy-'||i,id,ordinal,json_set(stored,'$.record.updated_at_ms',json_extract(stored,'$.record.updated_at_ms')+1)
+             FROM harness_turns,n WHERE chat_id='chat-1';"
+        ))
+        .unwrap();
+
+    for _ in 0..3 {
+        fixture.service.tick().await.unwrap();
+    }
+
+    let journaled: Vec<String> = fixture
+        .service
+        .events("fixture-agent", 500)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "agent.failure")
+        .map(|event| event.data["chat_id"].as_str().unwrap().to_owned())
+        .collect();
+    let distinct: BTreeSet<&String> = journaled.iter().collect();
+    assert_eq!((journaled.len(), distinct.len()), (copies + 1, copies + 1));
+}
+
 #[tokio::test]
 async fn a_probe_that_fails_journals_one_typed_failure() {
     let (fixture, status) = Fixture::installed("agent-crash").await;
