@@ -391,6 +391,11 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
   Before any merge with `--no-ff`, run `git merge-base --is-ancestor 817adb6 <branch>`; a branch that holds it gets its own commits cherry-picked instead.
   The old line is kept locally as `backup/integration-before-clean` and must never be pushed.
   `scripts/test_repo_rules.py` now fails on a credential-shaped literal in any tracked file, and the scan before a push reads every commit in the range, not only the final difference.
+- The secret scanner reads every commit of a push, so a later commit that removes a made-up value does not help: the earlier commit still shows it.
+  On December 8 round four of agent install added a test line with a flag `--password` followed by a made-up value, round five replaced it, and the two were pushed as two commits; the scanner reported the first as incident `42897292`, a "Generic CLI Secret".
+  When a worker's later commit cleans up secret-looking test values from its earlier unpublished commit, pick them as one commit.
+  The rules test now also fails on a flag such as `--password` or `--token` followed by a literal value, and on a random-looking literal beside a secret-like name; the scan before a push counts both across every commit.
+  These rules only approximate the scanner. The same engine can be run before a push with GitGuardian's own command line tool, `ggshield`, which needs the owner to sign it in to his GitGuardian account himself; that was proposed to him on December 8 and is not set up.
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
