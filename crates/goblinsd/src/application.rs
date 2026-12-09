@@ -10,11 +10,11 @@ use aws_lc_rs::{
 use goblins_core::{
     agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
-    checking::{CheckingTier, TierRequest},
-    decision_model::{DecisionService, settle_class},
+    checking::{CheckingTier, TierRequest, tier_at_creation},
+    decision_model::{DecisionService, Settling, settle, tier_classes},
     delivery_policy::{
-        Assessment, DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess,
-        available_skills, freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess, available_skills,
+        freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -674,10 +674,38 @@ impl Application {
             .decision_model
             .ask_kind(&request.id, &request.project_id, &request.instruction)
             .await?;
-        let class = settle_class(rules.class, asked.class);
+        let risk_paths = policy
+            .as_ref()
+            .map(|policy| policy.risk_paths.clone())
+            .unwrap_or_default();
+        let creation_classes: Vec<TaskClass> =
+            request.class.into_iter().chain(asked.class).collect();
+        let settled = settle(Settling {
+            rules,
+            declared: request.class,
+            answered: asked.class,
+            lane_may_go_down: self.decision_model.settings().await?.lane_may_go_down,
+            tier: tier_at_creation(
+                rules.class,
+                &creation_classes,
+                &request.touches,
+                request.tier_floor,
+                &risk_paths,
+            )
+            .tier,
+            policy: policy.as_ref(),
+        });
+        self.decision_model
+            .record_route(
+                asked.call_id,
+                rules.class,
+                settled.assessment.class,
+                settled.effect,
+            )
+            .await?;
         let lead_order = policy
             .as_ref()
-            .map(|p| p.lead_order(Assessment { class, ..rules }))
+            .map(|p| p.lead_order(settled.assessment))
             .unwrap_or_default();
         let auto_reviewer = request.reviewer.automatic();
         let worker_policy = policy
@@ -767,13 +795,10 @@ impl Application {
             environment_digest: request.gate.environment_digest,
         };
         let tiering = TierRequest {
-            classes: request.class.into_iter().chain([class]).collect(),
+            classes: tier_classes(request.class, settled.assessment.class, asked.class),
             touches: request.touches,
             floor: request.tier_floor,
-            risk_paths: policy
-                .as_ref()
-                .map(|policy| policy.risk_paths.clone())
-                .unwrap_or_default(),
+            risk_paths,
         };
         self.tasks
             .create(CreateTask {

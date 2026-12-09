@@ -66,6 +66,18 @@ impl TaskClass {
     pub fn minimum_tier(self) -> CheckingTier {
         classification().facts(self).minimum_tier
     }
+
+    pub fn needs(self) -> [(&'static str, f64); 6] {
+        let needs = &classification().facts(self).needs;
+        [
+            ("coding", needs.coding),
+            ("reasoning", needs.reasoning),
+            ("speed", needs.speed),
+            ("cost", needs.cost),
+            ("context", needs.context),
+            ("tools", needs.tools),
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,10 +103,22 @@ impl Assessment {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Needs {
+    coding: f64,
+    reasoning: f64,
+    speed: f64,
+    cost: f64,
+    context: f64,
+    tools: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClassFacts {
     meaning: String,
     escalates: bool,
     minimum_tier: CheckingTier,
+    needs: Needs,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -156,6 +180,22 @@ fn parse(document: &str) -> Result<Classification> {
             .values()
             .all(|facts| !facts.meaning.trim().is_empty() && facts.meaning.len() <= 160),
         "every class needs a meaning of at most 160 characters"
+    );
+    ensure!(
+        source.classes.values().all(|facts| {
+            let needs = &facts.needs;
+            [
+                needs.coding,
+                needs.reasoning,
+                needs.speed,
+                needs.cost,
+                needs.context,
+                needs.tools,
+            ]
+            .iter()
+            .all(|need| (0.0..=1.0).contains(need))
+        }),
+        "every need is from 0 to 1"
     );
     ensure!(
         source

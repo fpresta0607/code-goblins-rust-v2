@@ -864,3 +864,225 @@ async fn a_redirect_is_not_followed() {
     assert_eq!(server.seen().len(), 1);
     assert!(target.seen().is_empty());
 }
+
+fn stage_choice(
+    wanted: &str,
+    selected: &str,
+    model: &str,
+) -> crate::delivery_policy::DispatchChoice {
+    crate::delivery_policy::DispatchChoice {
+        wanted: wanted.into(),
+        selected: selected.into(),
+        profile_id: "main-account".into(),
+        vendor: crate::integrations::HarnessVendor::Custom,
+        model: model.into(),
+        effort: Some(crate::delivery_policy::Effort::High),
+        notes: vec![format!(
+            "{selected}/main-account: eligible by catalog and configured policy"
+        )],
+    }
+}
+
+fn ordinary_checking() -> crate::checking::TaskTier {
+    crate::checking::TaskTier {
+        tier: crate::checking::CheckingTier::Deep,
+        reasons: vec!["ordinary change with no risk path".into()],
+        raises: vec![crate::checking::TierRaise {
+            from: crate::checking::CheckingTier::Standard,
+            to: crate::checking::CheckingTier::Deep,
+            reasons: vec!["large diff: 512 lines exceeds 400".into()],
+            gate_id: "verify".into(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn the_route_reply_parses_against_the_web_fixture() {
+    let server = StandIn::start(vec![chat_answer("debug", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    let asked = fixture
+        .service
+        .ask_kind("task-17", "atlas", "Add retries to the export job.")
+        .await
+        .unwrap();
+    let settled = settle(Settling {
+        rules: crate::classification::assess("Add retries to the export job."),
+        declared: None,
+        answered: asked.class,
+        lane_may_go_down: true,
+        tier: crate::checking::CheckingTier::Standard,
+        policy: None,
+    });
+    fixture
+        .service
+        .record_route(
+            asked.call_id,
+            TaskClass::Build,
+            settled.assessment.class,
+            settled.effect,
+        )
+        .await
+        .unwrap();
+    let routing = std::collections::BTreeMap::from([
+        ("plan".to_owned(), stage_choice("build", "build", "cheap")),
+        (
+            "review".to_owned(),
+            stage_choice("verify", "alternate", "elsewhere"),
+        ),
+    ]);
+    let checking = ordinary_checking();
+
+    let decision = fixture
+        .service
+        .decision(Use::Kind, "task-17")
+        .await
+        .unwrap()
+        .unwrap();
+    let route = quest_route(RouteFacts {
+        decision,
+        routing: &routing,
+        checking: &checking,
+        policy: None,
+        catalog: fixture.service.catalog(),
+    })
+    .unwrap();
+
+    shape::assert_fits(
+        &json!({"route": route}),
+        &shape::fixture("quest-route.json"),
+    );
+    assert_eq!(
+        (route.class, route.class_by, route.rules_class),
+        (TaskClass::Debug, ClassBy::DecisionModel, TaskClass::Build)
+    );
+    let raised: Vec<(RaisedBy, crate::checking::CheckingTier)> = route
+        .tier_raises
+        .iter()
+        .map(|raise| (raise.by, raise.to))
+        .collect();
+    assert_eq!(
+        raised,
+        [
+            (RaisedBy::Rules, crate::checking::CheckingTier::Standard),
+            (RaisedBy::Gate, crate::checking::CheckingTier::Deep)
+        ]
+    );
+    let stages: Vec<&str> = route
+        .stages
+        .iter()
+        .map(|stage| stage.stage.as_str())
+        .collect();
+    assert_eq!(stages, ["plan", "review"]);
+}
+
+#[test]
+fn needs_are_null_without_a_catalog_fact() {
+    let catalog = catalog("https://p.example.test/v1");
+    let routing = std::collections::BTreeMap::from([
+        ("plan".to_owned(), stage_choice("build", "build", "cheap")),
+        (
+            "implement".to_owned(),
+            stage_choice("build", "build", "elsewhere"),
+        ),
+    ]);
+    let checking = ordinary_checking();
+    let decision = Decision {
+        call_id: 1,
+        use_: Use::Kind,
+        item: "task".into(),
+        task_id: Some("task".into()),
+        project_id: "atlas".into(),
+        at_ms: 0,
+        model: None,
+        outcome: Outcome::NotAsked,
+        proposed: None,
+        confidence: None,
+        reason: ReasonCode::Off,
+        rules_class: Some(TaskClass::Build),
+        class: Some(TaskClass::Build),
+        effect: None,
+        cost: None,
+        cost_source: None,
+    };
+
+    let route = quest_route(RouteFacts {
+        decision,
+        routing: &routing,
+        checking: &checking,
+        policy: None,
+        catalog: &catalog,
+    })
+    .unwrap();
+
+    let known: Vec<(&str, Option<f64>)> = route.stages[0]
+        .needs
+        .iter()
+        .map(|need| (need.axis, need.model))
+        .collect();
+    assert_eq!(
+        known,
+        [
+            ("coding", None),
+            ("reasoning", None),
+            ("speed", None),
+            ("cost", Some(0.97)),
+            ("context", None),
+            ("tools", Some(1.0))
+        ]
+    );
+    assert!(
+        route.stages[1]
+            .needs
+            .iter()
+            .all(|need| need.model.is_none())
+    );
+    assert_eq!(route.class_by, ClassBy::Rules);
+    assert!(
+        route.stages[0]
+            .needs
+            .iter()
+            .all(|need| (0.0..=1.0).contains(&need.need))
+    );
+}
+
+#[tokio::test]
+async fn a_task_is_routed_by_its_rules_class_with_the_model_off() {
+    let fixture = fixture("https://p.example.test/v1").await;
+
+    let asked = fixture
+        .service
+        .ask_kind("quiet", "atlas", "Fix the crash.")
+        .await
+        .unwrap();
+    let settled = settle(Settling {
+        rules: crate::classification::assess("Fix the crash."),
+        declared: None,
+        answered: asked.class,
+        lane_may_go_down: true,
+        tier: crate::checking::CheckingTier::Standard,
+        policy: None,
+    });
+    fixture
+        .service
+        .record_route(
+            asked.call_id,
+            TaskClass::Debug,
+            settled.assessment.class,
+            settled.effect,
+        )
+        .await
+        .unwrap();
+    let decision = fixture
+        .service
+        .decision(Use::Kind, "quiet")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(decision.outcome, Outcome::NotAsked);
+    assert_eq!(decision.reason, ReasonCode::Off);
+    assert_eq!(decision.class, Some(TaskClass::Debug));
+    assert_eq!(decision.rules_class, Some(TaskClass::Debug));
+}

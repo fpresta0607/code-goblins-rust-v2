@@ -7,57 +7,68 @@
     "mechanical": {
       "meaning": "A narrow, exactly specified change: a rename, a typo or a documentation-only edit.",
       "escalates": false,
-      "minimum_tier": "mechanical"
+      "minimum_tier": "mechanical",
+      "needs": {"coding": 0.3, "reasoning": 0.2, "speed": 0.9, "cost": 0.9, "context": 0.3, "tools": 0.5}
     },
     "build": {
       "meaning": "An ordinary feature or behaviour change that ships code.",
       "escalates": false,
-      "minimum_tier": "mechanical"
+      "minimum_tier": "mechanical",
+      "needs": {"coding": 0.7, "reasoning": 0.5, "speed": 0.5, "cost": 0.5, "context": 0.5, "tools": 0.7}
     },
     "debug": {
       "meaning": "Find and fix a defect: a crash, a regression, a failing check or wrong behaviour.",
       "escalates": false,
-      "minimum_tier": "mechanical"
+      "minimum_tier": "mechanical",
+      "needs": {"coding": 0.7, "reasoning": 0.7, "speed": 0.4, "cost": 0.4, "context": 0.6, "tools": 0.8}
     },
     "scout": {
       "meaning": "Investigate, audit or diagnose something and report what was found.",
       "escalates": false,
-      "minimum_tier": "mechanical"
+      "minimum_tier": "mechanical",
+      "needs": {"coding": 0.3, "reasoning": 0.6, "speed": 0.6, "cost": 0.6, "context": 0.8, "tools": 0.6}
     },
     "review": {
       "meaning": "Review a pull request, a diff, a branch or code changes for problems.",
       "escalates": false,
-      "minimum_tier": "mechanical"
+      "minimum_tier": "mechanical",
+      "needs": {"coding": 0.5, "reasoning": 0.8, "speed": 0.4, "cost": 0.4, "context": 0.7, "tools": 0.4}
     },
     "verification": {
       "meaning": "Independently verify or validate that work already done is right.",
       "escalates": false,
-      "minimum_tier": "mechanical"
+      "minimum_tier": "mechanical",
+      "needs": {"coding": 0.5, "reasoning": 0.7, "speed": 0.4, "cost": 0.4, "context": 0.6, "tools": 0.7}
     },
     "architecture": {
       "meaning": "Design or restructure how the parts of a system fit together.",
       "escalates": true,
-      "minimum_tier": "deep"
+      "minimum_tier": "deep",
+      "needs": {"coding": 0.6, "reasoning": 0.9, "speed": 0.2, "cost": 0.2, "context": 0.8, "tools": 0.5}
     },
     "migration": {
       "meaning": "Write, apply or run a data or schema migration, or move data to another system.",
       "escalates": true,
-      "minimum_tier": "deep"
+      "minimum_tier": "deep",
+      "needs": {"coding": 0.7, "reasoning": 0.8, "speed": 0.3, "cost": 0.3, "context": 0.6, "tools": 0.7}
     },
     "deployment": {
       "meaning": "Deploy, release or publish to an environment.",
       "escalates": false,
-      "minimum_tier": "deep"
+      "minimum_tier": "deep",
+      "needs": {"coding": 0.4, "reasoning": 0.6, "speed": 0.4, "cost": 0.4, "context": 0.4, "tools": 0.8}
     },
     "security": {
       "meaning": "Security, access control, sign-in, payments, billing or encryption work.",
       "escalates": true,
-      "minimum_tier": "deep"
+      "minimum_tier": "deep",
+      "needs": {"coding": 0.7, "reasoning": 0.9, "speed": 0.2, "cost": 0.2, "context": 0.7, "tools": 0.6}
     },
     "rescue": {
       "meaning": "Rescue or salvage abandoned or broken work and land it.",
       "escalates": true,
-      "minimum_tier": "deep"
+      "minimum_tier": "deep",
+      "needs": {"coding": 0.8, "reasoning": 0.8, "speed": 0.3, "cost": 0.3, "context": 0.8, "tools": 0.8}
     }
   },
   "rules": [

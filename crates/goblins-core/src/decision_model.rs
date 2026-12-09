@@ -1,6 +1,8 @@
 mod catalog;
 mod outcome;
 mod reason;
+mod route;
+mod settle;
 mod wire;
 
 pub use catalog::{
@@ -8,6 +10,8 @@ pub use catalog::{
 };
 pub use outcome::Outcome;
 pub use reason::ReasonCode;
+pub use route::{Need, QuestRoute, RaisedBy, RouteFacts, StageRoute, TierRaiseView, quest_route};
+pub use settle::{ClassBy, LaneRank, Settled, Settling, lane_rank, settle, tier_classes};
 
 use crate::{
     classification::{TaskClass, task_ask},
@@ -535,15 +539,6 @@ fn kind_question() -> Question {
     }
 }
 
-pub fn settle_class(rules: TaskClass, answered: Option<TaskClass>) -> TaskClass {
-    match (rules, answered) {
-        (rules, _) if rules.escalates() => rules,
-        (TaskClass::Debug, Some(TaskClass::Mechanical | TaskClass::Build)) => TaskClass::Debug,
-        (_, Some(answered)) => answered,
-        (rules, None) => rules,
-    }
-}
-
 const DECISION_COLUMNS: &str = "SELECT call_id,use,item,project_id,started_at_ms,model_id,outcome,proposed,confidence,reason_code,rules_class,class,effect,cost_micros,cost_source";
 
 fn decision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
@@ -620,6 +615,35 @@ impl DecisionService {
             client: wire::client()?,
             serial: Mutex::new(()),
         })
+    }
+
+    pub fn catalog(&self) -> &ModelCatalog {
+        &self.catalog
+    }
+
+    pub async fn record_route(
+        &self,
+        call_id: i64,
+        rules_class: TaskClass,
+        class: TaskClass,
+        effect: Option<Effect>,
+    ) -> Result<()> {
+        let effect = effect.map(|effect| match effect {
+            Effect::Same => "same",
+            Effect::Raised => "raised",
+            Effect::LaneDown => "lane_down",
+            Effect::KeptRules => "kept_rules",
+        });
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "UPDATE decision_calls_v1 SET rules_class=?2,class=?3,effect=?4 WHERE call_id=?1",
+                    params![call_id, rules_class.name(), class.name(), effect],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
     }
 
     pub async fn settings(&self) -> Result<Settings> {
