@@ -630,18 +630,15 @@ impl TaskService {
         }
         let implementer = request.implementer.as_ref().unwrap_or(&request.worker);
         ensure!(
-            (
-                request.reviewer.kind,
-                &request.reviewer.executable,
-                &request.reviewer.options.acp_arguments,
-                &request.reviewer.model
-            ) != (
-                implementer.kind,
-                &implementer.executable,
-                &implementer.options.acp_arguments,
-                &implementer.model
-            ),
+            !is_same_agent(&request.reviewer, implementer),
             "the reviewer must run on a different harness or model than the implementer"
+        );
+        ensure!(
+            !request
+                .adversary
+                .as_ref()
+                .is_some_and(|adversary| is_same_agent(adversary, implementer)),
+            "the adversary must run on a different harness or model than the implementer"
         );
         for reviewer in [&mut request.reviewer]
             .into_iter()
@@ -2664,6 +2661,13 @@ fn session_context(chat: &ChatRecord) -> Option<SessionContext> {
         })
 }
 
+fn is_same_agent(first: &ChatCreateRequest, second: &ChatCreateRequest) -> bool {
+    first.kind == second.kind
+        && first.executable == second.executable
+        && first.options.acp_arguments == second.options.acp_arguments
+        && (first.model.is_none() || second.model.is_none() || first.model == second.model)
+}
+
 fn stage_template(spec: &CreateTask, kind: TaskStepKind) -> &ChatCreateRequest {
     match kind {
         TaskStepKind::AdversarialTest => spec.adversary.as_ref().unwrap_or(&spec.reviewer),
@@ -2702,6 +2706,36 @@ mod tests {
             priority: 0,
             environment: Default::default(),
             options: Default::default(),
+        }
+    }
+
+    #[test]
+    fn an_agent_is_the_same_on_one_harness_unless_both_name_different_models() {
+        let with_model = |model: Option<&str>| ChatCreateRequest {
+            model: model.map(Into::into),
+            ..template("agent")
+        };
+        let mut other_executable = with_model(None);
+        other_executable.executable = "/bin/false".into();
+        let mut other_arguments = with_model(None);
+        other_arguments.options.acp_arguments = vec!["--review".into()];
+        let cases = [
+            (with_model(Some("a")), with_model(Some("a")), true),
+            (with_model(Some("a")), with_model(Some("b")), false),
+            (with_model(None), with_model(Some("b")), true),
+            (with_model(Some("a")), with_model(None), true),
+            (with_model(None), with_model(None), true),
+            (with_model(None), other_executable, false),
+            (with_model(None), other_arguments, false),
+        ];
+        for (first, second, is_same) in cases {
+            assert_eq!(
+                is_same_agent(&first, &second),
+                is_same,
+                "{:?} {:?}",
+                first.model,
+                second.model
+            );
         }
     }
 

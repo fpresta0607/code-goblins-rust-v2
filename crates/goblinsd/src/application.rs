@@ -780,6 +780,12 @@ impl Application {
         let mut adversary = None;
         if let Some(policy) = policy.as_ref().filter(|_| auto_reviewer) {
             let order = policy.adversary_order();
+            let implementer = routing
+                .get("implement")
+                .or_else(|| routing.get("plan"))
+                .cloned()
+                .into_iter()
+                .collect::<Vec<_>>();
             let (agent, choice) = self
                 .resolve_task_agent(
                     adversary_template.chat(
@@ -787,7 +793,7 @@ impl Application {
                         request.project_id.clone(),
                     ),
                     Capability::Review,
-                    Some((policy, &order, &[])),
+                    Some((policy, &order, &implementer)),
                 )
                 .await?;
             adversary = Some(agent);

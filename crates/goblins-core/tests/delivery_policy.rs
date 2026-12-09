@@ -113,6 +113,29 @@ fn the_adversary_comes_from_the_escalation_lane_and_its_fallbacks() {
     assert_eq!(fallback.selected, "alternate");
 }
 #[test]
+fn the_adversary_is_never_the_implementers_model() {
+    let p = policy();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let lead = p
+        .choose(&p.lead_order(TaskClass::Deep), &both, 400_000, &[])
+        .unwrap();
+
+    let adversary = p
+        .choose(
+            &p.adversary_order(),
+            &both,
+            400_000,
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+
+    assert_eq!(lead.selected, "deep");
+    assert_eq!(adversary.selected, "alternate");
+}
+#[test]
 fn independent_review_excludes_a_writing_model() {
     let p = policy();
     let c = [

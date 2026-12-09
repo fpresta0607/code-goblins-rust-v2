@@ -199,7 +199,7 @@ Closing the terminal tile only detaches; it does not end the provider. A missing
 
 A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation.
 Reaching `ready` requires fresh deterministic evidence, the project's rules passing on the verified content and an approved structured review; it does not commit, push, merge, or deploy.
-A task whose reviewer runs on the same harness, executable, agent arguments and model as its implementer is refused when it is created.
+A task whose reviewer or adversary runs on the same harness, executable, agent arguments and model as its implementer is refused when it is created, and a profile that names no model counts as the same as any model on that agent, since the agent's default may be that model.
 After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, except the adversarial test, which runs on the dispatch policy's escalation lane when the reviewer is chosen automatically, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
 Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
 The product test receives no diff and is told to use the product without reading the code; it passes only when its verdict carries `attachments`, each `{name, text}` with the exact output it saw, and the check keeps each attachment's name and the SHA-256 of its text.

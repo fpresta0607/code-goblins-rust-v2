@@ -236,7 +236,7 @@ impl Fixture {
             kind: HarnessKind::Codex,
             executable: "/bin/true".into(),
             cwd: self.source.clone(),
-            model: None,
+            model: Some("fixture-worker".into()),
             resources: resources(),
             priority: 0,
             environment: Default::default(),
@@ -481,6 +481,7 @@ impl Fixture {
             profile.executable = agent.clone();
             profile.options.acp_arguments = vec!["task".into()];
         }
+        request.worker.model = None;
         request.reviewer.model = None;
         request.reviewer.options.acp_arguments = vec!["task".into(), "review".into()];
         request
@@ -1375,6 +1376,7 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
         profile.executable = "/usr/bin/python3".into();
         profile.options.acp_arguments = vec!["-c".into(), ADAPTER.into(), profile.id.clone()];
     }
+    request.worker.model = None;
     request.reviewer.model = None;
     request.gate.argv = vec![
         "/usr/bin/python3".into(),
@@ -3877,4 +3879,23 @@ async fn a_reviewer_on_the_implementers_harness_and_model_is_refused_at_creation
         );
     }
     assert!(created.is_ok(), "{created:?}");
+}
+
+#[tokio::test]
+async fn an_adversary_on_the_implementers_agent_is_refused_at_creation() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    let mut adversary = request.worker.clone();
+    adversary.id = "adversary-template".into();
+    adversary.model = None;
+    request.adversary = Some(adversary);
+
+    let refused = fixture.tasks.create(request).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains(
+            "the adversary must run on a different harness or model than the implementer"
+        ),
+        "{refused:#}"
+    );
 }

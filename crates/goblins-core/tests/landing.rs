@@ -512,7 +512,10 @@ impl Fixture {
                 title: "Write the notes".into(),
                 instruction: "Write the notes file with one line.".into(),
                 base: "HEAD".into(),
-                worker: self.profile_in(&format!("{task_id}-worker"), source),
+                worker: ChatCreateRequest {
+                    model: Some("worker-model".into()),
+                    ..self.profile_in(&format!("{task_id}-worker"), source)
+                },
                 reviewer: ChatCreateRequest {
                     model: Some("review-model".into()),
                     ..self.profile_in(&format!("{task_id}-review"), source)
