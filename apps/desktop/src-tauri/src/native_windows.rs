@@ -23,6 +23,7 @@ use windows_sys::{
             Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
             },
+            Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::CreateDirectoryW,
@@ -74,6 +75,20 @@ fn directory(read: impl Fn(*mut u16, u32) -> u32) -> Option<PathBuf> {
         usize::try_from(read(buffer.as_mut_ptr(), u32::try_from(buffer.len()).ok()?)).ok()?;
     (length > 0 && length < buffer.len())
         .then(|| PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
+pub fn nonce() -> Option<String> {
+    let mut random = [0u8; 32];
+    // SAFETY: the buffer is writable for the length passed with it, and the system generator needs no handle.
+    let status = unsafe {
+        BCryptGenRandom(
+            ptr::null_mut(),
+            random.as_mut_ptr(),
+            random.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    (status == STATUS_SUCCESS).then(|| random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn system_directory() -> Option<PathBuf> {

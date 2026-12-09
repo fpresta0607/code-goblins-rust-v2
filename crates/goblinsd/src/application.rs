@@ -5,6 +5,7 @@ use anyhow::Result;
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
     digest::{Digest, SHA256, digest},
+    rand::{SecureRandom, SystemRandom},
 };
 use goblins_core::{
     agents::{AgentConfig, AgentService},
@@ -39,7 +40,6 @@ use std::{
     time::Instant,
 };
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 const LAUNCH_CODE_LIFETIME_MS: i64 = 60_000;
 const OUTSTANDING_LAUNCH_CODES: usize = 8;
@@ -93,27 +93,34 @@ impl LaunchCodes {
         }
     }
 
-    pub(crate) async fn mint(&self) -> String {
-        let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let expires_at_ms = self.clock.now_ms() + LAUNCH_CODE_LIFETIME_MS;
+    pub(crate) async fn mint(&self) -> Result<String> {
+        let mut random = [0_u8; 32];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| anyhow::anyhow!("the system random source gave no launch code"))?;
+        let code = hex::encode(random);
+        let now = self.clock.now_ms();
         let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
         if outstanding.len() == OUTSTANDING_LAUNCH_CODES {
             outstanding.pop_front();
         }
-        outstanding.push_back((digest(&SHA256, code.as_bytes()), expires_at_ms));
-        code
+        outstanding.push_back((
+            digest(&SHA256, code.as_bytes()),
+            now + LAUNCH_CODE_LIFETIME_MS,
+        ));
+        Ok(code)
     }
 
     pub(crate) async fn redeem(&self, code: &str) -> bool {
         let presented = digest(&SHA256, code.as_bytes());
         let now = self.clock.now_ms();
         let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
         let found = outstanding.iter().position(|(kept, _)| {
             verify_slices_are_equal(kept.as_ref(), presented.as_ref()).is_ok()
         });
-        found
-            .and_then(|index| outstanding.remove(index))
-            .is_some_and(|(_, expires_at_ms)| now < expires_at_ms)
+        found.and_then(|index| outstanding.remove(index)).is_some()
     }
 }
 
@@ -813,11 +820,34 @@ mod tests {
         (clock.clone(), LaunchCodes::new(clock))
     }
 
+    async fn mint(codes: &LaunchCodes) -> String {
+        codes.mint().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_launch_code_is_thirty_two_random_bytes_in_lowercase_hex() {
+        let (_, codes) = launch_codes();
+
+        let mut minted = BTreeSet::new();
+        for _ in 0..OUTSTANDING_LAUNCH_CODES {
+            minted.insert(mint(&codes).await);
+        }
+
+        assert_eq!(minted.len(), OUTSTANDING_LAUNCH_CODES);
+        for code in &minted {
+            assert_eq!(code.len(), 64, "{code}");
+            assert!(
+                code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{code}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_launch_code_expires_sixty_seconds_after_it_is_minted() {
         let (clock, codes) = launch_codes();
-        let early = codes.mint().await;
-        let late = codes.mint().await;
+        let early = mint(&codes).await;
+        let late = mint(&codes).await;
 
         clock.0.store(MINTED_AT_MS + 59_999, Ordering::SeqCst);
         let just_before = codes.redeem(&early).await;
@@ -829,11 +859,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_expired_code_is_purged_by_the_next_mint_or_redemption() {
+        for is_minting in [true, false] {
+            let (clock, codes) = launch_codes();
+            let expired = mint(&codes).await;
+            clock.0.store(MINTED_AT_MS + 70_000, Ordering::SeqCst);
+            if is_minting {
+                mint(&codes).await;
+            } else {
+                codes.redeem(&"0123456789abcdef".repeat(4)).await;
+            }
+
+            clock.0.store(MINTED_AT_MS + 30_000, Ordering::SeqCst);
+            let redeemed = codes.redeem(&expired).await;
+
+            assert!(!redeemed, "minting: {is_minting}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_ninth_outstanding_launch_code_drops_the_first() {
         let (_, codes) = launch_codes();
         let mut minted = Vec::new();
         for _ in 0..9 {
-            minted.push(codes.mint().await);
+            minted.push(mint(&codes).await);
         }
 
         let mut redeemed = Vec::new();
@@ -850,9 +899,9 @@ mod tests {
     #[tokio::test]
     async fn wrong_used_and_expired_launch_codes_are_refused_alike() {
         let (clock, codes) = launch_codes();
-        let used = codes.mint().await;
+        let used = mint(&codes).await;
         assert!(codes.redeem(&used).await);
-        let expired = codes.mint().await;
+        let expired = mint(&codes).await;
         clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
         let wrong = "0123456789abcdef".repeat(4);
 

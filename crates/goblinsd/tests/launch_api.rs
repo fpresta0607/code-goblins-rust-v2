@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use aws_lc_rs::hmac;
 use axum::{
     Router,
     body::Body,
@@ -350,6 +351,56 @@ async fn an_oversized_launch_request_is_refused_and_spends_nothing() {
 
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(f.redeem(&code).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_engine_signs_a_well_formed_nonce_with_its_token() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, OWNER_TOKEN.as_bytes());
+    let expected = hex::encode(hmac::sign(
+        &key,
+        format!("goblins-engine-proof:{nonce}").as_bytes(),
+    ));
+
+    let (status, proof) = f
+        .send(
+            "POST",
+            "/v2/engine-proof",
+            &[("Origin", ORIGIN)],
+            json!({"nonce": nonce}).to_string(),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_of(&proof), json!({"proof": expected}));
+    assert!(!holds(&proof, OWNER_TOKEN));
+    for refused in [
+        String::new(),
+        nonce[1..].to_owned(),
+        format!("{nonce}0"),
+        nonce.to_uppercase(),
+        nonce.replace('a', "g"),
+    ] {
+        let (status, _) = f
+            .send(
+                "POST",
+                "/v2/engine-proof",
+                &[("Origin", ORIGIN)],
+                json!({"nonce": refused}).to_string(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let (status, _) = f
+        .send(
+            "POST",
+            "/v2/engine-proof",
+            &[("Origin", "http://127.0.0.1:32128")],
+            json!({"nonce": nonce}).to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 struct Engine(Child);

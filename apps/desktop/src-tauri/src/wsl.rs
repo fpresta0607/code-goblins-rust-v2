@@ -712,6 +712,22 @@ pub fn launched(home: Url, answers: &Answers) -> Option<Url> {
     connection::launched(home, answers.get("code")?)
 }
 
+pub fn is_engine(answers: &Answers, from_port: Option<&str>) -> bool {
+    let (Some(expected), Some(from_port)) = (answers.get("proof"), from_port) else {
+        return false;
+    };
+    expected.len() == 64
+        && expected
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && from_port.len() == expected.len()
+        && expected
+            .bytes()
+            .zip(from_port.bytes())
+            .fold(0, |differ, (one, other)| differ | (one ^ other))
+            == 0
+}
+
 /// The shell stops only an engine it installed, and only when that engine
 /// reports no running and no queued job.
 pub fn should_stop(state: &EngineState) -> bool {
@@ -976,6 +992,13 @@ pub fn rollback_failed(detail: Option<&str>) -> Problem {
         "install-failed",
         "The new engine version did not start and the previous one could not be selected",
         detail,
+    )
+}
+
+pub fn port_taken() -> Problem {
+    Problem::new(
+        "port-taken",
+        "Another program answers on the engine's port in Windows",
     )
 }
 
@@ -1681,13 +1704,43 @@ mod tests {
 
         let answered = answers(OPEN).expect("recorded answers");
 
-        assert_eq!(answered.keys().collect::<Vec<_>>(), ["code"]);
+        assert_eq!(answered.keys().collect::<Vec<_>>(), ["code", "proof"]);
         assert!(launched(home, &answered).is_some());
         assert!(
             !recorded
                 .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
                 .any(token_shaped)
         );
+    }
+
+    #[test]
+    fn the_shell_opens_home_only_when_the_port_signs_the_nonce_as_the_engine_did() {
+        let answered = answers(OPEN).expect("recorded answers");
+        let proof = answered["proof"].clone();
+        for (case, from_port, expected) in [
+            ("the same proof", Some(proof.clone()), true),
+            ("another proof", Some(proof.replace('0', "f")), false),
+            ("upper case", Some(proof.to_uppercase()), false),
+            ("cut short", Some(proof[1..].to_owned()), false),
+            ("one more", Some(format!("{proof}0")), false),
+            ("no answer", None, false),
+        ] {
+            assert_eq!(
+                is_engine(&answered, from_port.as_deref()),
+                expected,
+                "{case}"
+            );
+        }
+        for proof in [
+            String::new(),
+            proof.to_uppercase(),
+            proof[1..].to_owned(),
+            proof.replace('a', "g"),
+        ] {
+            let lines = format!("proof={proof}\n");
+            assert!(!is_engine(&told(&lines), Some(&proof)), "{lines}");
+        }
+        assert!(!is_engine(&told("code=0\n"), Some(&answered["proof"])));
     }
 
     #[test]
@@ -1869,6 +1922,7 @@ mod tests {
             update_rolled_back(),
             rollback_failed(None),
             loopback_blocked(),
+            port_taken(),
             Problem::engine_files_missing(),
             Problem::engine_unverified(),
             Problem::start_failed(),
