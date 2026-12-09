@@ -94,6 +94,7 @@ pub fn routes() -> Router<Control> {
             get(portfolio_plans).post(submit_portfolio_plan),
         )
         .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
+        .route("/v2/portfolio/overlaps/{id}/decide", post(decide_overlap))
         .route("/v2/workers/enrollments", post(issue_worker_enrollment))
         .route("/v2/workers/{id}/revoke", post(revoke_worker))
         .route("/v2/mobile/devices", get(mobile_devices))
@@ -116,6 +117,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
         .route("/v2/tasks/{id}/checks", get(task_checks))
+        .route("/v2/tasks/{id}/edits", get(task_edits))
         .route("/v2/projects/{id}/rules", get(project_rules))
         .route(
             "/v2/projects/{id}/rules/decisions",
@@ -692,6 +694,29 @@ async fn stop_portfolio_plan(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plan": c.app.portfolio_queue.stop(id).await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlapChoice {
+    continues: String,
+    reason: String,
+}
+async fn decide_overlap(
+    State(c): State<Control>,
+    Path(id): Path<i64>,
+    Json(choice): Json<OverlapChoice>,
+) -> ApiResult<Json<Value>> {
+    let request = goblins_core::overlap::OverlapDecisionRequest {
+        overlap_id: id,
+        continues: choice.continues,
+        reason: choice.reason,
+    };
+    Ok(Json(json!({"overlap": goblins_core::overlap::decide(
+        &c.sessions.store,
+        request,
+        goblins_core::overlap::DecidedBy::Owner,
+    )
+    .await?})))
 }
 async fn issue_worker_enrollment(
     State(control): State<Control>,
@@ -1648,6 +1673,12 @@ async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Jso
 }
 async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
+}
+async fn task_edits(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    c.app.tasks.get(&id).await?;
+    Ok(Json(serde_json::to_value(
+        goblins_core::overlap::quest_edits(&c.sessions.store, &id).await?,
+    )?))
 }
 async fn project_rules(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let project = c.app.projects.get(&id).await?;

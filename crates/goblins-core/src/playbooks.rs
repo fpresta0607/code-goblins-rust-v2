@@ -322,6 +322,7 @@ pub fn instantiate(
                 "tier_floor": playbook.default_tier,
             }),
             follows: None,
+            assignment: None,
         })
         .collect();
     Ok(PlanSpec {

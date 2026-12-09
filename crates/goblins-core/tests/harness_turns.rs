@@ -1364,6 +1364,20 @@ async fn acp_sessions_receive_the_same_scoped_bridge_as_native_drivers() {
 }
 
 #[tokio::test]
+async fn acp_keeps_the_files_an_agent_reports_editing_relative_to_its_worktree() {
+    let (_root, path) = acp_fixture("edits", false).await;
+
+    let report: Value =
+        serde_json::from_slice(&fs::read(path.with_file_name("edits.json")).unwrap()).unwrap();
+
+    assert_eq!(result(&path)["state"], "completed");
+    assert_eq!(
+        report,
+        json!({"turn_id":"t1","paths":["src/form.rs","docs/new.txt","old.txt"],"is_truncated":true})
+    );
+}
+
+#[tokio::test]
 async fn acp_journals_every_session_update_as_a_typed_event() {
     let (_root, path) = acp_fixture("updates", false).await;
     assert_eq!(result(&path)["state"], "completed");
