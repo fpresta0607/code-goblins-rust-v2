@@ -1695,13 +1695,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let repository = root.path().join("repository");
         std::fs::create_dir(&repository).unwrap();
-        let initialized = std::process::Command::new("git")
-            .arg("init")
-            .arg("-q")
-            .arg(&repository)
-            .status()
-            .unwrap();
-        assert!(initialized.success());
         let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
         let projects = ProjectService::open(store, root.path().join("state"))
             .await

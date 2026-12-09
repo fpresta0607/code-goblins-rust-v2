@@ -709,35 +709,37 @@ mod tests {
             .unwrap();
     }
 
-    fn live_repository(root: &std::path::Path, files: &[(&str, &str)]) {
+    async fn live_repository(root: &std::path::Path, files: &[(&str, &str)]) {
         std::fs::create_dir_all(root).unwrap();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args([
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .args([
-                    "-c",
-                    "user.name=Goblins Fixture",
-                    "-c",
-                    "user.email=test@example.invalid",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
+        let repo = crate::workspace::Repo::checkout(root);
+        let identity = [
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Goblins Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        crate::projects::git_read(&repo, &["init", "-q", "-b", "main"], 4096)
+            .await
+            .unwrap()
+            .checked()
+            .unwrap();
         for (path, text) in files {
             std::fs::write(root.join(path), text).unwrap();
         }
-        git(&["add", "--", "."]);
-        git(&["commit", "-qm", "fixture"]);
+        crate::projects::git_read(&repo, &["add", "--", "."], 4096)
+            .await
+            .unwrap()
+            .checked()
+            .unwrap();
+        let mut commit = identity.to_vec();
+        commit.extend(["commit", "-qm", "fixture"]);
+        crate::projects::git_read(&repo, &commit, 4096)
+            .await
+            .unwrap()
+            .checked()
+            .unwrap();
     }
 
     async fn live_projects(
@@ -750,7 +752,7 @@ mod tests {
             .unwrap();
         for (id, files) in projects {
             let path = root.join(id);
-            live_repository(&path, files);
+            live_repository(&path, files).await;
             service
                 .register(crate::projects::RegisterProject {
                     id: (*id).into(),
