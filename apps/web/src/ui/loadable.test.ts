@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "../client.ts";
-import { loadableFromError, mapLoadable, ready } from "./loadable.ts";
+import { loadableFor, loadableFromError, mapLoadable, ready } from "./loadable.ts";
 
 for (const status of [404, 405, 501]) {
   test(`a ${status} answer means the engine does not serve the data yet`, () => {
@@ -24,4 +24,11 @@ test("mapLoadable maps ready data and passes every other state through", () => {
   assert.deepEqual(mapLoadable(ready([1, 2, 3]), (items) => items.length), { status: "ready", data: 3 });
   assert.deepEqual(mapLoadable<number[], number>({ status: "loading" }, (items) => items.length), { status: "loading" });
   assert.deepEqual(mapLoadable<number[], number>({ status: "unavailable" }, (items) => items.length), { status: "unavailable" });
+});
+
+test("data read for one key is never shown for another, so a reader cannot act on the last quest's state", () => {
+  const unavailable = { key: "checks:remember-me", state: { status: "unavailable" } } as const;
+  assert.deepEqual(loadableFor(unavailable, "checks:login-fix"), { status: "loading" });
+  assert.deepEqual(loadableFor(unavailable, "checks:remember-me"), { status: "unavailable" });
+  assert.deepEqual(loadableFor({ key: "plans", state: ready([1]) }, "plans"), ready([1]));
 });

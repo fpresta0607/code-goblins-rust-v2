@@ -20,6 +20,12 @@ export function loadableFromError(error: unknown): { status: "unavailable" } | {
   return { status: "error", message: failureMessage(error) };
 }
 
+export type KeyedLoadable<Data> = { key: string; state: Loadable<Data> };
+
+export function loadableFor<Data>(loaded: KeyedLoadable<Data>, key: string): Loadable<Data> {
+  return loaded.key === key ? loaded.state : { status: "loading" };
+}
+
 export function mapLoadable<Data, Mapped>(state: Loadable<Data>, map: (data: Data) => Mapped): Loadable<Mapped> {
   return state.status === "ready" ? ready(map(state.data)) : state;
 }
