@@ -138,6 +138,37 @@ test("one project's briefs are named in the line, and several are named one to a
   assert.deepEqual(briefsStopped([ATLAS_NAME, LEDGER_NAME]), { phrase: ["Briefs will no longer be sent from"], list: [ATLAS_NAME, LEDGER_NAME] });
 });
 
+const invisible = (code: number) => String.fromCodePoint(code);
+const LOOKALIKES: readonly (readonly [string, string, string])[] = [
+  ["a space before or after", " Atlas Base ", "Atlas Base"],
+  ["a run of spaces", "Atlas   Base", "Atlas Base"],
+  ["a no-break space", `Atlas${invisible(0xa0)}Base`, "Atlas Base"],
+  ["a zero-width joiner", `Atlas${invisible(0x200d)} Base`, "Atlas Base"],
+  ["a combining grapheme joiner", `At${invisible(0x34f)}las Base`, "Atlas Base"],
+  ["a blank braille pattern", `Atlas${invisible(0x2800)} Base`, "Atlas Base"],
+  ["a hangul filler", `Atlas Base${invisible(0x3164)}`, "Atlas Base"],
+  ["a variation selector", `Atlas${invisible(0xfe0f)} Base`, "Atlas Base"],
+  ["a supplementary variation selector", `Atlas${invisible(0xe0100)} Base`, "Atlas Base"],
+];
+
+for (const [name, first, second] of LOOKALIKES) {
+  test(`two names that differ only by ${name} each show their id`, () => {
+    const named = projectNames([
+      { id: "first", name: first, may_send: false },
+      { id: "second", name: second, may_send: false },
+    ]);
+    assert.deepEqual([named.get("first")?.tell, named.get("second")?.tell], ["first", "second"]);
+  });
+}
+
+test("names that read differently show no id", () => {
+  const named = projectNames([
+    { id: "first", name: "Atlas Base", may_send: false },
+    { id: "second", name: "Atlas Bases", may_send: false },
+  ]);
+  assert.deepEqual([named.get("first")?.tell, named.get("second")?.tell], [undefined, undefined]);
+});
+
 test("a name holding a comma stays one name", () => {
   const joined = { name: `${ATLAS.name}, ${LEDGER.name}` };
   assert.deepEqual(briefsSent([joined, LEDGER_NAME], PROVIDER_NAME).list, [joined, LEDGER_NAME]);

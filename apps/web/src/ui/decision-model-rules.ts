@@ -10,7 +10,12 @@ export type Direction = "down" | "up";
 export type ListedLine = { phrase: Phrase; list: readonly Name[] };
 export type CardChange = ListedLine & { kind: "model" | "keep" | "cap" | "sent" | "stopped" | "none"; isOverCeiling?: boolean };
 
-const ZERO_WIDTH = /[\u200b-\u200d]/g;
+const NO_VISIBLE_MARK = /[\u034f\u200b-\u200d\u2800\u3164\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+const SPACE_RUN = /[ \u00a0]+/g;
+
+function readsAs(name: string): string {
+  return name.replace(NO_VISIBLE_MARK, "").replace(SPACE_RUN, " ").trim();
+}
 
 function stepFrom(steps: readonly number[], value: number, direction: Direction): number | undefined {
   return direction === "down" ? steps.filter((step) => step < value).at(-1) : steps.find((step) => step > value);
@@ -87,10 +92,9 @@ export function providerName(model: DecisionModel): Name | null {
 }
 
 export function projectNames(projects: readonly ProjectGrant[]): ReadonlyMap<string, Name> {
-  const bare = (name: string) => name.replace(ZERO_WIDTH, "");
   return new Map(
     projects.map((project) => {
-      const isAlike = projects.some((other) => other.id !== project.id && bare(other.name) === bare(project.name));
+      const isAlike = projects.some((other) => other.id !== project.id && readsAs(other.name) === readsAs(project.name));
       return [project.id, isAlike ? { name: project.name, tell: project.id } : { name: project.name }];
     }),
   );
