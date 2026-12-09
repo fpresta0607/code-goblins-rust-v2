@@ -90,6 +90,10 @@ pub fn connect(path: &Path) -> Result<Connection> {
     Ok(record)
 }
 
+pub fn serves(record: &Connection, page: &Url) -> bool {
+    page.origin().ascii_serialization() == format!("http://{}", record.address)
+}
+
 pub fn home(record: &Connection) -> Result<Url> {
     let origin = format!("http://{}", record.address);
     let response = connection::client()?
@@ -152,6 +156,29 @@ mod tests {
         assert!(request.starts_with("post /v2/launch-code "), "{request}");
         assert!(request.contains(&format!("\r\norigin: http://{address}\r\n")));
         assert!(request.contains(&format!("\r\nx-goblins-token: {instance}\r\n")));
+    }
+
+    #[test]
+    fn a_record_serves_only_the_page_of_its_own_address() {
+        let record = Connection {
+            protocol_version: 1,
+            address: "127.0.0.1:4729".parse().unwrap(),
+            instance: "11111111-1111-4111-8111-111111111111".into(),
+            pid: 1,
+        };
+        for (page, expected) in [
+            ("http://127.0.0.1:4729/#shell", true),
+            ("http://127.0.0.1:4729/v2/health", true),
+            ("http://127.0.0.1:4730/", false),
+            ("http://localhost:4729/", false),
+            ("https://127.0.0.1:4729/", false),
+        ] {
+            assert_eq!(
+                serves(&record, &Url::parse(page).unwrap()),
+                expected,
+                "{page}"
+            );
+        }
     }
 
     #[test]

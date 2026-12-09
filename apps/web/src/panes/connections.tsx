@@ -16,6 +16,7 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
+import { canFramePreview } from "../preview-frame";
 import {
   Empty,
   ErrorText,
@@ -1293,7 +1294,8 @@ export function BrowserPane({ view, project }: PaneProps) {
         </Empty>
       ) : profile.kind === "preview" &&
         url &&
-        url.origin !== window.location.origin ? (
+        url.origin !== window.location.origin &&
+        canFramePreview(url) ? (
         <>
           <div className="browser-address">
             <span>{url.href}</span>

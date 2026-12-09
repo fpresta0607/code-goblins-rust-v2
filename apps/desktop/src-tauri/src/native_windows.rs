@@ -42,7 +42,8 @@ use windows_sys::{
                 SERVICE_QUERY_STATUS,
             },
             SystemInformation::{
-                GetSystemDirectoryW, GetSystemWindowsDirectoryW, GetTickCount64, OSVERSIONINFOW,
+                ComputerNameDnsHostname, GetComputerNameExW, GetSystemDirectoryW,
+                GetSystemWindowsDirectoryW, GetTickCount64, OSVERSIONINFOW,
             },
             Threading::{
                 CreateMutexW, GetExitCodeProcess, INFINITE, ReleaseMutex, WaitForSingleObject,
@@ -68,6 +69,7 @@ const RUN_ONCE_READ_LIMIT: usize = 1024;
 const DIRECTORY_LIMIT: usize = 1024;
 const PREPARATION_MUTEX: &str = r"Local\CodeGoblinsWindowsPreparation";
 const ADMINISTRATORS_ONLY: &str = "D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
+const BROWSER_OPEN_MASK: u32 = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(iter::once(0)).collect()
@@ -392,13 +394,23 @@ pub fn elevate(owner: Option<isize>, step: setup::Step) -> Ended {
     ended
 }
 
+pub fn machine_name() -> Option<String> {
+    let mut name = vec![0u16; DIRECTORY_LIMIT];
+    let mut length = u32::try_from(name.len()).ok()?;
+    // SAFETY: the buffer is writable for the length passed with it, which the call updates.
+    let is_read =
+        unsafe { GetComputerNameExW(ComputerNameDnsHostname, name.as_mut_ptr(), &mut length) } != 0;
+    let length = usize::try_from(length).ok()?;
+    (is_read && length < name.len()).then(|| String::from_utf16_lossy(&name[..length]))
+}
+
 pub fn open_in_browser(address: &BrowserAddress) -> bool {
     let verb = wide("open");
     let file = wide(address.as_str());
     let _apartment = Apartment::enter();
     let mut execute = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC,
+        fMask: BROWSER_OPEN_MASK,
         lpVerb: verb.as_ptr(),
         lpFile: file.as_ptr(),
         nShow: SW_SHOWNORMAL,
@@ -619,6 +631,15 @@ mod tests {
             SetFileSecurityW(target.as_ptr(), DACL_SECURITY_INFORMATION, descriptor);
             LocalFree(descriptor);
         }
+    }
+
+    #[test]
+    fn the_browser_is_asked_without_a_dialog_from_a_background_thread() {
+        assert_eq!(
+            BROWSER_OPEN_MASK,
+            SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            "a missing default browser must fail quietly, not raise a system dialog"
+        );
     }
 
     #[test]
