@@ -6,6 +6,7 @@ use crate::{
     checking::CheckingTier,
     gates::{CommitRequest, CriticalMergeRefused, MergeRequest, RunGate, ShipRequest},
     projects::{ManagedWorktree, bounded_text, git_read, validate_id},
+    shows::visible,
     state::{Result as StateResult, Schema, StateError},
     task_checks::{CheckOutcome, QuestChecks},
     workspace,
@@ -874,7 +875,7 @@ impl TaskService {
                     Ok(Some(event)) => event,
                     Ok(None) => continue,
                     Err(error) => Event::Retry {
-                        note: clip(&format!("{error:#}"), MAX_NOTE_BYTES),
+                        note: clip(&visible(&format!("{error:#}")), MAX_NOTE_BYTES),
                     },
                 },
             };

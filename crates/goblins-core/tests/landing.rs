@@ -83,7 +83,7 @@ if args[:2]==['pr','view']:
  pr=find(args[2])
  if pr is None: fail('fixture: no pull request')
  save()
- if pr['branch'] in state.get('failing_views',[]): fail('fixture: the host did not answer')
+ if pr['branch'] in state.get('failing_views',[]): fail('fixture: the host\u202e did not\u2028answer\x1b')
  print(json.dumps({key:pr.get(key) for key in option('--json').split(',')}))
 elif args[:2]==['pr','create']:
  branch=option('--head')
@@ -752,18 +752,9 @@ async fn landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_conf
 ) {
     let task = fixture.ready(PLANNED).await;
     let worktree = task.worktree.unwrap();
-    fs::write(
-        fixture.source.join(".git/info/exclude"),
-        "local.env
-",
-    )
-    .unwrap();
-    fs::write(
-        worktree.path.join("local.env"),
-        "only copy
-",
-    )
-    .unwrap();
+    fs::write(fixture.source.join(".git/info/exclude"), "*.env\n").unwrap();
+    fs::write(worktree.path.join("local.env"), "only copy\n").unwrap();
+    fs::write(worktree.path.join("hidden\u{202e}vne.env"), "a copy\n").unwrap();
     fixture
         .tasks
         .land(
@@ -794,10 +785,13 @@ async fn landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_conf
         "{refused:#}"
     );
     assert!(other.to_string().contains("local.env"), "{other:#}");
+    assert!(
+        refused.to_string().contains("hiddenvne.env") && !refused.to_string().contains('\u{202e}'),
+        "{refused:#}"
+    );
     assert_eq!(
         fs::read_to_string(worktree.path.join("local.env")).unwrap(),
-        "only copy
-"
+        "only copy\n"
     );
     assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
     let removed = fixture
@@ -1145,7 +1139,9 @@ async fn an_error_before_a_step_acts_is_retried_and_not_a_failure(fixture: Fixtu
         waiting
             .note
             .as_deref()
-            .is_some_and(|note| note.contains("did not answer")),
+            .is_some_and(|note| note.contains("the host did not answer")
+                && !note.contains('\u{202e}')
+                && !note.contains('\u{1b}')),
         "{waiting:?}"
     );
     assert_eq!(landed, EntryState::Landed);
@@ -1184,7 +1180,9 @@ async fn one_projects_stuck_merge_queue_does_not_stop_another_projects_train(fix
         stuck
             .note
             .as_deref()
-            .is_some_and(|note| note.contains("did not answer")),
+            .is_some_and(|note| note.contains("the host did not answer")
+                && !note.contains('\u{202e}')
+                && !note.contains('\u{1b}')),
         "{stuck:?}"
     );
     assert!(stuck.deadline_ms.is_some());

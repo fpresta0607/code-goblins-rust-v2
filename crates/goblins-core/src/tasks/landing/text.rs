@@ -1,4 +1,4 @@
-use crate::shows::is_hidden;
+use crate::{shows::visible, tasks::clip};
 
 pub(super) const MAX_TITLE_BYTES: usize = 256;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -11,25 +11,6 @@ const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
 
 fn is_word(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_'
-}
-
-pub(super) fn visible(value: &str) -> String {
-    value
-        .chars()
-        .filter_map(|character| match character {
-            character if !is_hidden(character) => Some(character),
-            character if character.is_whitespace() => Some(' '),
-            _ => None,
-        })
-        .collect()
-}
-
-pub(super) fn clipped(value: &str, limit: usize) -> String {
-    let mut end = value.len().min(limit);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_owned()
 }
 
 fn push_word(text: &mut String, word: &mut String) {
@@ -78,7 +59,7 @@ pub(super) fn title(raw: &str, task_id: &str) -> String {
     let line = visible(raw.split(LINE_BREAKS).next().unwrap_or_default());
     match line.trim() {
         "" => format!("Goblins task {task_id}"),
-        line => clipped(&without_references(line), MAX_TITLE_BYTES),
+        line => clip(&without_references(line), MAX_TITLE_BYTES),
     }
 }
 
@@ -87,7 +68,7 @@ pub(super) fn body(raw: &str) -> String {
         .split('\n')
         .map(|line| without_references(&visible(line)))
         .collect();
-    clipped(&lines.join("\n"), MAX_BODY_BYTES)
+    clip(&lines.join("\n"), MAX_BODY_BYTES)
 }
 
 #[cfg(test)]
