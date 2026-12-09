@@ -27,7 +27,7 @@ export function Tile({ tileId, lead, name, detail, action, children, footer, tit
       data-tile-id={tileId}
       tabIndex={tileId === undefined ? undefined : -1}
       onKeyDown={onKeyDown}
-      className="tile-focus relative grid grid-tile min-h-0 min-w-tile bg-canvas"
+      className="tile-focus relative grid grid-tile min-h-0 min-w-tile"
     >
       <header {...titleDrag} className={joinClasses("flex items-center gap-2 pt-2 pr-2 pl-3", titleDrag && "cursor-grab touch-none")}>
         <span className="grid flex-none place-items-center text-muted">{lead}</span>

@@ -159,7 +159,7 @@ Shared primitives live in `apps/web/src/ui`, and each one appears in the gallery
 A feature composes primitives; it does not restyle them.
 A new primitive needs a gallery entry and a line in this file's rules if it adds one.
 
-Not part of the design: tab-docked panes, a background illustration behind working panes, keycap tabs, status pills, the Arcade and Minimal appearance switch, 3D-rendered goblin loops, and the pixel crew sheet.
+Not part of the design: tab-docked panes, a picture behind code, a terminal or a diff, keycap tabs, status pills, the Arcade and Minimal appearance switch, 3D-rendered goblin loops, and the pixel crew sheet.
 
 ## How to change the UI
 

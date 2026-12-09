@@ -172,7 +172,7 @@ try {
   await expect(heroField).toBeFocused();
   assert.equal(posts("/v2/away/on").length, 1, "Shift Tab turns Away on through the engine once");
   await expect(awayRow("Away")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator('[data-feature="home"]')).toHaveClass(/wall-away/);
+  await expect(page.locator('[data-feature="wall"]')).toHaveAttribute("data-scene", "afk");
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /waiting/ })).toHaveCount(0);
   await expect(page.locator('[data-feature="alert"]')).toHaveCount(0);

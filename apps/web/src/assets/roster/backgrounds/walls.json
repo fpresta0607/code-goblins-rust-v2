@@ -1,0 +1,38 @@
+{
+  "workshop-regular.webp": {
+    "theme": "night",
+    "scene_sha256": "340254f8a3bcf02dec2c77418fd5af5fad07c79b4decfdfd77036442272980dc",
+    "veil": "workshop-regular-veil.png",
+    "veil_sha256": "9b1745fcaad19df8dc0e72f73a16b2a556536e93c724943b32f80f240698ddf5",
+    "tokens": {
+      "--color-canvas": "#100b36",
+      "--color-text": "#f3f1ff",
+      "--wall-veil-top": "70%",
+      "--wall-veil-foot": "30%"
+    }
+  },
+  "workshop-working.webp": {
+    "theme": "night",
+    "scene_sha256": "793e5e7e94f3778dfa829a531e1284a615bdec9f93afd99d6b6ec5871a673198",
+    "veil": "workshop-working-veil.png",
+    "veil_sha256": "61de946fe8cf7aca1505ccb6a0674773a47b5beb983837fd4bf875c848caeda5",
+    "tokens": {
+      "--color-canvas": "#100b36",
+      "--color-text": "#f3f1ff",
+      "--wall-veil-top": "70%",
+      "--wall-veil-foot": "30%"
+    }
+  },
+  "workshop-afk.webp": {
+    "theme": "night",
+    "scene_sha256": "d634baae2237b361dfa0b1817eca93e839de6146b56a1ab983a93347ccc92e20",
+    "veil": "workshop-afk-veil.png",
+    "veil_sha256": "a3eb44982755a019bf587e6d7b1bbaf0979aecbfdae8ea944f1164f73c4ec6f6",
+    "tokens": {
+      "--color-canvas": "#100b36",
+      "--color-text": "#f3f1ff",
+      "--wall-veil-top": "70%",
+      "--wall-veil-foot": "30%"
+    }
+  }
+}
