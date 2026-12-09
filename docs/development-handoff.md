@@ -1159,6 +1159,74 @@ Each step leaves a picture or a recording and a record in the engine, and each g
 
 For the owner, with the recommendation: Tailscale required for the gates, with his own proxy left as a documented unassisted way; the phone as the owner's phone and not per-project grants; no text in a push; terminal typing and approvals allowed from the phone, with a biometric check left for 2.1; seven days idle and thirty absolute; the `tailscale serve` command shown and never run for him; the QR crate in the lock file; a thirty second grace before a card buzzes the phone; recordings kept out of the public repository; and renaming the machine before certificates are turned on.
 
+## Design for the context layer
+
+Made from the code at `4d46f70` on December 9 by a read-only audit and design pass for gates D02 to D09, after the owner moved the Redis context layer into 2.0 and asked whether goblins share what they learn; none of it is built.
+It adopts the lean prompt design and the retention design above where they overlap, and uses a token budget where they use bytes.
+What reaches a session today, which is the forgetting the owner worries about.
+Plan and Implement prompts carry every note frozen when the task was created, sorted by title and cut at 32 KiB with no notice (`tasks.rs` 628 to 636, 2375 to 2376); Repair, Review and follow-up prompts carry none (2377 to 2378, 2394 to 2402).
+A note a sibling writes after a task was created reaches that task only if its goblin calls `goblins_context_list`.
+No code reaches any prompt, and `goblins_repository_search` searches the stage's worktree project (`bridge.rs` 818, `tasks.rs` 1377 to 1383), which is never indexed, so a goblin gets no hit at all, keyword or semantic.
+The CEO's project returns hits only after the owner presses refresh, and any new commit makes the index stale until the next press (`repository_index.rs` 221, 284 to 288).
+`goblins_orchestration_current` from a stage is scoped to its own worktree project too (`bridge.rs` 196 to 197), so a goblin sees its own sessions and not where its siblings work.
+Redis serves a 15 second copy of the orchestration snapshot and the semantic half of repository search, and nothing a session starts with comes from it.
+Nothing records who wrote a note, what a prompt dropped or what other goblins are editing.
+
+The gates, each with what is missing.
+D02: a search hit is only a path and an excerpt (`repository_index.rs` 29 to 33), with no commit, blob, line range or digest, and notes have no author or origin.
+D03: the HNSW index is built, written with an expiry and searched by scope (`semantic_index.rs` 239 to 321), but the index key never expires, `maxmemory` is never read and the throughput evidence is forty searches; its result can be repeated now.
+D04: a loopback embedding client with the model's digest checked before and after each use (63 to 140), set only by environment variables that the desktop app never sets; its recorded result stands for the code it ran.
+D05: project filter, scope tag, HEAD checked before and after a search, and the model and dimension in the index name; nothing tests a changed model or dimension, two projects on live Redis, or an archived project's cached snapshot.
+D06: a keyword page with five places kept for semantic hits (353 to 367, 513 to 537); notes are keyword only, the two lists are not merged by rank and there is no labelled corpus.
+D07: a silent byte cut, a refusal over 256 KiB, follow-ups sent away from a session that is 80 percent full, and compaction events parsed and logged with nothing reacting; no test.
+D08: cached values live 15 seconds and are checked against a digest and revision held in SQLite, with a live test of expiry, eviction, poisoned values, a killed client and a paused server; nothing tests the semantic side, where vectors expire after an hour while the manifest stays.
+D09: six raw counters at `GET /v2/orchestration/diagnostics`; no rate, no latency, no embedding health and no history.
+`release-validation.yml` lines 55 to 98 still run both live Redis tests on every pull request that touches `crates/**`, but a pull request run checks out GitHub's merge commit, which is never in the release line.
+To record on a real commit: `gh workflow run release-validation.yml --ref feat/v2-integration -f qualification=local-embeddings`, taking the sha from the run's line "Redis qualification source commit".
+The owner's Ubuntu has no Redis and no embedding runtime, nothing listens on their ports, and the Ollama on his Windows side holds no embedding model and cannot be reached from WSL as his networking is set, so on his machine the layer serves keyword only until he installs both inside WSL.
+
+Decisions, each for the owner to overrule.
+One call, `ContextService::retrieve`, serves prompts, tools and routes, so "the same call and no error without Redis" is a property of one function with a test.
+SQLite owns every text and source, and Redis holds only ids, vectors and copies, each with a TTL, so losing Redis loses no fact.
+Keyword and semantic results are merged by reciprocal rank with keyword rank breaking ties, which keeps the leading exact match and needs no score calibration.
+An item goes into a prompt whole or is left out by id, because half a note misleads more than a missing one.
+Tokens are estimated as bytes divided by four and the prompt says it is an estimate, which avoids a tokenizer dependency.
+Code is served only from an index built at the stage's base commit, so a goblin never reads another revision as its own.
+There is one agent note per task, which later stages of that task update, so notes grow with the work and not with each turn.
+A test that fails the build stops the approval and lease modules from reading the cache or a context pack.
+
+Steps, each mergeable alone, tests first; steps 0, 1 and 2 can run together, then 3, then 4 and 5, then 6 and 7, and 8 any time after 3.
+
+0. Record D03 and D08 with the dispatch command above.
+1. Writers and Redis facts in `redis_cache.rs`: `put_value` and `put_vectors` become the only writers and take a TTL of one second to seven days, `ensure_index` records each index in `redis_indexes_v1`, and `facts()` reads the server and memory information.
+   Tests: `ttl_refuses_zero_and_over_a_week`, and in `tests/context_cache_boundary.rs` `only_redis_cache_writes_redis` and `no_authority_module_reads_the_cache`, the second over `gates.rs`, `controller.rs`, `resources.rs`, `portfolio_queue.rs`, `away.rs`, `harness/permission.rs` and the worker ledger.
+2. Notes as records, a second migration in `projects.rs` and `bridge.rs`: the author comes from who is calling and never from an argument, existing agent notes are marked as such, a write past 64 notes is refused naming the oldest unpinned agent notes, a unique index allows one agent note per task, and `.goblins/notes/*.md` is read at the base commit and is read-only in Goblins.
+   Tests in `tests/project_notes.rs`: `agent_notes_are_marked_capped_and_one_per_task`, `a_stage_cannot_write_as_the_owner`, `repository_notes_are_read_at_the_base_commit`.
+3. `context.rs`: code split into line-aligned chunks in `repository_chunks_v1` shared by both searches, note vectors under their own scope, and the pure functions `fuse` and `pack`.
+   Tests: `fusion_keeps_the_leading_exact_match_and_adds_semantic_only_items`, `pack_keeps_items_whole_and_lists_what_it_stowed` exhaustive to six items, `retrieval_is_keyword_only_and_errorless_without_redis`, `retrieval_reports_the_reason_when_redis_refuses`, `every_code_item_reproduces_from_git_show`.
+4. The pack at session start, in `tasks.rs`, `bridge.rs` and the web: Plan, Implement, Repair and follow-ups get a pack built from the title, goal and plan, Review gets only notes the owner pinned, `context_packs_v1` records each pack, every item carries a one line source header, the prompt ends with what was left out, the quest card shows which mode served it, the tokens used and what was dropped, the search tools resolve to the stage's source project, and the tools `goblins_context_get` and `goblins_context_pack` are added.
+   Tests: `a_stage_prompt_names_every_source_and_what_was_left_out`, `a_goblin_searches_its_source_project_not_its_worktree`, `the_quest_says_which_notes_were_dropped`.
+5. Index upkeep in `repository_index.rs`, `semantic_index.rs` and `application.rs`: an opted-in project is indexed again when HEAD moves, at task creation or landing, one build at a time; vectors live 24 hours, and past their expiry the search reports `vectors_expired` and queues a rebuild.
+   Tests: `an_opted_in_project_reindexes_when_head_moves`, and live `live_expired_vectors_fall_back_with_the_reason`, `live_changed_model_or_dimension_never_reads_the_old_index`, `live_two_projects_never_share_semantic_hits`.
+6. Detection and health in `context_probe.rs`, `api.rs`, `catalog/context-hints.json` and Settings: environment variables still override, otherwise the probe looks on loopback for Redis 8 with search and for an embedding runtime's model list at start, every five minutes and when Settings refreshes; the hint lines are data, and the probe starts no process.
+   Tests: `health_is_keyword_only_with_one_hint_when_nothing_runs`, `the_probe_module_spawns_no_process`, `health_reply_parses_against_the_web_contract`, and live `live_health_reports_hybrid_rates_and_latency`.
+7. Compaction recovery in `harness/acp.rs` and `tasks.rs`: a compaction event on a task's turn posts one task message pointing at `goblins_context_pack`, and the next prompt repeats the pack.
+   Test with the stand-in agent: `a_compaction_brings_back_the_stage_pack_once`.
+8. A labelled corpus in `tests/fixtures/retrieval/` of 40 files and 24 queries (identifiers, paraphrases and cross-project negatives), with `live_recall_and_latency_on_the_labeled_corpus` and `live_eight_clients_search_while_one_rebuilds` added to the workflow's embeddings step.
+
+Meeting the line-level edit record: the context layer stores and caches no edits; the assignment worker owns `chat_edits_v1` and one read function for pending edits by project and paths, `retrieve` renders its results as `work` items within a 400 token share and adds under any code item it overlaps who has pending changes at which lines, and the per-session digest of open quests is rendered inside the pack and not as a second list; until that function lands `work` is empty, so step 4 does not wait.
+
+Shapes.
+`RetrieveRequest` is `{project_id, revision, query, budget {notes: 4000, code: 3600, work: 400}, exclude: [id]}`.
+`ContextPack` is `{pack_id, served_by: hybrid | keyword, fallback: null | redis_absent | redis_error | busy | timeout | model_absent | model_changed | dimension_changed | vectors_expired | index_stale, revision, used_tokens, budget_tokens, timings_ms {keyword, embed, knn, total}, items: [{kind: note | code | work, leg: pinned | keyword | semantic | both, tokens, text, source}], stowed: [{kind, id, tokens, reason: "budget"}]}`.
+A note's source is `{note_id, author: owner | ceo | agent, task_id, goblin, origin: local or a repository path at a commit, updated_at_ms, sha256}`, a code item's is `{path, commit, blob, start_line, end_line, sha256}`, and a work item's is `{task_id, goblin, path, ranges, as_of_ms}`.
+Tables: `context_entries_v1` gains author, task, goblin, pinned, origin and digest with one agent note per project and task; `repository_chunks_v1` is a full-text table of project, path, blob, start line, end line and body; `context_packs_v1(task_id, stage_id, chat_id, pack_json, compactions, created_at_ms)`; `redis_indexes_v1(name, model, dimension, created_at_ms, last_used_ms)`; and `context_samples_v1(day, leg, count, errors, p50_ms, p95_ms)` kept 90 days.
+`GET /v2/context/health` answers `{serving, line, redis {state: absent | found | in_use | refused, port, version, maxmemory, policy, used_bytes, reason}, embedding {state, model, digest, dimension, reason}, rates {cache_hit, hybrid_share, semantic_added}, latency_ms {keyword, embed, knn, total: {p50, p95}}, window}`, and `GET /v2/tasks/{id}/context` answers the packs without their text.
+An item's header reads like `[code src/tasks.rs:628-636 at 1a2b3c4, keyword and semantic]`, and the footer names what was left out for the estimated budget and the tool that reads one.
+
+A stand-in cannot prove HNSW ranking, eviction under a memory limit, reconnect after a pause, throughput with several clients, a real model's identity and dimension, recall, embedding latency or a real agent's compaction; the workflow's dispatch records all but the last, and the owner's machine then needs two checks only, Settings saying what serves after he installs, and one live compaction with a signed-in agent.
+For the owner, with the recommendation: a Redis found on the usual port is used only after one press, since his projects' containers may own it; an installed embedding model is used when exactly one is installed, pinned at first use, with a switch; both run inside WSL; the embedding model is the small one CI has qualified; a session starts with about 8,000 estimated tokens of context; at 64 notes a write is refused rather than a note archived silently; and indexing is asked once when a project is added, on by default.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
