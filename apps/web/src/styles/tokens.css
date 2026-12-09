@@ -56,7 +56,7 @@
   --copied-note-stay: 2000ms;
 
   /* Semantic: night theme (default) */
-  color-scheme: dark;
+  color-scheme: dark !important;
   --color-canvas: var(--night-950);
   --color-sunk: var(--night-975);
   --color-surface: var(--night-800);
@@ -141,16 +141,19 @@
   --diagram-width: 520px;
   --diagram-min-width: 448px;
   --crew-square: 136px;
+  --qr-size: 192px;
   --crew-step-height: 2lh;
   --phone-width: 390px;
   --browser-page-min-height: 240px;
+  --site-card-width: 220px;
+  --address-min-width: 240px;
   --bars-width: 360px;
   --scene-height: 720px;
   --scene-height-tall: 1000px;
 }
 
 [data-theme="light"] {
-  color-scheme: light;
+  color-scheme: light !important;
   --color-canvas: var(--cream-50);
   --color-sunk: var(--cream-100);
   --color-surface: var(--white);

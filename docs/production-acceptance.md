@@ -4,8 +4,9 @@ Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
 On December 9 he narrowed two requirements for the 2.0 release: which agents must pass a live qualification, under B02, and when the macOS installer joins the stable release, under H05.
-The same day he moved the Redis context layer (D02 to D06, D08 and D09) and mobile (H01 to H04) into 2.0, and named distributed execution for 2.1.
-The December 6 list had 79 gates; 64 of them are required for v2.0 and 15 are deferred until after the release.
+The same day he moved the Redis context layer (D02 to D06, D08 and D09), mobile (H01 to H04) and the browser profile that keeps his sign-ins (E06) into 2.0, and named distributed execution for 2.1.
+The December 6 list had 79 gates; 65 of them are required for v2.0 and 14 are deferred until after the release.
+Two gates were added on December 9 for a goblin's own screen (E12 and E13), which makes 67 for v2.0.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -65,6 +66,7 @@ Every integration point is an open standard pinned to a version, and Goblins own
 | Streaming to the UI | AG-UI events | The mapping from ACP updates to AG-UI events, and replay |
 | Generated UI | A2UI | The allowlisted Goblins catalog |
 | Turn records | OpenTelemetry generative AI names | The local turn record and stall detection |
+| Computer use | Model Context Protocol tools through the engine's bridge, mobile-mcp for emulators | The goblin screen, the record of every action and the stop |
 | Terminals and processes | Herdr Core | Nothing |
 
 A pinned version moves only together with a passing qualification run, so an upstream change cannot break a working install.
@@ -80,9 +82,12 @@ Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the app prepares on its first launch.
 Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
 On Windows the engine uses the owner's existing Ubuntu distribution in WSL2, and the app's first launch sets one up when none exists.
-Browser control in 2.0 is a connector like any other: Playwright MCP by default, headless with an isolated profile and shown in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
+Browser control in 2.0 is a connector like any other, Playwright MCP by default, driving a Chromium that Goblins installs itself, pinned and the same on every platform, shown live in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
+Each project has its own browser profile, which keeps the owner's sign-ins between sessions, is never his own browser's profile and is never shared between projects.
+A goblin acts on a site in that browser only after the owner has allowed that site for that project, sign-in pages and password fields are the owner's to fill, and no goblin is ever handed a cookie, a stored sign-in or the profile's files.
 Neither needs a browser extension, and neither is treated as a security boundary.
-Control of the owner's whole desktop is after 2.0.
+A goblin's own screen is in 2.0: an application a goblin starts runs on a display of its own and never on the owner's.
+Control of the owner's own applications, with his permission for each application, is the first item for 2.1.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
 A per-use key such as OpenRouter is used through an agent that accepts any provider, and is never forced into an agent that runs on a subscription.
 A per-use key never runs a model above the owner's price ceiling unless he chose that model himself.
@@ -121,7 +126,7 @@ No independent cloud spend, credentials or subscription entitlements are inferre
   Paid reference connectors such as Mobbin and 21st are optional: when one is missing the stage uses the free sources and tells the owner in one line what the connector would add.
 - [ ] A05 AFK toggle, authority boundaries and return reports.
 - [ ] A06 Scheduled asks, missed-run recovery and recurring work.
-- [ ] A07 Pause, resume, switch, steer and recover agents without losing work.
+- [ ] A07 Pause, resume and recover a task without losing work, and move a stalled task to another agent in the same worktree.
 - [ ] A08 Root-issue detection, escalation and progress monitoring.
 
 Acceptance: three registered projects, one builder slot, a blocked owner question and another eligible task.
@@ -154,7 +159,7 @@ Turning Away off saves the return report before the switch flips: what finished,
 A change arrives at the CEO as a request through the owner's API, which it confirms with the owner in their conversation before acting, and the report also lists everything done through the owner's API while Away was on.
 A switch state that cannot be read is an error, never off: nothing is decided or landed until the owner resets it.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
-A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
+A root issue is a failure that recurs in two quests of one project: it is filed once as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and adds to it instead of filing another.
 Each goblin gets a stable generated name, shown with its quest, its repository and its harness.
 A stage marked to loop repeats in a fresh session until the engine's own run of the checks passes, and stops at its pass, token or time limit, after three failed passes in a row, or on a pass that changed nothing; its card says "checks passed", never "verified".
 The CEO and the Usage tile read stalls, slow turns, tool error rates and cost from the turn record, never from the screen.
@@ -166,7 +171,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 - [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
-- [ ] B06 Complete V1 smart-routing classifications.
+- [ ] B06 V1's eleven task classes in routing: scout, mechanical, implementation, architecture, review, verification, debug, migration, deployment, security and rescue.
 - [ ] B07 JEV classification, triage, evaluation and bounded spending.
 - [ ] B08 Model and reasoning-effort selection.
 - [ ] B09 Persistent permission requests, approval and cancellation.
@@ -230,6 +235,7 @@ A stage's card shows what the stage needs against the model it was routed to.
   An uncertain invocation blocks dispatch.
   A failed or cancelled invocation requires a fresh owner resume decision.
   Never simulate live steer by injecting arbitrary text into a terminal.
+  Send now is offered only for an agent that advertises input during a turn over ACP; for any other agent the message queues and the composer says so.
 - [ ] C08 Bash, shell and PowerShell execution with explicit authorization.
 - [ ] C09 Persistent drafts and conversation search.
 
@@ -251,7 +257,7 @@ V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking
 ### D. Memory and shared context
 
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
-- [ ] D02 Warm/cold retrieval with exact source provenance.
+- [ ] D02 Retrieval with exact source provenance: every hit carries its project, path, commit and line range, and a query returns the same hits from Redis and from SQLite.
 - [ ] D03 Redis 8 HNSW vector index and shared cache.
 - [ ] D04 Local embedding provider with configurable model.
 - [ ] D05 Project, revision and embedding-model isolation.
@@ -265,7 +271,7 @@ Preserve original ruling bytes, project boundaries, retention and expiry, and pi
 Return only current authorized durable records.
 Project notes can be kept in an opt-in folder of the repository, so they travel between machines with Git.
 A note an agent wrote is marked as such, the number of notes per project is capped, and the owner is told when the prompt budget dropped any.
-Verify semantic recall and latency against a labeled corpus, with no external calls by default.
+Verify semantic recall and latency against a labeled corpus committed with the tests, with no external calls by default: the recall at ten and the slowest tenth of response times are recorded with the corpus at its first measured run, and a later run fails when recall falls below that record or latency rises above it.
 Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation.
 Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation.
 Require live Redis 8 and multi-client latency and throughput qualification separately from inert cache fixtures.
@@ -280,15 +286,25 @@ Test single-machine operation without Redis.
 - [ ] E01 Tauri native shell and system tray.
 - [ ] E02 Tiles that split, resize, maximize and swap by dragging.
   One Crew tile shows every goblin as a square, so twenty at once can be watched together, and a square opens that goblin's tile.
-- [ ] E03 Mobbin-informed component and layout review.
+- [ ] E03 A recorded review of every tile and card kind against the reference screens `DESIGN.md` names, each finding fixed or waived by the owner.
 - [ ] E05 Editable Git diffs and inline review.
-- [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
+- [ ] E06 A browser profile per project that keeps the owner's sign-ins and is shared by him and the goblins he allows.
+- [ ] E07 Browser tile: a slim browser with tabs and an address line, the goblin's live browser with take control, and a live preview of a local site.
+  The tile has back, forward, reload and the address in one line at its top.
+  A local site of the project updates in the tile as a goblin's edits land, so the owner can ask for a change in the chat and watch it arrive beside it.
+  With no page open the tile shows a card for each running local site, with its name, its project, the goblins working on it and a picture of its first screen.
 - [ ] E08 Native Command Center component annotations and agent feedback.
   A plan review card takes notes on a phrase, a part of a diagram and a point on a picture, typed or dictated, and returns them to the goblin that asked.
 - [ ] E09 Image display and generated artifacts.
-  Pictures, charts, tables and files a goblin produces render in the stream and open in a tile, in both themes.
+  Pictures, charts, tables and files a goblin produces open in their own tile, in both themes; drawing them in the stream is C03.
   Image editing stays after 2.0.
 - [ ] E10 Original Goblin art, light and dark themes, and reduced-motion support.
+- [ ] E12 A goblin screen: an application a goblin starts runs on a display of its own, shown live in a tile with take control, and never on the owner's screen.
+  A goblin starts its own build there, takes a picture, clicks and types, and the tile shows each action as it lands.
+  No goblin reaches another quest's screen or the owner's display, and a sandboxed goblin cannot start a Windows program.
+- [ ] E13 Computer use tools: a picture reaches the agent as an image, every action leaves a record with its picture under retention, and no uncertain action is repeated.
+  The qualification run records whether an agent takes a tool picture as an image, and an agent that does not gets no computer tools.
+  A sixth action in one second is refused, and pictures are deleted when their retention ends.
 - [ ] E11 Onboarding, alerts, settings and What's New.
   Provide one settings surface with all supported configuration routes, system diagnostics and contextual help.
   First launch is led by the CEO in three cards: agents, projects, and who runs the CEO.
@@ -315,6 +331,7 @@ Distinguish UI restart, controller restart and engine stop.
 Restore drafts.
 Test keyboard, touch, focus, overflow, loading, error and stale states, contrast and reduced motion.
 The UI passes the design checks defined in `DESIGN.md`, in both themes.
+Human and agent use the same authorized browser profile: a sign-in made by the owner is still there after the browser and the engine restart, a second project's browser does not have it, a goblin's call to a site the owner has not allowed raises one card and is refused until he answers, and the tools that would write cookies or stored sign-ins to a file are never offered to a goblin.
 Edits must be revision-bound, invalidate verification and respect project permissions.
 Use genuine captured application screens, not generated mockups.
 The Crew tile shows every goblin from one poll and passes the design checks by keyboard, at phone width and with reduced motion.
@@ -346,7 +363,7 @@ Regenerable data is kept under a limit the owner can change and is cleared oldes
 - [ ] G04 Independent review and bounded repair.
 - [x] G05 Evidence-based test and gate receipts.
 - [ ] G06 Merge trains and explicit delivery authority.
-- [ ] G09 Safe cleanup, disk management and retained unlanded work.
+- [ ] G09 Safe cleanup and disk limits: the limit on regenerable data and the storage view described under F, with unlanded work left to F05.
 
 Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization.
 Prove a queued gate is progress, not a stalled task.
@@ -441,7 +458,6 @@ Generative UI:
 
 Development tools:
 - E04 Code editor, syntax highlighting and LSP diagnostics.
-- E06 Shared agent/human browser profiles.
 - E09 Image editing.
 
 Distributed execution, named for 2.1:
@@ -463,6 +479,9 @@ Delivery:
 - G12 A project's feature map and a driver for it, built by a playbook.
 - G13 State charts of a project's own product, with a failing path shown.
 - G14 Rules proposed by the CEO from review findings.
+
+Computer use, the first item for 2.1:
+- Control of the owner's own applications on Windows, one card per application and project, with look, click and full tiers, a mark while a goblin acts and a stop at his first pointer move or key.
 
 Installation:
 - The macOS installer in the stable release, signed under the company's name, with its clean-machine install.

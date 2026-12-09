@@ -528,6 +528,32 @@ async fn a_new_file_is_a_change_of_added_lines_and_an_unchanged_file_is_refused(
 }
 
 #[tokio::test]
+async fn a_change_shows_each_hidden_character_in_its_lines_as_a_visible_escape() {
+    let fixture = Fixture::new().await;
+    fixture.write(
+        "src/admin.rs",
+        "if is_admin \u{202e}{ return }\u{2066}\none\u{2028}two\r\n\u{1b}[2Jcleared\n".as_bytes(),
+    );
+
+    fixture
+        .show(
+            PIP,
+            json!({"id": "admin", "kind": "change", "caption": "The admin check", "path": "src/admin.rs"}),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.shows().await[0]["change"]["lines"],
+        json!([
+            {"tone": "add", "text": "if is_admin \\u{202E}{ return }\\u{2066}"},
+            {"tone": "add", "text": "one\\u{2028}two"},
+            {"tone": "add", "text": "\\u{1B}[2Jcleared"}
+        ])
+    );
+}
+
+#[tokio::test]
 async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kept() {
     let fixture = Fixture::new().await;
     fixture.write("one.png", &png(20, 20));
@@ -535,6 +561,8 @@ async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kep
         "src/\u{1b}[2Jcleared.rs",
         "notes\n.txt",
         "src/\u{85}next.rs",
+        "src/\u{202e}sr.nimda",
+        "src/line\u{2028}two.rs",
     ] {
         fixture.write(hostile, b"a new line\n");
     }
@@ -644,15 +672,55 @@ async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kep
         ),
         (
             json!({"kind": "change", "path": "src/\u{1b}[2Jcleared.rs"}),
-            "no control characters",
+            "no control, format or separator characters",
         ),
         (
             json!({"kind": "change", "path": "notes\n.txt"}),
-            "no control characters",
+            "no control, format or separator characters",
         ),
         (
             json!({"kind": "change", "path": "src/\u{85}next.rs"}),
-            "no control characters",
+            "no control, format or separator characters",
+        ),
+        (
+            json!({"kind": "change", "path": "src/\u{202e}sr.nimda"}),
+            "no control, format or separator characters",
+        ),
+        (
+            json!({"kind": "change", "path": "src/line\u{2028}two.rs"}),
+            "no control, format or separator characters",
+        ),
+        (
+            json!({"kind": "route", "caption": "Kept the \u{202e}elbat snoisses"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "route", "caption": "First line\u{2028}forged second line"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "route", "caption": "zero\u{200b}width"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why\u{2066} it works", "body": "Plain."}}),
+            "an explanation's title",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why", "body": "A pass\u{feff} expires.\nRefresh early."}}),
+            "an explanation's body",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why", "body": "One\u{2029}Two"}}),
+            "an explanation's body",
+        ),
+        (
+            json!({"kind": "progress", "progress": {"happened": "Tests\u{202d} passed"}}),
+            "what happened",
+        ),
+        (
+            json!({"kind": "chart", "widget": {"version": 1, "kind": "bar", "title": "Suite\u{202e} time", "unit": "s", "items": [{"label": "before", "value": 41}]}}),
+            "the widget's title",
         ),
         (
             json!({"kind": "change", "path": " "}),
@@ -689,6 +757,24 @@ async fn the_ceo_and_unnamed_chats_make_no_shows() {
         .unwrap_err();
 
     assert!(refused.to_string().contains("only a goblin makes shows"));
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_read_only_review_scope_makes_no_shows() {
+    let fixture = Fixture::new().await;
+
+    let refused = fixture
+        .tool(PIP, true, "goblins_show", route("reviewed"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused
+            .to_string()
+            .contains("a read-only review scope cannot make shows"),
+        "{refused}"
+    );
     assert!(fixture.shows().await.is_empty());
 }
 
@@ -860,24 +946,30 @@ async fn visuals_decisions_and_explanations_reach_the_chat_and_routine_work_stay
 }
 
 #[tokio::test]
-async fn a_goblin_places_one_show_in_three_minutes() {
+async fn a_goblin_places_one_show_in_three_minutes_and_two_in_ten() {
     let fixture = Fixture::new().await;
 
     let mut placed = Vec::new();
-    for (number, at_ms) in [0, 60_000, 179_999, 180_000, 200_000]
-        .into_iter()
-        .enumerate()
+    for (number, at_ms) in [
+        0, 60_000, 179_999, 180_000, 200_000, 360_000, 599_999, 600_000,
+    ]
+    .into_iter()
+    .enumerate()
     {
         fixture.at(1_000_000 + at_ms);
         placed.push(fixture.placed(PIP, route(&format!("route-{number}"))).await);
     }
 
-    assert_eq!(placed, [true, false, false, true, false]);
+    assert_eq!(
+        placed,
+        [true, false, false, true, false, false, false, true]
+    );
 }
 
 #[tokio::test]
-async fn twenty_goblins_place_at_most_eight_shows_in_any_ten_minutes() {
+async fn twenty_goblins_place_at_most_six_in_ten_minutes_and_the_ceo_the_last_two_of_eight() {
     let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
     fixture.write("one.png", &png(20, 20));
     let crew = fixture.crew(20);
 
@@ -890,22 +982,91 @@ async fn twenty_goblins_place_at_most_eight_shows_in_any_ten_minutes() {
                 .unwrap();
         }
     }
+    let waiting_from = |shows: &[Value], chat: &str| {
+        shows
+            .iter()
+            .rfind(|show| show["chat_id"] == chat && show["in_chat"] == false)
+            .unwrap()["seq"]
+            .as_i64()
+            .unwrap()
+    };
+    let before = fixture.shows().await;
+    fixture.at(1_000_000 + 5 * 240_000 + 100_000);
+    let mut presented = Vec::new();
+    for chat in &crew[6..9] {
+        presented.push(
+            fixture
+                .present(waiting_from(&before, chat), "Worth a look.")
+                .await
+                .map_err(|error| error.to_string()),
+        );
+    }
 
     let shows = fixture.shows().await;
-    let placed: Vec<i64> = shows
+    let placed: Vec<(&str, &str, i64)> = shows
         .iter()
         .filter(|show| show["in_chat"] == true)
-        .map(|show| show["created_at_ms"].as_i64().unwrap())
+        .map(|show| {
+            (
+                show["chat_id"].as_str().unwrap(),
+                show["line"].as_str().unwrap(),
+                show["created_at_ms"].as_i64().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(shows.len(), 120);
-    assert_eq!(placed.len(), 16);
-    for at in &placed {
-        let window = placed
+    assert_eq!(before.len(), 120);
+    assert_eq!(placed.len(), 14);
+    assert!(
+        presented[0].is_ok() && presented[1].is_ok(),
+        "{presented:?}"
+    );
+    assert!(
+        presented[2]
+            .as_ref()
+            .unwrap_err()
+            .contains("the owner's chat already holds 8 shows from the last 10 minutes"),
+        "{presented:?}"
+    );
+    for (chat, _, at) in &placed {
+        let in_window = |other: &&(&str, &str, i64)| (at - 600_000 + 1..=*at).contains(&other.2);
+        let all = placed.iter().filter(in_window).count();
+        let by_goblins = placed
             .iter()
-            .filter(|other| (at - 600_000 + 1..=*at).contains(*other))
+            .filter(in_window)
+            .filter(|other| other.1 != "Worth a look.")
             .count();
-        assert!(window <= 8, "{window} shows in the ten minutes up to {at}");
+        let by_this_goblin = placed
+            .iter()
+            .filter(in_window)
+            .filter(|other| other.0 == *chat)
+            .count();
+        assert!(all <= 8, "{all} shows in the ten minutes up to {at}");
+        assert!(by_goblins <= 6, "{by_goblins} goblin shows up to {at}");
+        assert!(
+            by_this_goblin <= 2,
+            "{by_this_goblin} shows of {chat} up to {at}"
+        );
     }
+}
+
+#[tokio::test]
+async fn one_goblin_cannot_take_more_than_two_places_in_ten_minutes() {
+    let fixture = Fixture::new().await;
+
+    let mut placed = Vec::new();
+    for minute in 0..10 {
+        fixture.at(1_000_000 + minute * 60_000);
+        placed.push(
+            fixture
+                .placed(PIP, route(&format!("minute-{minute}")))
+                .await,
+        );
+    }
+    fixture.at(1_000_000 + 9 * 60_000 + 30_000);
+    let other_goblin = fixture.placed(MOSS, route("moss")).await;
+
+    assert_eq!(placed.iter().filter(|is_placed| **is_placed).count(), 2);
+    assert!(other_goblin);
 }
 
 #[tokio::test]
@@ -1105,6 +1266,7 @@ async fn a_presentation_that_breaks_a_rule_is_refused_with_its_reason() {
     let mut refusals = Vec::new();
     for (show_id, line, reason) in [
         (1, "Two\nlines", "the CEO's line is one line"),
+        (1, "Looks \u{202e}enif", "the CEO's line is one line"),
         (1, long.as_str(), "the CEO's line is one line"),
         (99, "A line", "there is no show 99"),
         (2, "A line", "show 2 is already in the owner's chat"),
@@ -1257,6 +1419,127 @@ async fn a_goblin_makes_at_most_sixty_shows_an_hour_and_neither_a_repeat_nor_the
 }
 
 #[tokio::test]
+async fn a_goblin_at_its_hourly_cap_is_refused_before_any_picture_is_read_or_diff_is_run() {
+    let fixture = Fixture::new().await;
+    for number in 0..60 {
+        fixture
+            .show(PIP, progress(&format!("step-{number}"), "A step passed"))
+            .await
+            .unwrap();
+    }
+
+    let mut refusals = Vec::new();
+    for arguments in [
+        picture_show("missing-picture", "missing.png"),
+        json!({"id": "missing-change", "kind": "change", "caption": "A change", "path": "missing.rs"}),
+    ] {
+        refusals.push(fixture.show(PIP, arguments).await.unwrap_err().to_string());
+    }
+
+    for refused in refusals {
+        assert!(
+            refused.starts_with("Pip has made 60 shows in the last 60 minutes"),
+            "{refused}"
+        );
+    }
+}
+
+fn wide_change(fixture: &Fixture, id: &str, character: &str) -> Value {
+    let line = character.repeat(512);
+    fixture.write(
+        &format!("src/{id}.rs"),
+        format!("{line}\n").repeat(96).as_bytes(),
+    );
+    json!({"id": id, "kind": "change", "caption": "A wide change", "path": format!("src/{id}.rs")})
+}
+
+#[tokio::test]
+async fn a_show_that_takes_more_than_sixty_four_kib_is_refused_and_nothing_is_kept() {
+    let fixture = Fixture::new().await;
+
+    let refused = fixture
+        .show(PIP, wide_change(&fixture, "wide", "\u{4e2d}"))
+        .await
+        .unwrap_err();
+    let ascii = fixture.show(PIP, wide_change(&fixture, "ascii", "x")).await;
+
+    assert!(
+        refused
+            .to_string()
+            .contains("more than the 65536 bytes one show may take"),
+        "{refused}"
+    );
+    assert!(ascii.is_ok(), "{ascii:?}");
+    assert_eq!(fixture.shows().await.len(), 1);
+}
+
+#[tokio::test]
+async fn one_goblins_shows_take_at_most_four_mib_until_its_chat_is_archived() {
+    let fixture = Fixture::new().await;
+
+    let mut refused = None;
+    for number in 0..100 {
+        fixture.at(1_000_000 + number * 120_000);
+        match fixture
+            .show(PIP, wide_change(&fixture, &format!("wide-{number}"), "x"))
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => {
+                refused = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let other_goblin = fixture.show(MOSS, route("moss")).await;
+
+    let refused = refused.unwrap();
+    assert!(
+        refused.starts_with("Pip's shows already take ")
+            && refused.contains("one goblin's shows take at most 4194304 bytes"),
+        "{refused}"
+    );
+    let stored: i64 = fixture
+        .sql()
+        .query_row(
+            "SELECT SUM(length(CAST(body AS BLOB))) FROM shows_v1 WHERE chat_id=?1",
+            [PIP],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        stored <= 4 * 1024 * 1024 && stored > 4 * 1024 * 1024 - 64 * 1024,
+        "{stored}"
+    );
+    assert!(other_goblin.is_ok(), "{other_goblin:?}");
+}
+
+#[tokio::test]
+async fn a_goblin_whose_shows_fill_their_bytes_is_refused_before_any_picture_is_read() {
+    let fixture = Fixture::new().await;
+    fixture.show(PIP, route("first")).await.unwrap();
+    fixture
+        .sql()
+        .execute(
+            "UPDATE shows_v1 SET body_bytes=?1 WHERE chat_id=?2",
+            params![4 * 1024 * 1024, PIP],
+        )
+        .unwrap();
+
+    let refused = fixture
+        .show(PIP, picture_show("missing", "missing.png"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Pip's shows already take 4194304 bytes"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_goblin_cannot_take_the_id_a_presented_show_is_kept_under() {
     let fixture = Fixture::new().await;
     fixture.bind_ceo().await;
@@ -1280,41 +1563,60 @@ async fn a_goblin_cannot_take_the_id_a_presented_show_is_kept_under() {
     assert_eq!(shows[1]["progress"]["happened"], "Took the presenter's id");
 }
 
+fn full_picture(number: u8) -> Vec<u8> {
+    let mut picture = png(20, 20);
+    picture.resize(4 * 1024 * 1024, number);
+    picture
+}
+
+impl Fixture {
+    async fn show_full_picture(&self, chat: &str, number: u8, at_ms: i64) -> String {
+        let picture = full_picture(number);
+        self.write(&format!("shot-{number}.png"), &picture);
+        self.at(at_ms);
+        self.show(
+            chat,
+            picture_show(&format!("shot-{number}"), &format!("shot-{number}.png")),
+        )
+        .await
+        .unwrap();
+        digest(&picture)
+    }
+
+    async fn kept(&self, digests: &[String]) -> Vec<bool> {
+        let mut kept = Vec::new();
+        for sha256 in digests {
+            kept.push(self.shows.picture(sha256).await.unwrap().is_some());
+        }
+        kept
+    }
+}
+
 #[tokio::test]
-async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one_cannot_be_presented()
- {
+async fn a_goblins_pictures_make_room_within_its_share_oldest_unplaced_first() {
     let fixture = Fixture::new().await;
     fixture.bind_ceo().await;
     let mut digests = Vec::new();
     for number in 0..17u8 {
-        let mut picture = png(20, 20);
-        picture.resize(4 * 1024 * 1024, number);
-        digests.push(digest(&picture));
-        fixture.write(&format!("shot-{number}.png"), &picture);
-        fixture.at(1_000_000 + i64::from(number) * 1000);
-        fixture
-            .show(
-                PIP,
-                picture_show(&format!("shot-{number}"), &format!("shot-{number}.png")),
-            )
-            .await
-            .unwrap();
+        digests.push(
+            fixture
+                .show_full_picture(PIP, number, 1_000_000 + i64::from(number) * 1000)
+                .await,
+        );
     }
 
     let lost = fixture
         .present(2, "The second screenshot.")
         .await
         .unwrap_err();
-    fixture.at(1_000_000 + 4 * 60 * 1000);
+    fixture.at(1_000_000 + 11 * 60 * 1000);
     let presented = fixture.present(17, "The newest screenshot.").await.unwrap();
 
-    let mut kept = Vec::new();
-    for sha256 in &digests {
-        kept.push(fixture.shows.picture(sha256).await.unwrap().is_some());
+    let mut expected = vec![false; 17];
+    for kept in [0, 14, 15, 16] {
+        expected[kept] = true;
     }
-    let mut expected = vec![true; 17];
-    expected[1] = false;
-    assert_eq!(kept, expected);
+    assert_eq!(fixture.kept(&digests).await, expected);
     assert!(
         lost.to_string()
             .contains("a picture of show 2 made room for newer ones and is no longer kept"),
@@ -1322,6 +1624,7 @@ async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one
     );
     assert_eq!(presented, json!({"show_id": 18, "placed": true}));
     let shows = fixture.shows().await;
+    assert_eq!(shows.len(), 18);
     assert_eq!(
         (
             &shows[0]["in_chat"],
@@ -1329,5 +1632,94 @@ async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one
             &shows[17]["pictures"]
         ),
         (&json!(true), &json!(false), &shows[16]["pictures"])
+    );
+}
+
+#[tokio::test]
+async fn one_goblins_pictures_never_push_out_a_picture_another_goblin_made_while_away() {
+    let fixture = Fixture::new().await;
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    let withheld = fixture.show_full_picture(MOSS, 100, 1_000_000).await;
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+    let report = away.report(None).await.unwrap();
+
+    let mut digests = Vec::new();
+    for number in 0..16u8 {
+        digests.push(
+            fixture
+                .show_full_picture(PIP, number, 1_001_000 + i64::from(number) * 1000)
+                .await,
+        );
+    }
+
+    assert_eq!(fixture.kept(&[withheld]).await, [true]);
+    let kept = fixture.kept(&digests).await;
+    assert_eq!(
+        kept.iter().filter(|is_kept| **is_kept).count(),
+        4,
+        "{kept:?}"
+    );
+    assert_eq!(report.shows_withheld, Some(1));
+    assert_eq!(fixture.shows().await.len(), 17);
+}
+
+#[tokio::test]
+async fn the_oldest_placed_pictures_make_room_so_the_pool_never_fills_and_a_withheld_one_goes_last()
+{
+    let fixture = Fixture::new().await;
+    let crew = fixture.crew(6);
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    let withheld = fixture.show_full_picture(&crew[5], 200, 1_000_000).await;
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+
+    let mut digests = Vec::new();
+    let mut placed = Vec::new();
+    for number in 0..20u8 {
+        let chat = &crew[usize::from(number) % 5];
+        let sha256 = fixture
+            .show_full_picture(chat, number, 1_001_000 + i64::from(number) * 4 * 60 * 1000)
+            .await;
+        digests.push(sha256);
+        placed.push(fixture.shows().await.last().unwrap()["in_chat"] == true);
+    }
+
+    assert!(placed.iter().all(|is_placed| *is_placed), "{placed:?}");
+    assert_eq!(fixture.kept(&[withheld]).await, [true]);
+    let mut expected = vec![true; 20];
+    expected[..5].fill(false);
+    assert_eq!(fixture.kept(&digests).await, expected);
+    assert_eq!(fixture.shows().await.len(), 21);
+}
+
+#[tokio::test]
+async fn keeping_an_after_never_removes_the_before_of_the_same_show() {
+    let fixture = Fixture::new().await;
+    let mut digests = Vec::new();
+    for number in 0..4u8 {
+        digests.push(
+            fixture
+                .show_full_picture(PIP, number, 1_000_000 + i64::from(number) * 1000)
+                .await,
+        );
+    }
+    let after = full_picture(50);
+    fixture.write("after.png", &after);
+    fixture.at(1_010_000);
+
+    fixture
+        .show(
+            PIP,
+            json!({"id": "pair", "kind": "pair", "caption": "Before and after",
+                "pictures": ["shot-1.png", "after.png"]}),
+        )
+        .await
+        .unwrap();
+
+    digests.push(digest(&after));
+    assert_eq!(
+        fixture.kept(&digests).await,
+        [true, true, false, true, true]
     );
 }

@@ -25,6 +25,7 @@ use goblins_core::{
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -698,7 +699,7 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
         fixture.tick().await;
     }
     assert_eq!(fixture.calls("terminal.run"), count);
-    assert!(fixture.tasks.cleanup("task").await.is_err());
+    assert!(fixture.tasks.cleanup("task", None).await.is_err());
     assert!(
         fixture
             .tasks
@@ -867,11 +868,11 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     assert_eq!(fixture.calls("terminal.run"), launches);
     let path = task.worktree.unwrap().path;
     fs::write(path.join("keep-my-work.txt"), "retained content\n").unwrap();
-    let task = fixture.tasks.cleanup("task").await.unwrap();
+    let task = fixture.tasks.cleanup("task", None).await.unwrap();
     assert_eq!(task.cleanup, CleanupState::Pending);
     assert!(path.join("keep-my-work.txt").is_file());
     fs::remove_file(path.join("keep-my-work.txt")).unwrap();
-    let task = fixture.tasks.cleanup("task").await.unwrap();
+    let task = fixture.tasks.cleanup("task", None).await.unwrap();
     assert_eq!(task.cleanup, CleanupState::Removed);
     assert!(!path.exists());
     assert!(fixture.source.join("README.md").exists());
@@ -2534,15 +2535,16 @@ async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repai
     assert_eq!(rule["name"], "No banned text");
     assert_eq!(rule["evidence"]["findings"], json!([BANNED_FINDING]));
     assert_eq!(rule["evidence"]["receipt_id"], gate_id);
-    let acceptance = named_check(&verify, "tier:acceptance-first");
+    assert!(
+        verify
+            .iter()
+            .all(|check| !check["id"].as_str().unwrap().starts_with("tier:")),
+        "{verify:?}"
+    );
+    let acceptance = named_check(&stage_checks(&report, "plan", 0), "tier:acceptance-first");
     assert_eq!(acceptance["result"], "not_run");
     assert!(acceptance.get("evidence").is_none());
-    assert!(
-        acceptance["summary"]
-            .as_str()
-            .unwrap()
-            .contains("standard tier")
-    );
+    assert_eq!(acceptance["summary"], "The plan wrote no acceptance checks");
     let repair = fixture.stored_task()["actions"]
         .as_array()
         .unwrap()
@@ -3026,7 +3028,7 @@ async fn removing_a_worktree_never_runs_a_git_folder_an_agent_put_in_it_and_keep
 
     let removed = fixture
         .projects
-        .remove_worktree("source", "removed")
+        .remove_worktree("source", "removed", None)
         .await
         .unwrap();
 
@@ -3218,6 +3220,233 @@ async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier()
     }
 }
 
+const PLANNED: &str = "Change the fixture.\n\nAcceptance checks:\n- the fixture answers ok\n- an empty input is refused\n- the log names the input\n";
+
+#[tokio::test]
+async fn test_plan_records_acceptance_checks_before_implementation() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    let planning = fixture.wait_running(TaskStepKind::Plan).await;
+    let prompt = fixture.last_action()["turn"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
+
+    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+    let acceptance = named_check(
+        &stage_checks(&fixture.checks().await, "plan", 0),
+        "tier:acceptance-first",
+    );
+    assert!(
+        prompt.contains("Acceptance checks:") && prompt.contains("write 3 to 5"),
+        "{prompt}"
+    );
+    assert_eq!(acceptance["result"], "passed", "{acceptance}");
+    assert_eq!(
+        acceptance["evidence"]["output"],
+        "the fixture answers ok\nan empty input is refused\nthe log names the input"
+    );
+    assert_eq!(acceptance["ran_by"]["step_id"], json!(planning.steps[0].id));
+    assert_eq!(implementing.state, TaskState::Implementing);
+}
+
+#[tokio::test]
+async fn test_plan_without_acceptance_checks_is_reported_and_implementation_still_runs() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Change the fixture."))
+        .await;
+
+    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+    let acceptance = named_check(
+        &stage_checks(&fixture.checks().await, "plan", 0),
+        "tier:acceptance-first",
+    );
+    assert_eq!(acceptance["result"], "not_run");
+    assert_eq!(acceptance["summary"], "The plan wrote no acceptance checks");
+    assert_eq!(implementing.state, TaskState::Implementing);
+}
+
+const PRODUCT_TESTED: &str = r#"{"verdict":"approved","summary":"I ran the fixture and it answered.","findings":[],"attachments":[{"name":"fixture output","text":"fixture ok\n"}]}"#;
+const BROKEN: &str = r#"{"verdict":"changes_requested","summary":"An empty input breaks it.","findings":["Empty input crashes the fixture."]}"#;
+
+impl Fixture {
+    async fn reviewed_at(&self, tier: CheckingTier) {
+        let mut request = self.request();
+        request.tiering.floor = Some(tier);
+        self.tasks.create(request).await.unwrap();
+        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        self.finish_gate(0).await;
+        self.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
+    }
+
+    fn last_action(&self) -> Value {
+        self.stored_task()["actions"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    }
+}
+
+fn step_kinds(task: &TaskRecord) -> Vec<TaskStepKind> {
+    task.steps.iter().map(|step| step.kind).collect()
+}
+
+#[tokio::test]
+async fn test_deep_task_runs_product_test_before_ready() {
+    let fixture = Fixture::new().await;
+    fixture.reviewed_at(CheckingTier::Deep).await;
+
+    let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
+    let action = fixture.last_action();
+    fixture
+        .finish_chat(TaskStepKind::ProductTest, Some(PRODUCT_TESTED))
+        .await;
+
+    assert_eq!(testing.state, TaskState::Reviewing);
+    assert_eq!(action["request"]["options"]["codex_sandbox"], "read-only");
+    assert_eq!(action["request"]["options"]["restricted_review"], true);
+    assert_eq!(
+        action["request"]["options"]["sandbox"]["mode"],
+        "project_readonly"
+    );
+    let prompt = action["turn"]["text"].as_str().unwrap();
+    assert!(!prompt.contains("Diff against the frozen base commit"));
+    assert!(prompt.contains(testing.gate_id.as_deref().unwrap()));
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    assert_eq!(
+        step_kinds(&task),
+        [
+            TaskStepKind::Plan,
+            TaskStepKind::Implement,
+            TaskStepKind::Verify,
+            TaskStepKind::Review,
+            TaskStepKind::ProductTest
+        ]
+    );
+    let product = named_check(
+        &stage_checks(&fixture.checks().await, "product_test", 0),
+        "review:product-test",
+    );
+    assert_eq!(product["result"], "passed", "{product}");
+    assert_eq!(
+        product["evidence"]["attachments"],
+        json!([{"name":"fixture output","sha256":hex::encode(Sha256::digest(b"fixture ok\n"))}])
+    );
+}
+
+#[tokio::test]
+async fn test_critical_task_runs_security_review_and_adversarial_test() {
+    let fixture = Fixture::new().await;
+    fixture.reviewed_at(CheckingTier::Critical).await;
+    fixture
+        .finish_chat(TaskStepKind::ProductTest, Some(PRODUCT_TESTED))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::SecurityReview, Some(APPROVED))
+        .await;
+    fixture.wait_running(TaskStepKind::AdversarialTest).await;
+    let adversary = fixture.last_action();
+    fixture
+        .finish_chat(TaskStepKind::AdversarialTest, Some(BROKEN))
+        .await;
+    let repairing = fixture.active().await;
+
+    fixture
+        .finish_chat(TaskStepKind::Repair, Some("Handled the empty input."))
+        .await;
+    fixture.finish_gate(0).await;
+    for (kind, verdict) in [
+        (TaskStepKind::Review, APPROVED),
+        (TaskStepKind::ProductTest, PRODUCT_TESTED),
+        (TaskStepKind::SecurityReview, APPROVED),
+        (TaskStepKind::AdversarialTest, APPROVED),
+    ] {
+        fixture.finish_chat(kind, Some(verdict)).await;
+    }
+
+    assert_eq!(adversary["request"]["options"]["restricted_review"], true);
+    assert!(
+        adversary["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Diff against the frozen base commit")
+    );
+    assert_eq!(repairing.state, TaskState::Repairing);
+    assert_eq!(repairing.repairs_used, 1);
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    let reviews = [
+        TaskStepKind::Review,
+        TaskStepKind::ProductTest,
+        TaskStepKind::SecurityReview,
+        TaskStepKind::AdversarialTest,
+    ];
+    let mut expected = vec![
+        TaskStepKind::Plan,
+        TaskStepKind::Implement,
+        TaskStepKind::Verify,
+    ];
+    expected.extend(reviews);
+    expected.extend([TaskStepKind::Repair, TaskStepKind::Verify]);
+    expected.extend(reviews);
+    assert_eq!(step_kinds(&task), expected);
+    let report = fixture.checks().await;
+    for (kind, id) in [
+        ("security_review", "review:security-review"),
+        ("adversarial_test", "review:adversarial-test"),
+    ] {
+        assert_eq!(
+            named_check(&stage_checks(&report, kind, 1), id)["result"],
+            "passed"
+        );
+    }
+    assert_eq!(
+        named_check(
+            &stage_checks(&report, "adversarial_test", 0),
+            "review:adversarial-test"
+        )["result"],
+        "failed"
+    );
+}
+
+#[tokio::test]
+async fn test_product_test_without_attachments_is_not_run() {
+    let fixture = Fixture::new().await;
+    fixture.reviewed_at(CheckingTier::Deep).await;
+
+    fixture
+        .finish_chat(TaskStepKind::ProductTest, Some(APPROVED))
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::NeedsAttention);
+    assert!(
+        task.last_error.as_deref().unwrap().contains("attachments"),
+        "{:?}",
+        task.last_error
+    );
+    let product = named_check(
+        &stage_checks(&fixture.checks().await, "product_test", 0),
+        "review:product-test",
+    );
+    assert_eq!(product["result"], "not_run", "{product}");
+    assert!(product["summary"].as_str().unwrap().contains("attachments"));
+    let calls = fixture.calls("terminal.run");
+    fixture.tick().await;
+    assert_eq!(fixture.calls("terminal.run"), calls);
+}
+
 impl Fixture {
     async fn shows(&self) -> Vec<Value> {
         let page = ShowsService::new(self.sessions.store.clone(), self.projects.clone())
@@ -3401,8 +3630,13 @@ async fn a_stand_in_goblin_shows_its_first_plan_its_step_and_its_picture_in_a_re
             ("progress", "Build", false),
             ("picture", "Build", true),
             ("picture", "Build", false),
+            ("picture", "Build", false),
             ("progress", "Build", false),
         ]
+    );
+    assert_eq!(
+        shows[4]["progress"]["happened"],
+        "the agent sent a picture that is not a PNG or JPEG of a size the screen can show"
     );
     assert_eq!(shows[1]["progress"]["happened"], "Made a plan of 3 steps");
     assert!(

@@ -4,7 +4,7 @@ import type { GoblinState } from "./ui/goblin-art.ts";
 import type { GoblinActivity } from "./ui/sprite-layout.ts";
 import type { PlanStep } from "./ui/stream/plan-card";
 import { goblinActivity, type WorkingPhase } from "./ui/working-phase.ts";
-import { visualParts, type Widget } from "./visual-schema.ts";
+import { producedPart, visualParts, type ProducedPart } from "./visual-schema.ts";
 import type { ChatEvent, ChatTurn } from "./workspace-api";
 
 export type ToolStatus = "running" | "done" | "failed";
@@ -28,7 +28,8 @@ export type StreamItem =
   | { kind: "text"; id: string; text: string }
   | { kind: "thought"; id: string; text: string; attachments: readonly Attachment[]; durationMs?: number; isStreaming: boolean }
   | { kind: "attachment"; id: string; attachment: Attachment }
-  | { kind: "artifact"; id: string; widget: Widget }
+  | { kind: "file"; id: string; name: string; path: string }
+  | { kind: "artifact"; id: string; part: ProducedPart }
   | ToolItem
   | { kind: "fold"; id: string; tools: readonly ToolItem[] }
   | { kind: "plan"; id: string; steps: readonly PlanStep[]; hasMoreSteps: boolean }
@@ -48,6 +49,7 @@ export type StreamBlock = Exclude<StreamItem, ToolItem> | { kind: "tools"; id: s
 export const FOLD_MIN_TOOLS = 3;
 const MAX_UNKNOWN_TEXT = 2000;
 const WAKE_TURN_PREFIX = "ceo-wake-";
+const FILE_ADDRESS = "file:///";
 const ACTIVE_TURN_STATES: readonly string[] = ["queued", "running", "cancelling"];
 const SILENT_KINDS: readonly string[] = [
   "session",
@@ -125,6 +127,7 @@ type Draft =
   | { kind: "text"; seq: number; text: string; isOpen: boolean }
   | { kind: "thought"; seq: number; text: string; attachments: Attachment[]; startedAtMs: number; endedAtMs: number; isOpen: boolean }
   | { kind: "attachment"; seq: number; attachment: Attachment }
+  | { kind: "file"; seq: number; name: string; path: string }
   | ToolDraft
   | { kind: "plan"; seq: number; planId: string; steps: PlanStep[]; hasMoreSteps: boolean; text: string | undefined; path: string | undefined; isRemoved: boolean }
   | { kind: "helper"; seq: number; sessionId: string | undefined; title: string; task: string; state: string | undefined; stopReason: string | undefined }
@@ -370,10 +373,14 @@ function collectDrafts(events: readonly ChatEvent[]): Draft[] {
       case "thought_content":
         if (isRecord(event.data.block)) openThought(event).attachments.push(describeBlock(event.data.block));
         break;
-      case "message_content":
+      case "message_content": {
         closeProse(atMs);
-        if (isRecord(event.data.block)) drafts.push({ kind: "attachment", seq: event.seq, attachment: describeBlock(event.data.block) });
+        const block = event.data.block;
+        if (!isRecord(block)) break;
+        const file = linkedFile(block);
+        drafts.push(file ? { kind: "file", seq: event.seq, ...file } : { kind: "attachment", seq: event.seq, attachment: describeBlock(block) });
         break;
+      }
       case "tool_start":
       case "tool_update":
       case "tool_end": {
@@ -540,12 +547,22 @@ function textItems(id: string, text: string, isStreaming: boolean): StreamItem[]
   const items: StreamItem[] = [];
   visualParts(text, isStreaming).forEach((part, index) => {
     const partId = `${id}:${index}`;
+    const produced = producedPart(part);
     if (part.kind === "markdown" && part.text.trim()) items.push({ kind: "text", id: partId, text: part.text.trim() });
-    if (part.kind === "widget") items.push({ kind: "artifact", id: partId, widget: part.widget });
-    if (part.kind === "a2ui") items.push({ kind: "note", id: partId, tone: "muted", text: "A2UI surface" });
-    if (part.kind === "invalid") items.push({ kind: "note", id: partId, tone: "muted", text: "Unreadable artifact" });
+    if (produced) items.push({ kind: "artifact", id: partId, part: produced });
   });
   return items;
+}
+
+function linkedFile(block: Record<string, unknown>): { name: string; path: string } | null {
+  const uri = stringField(block, "uri");
+  if (block.type !== "resource_link" || !uri?.startsWith(FILE_ADDRESS)) return null;
+  try {
+    const path = decodeURIComponent(uri.slice(FILE_ADDRESS.length - 1));
+    return { name: stringField(block, "title") ?? stringField(block, "name") ?? path.slice(path.lastIndexOf("/") + 1), path };
+  } catch {
+    return null;
+  }
 }
 
 function foldFinishedRuns(items: readonly StreamItem[]): StreamItem[] {
@@ -629,6 +646,9 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[], 
       }
       case "attachment":
         reply.push({ kind: "attachment", id, attachment: draft.attachment });
+        break;
+      case "file":
+        reply.push({ kind: "file", id, name: draft.name, path: draft.path });
         break;
       case "tool":
         reply.push(toolItem(id, draft, isActive));

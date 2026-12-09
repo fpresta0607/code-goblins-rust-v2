@@ -36,6 +36,7 @@ const ANSWER: Duration = Duration::from_secs(45);
 const INSTALL: Duration = Duration::from_secs(300);
 const START: Duration = Duration::from_secs(60);
 const FORWARD: Duration = Duration::from_secs(10);
+const PROOF: Duration = Duration::from_secs(5);
 const DOWNLOAD: Duration = Duration::from_secs(30 * 60);
 /// The shell is closing and nobody is watching, so it does not linger.
 const EXIT: Duration = Duration::from_secs(10);
@@ -611,7 +612,7 @@ impl Engine {
             EngineState::Running { address, .. } => {
                 progress(wsl::STEP_LOOPBACK);
                 let home = reach(address)?;
-                return self.open_home(target, home);
+                return self.open_home(target, home, ANSWER);
             }
             EngineState::Unverifiable => return Err(Problem::engine_unverified()),
             // A live engine that does not answer is never joined by a second one.
@@ -665,7 +666,7 @@ impl Engine {
         let mut host = self.launch(&target)?;
         progress(Step::WAITING);
         match (self.await_engine(&target, &mut host, progress), updated) {
-            (Ok(home), _) => self.open_home(target, home),
+            (Ok(home), _) => self.open_home(target, home, ANSWER),
             (Err(problem), Some(commit)) if problem == Problem::engine_exited() => {
                 Err(self.roll_back(&target, commit))
             }
@@ -673,14 +674,27 @@ impl Engine {
         }
     }
 
-    fn open_home(&self, target: Target, home: Url) -> Result<Url, Problem> {
+    pub fn proves(&self, page: &Url) -> bool {
+        let Some(target) = self
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return false;
+        };
+        page.join("/")
+            .is_ok_and(|home| self.open_home(target, home, PROOF).is_ok())
+    }
+
+    fn open_home(&self, target: Target, home: Url, limit: Duration) -> Result<Url, Problem> {
         let nonce = native_windows::nonce().ok_or_else(Problem::launch_refused)?;
         let opening = home.origin().ascii_serialization();
         let answers = self.host(
             &target,
             "open",
             &[("NONCE", &nonce), ("OPENING", &opening)],
-            ANSWER,
+            limit,
         );
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = Some(target);
         let answers = answers.map_err(|_| Problem::launch_refused())?;
@@ -887,7 +901,30 @@ mod live {
         else {
             panic!("an engine running in the check state folder");
         };
-        engine.open_home(target, reach(address)?)
+        engine.open_home(target, reach(address)?, ANSWER)
+    }
+
+    #[test]
+    fn an_engine_this_shell_never_reached_is_never_proven() {
+        let engine = engine_with(PathBuf::new());
+
+        assert!(!engine.proves(&Url::parse("http://127.0.0.1:4729/#shell").unwrap()));
+    }
+
+    #[test]
+    #[ignore = "needs an engine running in the check state folder inside Ubuntu"]
+    fn live_8_the_engine_that_opened_home_proves_itself_again() {
+        let engine = engine_with(PathBuf::new());
+        let target = ubuntu();
+        let EngineState::Running { address, .. } = engine.state(&target, ANSWER).expect("status")
+        else {
+            panic!("an engine running in the check state folder");
+        };
+        let opened = engine
+            .open_home(target, reach(address).expect("the port answers"), ANSWER)
+            .expect("Home opens");
+
+        assert!(engine.proves(&opened));
     }
 
     #[test]

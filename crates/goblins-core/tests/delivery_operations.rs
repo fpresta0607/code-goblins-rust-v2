@@ -358,6 +358,7 @@ impl Fixture {
             ),
             body: "First paragraph.\n\nLiteral `code`, $(not-a-command), and $HOME.\n".into(),
             draft: true,
+            branch: None,
         }
     }
 
@@ -402,6 +403,32 @@ impl Fixture {
 async fn run_case(name: &str, root: PathBuf) {
     let fixture = Fixture::new(root).await;
     match name {
+        "test_ship_pushes_the_branch_the_request_names" => {
+            let mut named = fixture.ship_request("ship-named");
+            named.branch = Some("goblins/named".into());
+            let mut default = fixture.ship_request("ship-default");
+            default.branch = Some("main".into());
+
+            let ship = fixture.gates.ship("project", named).await.unwrap();
+            let refused = fixture.gates.ship("project", default).await.unwrap_err();
+
+            assert_eq!(ship.state, "created", "{ship:?}");
+            assert_eq!(
+                git(&fixture.remote, &["rev-parse", "refs/heads/goblins/named"]),
+                fixture.head
+            );
+            assert_eq!(
+                git(&fixture.remote, &["for-each-ref", "--format=%(refname)"]),
+                "refs/heads/goblins/named"
+            );
+            let create = fixture
+                .calls("gh")
+                .into_iter()
+                .find(|call| call["argv"][1] == "create")
+                .unwrap();
+            assert_eq!(create["argv"][3], "goblins/named");
+            assert!(refused.to_string().contains("task branch"), "{refused:#}");
+        }
         "exact_sha_push_pr_reuse_and_merge_are_idempotent" => {
             let request = fixture.ship_request("ship-first");
             let ship = fixture
@@ -1067,6 +1094,11 @@ fn critical() -> Value {
 #[test]
 fn the_owners_global_git_filter_applies_in_a_managed_worktree() {
     isolated_case("the_owners_global_git_filter_applies_in_a_managed_worktree");
+}
+
+#[test]
+fn test_ship_pushes_the_branch_the_request_names() {
+    isolated_case("test_ship_pushes_the_branch_the_request_names");
 }
 
 #[test]

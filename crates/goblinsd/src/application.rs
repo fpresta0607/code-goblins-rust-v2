@@ -541,6 +541,7 @@ impl Application {
             ),
             ("gates", self.gates.tick().await),
             ("tasks", self.tasks.tick().await),
+            ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
             (

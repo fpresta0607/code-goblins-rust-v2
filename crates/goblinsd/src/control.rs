@@ -664,7 +664,10 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
-        } else if self.0.is::<goblins_core::gates::CriticalMergeRefused>() {
+        } else if self.0.is::<goblins_core::gates::CriticalMergeRefused>()
+            || self.0.is::<goblins_core::tasks::LandingRefused>()
+            || self.0.is::<goblins_core::projects::IgnoredFilesKept>()
+        {
             StatusCode::CONFLICT
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::away::AwayError>() {
             use goblins_core::{away::AwayError, state::StateError};

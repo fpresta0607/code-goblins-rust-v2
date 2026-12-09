@@ -416,6 +416,68 @@ class ReleaseCheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
 
+    def test_refuses_a_release_file_that_is_not_a_regular_file(self):
+        def folder_in_place(folder):
+            path = folder / "Code-Goblins_amd64.deb"
+            path.unlink()
+            path.mkdir()
+
+        def link_in_place(folder):
+            path = folder / "Code-Goblins_amd64.deb"
+            path.unlink()
+            path.symlink_to(folder / "Code-Goblins_2.0.0_amd64.deb")
+
+        for label, change in {"a folder": folder_in_place, "a symbolic link to the original": link_in_place}.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+                try:
+                    change(folder)
+                except OSError:
+                    self.skipTest("this system does not let the test make a symbolic link")
+
+                with self.assertRaisesRegex(ValueError, "holds Code-Goblins_amd64.deb, which must each be a regular file"):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
+
+    def test_refuses_a_manifest_with_another_set_of_top_level_keys(self):
+        def add_key(manifest):
+            manifest["url"] = "https://example.com/elsewhere"
+
+        def remove_key(manifest):
+            del manifest["notes"]
+
+        cases = {
+            "an added key": (add_key, "has the top-level keys notes, platforms, pub_date, url, version"),
+            "a removed key": (remove_key, "has the top-level keys platforms, pub_date, version"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+                manifest = json.loads((folder / "latest.json").read_text(encoding="utf-8"))
+                change(manifest)
+                (folder / "latest.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
+
+    def test_refuses_notes_for_another_release_and_a_publication_date_that_is_not_a_date(self):
+        cases = {
+            "notes for another tag": ("notes", f"https://github.com/{REPOSITORY}/releases/tag/v1.9.0", "not this release's own address"),
+            "notes for another repository": (
+                "notes", "https://github.com/other/code-goblins/releases/tag/v2.0.0", "not this release's own address"),
+            "a date in words": ("pub_date", "yesterday", "pub_date that is not a date and time"),
+            "a date without its time": ("pub_date", "2026-12-08", "pub_date that is not a date and time"),
+            "a date as a number": ("pub_date", 1765195200, "pub_date that is not a date and time"),
+        }
+        for label, (key, value, message) in cases.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+                manifest = json.loads((folder / "latest.json").read_text(encoding="utf-8"))
+                manifest[key] = value
+                (folder / "latest.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
+
     def test_refuses_a_pre_release_without_the_mac(self):
         folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
 

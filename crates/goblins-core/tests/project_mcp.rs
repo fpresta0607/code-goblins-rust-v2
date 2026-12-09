@@ -457,7 +457,11 @@ async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_w
         .unwrap();
     assert_eq!(worktree.state, "ready");
     fs::write(worktree.path.join("code.txt"), "new work").unwrap();
-    let cleanup = f.projects.remove_worktree("project", "task").await.unwrap();
+    let cleanup = f
+        .projects
+        .remove_worktree("project", "task", None)
+        .await
+        .unwrap();
     assert_eq!(cleanup.state, "cleanup_pending");
     assert!(worktree.path.join("code.txt").is_file());
 }
@@ -498,7 +502,7 @@ async fn cleanup_preserves_clean_detached_commits_until_the_source_contains_them
 
     let retained = fixture
         .projects
-        .remove_worktree("project", "task")
+        .remove_worktree("project", "task", None)
         .await
         .unwrap();
     assert_eq!(retained.state, "cleanup_pending");
@@ -511,7 +515,7 @@ async fn cleanup_preserves_clean_detached_commits_until_the_source_contains_them
     git(root, &["merge", "--no-ff", "--no-edit", &head]);
     let removed = fixture
         .projects
-        .remove_worktree("project", "task")
+        .remove_worktree("project", "task", None)
         .await
         .unwrap();
     assert_eq!(removed.state, "removed");
@@ -602,7 +606,13 @@ async fn cleanup_removes_a_squash_landed_worktree_only_with_a_completed_merge_re
 
     let state_of = |id: &'static str| {
         let projects = fixture.projects.clone();
-        async move { projects.remove_worktree("project", id).await.unwrap().state }
+        async move {
+            projects
+                .remove_worktree("project", id, None)
+                .await
+                .unwrap()
+                .state
+        }
     };
     assert_eq!(state_of("landed").await, "cleanup_pending");
 

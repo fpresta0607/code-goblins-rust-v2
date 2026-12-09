@@ -10,7 +10,7 @@ use goblins_core::{
     resources::ResourcePolicy,
     rules::critical_merge_digest,
     session::SessionService,
-    tasks::{TaskState, TaskStepKind, TaskStepRecord},
+    tasks::{TaskState, TaskStepKind, TaskStepRecord, Train},
     workflow::WorkflowService,
 };
 use goblinsd::{
@@ -66,13 +66,13 @@ for line in sys.stdin:
 "#;
 
 const QUEST_CHECKS_SHAPE: &str = r#"{
-  "mirrors": "apps/web/src/settings-api.ts:290-326 questChecksSchema, read at line 490",
-  "refine": "settings-api.ts:319-325: step ids are unique and depends_on names only earlier stages",
+  "mirrors": "apps/web/src/settings-api.ts:323-367 questChecksSchema, read at line 623",
+  "refine": "settings-api.ts:360-366: step ids are unique and depends_on names only earlier stages",
   "shape": {"object": {
     "tier": {"enum": ["mechanical", "standard", "deep", "critical"]},
     "stages": {"array": {"object": {
       "step_id": "id",
-      "kind": {"enum": ["plan", "implement", "verify", "repair", "review"]},
+      "kind": {"enum": ["plan", "implement", "verify", "repair", "review", "product_test", "security_review", "adversarial_test"]},
       "depends_on": {"array": "id"},
       "checks": {"array": {"union": "result", "variants": {
         "passed|failed": {"object": {
@@ -85,8 +85,9 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
             "receipt_id": "id",
             "command": {"nonempty_array": "string"},
             "output": "string",
-            "findings": {"array": "text"}
-          }, "optional": ["command", "output"]}
+            "findings": {"array": "text"},
+            "attachments": {"array": {"object": {"name": "text", "sha256": "sha256"}}}
+          }, "optional": ["command", "output", "attachments"]}
         }, "optional": ["summary"]},
         "not_run": {"object": {
           "id": "id",
@@ -100,7 +101,7 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
 }"#;
 
 const PROJECT_RULES_SHAPE: &str = r#"{
-  "mirrors": "apps/web/src/settings-api.ts:328-333 projectRuleSchema, read as {rules: [...]} at lines 491-492",
+  "mirrors": "apps/web/src/settings-api.ts:369-374 projectRuleSchema, read as {rules: [...]} at lines 624-625",
   "pending": "previous_count is null for an unknown previous count; the web schema is to accept null there",
   "shape": {"object": {"rules": {"array": {"object": {
     "id": "id",
@@ -119,6 +120,12 @@ fn shape_problems(shape: &Value, value: &Value, at: &str, problems: &mut Vec<Str
                 "string" => value.is_string(),
                 "count" => value.as_u64().is_some(),
                 "count_or_null" => value.is_null() || value.as_u64().is_some(),
+                "sha256" => value.as_str().is_some_and(|text| {
+                    text.len() == 64
+                        && text
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                }),
                 "commit" => value.as_str().is_some_and(|text| {
                     (7..=64).contains(&text.len())
                         && text
@@ -666,6 +673,190 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
     assert_eq!(
         rule["evidence"]["findings"],
         json!(["\"notes.txt\": 1 found where 0 are allowed, matching \"BANNED\" byte for byte"])
+    );
+}
+
+#[tokio::test]
+async fn a_deep_quests_product_test_parses_against_the_web_contract() {
+    let f = Fixture::new().await;
+    f.ok(
+        "POST",
+        "/v2/tasks",
+        json!({"id":"deep","project_id":"project","title":"Check the notes","instruction":"Check the notes and change nothing.",
+            "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
+    )
+    .await;
+    f.settle_stage("deep", TaskStepKind::Plan, "Read the notes.")
+        .await;
+    f.settle_stage("deep", TaskStepKind::Implement, "Nothing to change.")
+        .await;
+    f.pass_gate("deep").await;
+    f.settle_stage("deep", TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    f.settle_stage(
+        "deep",
+        TaskStepKind::ProductTest,
+        r#"{"verdict":"approved","summary":"The notes read as asked.","findings":[],"attachments":[{"name":"notes","text":"TODO\n"}]}"#,
+    )
+    .await;
+    f.tick().await;
+
+    let (status, report) = f.call("GET", "/v2/tasks/deep/checks", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(
+        f.application.tasks.get("deep").await.unwrap().state,
+        TaskState::Ready
+    );
+    assert_eq!(
+        problems_against(QUEST_CHECKS_SHAPE, &report),
+        Vec::<String>::new(),
+        "{report}"
+    );
+    assert_eq!(report["stages"][4]["kind"], "product_test");
+    assert_eq!(report["stages"][4]["checks"][0]["result"], "passed");
+    assert_eq!(
+        report["stages"][4]["checks"][0]["evidence"]["attachments"][0]["name"],
+        "notes"
+    );
+    let (land_status, refused) = f
+        .call(
+            "POST",
+            "/v2/tasks/deep/land",
+            Some(json!({"id":"land-deep"})),
+        )
+        .await;
+    assert_eq!(land_status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("deep tier"),
+        "{refused}"
+    );
+}
+
+impl Fixture {
+    async fn reviewed(&self, id: &str, plan: &str) {
+        self.create_task(id, "Check the notes and change nothing.")
+            .await;
+        self.settle_stage(id, TaskStepKind::Plan, plan).await;
+        self.settle_stage(id, TaskStepKind::Implement, "Nothing to change.")
+            .await;
+        self.pass_gate(id).await;
+        self.settle_stage(id, TaskStepKind::Review, APPROVED_REVIEW)
+            .await;
+        self.tick().await;
+        assert_eq!(
+            self.application.tasks.get(id).await.unwrap().state,
+            TaskState::Ready
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its_reason() {
+    let f = Fixture::new().await;
+    f.reviewed(
+        "planned",
+        "Read the notes.\nAcceptance checks:\n- the notes are read\n- nothing changes\n- the checks pass",
+    )
+    .await;
+    f.reviewed("prose", "Read the notes.").await;
+
+    let (status, queued) = f
+        .call(
+            "POST",
+            "/v2/tasks/planned/land",
+            Some(json!({"id":"land-planned"})),
+        )
+        .await;
+    let (_, repeated) = f
+        .call(
+            "POST",
+            "/v2/tasks/planned/land",
+            Some(json!({"id":"land-planned"})),
+        )
+        .await;
+    let (read_status, read) = f.call("GET", "/v2/merge-train/land-planned", None).await;
+    let (list_status, list) = f.call("GET", "/v2/merge-train?project=project", None).await;
+    let (unknown_status, _) = f.call("GET", "/v2/merge-train?project=nowhere", None).await;
+    let (refused_status, refused) = f
+        .call(
+            "POST",
+            "/v2/tasks/prose/land",
+            Some(json!({"id":"land-prose"})),
+        )
+        .await;
+    let (other_status, _) = f
+        .call(
+            "POST",
+            "/v2/tasks/prose/land",
+            Some(json!({"id":"land-planned"})),
+        )
+        .await;
+    let (removed_status, removed) = f
+        .call(
+            "POST",
+            "/v2/merge-train/land-planned/remove",
+            Some(json!({})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert_eq!(queued["entry"]["state"], "queued");
+    assert_eq!(queued["entry"]["lander"], "owner");
+    assert_eq!(queued["entry"]["position"], 1);
+    assert_eq!(repeated, queued);
+    assert_eq!(read_status, StatusCode::OK);
+    assert_eq!(read["entry"], queued["entry"]);
+    assert_eq!(list_status, StatusCode::OK, "{list}");
+    let train: Train = serde_json::from_value(list.clone()).unwrap();
+    assert_eq!(train.project_id, "project");
+    assert_eq!(
+        train
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.position))
+            .collect::<Vec<_>>(),
+        [("land-planned", 1)]
+    );
+    assert_ne!(unknown_status, StatusCode::OK);
+    assert_eq!(refused_status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("tier:acceptance-first"),
+        "{refused}"
+    );
+    assert_eq!(other_status, StatusCode::BAD_REQUEST);
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["entry"]["state"], "removed");
+}
+
+#[tokio::test]
+async fn test_land_refuses_a_task_that_is_not_ready() {
+    let f = Fixture::new().await;
+    f.create_task("early", "Check the notes and change nothing.")
+        .await;
+
+    let (status, refused) = f
+        .call(
+            "POST",
+            "/v2/tasks/early/land",
+            Some(json!({"id":"land-early"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("only a ready task lands"),
+        "{refused}"
+    );
+    assert_eq!(
+        f.call("GET", "/v2/merge-train/land-early", None).await.0,
+        StatusCode::BAD_REQUEST
     );
 }
 

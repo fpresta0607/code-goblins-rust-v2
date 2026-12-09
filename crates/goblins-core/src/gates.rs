@@ -59,7 +59,7 @@ use std::{
 use tokio::{process::Command, sync::Mutex};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunGate {
     pub id: String,
@@ -107,6 +107,8 @@ pub struct ShipRequest {
     pub body: String,
     #[serde(default = "default_true")]
     pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 fn default_true() -> bool {
     true
@@ -486,9 +488,19 @@ impl GateService {
         let repo = self.projects.repo(&project.cwd).await?;
         let inspected = repo.clone();
         let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
-        let branch = info
-            .branch
-            .context("create a named branch before shipping this detached worktree")?;
+        let branch = match &request.branch {
+            Some(branch) => {
+                bounded_text(branch, 256, false)?;
+                ensure!(!branch.starts_with('-'), "invalid branch name");
+                git_read(&repo, &["check-ref-format", "--branch", branch], 4096)
+                    .await?
+                    .checked()?;
+                branch.clone()
+            }
+            None => info
+                .branch
+                .context("create a named branch before shipping this detached worktree")?,
+        };
         ensure!(
             !is_default_branch(&repo, &branch).await?,
             "shipping requires a task branch, not the default branch"

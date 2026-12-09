@@ -109,11 +109,13 @@
   --spacing-launcher: var(--launcher-width);
   --spacing-measure: var(--measure);
   --spacing-shot: var(--shot-width);
+  --spacing-qr: var(--qr-size);
   --spacing-phone: var(--phone-width);
   --spacing-diagram: var(--diagram-width);
   --spacing-diagram-min: var(--diagram-min-width);
   --spacing-crew-step: var(--crew-step-height);
   --spacing-browser-page: var(--browser-page-min-height);
+  --spacing-address: var(--address-min-width);
   --spacing-bars: var(--bars-width);
   --spacing-scene: var(--scene-height);
   --spacing-scene-tall: var(--scene-height-tall);
@@ -586,6 +588,71 @@
 
 @utility grid-chat {
   grid-template-rows: minmax(0, 1fr) auto;
+}
+
+@utility a2ui {
+  --a2ui-color-background: transparent;
+  --a2ui-color-on-background: var(--color-text);
+  --a2ui-color-surface: var(--color-tint);
+  --a2ui-color-on-surface: var(--color-text);
+  --a2ui-color-primary: var(--color-action);
+  --a2ui-color-on-primary: var(--color-on-action);
+  --a2ui-color-secondary: var(--color-tint);
+  --a2ui-color-on-secondary: var(--color-text);
+  --a2ui-color-border: var(--color-divider);
+  --a2ui-color-input: var(--color-sunk);
+  --a2ui-color-on-input: var(--color-text);
+  --a2ui-text-color-text: var(--color-text);
+  --a2ui-text-caption-color: var(--color-muted);
+  --a2ui-text-a-color: inherit;
+  --a2ui-border-width: 1px;
+  --a2ui-border-radius: var(--radius-control);
+  --a2ui-card-border: none;
+  --a2ui-card-box-shadow: none;
+  --a2ui-card-margin: 0;
+  --a2ui-card-padding: var(--space-3);
+  --a2ui-card-border-radius: var(--radius-surface);
+  --a2ui-card-background: var(--color-tint);
+  --a2ui-tabs-border: 1px solid var(--color-divider);
+  --a2ui-icon-size: var(--icon-lg);
+  --a2ui-font-family-title: var(--font-body);
+  --a2ui-font-family-monospace: var(--font-mono);
+  --a2ui-font-size-xs: var(--text-xs);
+  --a2ui-font-size-s: var(--text-sm);
+  --a2ui-font-size-m: 1em;
+  --a2ui-font-size-l: 1em;
+  --a2ui-font-size-xl: var(--text-lg);
+  --a2ui-font-size-2xl: var(--text-lg);
+  --a2ui-label-font-size: var(--text-xs);
+  --a2ui-line-height-headings: 1.375;
+  --a2ui-line-height-body: 1.5;
+  --a2ui-spacing-xs: var(--space-1);
+  --a2ui-spacing-s: var(--space-2);
+  --a2ui-spacing-m: var(--space-3);
+  --a2ui-spacing-l: var(--space-4);
+  --a2ui-spacing-xl: var(--space-6);
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+  }
+  & .goblin-quest-surface {
+    display: grid;
+    gap: var(--space-2);
+    margin: 0;
+  }
+  & .goblin-quest-plaque {
+    gap: var(--space-2);
+    font-weight: 600;
+  }
+  & .goblin-quest-plaque .icon {
+    flex: none;
+  }
+  & .goblin-quest-content {
+    padding: 0;
+  }
+}
+
+@utility grid-site-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--site-card-width)), 1fr));
 }
 
 @layer components {

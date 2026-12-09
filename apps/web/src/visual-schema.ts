@@ -153,6 +153,12 @@ export type ChatPart =
   | { kind: "a2ui"; raw: string }
   | { kind: "invalid"; raw: string }
   | { kind: "pending" };
+export type ProducedPart = { kind: "widget"; widget: Widget } | { kind: "a2ui"; raw: string } | { kind: "invalid" };
+export function producedPart(part: ChatPart): ProducedPart | null {
+  if (part.kind === "widget") return { kind: "widget", widget: part.widget };
+  if (part.kind === "a2ui") return { kind: "a2ui", raw: part.raw };
+  return part.kind === "invalid" ? { kind: "invalid" } : null;
+}
 /** Recognize only dedicated, complete fenced blocks, not inline snippets or
  * ordinary code fences. Pending blocks never create interactive controls.
  */
