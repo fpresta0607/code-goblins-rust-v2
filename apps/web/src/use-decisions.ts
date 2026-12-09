@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
+import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
 import { failureWithStatus, loadableFromError } from "./ui/loadable";
@@ -15,7 +16,7 @@ const NO_MODEL_PROPOSALS: readonly ModelProposal[] = [];
 /** Everything waiting on the owner, read from the controller, and the calls
  * that answer it. An answer is sent once; the card leaves when the controller
  * stops reporting it, not when the request returns. */
-export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink) {
+export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink, landings: readonly LandingNeed[]) {
   const sources = usePolled(async (signal) => {
     const [permissions, questions, approvals, proposals, plans] = await Promise.all([
       api.acpPermissions(signal),
@@ -45,7 +46,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue }, Date.now()) : []), [value, modelValue]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings }, Date.now()) : []), [value, modelValue, landings]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);

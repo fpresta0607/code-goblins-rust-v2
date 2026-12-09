@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
+import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
+import { POSSIBLE_MERGE_REMOVAL } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -508,6 +510,39 @@ export function addUnpricedDecisionModel(fixture) {
     },
     decisions: [],
   });
+}
+
+export const TRAIN_RETRY_NOTE = "the host did not answer";
+export const TRAIN_DEADLINE_FROM_NOW_MS = 3 * 60 * 60_000;
+
+export function addMergeTrain(fixture) {
+  addQuest(fixture);
+  const quest = (id, project_id, title) => ({ ...fixture.tasks[0], id, project_id, title, state: "ready", worktree_project_id: `task-${id}`, steps: [{ id: "review", kind: "review", state: "completed", chat_id: "moss-chat" }], created_at_ms: 2, updated_at_ms: 2 });
+  fixture.tasks.push(
+    quest("avatar", "atlas", "Avatar upload"),
+    quest("export", "atlas", "Export speed"),
+    quest("sign-in", "atlas", "Sign-in session expiry"),
+    quest("search", "atlas", "Search ranking"),
+    quest("docs", "atlas", "Docs update"),
+    quest("palette", "studio", "Palette contrast"),
+    quest("theme", "studio", "Theme switch"),
+  );
+  const landing = (id, position, task_id, title, state, parts = {}) => ({ id, position, task_id, title, state, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, ...parts });
+  const atlas = structuredClone(PINNED_TRAIN);
+  atlas.entries.unshift(landing("land-avatar", 2, "avatar", "Avatar upload", "removed", { head: "5e".repeat(20), reason: POSSIBLE_MERGE_REMOVAL }));
+  const studio = {
+    project_id: "studio",
+    entries: [
+      landing("land-palette", 1, "palette", "Palette contrast", "verifying", { head: "6f".repeat(20), note: TRAIN_RETRY_NOTE, deadline_ms: Date.now() + TRAIN_DEADLINE_FROM_NOW_MS }),
+      landing("land-theme", 2, "theme", "Theme switch", "queued"),
+    ],
+    open_not_listed: 0,
+  };
+  fixture.trains = new Map([
+    ["atlas", atlas],
+    ["studio", studio],
+  ]);
+  fixture.possibleMerges.add("land-search");
 }
 
 function addTerminal(fixture) {
@@ -1090,6 +1125,15 @@ const FIXTURE_STATES = {
   overlaps: (fixture) => {
     addCeo(fixture);
     addOverlaps(fixture);
+  },
+  "merge-train": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+  },
+  "merge-train-away": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+    fixture.away.turnOn();
   },
   terminals: (fixture) => {
     addCeo(fixture);

@@ -14,6 +14,7 @@ import type { TourEvent, TourState } from "./tour-model";
 import type { CopiedPoint } from "./use-copy-on-select";
 import type { Dictation } from "./use-dictation";
 import type { FirstRun } from "./use-first-run";
+import type { MergeTrains } from "./use-merge-trains";
 import type { TileArea } from "./use-tile-area";
 import type { WhatsNew } from "./use-whats-new";
 
@@ -33,6 +34,7 @@ export type Shell = {
   showsClient: ShowsClient;
   decisionModel: DecisionModelLink;
   decisions: Decisions;
+  mergeTrains: MergeTrains;
   waitingCount: number;
   away: Away;
   whatsNew: WhatsNew;

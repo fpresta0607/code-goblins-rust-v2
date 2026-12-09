@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readDecisionModel } from "../decision-model-api.ts";
 import type { Decision } from "../decision-queue.ts";
 import SETTINGS from "../gallery/decision-model.json" with { type: "json" };
-import type { Chat } from "../workspace-api";
+import type { Chat, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
 import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
 
@@ -36,6 +36,31 @@ const plan = (chatId: string): Decision => ({
   createdAtMs: 0,
   proposal: { id: "p", chat_id: chatId, created_at_ms: 0, plan_id: "plan", title: "Checkout hardening", node_count: 2, project_ids: ["atlas"], state: "pending" },
 });
+const landing = (need: "uncertain" | "awaiting_owner" | "failed" | "possible_merge", taskId = "search", title = "Search ranking"): Decision => ({
+  kind: "landing",
+  id: "landing:land-search",
+  landing: {
+    projectId: "atlas",
+    need,
+    readFailure: null,
+    entry: { id: "land-search", position: 6, task_id: taskId, title, state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+  },
+});
+const SEARCH_QUEST: TaskRecord = {
+  id: "search",
+  project_id: "atlas",
+  title: "Search ranking",
+  state: "ready",
+  worktree: null,
+  worktree_project_id: "task-search",
+  steps: [{ id: "review", kind: "review", state: "completed", chat_id: null }],
+  repairs_used: 0,
+  repairs_by_signature: {},
+  freshness_restarts: 0,
+  cleanup: "retained",
+  created_at_ms: 0,
+  updated_at_ms: 0,
+};
 const approval: Decision = {
   kind: "approval",
   id: "approval",
@@ -59,6 +84,10 @@ const CASES: readonly { name: string; decision: Decision; expected: ReturnType<t
   { name: "a tool approval is named for its project", decision: approval, expected: { persona: "general", title: "Atlas", detail: "Asks to run a tool" } },
   { name: "a plan from the CEO wears the CEO", decision: plan("ceo-chat"), expected: { persona: "ceo", title: "Checkout hardening", detail: "Proposes a plan" } },
   { name: "a decision model proposal wears the CEO", decision: modelChange, expected: { persona: "ceo", title: "CEO", detail: "Proposes a decision model change" } },
+  { name: "an uncertain landing names its quest and asks for an inspection", decision: landing("uncertain"), expected: { persona: "general", title: "Search ranking", detail: "Landing to inspect" } },
+  { name: "a parked landing asks for the owner's approval", decision: landing("awaiting_owner"), expected: { persona: "general", title: "Search ranking", detail: "Waits for your approval" } },
+  { name: "a failed landing says it did not land", decision: landing("failed"), expected: { persona: "general", title: "Search ranking", detail: "Did not land" } },
+  { name: "a removal that may have merged says so", decision: landing("possible_merge"), expected: { persona: "general", title: "Search ranking", detail: "May have merged" } },
 ];
 
 for (const { name, decision, expected } of CASES) {
@@ -73,6 +102,7 @@ const ASKED_CASES: readonly (readonly [string, Decision, string])[] = [
   ["a tool approval by its tool", approval, "Browser navigate"],
   ["a plan by its title", plan("ceo-chat"), "Plan: Checkout hardening"],
   ["a decision model proposal by what it is, never its text", modelChange, "Decision model change"],
+  ["a landing by its quest", landing("failed"), "Landing: Search ranking"],
 ];
 
 for (const [name, decision, expected] of ASKED_CASES) {
@@ -93,3 +123,14 @@ for (const [name, queue, expected] of WAITING_CASES) {
     assert.deepEqual(waitingLine(queue), expected);
   });
 }
+
+test("a landing card wears the goblin of its quest's current stage", () => {
+  const summary = summarizeDecision(landing("failed"), { ...SOURCES, tasks: [SEARCH_QUEST] });
+  assert.equal(summary.persona, "reviewer");
+});
+
+test("a landing whose title has no visible character is named by its quest id in the alert and the CEO's line", () => {
+  const invisible = landing("failed", "search", "\u200b\u3164");
+  assert.equal(summarizeDecision(invisible, SOURCES).title, "search");
+  assert.equal(askedLine(invisible), "Landing: search");
+});

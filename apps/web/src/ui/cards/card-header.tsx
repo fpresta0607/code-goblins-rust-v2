@@ -12,7 +12,7 @@ export function CardHeader({ persona, state = "idle", title, meta }: CardHeaderP
   return (
     <div className="flex items-center gap-2">
       <Goblin persona={persona} state={state} size="sm" />
-      <span className="leading-snug font-semibold">{title}</span>
+      <span className="min-w-0 leading-snug font-semibold wrap-anywhere">{title}</span>
       {meta && <span className="ml-auto text-xs text-muted">{meta}</span>}
     </div>
   );

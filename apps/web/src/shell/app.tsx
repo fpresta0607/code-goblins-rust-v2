@@ -21,6 +21,8 @@ import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
 import { isCeoRunning } from "./first-run-cards";
+import { landingNeeds } from "./merge-train-model";
+import { projectChoices } from "./project-choices";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
@@ -32,6 +34,7 @@ import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
 import { useAway } from "./use-away";
 import { useCardNotifications } from "./use-card-notifications";
+import { useMergeTrains } from "./use-merge-trains";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
 import { useWhatsNew } from "./use-whats-new";
@@ -64,7 +67,10 @@ export function ShellApp() {
     [decisionModelClient, decisionModelVersion, invalidateDecisionModel],
   );
   const data = useShellData(api, showsClient);
-  const decisions = useDecisions(api, intents, decisionModel);
+  const trainProjectIds = useMemo(() => projectChoices(data.projects, data.tasks).projects.map((project) => project.id), [data.projects, data.tasks]);
+  const mergeTrains = useMergeTrains(token, trainProjectIds);
+  const landings = useMemo(() => landingNeeds(mergeTrains.trains, data.tasks), [mergeTrains.trains, data.tasks]);
+  const decisions = useDecisions(api, intents, decisionModel, landings);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);
@@ -195,6 +201,7 @@ export function ShellApp() {
     showsClient,
     decisionModel,
     decisions,
+    mergeTrains,
     waitingCount,
     away,
     whatsNew,

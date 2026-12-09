@@ -1,6 +1,7 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
 import type { CrewSources } from "./crew-model.ts";
-import { summarizeDecision } from "./decision-copy.ts";
+import { projectTitle, summarizeDecision } from "./decision-copy.ts";
+import { NEED_WORDS } from "./merge-train-model.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
 const APP_TITLE = "Goblins";
@@ -15,11 +16,16 @@ export function windowTitle(waitingCount: number): string {
   return waitingCount > 0 ? `(${waitingCount}) ${APP_TITLE}` : APP_TITLE;
 }
 
-export function announcement<Card extends { id: string }>(cards: readonly Card[], announcedIds: readonly string[], moment: AnnounceMoment): { announce: Card[]; remembered: string[] } {
+export function announcementKey(decision: Decision): string {
+  return decision.kind === "landing" ? `${decision.id}:${decision.landing.need}` : decision.id;
+}
+
+export function announcement<Card extends { id: string; announcedAs: string }>(cards: readonly Card[], announcedIds: readonly string[], moment: AnnounceMoment): { announce: Card[]; remembered: string[] } {
   if (moment.isQuiet) return { announce: [], remembered: [...announcedIds] };
+  const isAnnounced = (card: Card) => announcedIds.includes(card.announcedAs) || announcedIds.includes(card.id);
   return {
-    announce: moment.isWindowFocused ? [] : cards.filter((card) => !announcedIds.includes(card.id)),
-    remembered: cards.map((card) => card.id),
+    announce: moment.isWindowFocused ? [] : cards.filter((card) => !isAnnounced(card)),
+    remembered: cards.map((card) => card.announcedAs),
   };
 }
 
@@ -42,5 +48,9 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
     case "approval":
     case "decision-model":
       return { title: summary.title, body: summary.detail };
+    case "landing": {
+      const { projectId, need } = decision.landing;
+      return { title: projectTitle(projectId, sources), body: NEED_WORDS[need] };
+    }
   }
 }
