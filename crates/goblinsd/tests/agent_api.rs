@@ -129,6 +129,7 @@ impl Fixture {
                 fetch,
                 // A test changes the registry between two requests.
                 registry_max_age: std::time::Duration::ZERO,
+                probe_timeout: std::time::Duration::from_secs(60),
                 ..AgentConfig::default()
             },
             goblins_core::secrets::StoreChoice::File {
@@ -278,15 +279,16 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
         .await;
 
     assert_eq!(status, StatusCode::OK, "{signed}");
-    assert_eq!(before["link"], Value::Null);
-    assert_eq!(during["link"]["url"], offered);
-    assert_eq!(after["link"], Value::Null);
+    assert_eq!(signed["sign_in"]["outcome"], "signed_in", "{signed}");
     let opened: Vec<(String, i32)> =
         serde_json::from_slice(&fs::read(home.join("opened.json")).unwrap()).unwrap();
     for (link, code) in &opened {
         assert_eq!(*code == 0, link == offered, "{link} exited {code}");
     }
     assert_eq!(opened.len(), refused.len() + 1);
+    assert_eq!(before["link"], Value::Null);
+    assert_eq!(during["link"]["url"], offered);
+    assert_eq!(after["link"], Value::Null);
 }
 
 #[tokio::test]
