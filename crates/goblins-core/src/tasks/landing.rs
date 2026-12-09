@@ -35,7 +35,11 @@ pub(crate) const SCHEMA: Schema = Schema {
         state TEXT NOT NULL,
         reason TEXT);
      CREATE TRIGGER IF NOT EXISTS merge_train_ends_no_update BEFORE UPDATE ON merge_train_ends_v1 BEGIN SELECT RAISE(ABORT,'landing ends are append-only'); END;
-     CREATE TRIGGER IF NOT EXISTS merge_train_ends_no_delete BEFORE DELETE ON merge_train_ends_v1 BEGIN SELECT RAISE(ABORT,'landing ends are append-only'); END;"],
+     CREATE TRIGGER IF NOT EXISTS merge_train_ends_no_delete BEFORE DELETE ON merge_train_ends_v1 BEGIN SELECT RAISE(ABORT,'landing ends are append-only'); END;",
+        "UPDATE merge_train_v1 SET state='landed',data=json_set(data,'$.state','landed') WHERE state='cleaned_up';
+     DROP INDEX merge_train_open_v1;
+     CREATE INDEX merge_train_open_v1 ON merge_train_v1(project_id,position)
+        WHERE state NOT IN ('landed','cleaned_up','failed','removed');"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
@@ -55,7 +59,6 @@ pub enum EntryState {
     Uncertain,
     AwaitingOwner,
     Landed,
-    CleanedUp,
     Failed,
     Removed,
 }
@@ -127,7 +130,6 @@ pub enum Event {
     Failed { reason: String },
     NeedsOwner { reason: String },
     Unconfirmed { reason: String },
-    CleanedUp { note: Option<String> },
     Removed,
 }
 
@@ -138,7 +140,6 @@ pub enum Due {
     Ship,
     Merge,
     MergeStatus,
-    Cleanup,
 }
 
 pub fn due(state: EntryState) -> Option<Due> {
@@ -148,11 +149,10 @@ pub fn due(state: EntryState) -> Option<Due> {
         EntryState::Shipping => Some(Due::Ship),
         EntryState::Merging => Some(Due::Merge),
         EntryState::Requested => Some(Due::MergeStatus),
-        EntryState::Landed => Some(Due::Cleanup),
         EntryState::Queued
         | EntryState::Uncertain
         | EntryState::AwaitingOwner
-        | EntryState::CleanedUp
+        | EntryState::Landed
         | EntryState::Failed
         | EntryState::Removed => None,
     }
@@ -188,10 +188,6 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
         ) => {
             next.reason = Some(reason.clone());
             Uncertain
-        }
-        (Landed, Event::CleanedUp { note }) => {
-            next.reason = note.clone();
-            CleanedUp
         }
         (Queued | Uncertain | AwaitingOwner, Event::Removed) => {
             next.reason = Some("the owner removed it from the merge train".into());
@@ -274,7 +270,7 @@ pub(crate) fn start_next(db: &Connection, project_id: &str) -> StateResult<Optio
 
 pub(crate) fn open_entries(db: &Connection) -> StateResult<Vec<Entry>> {
     let mut query = db.prepare(
-        "SELECT data FROM merge_train_v1 WHERE state NOT IN ('cleaned_up','failed','removed') ORDER BY project_id,position",
+        "SELECT data FROM merge_train_v1 WHERE state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY project_id,position",
     )?;
     query
         .query_map([], |row| row.get::<_, String>(0))?
@@ -554,7 +550,6 @@ impl TaskService {
         if switch.require_readable().is_err() {
             return Ok(());
         }
-        let is_away_off = matches!(switch, away::Switch::Off);
         let entries = self.store.call(|db, _| open_entries(db)).await?;
         let mut projects: Vec<String> = entries
             .iter()
@@ -571,9 +566,6 @@ impl TaskService {
             let Some(due) = due(entry.state) else {
                 continue;
             };
-            if due == Due::Cleanup && !is_away_off {
-                continue;
-            }
             if let Some(event) = self.perform(&entry, due).await? {
                 let id = entry.id.clone();
                 self.store
@@ -689,12 +681,6 @@ impl TaskService {
                     state => merge_event(state, merge.error),
                 }
             }
-            Due::Cleanup => Event::CleanedUp {
-                note: self.cleanup(&entry.task_id).await.map_or_else(
-                    |error| Some(clip(&format!("{error:#}"), 1024)),
-                    |task| task.last_error,
-                ),
-            },
         }))
     }
 }
@@ -826,7 +812,6 @@ mod tests {
             Due::Verify => "verify",
             Due::Ship => "ship",
             Due::Merge | Due::MergeStatus => "merge",
-            Due::Cleanup => "cleanup",
         }
     }
 
@@ -837,7 +822,6 @@ mod tests {
             Due::Verify => &[Done, Running, OtherHead, Refused, Unconfirmed],
             Due::Merge => &[Done, Requested, Critical, Refused, Unconfirmed],
             Due::MergeStatus => &[Done, Requested, HeadChanged, Unconfirmed],
-            Due::Cleanup => &[Done],
         }
     }
 
@@ -860,7 +844,6 @@ mod tests {
             (Due::Merge, Answer::Requested) => Event::MergeRequested,
             (Due::Merge, Answer::Critical) => Event::NeedsOwner { reason: reason() },
             (Due::Merge | Due::MergeStatus, _) => Event::Merged,
-            (Due::Cleanup, _) => Event::CleanedUp { note: None },
         })
     }
 
@@ -891,9 +874,7 @@ mod tests {
             if let Some(due) = live(rows, task).and_then(|row| due(row.state)) {
                 for answer in answers(due) {
                     found.push(Action::Tick(index, *answer));
-                    if due != Due::Cleanup {
-                        found.push(Action::CrashAfter(index, *answer));
-                    }
+                    found.push(Action::CrashAfter(index, *answer));
                 }
                 if matches!(due, Due::Commit | Due::Ship | Due::Merge) {
                     found.push(Action::CrashDuring(index));
@@ -1015,14 +996,9 @@ mod tests {
                     row.state,
                     at()
                 ),
-                EntryState::CleanedUp | EntryState::Failed | EntryState::Removed => {
+                EntryState::Landed | EntryState::Failed | EntryState::Removed => {
                     assert_eq!(row.state, old.state, "an ended entry changed: {}", at())
                 }
-                EntryState::Landed => assert!(
-                    matches!(row.state, EntryState::Landed | EntryState::CleanedUp),
-                    "a landed entry went back: {}",
-                    at()
-                ),
                 EntryState::Queued if row.state == EntryState::Committing => assert!(
                     before
                         .iter()
@@ -1041,7 +1017,6 @@ mod tests {
                     | EntryState::Requested
                     | EntryState::AwaitingOwner
                     | EntryState::Landed
-                    | EntryState::CleanedUp
             ) {
                 assert!(
                     row.head.as_deref() == Some(HEAD) && row.gate_id.is_some(),
@@ -1094,9 +1069,6 @@ mod tests {
         }
         if count(EntryState::Landed) > 0 {
             found.push("a landed entry");
-        }
-        if count(EntryState::CleanedUp) > 0 {
-            found.push("a cleaned up entry");
         }
         if count(EntryState::Uncertain) > 0 && count(EntryState::Queued) > 0 {
             found.push("an uncertain entry holding its train");
@@ -1170,7 +1142,6 @@ mod tests {
             BTreeSet::from([
                 "an entry queued behind an active one",
                 "a landed entry",
-                "a cleaned up entry",
                 "an uncertain entry holding its train",
                 "a parked critical entry",
                 "a second entry for a task that did not land",

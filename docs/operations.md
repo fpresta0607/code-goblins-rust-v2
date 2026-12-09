@@ -233,7 +233,7 @@ Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-ver
 A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
 A failed step makes the entry `failed` and frees the train; the task keeps its work and can be landed again with a new landing id.
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
-A landed task's worktree is cleaned up on a later tick while Away is off, once, and the entry ends as `cleaned_up` with any cleanup note.
+Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
@@ -284,6 +284,9 @@ goblins task cleanup fix-parser
 ```
 
 Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
+Removing a worktree deletes the files Git ignores in it, such as a local environment file or a local database, and Goblins keeps no backup of them.
+So cleanup, `goblins task cleanup` and `POST /v2/projects/{id}/worktrees/{worktree}/remove` refuse with 409 while such files exist, naming some of them and the worktree id.
+Removal goes ahead only when the owner confirms it for that worktree, with `goblins task cleanup fix-parser --discard-ignored <worktree id>` or `?discard_ignored=<worktree id>` on either route.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
 

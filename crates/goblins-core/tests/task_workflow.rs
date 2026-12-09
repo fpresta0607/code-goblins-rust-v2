@@ -699,7 +699,7 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
         fixture.tick().await;
     }
     assert_eq!(fixture.calls("terminal.run"), count);
-    assert!(fixture.tasks.cleanup("task").await.is_err());
+    assert!(fixture.tasks.cleanup("task", None).await.is_err());
     assert!(
         fixture
             .tasks
@@ -868,11 +868,11 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     assert_eq!(fixture.calls("terminal.run"), launches);
     let path = task.worktree.unwrap().path;
     fs::write(path.join("keep-my-work.txt"), "retained content\n").unwrap();
-    let task = fixture.tasks.cleanup("task").await.unwrap();
+    let task = fixture.tasks.cleanup("task", None).await.unwrap();
     assert_eq!(task.cleanup, CleanupState::Pending);
     assert!(path.join("keep-my-work.txt").is_file());
     fs::remove_file(path.join("keep-my-work.txt")).unwrap();
-    let task = fixture.tasks.cleanup("task").await.unwrap();
+    let task = fixture.tasks.cleanup("task", None).await.unwrap();
     assert_eq!(task.cleanup, CleanupState::Removed);
     assert!(!path.exists());
     assert!(fixture.source.join("README.md").exists());
@@ -3028,7 +3028,7 @@ async fn removing_a_worktree_never_runs_a_git_folder_an_agent_put_in_it_and_keep
 
     let removed = fixture
         .projects
-        .remove_worktree("source", "removed")
+        .remove_worktree("source", "removed", None)
         .await
         .unwrap();
 

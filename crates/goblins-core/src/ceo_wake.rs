@@ -1037,7 +1037,7 @@ fn landing_end(end: &LandingEnd) -> String {
     let reason = end.reason.as_deref().map(quoted).unwrap_or_default();
     match end.state.as_str() {
         "landed" => format!(
-            "{task} landed: its pull request merged on the verified head. Its worktree is cleaned up while Away is off."
+            "{task} landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."
         ),
         "awaiting_owner" => format!(
             "{task} waits for the owner's decision before it merges: {reason}. Its place in the merge train is free for the next task."

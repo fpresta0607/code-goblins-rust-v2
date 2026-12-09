@@ -498,7 +498,7 @@ impl Fixture {
             self.tick().await;
             self.finish_live_terminals();
             let state = self.tasks.landing(id).await.unwrap().state;
-            if !state.is_active() && state != EntryState::Queued && state != EntryState::Landed {
+            if !state.is_active() && state != EntryState::Queued {
                 return state;
             }
         }
@@ -545,7 +545,7 @@ async fn run_case(name: &str, root: PathBuf) {
 
             assert_eq!(queued["entry"]["state"], "queued");
             assert_eq!(queued["entry"]["lander"], "ceo");
-            assert_eq!(state, EntryState::CleanedUp);
+            assert_eq!(state, EntryState::Landed);
             let entry = fixture.tasks.landing("land-notes").await.unwrap();
             let head = entry.head.clone().unwrap();
             assert_eq!(
@@ -571,11 +571,74 @@ async fn run_case(name: &str, root: PathBuf) {
                 [("land-notes".to_owned(), "landed".to_owned())]
             );
             let after = fixture.task().await;
-            assert_eq!(after.cleanup, CleanupState::Removed);
-            assert!(!task.worktree.unwrap().path.exists());
+            assert_eq!(after.cleanup, CleanupState::Retained);
+            assert!(task.worktree.unwrap().path.join("notes.txt").exists());
             let repeated = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
-            assert_eq!(repeated["entry"]["state"], "cleaned_up");
+            assert_eq!(repeated["entry"]["state"], "landed");
             assert_eq!(fixture.gh_calls("merge"), 1);
+        }
+        "test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed" => {
+            let task = fixture.ready(PLANNED).await;
+            let worktree = task.worktree.unwrap();
+            fs::write(
+                fixture.source.join(".git/info/exclude"),
+                "local.env
+",
+            )
+            .unwrap();
+            fs::write(
+                worktree.path.join("local.env"),
+                "only copy
+",
+            )
+            .unwrap();
+            fixture
+                .tasks
+                .land(
+                    "task",
+                    LandRequest {
+                        id: "land-notes".into(),
+                        evidence: None,
+                    },
+                    Lander::Owner,
+                )
+                .await
+                .unwrap();
+
+            let state = fixture.settle("land-notes").await;
+            let refused = fixture.tasks.cleanup("task", None).await.unwrap_err();
+            let other = fixture
+                .tasks
+                .cleanup("task", Some("another-worktree"))
+                .await
+                .unwrap_err();
+
+            assert_eq!(state, EntryState::Landed);
+            assert!(
+                refused.to_string().contains("local.env")
+                    && refused
+                        .to_string()
+                        .contains(&format!("discard_ignored={}", worktree.id)),
+                "{refused:#}"
+            );
+            assert!(other.to_string().contains("local.env"), "{other:#}");
+            assert_eq!(
+                fs::read_to_string(worktree.path.join("local.env")).unwrap(),
+                "only copy
+"
+            );
+            assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
+            let removed = fixture
+                .tasks
+                .cleanup("task", Some(&worktree.id))
+                .await
+                .unwrap();
+            assert_eq!(removed.cleanup, CleanupState::Removed);
+            assert!(!worktree.path.exists());
+            assert_eq!(
+                fixture.tasks.landing("land-notes").await.unwrap().state,
+                EntryState::Landed
+            );
         }
         "test_land_refuses_a_task_with_a_required_check_not_run" => {
             fixture.ready("Write the notes.").await;
@@ -740,6 +803,13 @@ async fn run_case(name: &str, root: PathBuf) {
 #[test]
 fn test_an_unreadable_away_switch_lands_nothing() {
     isolated_case("test_an_unreadable_away_switch_lands_nothing");
+}
+
+#[test]
+fn test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed() {
+    isolated_case(
+        "test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed",
+    );
 }
 
 #[test]

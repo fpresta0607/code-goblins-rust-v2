@@ -72,7 +72,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-worktrees",
         source: "docs/contract/worktrees.md",
-        guidance: "Keep worker writes in their assigned Git worktree and preserve the owner's checkout. Use lockfile-bound installs and isolated materialized dependency environments; shared caches must not allow another task to change installed dependencies. Never copy unapproved environment files, write in a read-only planner or reviewer scope, or delete dirty or unmerged work. Bind verification and delivery to the actual revision and content. Diagnose missing configuration without exposing secret values.",
+        guidance: "Keep worker writes in their assigned Git worktree and preserve the owner's checkout. Use lockfile-bound installs and isolated materialized dependency environments; shared caches must not allow another task to change installed dependencies. Never copy unapproved environment files, write in a read-only planner or reviewer scope, or delete dirty or unmerged work. Landing keeps a task's worktree, and only the owner removes it, after he confirms the files Git ignores there may go. Bind verification and delivery to the actual revision and content. Diagnose missing configuration without exposing secret values.",
     },
     Procedure {
         name: "lavish",
