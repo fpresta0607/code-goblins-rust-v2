@@ -41,7 +41,9 @@ pub(crate) const SCHEMA: Schema = Schema {
      DROP INDEX merge_train_open_v1;
      CREATE INDEX merge_train_open_v1 ON merge_train_v1(project_id,position)
         WHERE state NOT IN ('landed','cleaned_up','failed','removed');",
-        "CREATE INDEX merge_train_by_task_v1 ON merge_train_v1(task_id,position);"],
+        "CREATE INDEX merge_train_by_task_v1 ON merge_train_v1(task_id,position);",
+        "CREATE INDEX merge_train_needs_owner_v1 ON merge_train_v1(project_id,position)
+        WHERE state IN ('uncertain','awaiting_owner','failed');"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
@@ -49,6 +51,7 @@ const MAX_EVIDENCE_BYTES: usize = 4000;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
+const MAX_ENDED_LISTED: i64 = 20;
 const STEP_DEADLINE_MS: i64 = 60 * 60 * 1000;
 const VERIFY_DEADLINE_MS: i64 = 12 * 60 * 60 * 1000;
 const MERGE_QUEUE_DEADLINE_MS: i64 = 24 * 60 * 60 * 1000;
@@ -178,6 +181,45 @@ pub struct Entry {
 impl Entry {
     pub fn operation(&self, step: &str) -> String {
         format!("{}-{step}", self.id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainEntry {
+    pub id: String,
+    pub position: i64,
+    pub task_id: String,
+    pub title: String,
+    pub state: EntryState,
+    pub lander: Lander,
+    pub head: Option<String>,
+    pub reason: Option<String>,
+    pub note: Option<String>,
+    pub deadline_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Train {
+    pub project_id: String,
+    pub entries: Vec<TrainEntry>,
+}
+
+impl From<Entry> for TrainEntry {
+    fn from(entry: Entry) -> Self {
+        Self {
+            id: entry.id,
+            position: entry.position,
+            task_id: entry.task_id,
+            title: entry.title,
+            state: entry.state,
+            lander: entry.lander,
+            head: entry.head,
+            reason: entry.reason,
+            note: entry.note,
+            deadline_ms: entry.deadline_ms,
+        }
     }
 }
 
@@ -400,6 +442,34 @@ pub(crate) fn open_entries(db: &Connection) -> StateResult<Vec<Entry>> {
         .query_map([], |row| row.get::<_, String>(0))?
         .map(|data| Ok(serde_json::from_str(&data?)?))
         .collect()
+}
+
+fn entries(db: &Connection, sql: &str, project_id: &str) -> StateResult<Vec<Entry>> {
+    let mut query = db.prepare(sql)?;
+    query
+        .query_map([project_id], |row| row.get::<_, String>(0))?
+        .map(|data| Ok(serde_json::from_str(&data?)?))
+        .collect()
+}
+
+fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
+    let mut listed = entries(
+        db,
+        "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY position",
+        project_id,
+    )?;
+    listed.extend(entries(
+        db,
+        &format!(
+            "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state IN ('landed','cleaned_up','failed','removed') ORDER BY position DESC LIMIT {MAX_ENDED_LISTED}"
+        ),
+        project_id,
+    )?);
+    listed.sort_by_key(|entry| entry.position);
+    Ok(Train {
+        project_id: project_id.into(),
+        entries: listed.into_iter().map(TrainEntry::from).collect(),
+    })
 }
 
 fn last_ended(db: &Connection, task_id: &str) -> StateResult<Option<Entry>> {
@@ -734,6 +804,12 @@ impl TaskService {
             && current.digest == fingerprint
             && status.is_empty())
         .then_some(head))
+    }
+
+    pub async fn train(&self, project_id: &str) -> Result<Train> {
+        self.projects.get(project_id).await?;
+        let project_id = project_id.to_owned();
+        Ok(self.store.call(move |db, _| train(db, &project_id)).await?)
     }
 
     pub async fn landing(&self, id: &str) -> Result<Entry> {
@@ -1490,6 +1566,59 @@ mod tests {
                 "a verifying or merge-queued entry removed by the owner",
             ])
         );
+    }
+
+    const TRAIN_FIXTURE: &str = include_str!("../../../../apps/web/src/gallery/merge-train.json");
+
+    #[test]
+    fn the_web_fixture_of_a_project_train_holds_exactly_what_the_engine_writes() {
+        let fixture: serde_json::Value = serde_json::from_str(TRAIN_FIXTURE).unwrap();
+
+        let train: Train = serde_json::from_value(fixture.clone()).unwrap();
+
+        assert_eq!(serde_json::to_value(&train).unwrap(), fixture);
+        let states: BTreeSet<EntryState> = train.entries.iter().map(|entry| entry.state).collect();
+        for state in [
+            EntryState::Queued,
+            EntryState::Uncertain,
+            EntryState::AwaitingOwner,
+            EntryState::Failed,
+            EntryState::Landed,
+        ] {
+            assert!(
+                states.contains(&state),
+                "the fixture shows no {state:?} entry"
+            );
+        }
+        assert!(
+            train
+                .entries
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+        );
+    }
+
+    #[test]
+    fn a_project_train_lists_open_entries_and_only_its_latest_ended_ones() {
+        let db = connection();
+        for attempt in 0..30 {
+            let mut entry = landing("a", "p", attempt);
+            entry.position = attempt as i64 + 1;
+            entry.state = EntryState::Failed;
+            write_entry(&db, &entry).unwrap();
+        }
+        let mut queued = landing("a", "p", 30);
+        queued.position = 31;
+        write_entry(&db, &queued).unwrap();
+        let mut elsewhere = landing("c", "q", 0);
+        elsewhere.position = 1;
+        write_entry(&db, &elsewhere).unwrap();
+
+        let listed = train(&db, "p").unwrap();
+
+        assert_eq!(listed.entries.len(), MAX_ENDED_LISTED as usize + 1);
+        assert_eq!(listed.entries.first().unwrap().position, 11);
+        assert_eq!(listed.entries.last().unwrap().state, EntryState::Queued);
     }
 
     #[test]

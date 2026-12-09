@@ -125,6 +125,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/tasks/{id}/land", post(land_task))
+        .route("/v2/merge-train", get(merge_train))
         .route("/v2/merge-train/{id}", get(merge_train_entry))
         .route(
             "/v2/merge-train/{id}/remove",
@@ -1687,6 +1688,19 @@ async fn land_task(
     Ok(Json(json!({
         "entry": c.app.tasks.land(&id, request, goblins_core::tasks::Lander::Owner).await?
     })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainQuery {
+    project: String,
+}
+async fn merge_train(
+    State(c): State<Control>,
+    Query(q): Query<TrainQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.tasks.train(&q.project).await?,
+    )?))
 }
 async fn merge_train_entry(
     State(c): State<Control>,

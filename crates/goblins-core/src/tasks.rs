@@ -38,8 +38,8 @@ use uuid::Uuid;
 mod landing;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
 pub use landing::{
-    Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, due,
-    next as next_landing,
+    Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, Train,
+    TrainEntry, due, next as next_landing,
 };
 
 pub(crate) const SCHEMA: Schema = Schema {

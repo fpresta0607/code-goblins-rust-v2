@@ -10,7 +10,7 @@ use goblins_core::{
     resources::ResourcePolicy,
     rules::critical_merge_digest,
     session::SessionService,
-    tasks::{TaskState, TaskStepKind, TaskStepRecord},
+    tasks::{TaskState, TaskStepKind, TaskStepRecord, Train},
     workflow::WorkflowService,
 };
 use goblinsd::{
@@ -776,6 +776,8 @@ async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its
         )
         .await;
     let (read_status, read) = f.call("GET", "/v2/merge-train/land-planned", None).await;
+    let (list_status, list) = f.call("GET", "/v2/merge-train?project=project", None).await;
+    let (unknown_status, _) = f.call("GET", "/v2/merge-train?project=nowhere", None).await;
     let (refused_status, refused) = f
         .call(
             "POST",
@@ -805,6 +807,18 @@ async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its
     assert_eq!(repeated, queued);
     assert_eq!(read_status, StatusCode::OK);
     assert_eq!(read["entry"], queued["entry"]);
+    assert_eq!(list_status, StatusCode::OK, "{list}");
+    let train: Train = serde_json::from_value(list.clone()).unwrap();
+    assert_eq!(train.project_id, "project");
+    assert_eq!(
+        train
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.position))
+            .collect::<Vec<_>>(),
+        [("land-planned", 1)]
+    );
+    assert_ne!(unknown_status, StatusCode::OK);
     assert_eq!(refused_status, StatusCode::CONFLICT, "{refused}");
     assert!(
         refused["error"]

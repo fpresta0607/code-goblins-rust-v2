@@ -240,6 +240,8 @@ While a merge of the task's pull request may have happened, only the owner lands
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
 Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
+`GET /v2/merge-train?project=<id>` lists the project's train: every entry that has not ended and its twenty latest ended ones, each with its state, reason, last error and deadline.
+The Away return report lists, under what needs the owner, every entry that is uncertain or parked and every failed entry that is its task's latest landing.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.

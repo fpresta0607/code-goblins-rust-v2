@@ -528,6 +528,7 @@ const ENGINE_REPORT = {
     { kind: "landing", task_id: "login-fix", title: "Login timeout fix", project_id: "atlas" },
     { kind: "permission", chat_id: "pip-chat", request_id: "r-1", title: "cargo test", waiting_since_ms: 4_000 },
     { kind: "connector_approval", project_id: "atlas", server_id: "github", operation_id: "o-1", tool: "create_issue", waiting_since_ms: 4_000 },
+    { kind: "merge_train", entry_id: "land-export", task_id: "export", project_id: "atlas", title: "Export speed", state: "uncertain", reason: "the merge outcome could not be confirmed" },
   ],
   under_way: [{ task_id: "docs", title: "Docs update", project_id: "studio", state: "implementing", merge: null, goblin: "Moss" }],
   notes: ["1 more of what was done through the owner's API in this stretch is not listed, past the first 500"],
@@ -552,7 +553,7 @@ test("the return report is read by its stretch and keeps every section the scree
     assert.deepEqual(report.under_way.map((task) => task.goblin), ["Moss"]);
     assert.deepEqual(report.notes, ENGINE_REPORT.notes);
     assert.deepEqual(report.decided_for_goblins.map((decision) => [decision.seq, decision.record.task_id]), [[5, "login-fix"]]);
-    assert.deepEqual(report.needs_owner.map((need) => need.kind), ["question", "proposal", "step", "landing", "permission", "connector_approval"]);
+    assert.deepEqual(report.needs_owner.map((need) => need.kind), ["question", "proposal", "step", "landing", "permission", "connector_approval", "merge_train"]);
     assert.deepEqual(report.done_through_owner_api, [
       { at_ms: 5_000, kind: "answered_question", project_id: "atlas" },
       { at_ms: 5_100, kind: "resolved_proposal", decision: "approved" },
