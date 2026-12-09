@@ -5,6 +5,7 @@ import { ENTRY_STATES, readTrain, type EntryState, type Train, type TrainEntry }
 import {
   canRemove,
   entryDetail,
+  entryTitle,
   isPossiblyMerged,
   landingCardView,
   landingNeeds,
@@ -133,7 +134,38 @@ const TEXTS: readonly (readonly [string, string | null, string | null])[] = [
   ["empty text", "", null],
   ["spaces", "   ", null],
   ["words", "the host did not answer", "the host did not answer"],
+  ["zero-width spaces", "\u200b\u200c\u200d", null],
+  ["word joiners and an Arabic letter mark", " \u2060\u061c ", null],
+  ["a Hangul filler", "\u3164", null],
+  ["words joined by a zero-width space", "host\u200bdown", "host\u200bdown"],
 ];
+
+const TITLES: readonly (readonly [string, string, string])[] = [
+  ["a title of words", "Search ranking", "Search ranking"],
+  ["a title of zero-width spaces", "\u200b\u200b", "search"],
+  ["a title of spaces, a word joiner and a Hangul filler", " \u2060\u3164 ", "search"],
+  ["a title with a zero-width space between words", "F\u200bixes search", "F\u200bixes search"],
+];
+
+for (const [name, title, shown] of TITLES) {
+  test(`${name} is drawn as ${JSON.stringify(shown)}`, () => {
+    assert.equal(entryTitle({ title, task_id: "search" }), shown);
+  });
+}
+
+test("an entry whose title has no visible character is named by its quest id on its row and its card", () => {
+  const blank = entry("search", 1, "uncertain", { title: "\u200b\u3164", reason: "\u200b", note: "\u2060" });
+  const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [blank]) } }], [], (id) => id, NOW);
+  assert.ok(group.content.kind === "rows");
+  const [row] = group.content.open;
+  assert.deepEqual(row.quest, { taskId: "search", title: "search" });
+  assert.equal(row.reason, null);
+  assert.equal(row.note, null);
+  const [need] = landingNeeds([train("atlas", [blank])], []);
+  const card = landingCardView(need, "general", "Atlas", NOW);
+  assert.equal(card.title, "search");
+  assert.equal(card.reason, null);
+});
 
 for (const [name, value, shown] of TEXTS) {
   test(`${name} is ${shown === null ? "not shown" : "shown as it is"}`, () => {

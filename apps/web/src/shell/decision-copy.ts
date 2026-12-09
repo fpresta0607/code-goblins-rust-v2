@@ -1,7 +1,7 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
 import { toWords } from "../stream-items.ts";
 import { memberForChat, questMember, type CrewSources } from "./crew-model.ts";
-import { NEED_WORDS } from "./merge-train-model.ts";
+import { entryTitle, NEED_WORDS } from "./merge-train-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
 export type WaitingLine = { text: string; note?: string };
@@ -17,7 +17,7 @@ export function askedLine(decision: Decision): string {
     case "plan":
       return `Plan: ${decision.proposal.title}`;
     case "landing":
-      return `Landing: ${decision.landing.entry.title}`;
+      return `Landing: ${entryTitle(decision.landing.entry)}`;
   }
 }
 
@@ -46,7 +46,7 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
     case "landing": {
       const { entry, need } = decision.landing;
       const task = sources.tasks.find((candidate) => candidate.id === entry.task_id);
-      return { persona: task ? questMember(task, sources).persona : "general", title: entry.title, detail: NEED_WORDS[need] };
+      return { persona: task ? questMember(task, sources).persona : "general", title: entryTitle(entry), detail: NEED_WORDS[need] };
     }
   }
 }

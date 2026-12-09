@@ -35,6 +35,7 @@ export const NEED_WORDS: Readonly<Record<OwnerNeed, string>> = {
 };
 
 const MAY_HAVE_MERGED = "Removed, may have merged";
+const NO_VISIBLE_CHARACTER = /^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200d\u2060-\u2064\u3164\ufeff\uffa0]*$/;
 const REMOVABLE: ReadonlySet<EntryState> = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
 const ENDED: ReadonlySet<EntryState> = new Set(["landed", "failed", "removed"]);
 const MARKS: Readonly<Record<EntryState, GoblinState>> = {
@@ -63,8 +64,16 @@ export function canRemove(entry: Pick<TrainEntry, "state">): boolean {
   return REMOVABLE.has(entry.state);
 }
 
+export function hasVisibleCharacter(text: string): boolean {
+  return !NO_VISIBLE_CHARACTER.test(text);
+}
+
 export function shownText(text: string | null): string | null {
-  return text === null || text.trim() === "" ? null : text;
+  return text !== null && hasVisibleCharacter(text) ? text : null;
+}
+
+export function entryTitle(entry: Pick<TrainEntry, "title" | "task_id">): string {
+  return hasVisibleCharacter(entry.title) ? entry.title : entry.task_id;
 }
 
 function isLatestOfQuest(entry: TrainEntry, entries: readonly TrainEntry[]): boolean {
@@ -131,7 +140,7 @@ function rowView(entry: TrainEntry, entries: readonly TrainEntry[], quests: Ques
   const isWaitingOnOwner = ownerNeed(entry, entries, quests) !== null;
   return {
     id: entry.id,
-    quest: { taskId: entry.task_id, title: entry.title },
+    quest: { taskId: entry.task_id, title: entryTitle(entry) },
     detail: entryDetail(entry, nowMs, timeZone),
     mark: isWaitingOnOwner ? "waiting" : MARKS[entry.state],
     reason: reasonView(entry),
@@ -146,7 +155,7 @@ export function landingCardView(landing: LandingNeed, persona: string, project: 
     entryId: entry.id,
     taskId: entry.task_id,
     persona,
-    title: entry.title,
+    title: entryTitle(entry),
     project,
     need: NEED_WORDS[landing.need],
     detail: entryDetail(entry, nowMs, timeZone),

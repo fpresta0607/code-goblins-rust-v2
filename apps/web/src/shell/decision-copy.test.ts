@@ -34,13 +34,13 @@ const plan = (chatId: string): Decision => ({
   createdAtMs: 0,
   proposal: { id: "p", chat_id: chatId, created_at_ms: 0, plan_id: "plan", title: "Checkout hardening", node_count: 2, project_ids: ["atlas"], state: "pending" },
 });
-const landing = (need: "uncertain" | "awaiting_owner" | "failed" | "possible_merge", taskId = "search"): Decision => ({
+const landing = (need: "uncertain" | "awaiting_owner" | "failed" | "possible_merge", taskId = "search", title = "Search ranking"): Decision => ({
   kind: "landing",
   id: "landing:land-search",
   landing: {
     projectId: "atlas",
     need,
-    entry: { id: "land-search", position: 6, task_id: taskId, title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+    entry: { id: "land-search", position: 6, task_id: taskId, title, state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
   },
 });
 const SEARCH_QUEST: TaskRecord = {
@@ -115,4 +115,10 @@ for (const [name, queue, expected] of WAITING_CASES) {
 test("a landing card wears the goblin of its quest's current stage", () => {
   const summary = summarizeDecision(landing("failed"), { ...SOURCES, tasks: [SEARCH_QUEST] });
   assert.equal(summary.persona, "reviewer");
+});
+
+test("a landing whose title has no visible character is named by its quest id in the alert and the CEO's line", () => {
+  const invisible = landing("failed", "search", "\u200b\u3164");
+  assert.equal(summarizeDecision(invisible, SOURCES).title, "search");
+  assert.equal(askedLine(invisible), "Landing: search");
 });
