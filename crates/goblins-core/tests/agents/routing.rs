@@ -309,3 +309,61 @@ async fn a_session_stays_with_its_account_after_that_account_reaches_its_limit()
         json!(fixture.account_home("default"))
     );
 }
+
+#[tokio::test]
+async fn a_turn_run_with_full_access_charges_no_account_of_its_agent() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.at_limit("default");
+    let limited = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &limited).await;
+    fixture.service.tick().await.unwrap();
+    let owner_state = fixture.path("owner-agent-state");
+    fs::create_dir_all(&owner_state).unwrap();
+    fs::write(owner_state.join("signed-in"), "the owner").unwrap();
+    fs::write(
+        owner_state.join("usage-limit"),
+        "Usage limit reached. Try again in 2 hours.",
+    )
+    .unwrap();
+    let record = fixture
+        .service
+        .install_record("fixture-agent", "1.0.0")
+        .await
+        .unwrap()
+        .unwrap();
+    let project = fixture.project();
+    let chat: ChatCreateRequest = serde_json::from_value(json!({
+        "id": "chat-owner", "kind": "acp", "executable": record.program, "cwd": project,
+        "environment": {"set": {"FAKE_AGENT_STATE": owner_state}},
+        "options": {"acp_arguments": record.arguments, "timeout_seconds": 10,
+                    "sandbox": {"mode": "full_access"}}
+    }))
+    .unwrap();
+    fixture
+        .chats
+        .grant_full_access("chat-owner", &project)
+        .await
+        .unwrap();
+    fixture.chats.create(chat).await.unwrap();
+    let turn = TurnRequest {
+        id: "turn-1".into(),
+        text: "Work".into(),
+    };
+    fixture.chats.turn("chat-owner", turn).await.unwrap();
+    fixture.chats.tick().await.unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let launch = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+
+    let finished = fixture.finish_turn("chat-owner", &launch).await;
+    fixture.service.tick().await.unwrap();
+
+    let work = fixture
+        .service
+        .account("fixture-agent", "work")
+        .await
+        .unwrap();
+    assert_eq!(finished.state, goblins_core::harness::TurnState::Failed);
+    assert_eq!(work.limit, None);
+    assert!(work.is_available());
+}

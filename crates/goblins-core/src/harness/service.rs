@@ -635,9 +635,13 @@ impl ChatService {
             self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
                 .await?;
         }
-        let account = self
-            .account_for(&executable, turns.last(), resume_id.is_some())
-            .await?;
+        let account = match options.sandbox.mode {
+            SandboxMode::FullAccess => None,
+            _ => {
+                self.account_for(&executable, turns.last(), resume_id.is_some())
+                    .await?
+            }
+        };
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,
