@@ -77,6 +77,27 @@ const POSSIBLY_MERGED: readonly (readonly [string, Pick<TrainEntry, "state" | "r
   ["an uncertain entry", { state: "uncertain", reason: "its merge step did not finish by its deadline" }, false],
 ];
 
+const FLAGGED: readonly (readonly [string, Pick<TrainEntry, "state" | "reason"> & { has_possible_merge: boolean }, boolean])[] = [
+  ["a removal the engine flags as a possible merge, whatever its reason", { state: "removed", reason: PLAIN_REMOVAL, has_possible_merge: true }, true],
+  ["a removal the engine flags as plain, whatever its reason", { state: "removed", reason: "removed while the host was down", has_possible_merge: false }, false],
+  ["a removal flagged and in the engine's possible merge sentence", { state: "removed", reason: POSSIBLE_MERGE, has_possible_merge: true }, true],
+];
+
+for (const [name, value, expected] of FLAGGED) {
+  test(`${name} ${expected ? "may" : "did not"} have merged`, () => {
+    assert.equal(isPossiblyMerged(value), expected);
+  });
+}
+
+test("a removal reply flagged as a possible merge makes its entry read so, even with the plain sentence", () => {
+  const removal = { id: "land-search", state: "removed" as const, reason: PLAIN_REMOVAL, note: null, deadline_ms: null, has_possible_merge: true };
+  const removed = withRemoval(PINNED_TRAIN, removal).entries.find((listed) => listed.id === "land-search");
+  assert.ok(removed);
+  assert.equal(stateWords(removed), "Removed, may have merged");
+  assert.deepEqual(reasonView(removed), { text: PLAIN_REMOVAL, isPossibleMerge: true });
+  assert.equal(ownerNeed(removed, [removed], []), "possible_merge");
+});
+
 for (const [name, value, expected] of POSSIBLY_MERGED) {
   test(`${name} ${expected ? "may" : "did not"} have merged`, () => {
     assert.equal(isPossiblyMerged(value), expected);
@@ -238,7 +259,7 @@ for (const [name, value, expected] of DETAILS) {
 }
 
 test("a removal replaces its entry and leaves the rest of the train", () => {
-  const removal = { id: "land-search", state: "removed" as const, reason: POSSIBLE_MERGE, note: null, deadline_ms: null };
+  const removal = { id: "land-search", state: "removed" as const, reason: POSSIBLE_MERGE, note: null, deadline_ms: null, has_possible_merge: true };
   const removed = withRemoval(PINNED_TRAIN, removal);
   assert.deepEqual(
     removed.entries.find((listed) => listed.id === "land-search"),

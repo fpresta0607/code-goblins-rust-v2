@@ -51,11 +51,11 @@ const MARKS: Readonly<Record<EntryState, GoblinState>> = {
   removed: "idle",
 };
 
-export function isPossiblyMerged(entry: Pick<TrainEntry, "state" | "reason">): boolean {
-  return entry.state === "removed" && entry.reason !== PLAIN_REMOVAL;
+export function isPossiblyMerged(entry: Pick<TrainEntry, "state" | "reason" | "has_possible_merge">): boolean {
+  return entry.state === "removed" && (entry.has_possible_merge ?? entry.reason !== PLAIN_REMOVAL);
 }
 
-export function stateWords(entry: Pick<TrainEntry, "state" | "reason">): string {
+export function stateWords(entry: Pick<TrainEntry, "state" | "reason" | "has_possible_merge">): string {
   return isPossiblyMerged(entry) ? MAY_HAVE_MERGED : STATE_WORDS[entry.state];
 }
 
@@ -117,7 +117,7 @@ export function withRemoval(train: Train, removal: Removal): Train {
   return { ...train, entries: train.entries.map((entry) => (entry.id === removal.id ? { ...entry, ...removal } : entry)) };
 }
 
-export function reasonView(entry: Pick<TrainEntry, "state" | "reason">): TrainReasonView | null {
+export function reasonView(entry: Pick<TrainEntry, "state" | "reason" | "has_possible_merge">): TrainReasonView | null {
   const text = shownText(entry.reason);
   return text === null ? null : { text, isPossibleMerge: isPossiblyMerged(entry) };
 }

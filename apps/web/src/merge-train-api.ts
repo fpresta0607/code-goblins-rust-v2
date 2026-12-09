@@ -45,7 +45,7 @@ const trainEntrySchema = z
     deadline_ms: deadline.nullable(),
   })
   .strict();
-export type TrainEntry = z.infer<typeof trainEntrySchema>;
+export type TrainEntry = z.infer<typeof trainEntrySchema> & { has_possible_merge?: boolean };
 
 const isAscending = (positions: readonly number[]) => positions.every((value, index) => index === 0 || positions[index - 1] < value);
 
@@ -57,7 +57,7 @@ const trainSchema = z
   })
   .strict()
   .refine(({ entries }) => new Set(entries.map((entry) => entry.id)).size === entries.length && isAscending(entries.map((entry) => entry.position)));
-export type Train = z.infer<typeof trainSchema>;
+export type Train = Omit<z.infer<typeof trainSchema>, "entries"> & { entries: TrainEntry[] };
 
 const resourcesSchema = z
   .object({ memory_bytes: count, cpu_slots: count, disk_bytes: count, max_processes: count, enforcement: z.enum(["admission_only", "required"]) })
@@ -98,7 +98,7 @@ const storedEntrySchema = z
   })
   .strict();
 
-export type Removal = Pick<TrainEntry, "id" | "state" | "reason" | "note" | "deadline_ms">;
+export type Removal = Pick<TrainEntry, "id" | "state" | "reason" | "note" | "deadline_ms"> & { has_possible_merge: boolean };
 
 export function readTrain(value: unknown, projectId: string): Train {
   const train = trainSchema.safeParse(value);
@@ -111,7 +111,7 @@ export function readRemoval(value: unknown, entryId: string): Removal {
   if (!reply.success) throw new Error("The controller returned a removal this screen does not understand.");
   const { entry } = reply.data;
   if (entry.id !== entryId || entry.state !== "removed") throw new Error("The controller returned another entry than the one removed.");
-  return { id: entry.id, state: entry.state, reason: entry.reason, note: entry.note, deadline_ms: entry.deadline_ms };
+  return { id: entry.id, state: entry.state, reason: entry.reason, note: entry.note, deadline_ms: entry.deadline_ms, has_possible_merge: entry.has_possible_merge };
 }
 
 export function createMergeTrainClient(token: string) {

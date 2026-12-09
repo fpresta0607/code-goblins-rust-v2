@@ -139,12 +139,13 @@ const STORED = {
 const withStored = (change: Record<string, unknown>) => ({ entry: { ...STORED, ...change } });
 
 test("a removal reply in the engine's stored shape reads as the removed entry", () => {
-  assert.deepEqual(readRemoval({ entry: STORED }, "land-search"), { id: "land-search", state: "removed", reason: POSSIBLE_MERGE, note: null, deadline_ms: null });
+  assert.deepEqual(readRemoval({ entry: STORED }, "land-search"), { id: "land-search", state: "removed", reason: POSSIBLE_MERGE, note: null, deadline_ms: null, has_possible_merge: true });
 });
 
 test("a plain removal reads with the engine's plain sentence", () => {
   const removed = readRemoval(withStored({ reason: "the owner removed it from the merge train", has_possible_merge: false }), "land-search");
   assert.equal(removed.reason, "the owner removed it from the merge train");
+  assert.equal(removed.has_possible_merge, false);
 });
 
 const REFUSED_REMOVALS: readonly (readonly [string, unknown, RegExp])[] = [
