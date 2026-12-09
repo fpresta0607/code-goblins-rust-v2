@@ -559,6 +559,7 @@ pub fn header(source: &Source, leg: Option<Leg>) -> String {
                         .rsplit_once(" at ")
                         .map_or(note.origin.as_str(), |(_, commit)| short(commit))
                 ),
+                NoteAuthor::Unrecorded => "written before authors were recorded, local".into(),
                 author => {
                     let goblin = note
                         .goblin

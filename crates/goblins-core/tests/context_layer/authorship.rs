@@ -1,5 +1,5 @@
 use crate::fixture::StageFixture;
-use goblins_core::projects::{MAX_NOTES, NoteWriter, WriteContext};
+use goblins_core::projects::{MAX_NOTES, NoteAuthor, NoteWriter, WriteContext};
 use serde_json::json;
 
 fn owners(id: &str, body: &str, expected: Option<i64>, pinned: Option<bool>) -> WriteContext {
@@ -260,4 +260,84 @@ async fn the_owner_removes_any_note_and_the_ceo_only_unpinned_goblin_notes() {
         .map(|note| note.id)
         .collect();
     assert_eq!(left, ["rules"]);
+}
+
+#[tokio::test]
+async fn a_note_from_before_authors_were_recorded_is_changed_and_removed_only_by_the_owner() {
+    let f = StageFixture::new(
+        &[(
+            "README.md",
+            "fixture
+",
+        )],
+        &[(
+            "README.md",
+            "other
+",
+        )],
+    )
+    .await;
+    let ceo = f.ceo().await;
+    let goblin = f.session("goblin", "source").await;
+    f.projects
+        .put_context(
+            "source",
+            owners("rules", "Old rules.", None, None),
+            NoteWriter::Owner,
+        )
+        .await
+        .unwrap();
+    rusqlite::Connection::open(&f.database)
+        .unwrap()
+        .execute(
+            "UPDATE context_entries_v1 SET author='unrecorded' WHERE id='rules'",
+            [],
+        )
+        .unwrap();
+    let old = f.projects.context("source").await.unwrap().remove(0);
+    let change = json!({"id":"rules","title":"Rules","body":"Changed.","expected_updated_at_ms":old.updated_at_ms});
+
+    let by_the_ceo = f.tool(&ceo, "goblins_context_write", change.clone()).await;
+    let by_a_goblin = f.tool(&goblin, "goblins_context_write", change).await;
+    let removed_by_the_ceo = f
+        .tool(&ceo, "goblins_context_remove", json!({"id":"rules"}))
+        .await;
+    let read = f
+        .tool(&goblin, "goblins_context_get", json!({"id":"note:rules"}))
+        .await
+        .unwrap();
+    let by_the_owner = f
+        .projects
+        .put_context(
+            "source",
+            owners(
+                "rules",
+                "Changed by the owner.",
+                Some(old.updated_at_ms),
+                None,
+            ),
+            NoteWriter::Owner,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(old.author, NoteAuthor::Unrecorded);
+    assert!(!old.pinned);
+    for refused in [by_the_ceo, by_a_goblin] {
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("written before authors were recorded"),
+        );
+    }
+    assert!(removed_by_the_ceo.is_err());
+    assert!(
+        read["context"]
+            .as_str()
+            .unwrap()
+            .starts_with("[note rules written before authors were recorded, local]"),
+        "{read}"
+    );
+    assert_eq!(by_the_owner.author, NoteAuthor::Owner);
 }

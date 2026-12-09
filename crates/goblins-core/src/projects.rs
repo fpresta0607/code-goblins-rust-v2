@@ -29,12 +29,12 @@ pub(crate) const SCHEMA: Schema = Schema {
               CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
               CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
               CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));",
-        "ALTER TABLE context_entries_v1 ADD COLUMN author TEXT NOT NULL DEFAULT 'owner' CHECK(author IN ('owner','ceo','agent'));
+        "ALTER TABLE context_entries_v1 ADD COLUMN author TEXT NOT NULL DEFAULT 'unrecorded' CHECK(author IN ('owner','ceo','agent','unrecorded'));
               ALTER TABLE context_entries_v1 ADD COLUMN task_id TEXT;
               ALTER TABLE context_entries_v1 ADD COLUMN chat_id TEXT;
               ALTER TABLE context_entries_v1 ADD COLUMN goblin TEXT;
               ALTER TABLE context_entries_v1 ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1));
-              UPDATE context_entries_v1 SET author='agent' WHERE id LIKE 'agent-%';
+              UPDATE context_entries_v1 SET author='agent' WHERE id GLOB 'agent-*';
               CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_task_v1 ON context_entries_v1(project_id,task_id) WHERE author='agent' AND task_id IS NOT NULL;
               CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_chat_v1 ON context_entries_v1(project_id,chat_id) WHERE author='agent' AND task_id IS NULL AND chat_id IS NOT NULL;",
     ],
@@ -85,6 +85,7 @@ pub enum NoteAuthor {
     Ceo,
     Agent,
     Repository,
+    Unrecorded,
 }
 impl NoteAuthor {
     pub fn word(self) -> &'static str {
@@ -93,6 +94,7 @@ impl NoteAuthor {
             Self::Ceo => "ceo",
             Self::Agent => "agent",
             Self::Repository => "repository",
+            Self::Unrecorded => "unrecorded",
         }
     }
     fn from_column(value: &str) -> rusqlite::Result<Self> {
@@ -100,6 +102,7 @@ impl NoteAuthor {
             "owner" => Ok(Self::Owner),
             "ceo" => Ok(Self::Ceo),
             "agent" => Ok(Self::Agent),
+            "unrecorded" => Ok(Self::Unrecorded),
             other => Err(rusqlite::Error::InvalidColumnType(
                 5,
                 format!("note author {other}"),
@@ -116,6 +119,9 @@ impl NoteAuthor {
             Self::Ceo => "the CEO",
             Self::Agent => "another goblin's task or session",
             Self::Repository => "the repository",
+            Self::Unrecorded => {
+                "the owner to change, since it was written before authors were recorded"
+            }
         }
     }
 }
@@ -1640,4 +1646,38 @@ pub(crate) async fn run_read(
     tokio::time::timeout(timeout, collect)
         .await
         .context("local tool timed out")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_from_before_authors_are_unrecorded_and_only_agent_ids_are_agents() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA.migrations[0]).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects_v1 VALUES('p','P','/p',1);
+             INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms) VALUES('p','agent-a','t','b',1),('p','Agent-b','t','b',1),('p','rules','t','b',1);",
+        )
+        .unwrap();
+
+        db.execute_batch(SCHEMA.migrations[1]).unwrap();
+
+        let authors: Vec<(String, String, bool)> = db
+            .prepare("SELECT id,author,pinned FROM context_entries_v1 ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            authors,
+            [
+                ("Agent-b".to_owned(), "unrecorded".to_owned(), false),
+                ("agent-a".to_owned(), "agent".to_owned(), false),
+                ("rules".to_owned(), "unrecorded".to_owned(), false),
+            ]
+        );
+    }
 }
