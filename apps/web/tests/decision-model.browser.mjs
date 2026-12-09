@@ -301,6 +301,59 @@ try {
     { path: "/v2/decision-model/projects", body: granted },
   ], "each grant and revoke sends the whole list at the revision shown");
 
+  const ledgerOf = (now) => now.projects.find((candidate) => candidate.id === LEDGER.id);
+  await project(LEDGER.name).click();
+  await expect(project(LEDGER.name)).toHaveAttribute("aria-checked", "false");
+  const pressGrant = () => project(LEDGER.name).click();
+  await showConfirm(pressGrant);
+  await readAfter((now) => Object.assign(ledgerOf(now), { name: `${LEDGER.name} renamed` }));
+  await expect(confirm, "a grant line closes when the project it names is renamed").toHaveCount(0);
+  await readAfter((now) => Object.assign(ledgerOf(now), { name: LEDGER.name }));
+  await showConfirm(pressGrant);
+  await readAfter((now) => Object.assign(ledgerOf(now), { may_send: true }));
+  await expect(confirm, "or granted elsewhere").toHaveCount(0);
+  await readAfter((now) => {
+    now.projects = now.projects.map((candidate) => (candidate.id === LEDGER.id ? { id: LEDGER.id, name: LEDGER.name, may_send: false } : candidate));
+  });
+  await showConfirm(pressGrant);
+  const listed = settingsOf().projects;
+  await readAfter((now) => {
+    now.projects = now.projects.filter((candidate) => candidate.id !== LEDGER.id);
+  });
+  await expect(confirm, "or leaves the list").toHaveCount(0);
+  await readAfter((now) => {
+    now.projects = listed;
+  });
+  await showConfirm(pressGrant);
+  sent = writes().length;
+  await confirm.getByRole("button", { name: "Grant", exact: true }).click();
+  await expect(project(LEDGER.name)).toHaveAttribute("aria-checked", "true");
+  assert.deepEqual(writes().slice(sent), [{ path: "/v2/decision-model/projects", body: { revision: settingsOf().revision - 1, project_ids: [ATLAS.id, LEDGER.id] } }], "a confirmed grant sends the project the line named");
+
+  await sectionButton("Turn off decision model").click();
+  await expect(sectionButton("Turn on decision model")).toBeVisible();
+  await showConfirm(pressSwitchOn);
+  await expect(confirm).toContainText(LEDGER.name);
+  await readAfter((now) => Object.assign(ledgerOf(now), { may_send: false }));
+  await expect(confirm, "a turn-on line closes when the granted projects change").toHaveCount(0);
+  await showConfirm(pressSwitchOn);
+  await readAfter((now) => {
+    now.projects = now.projects.map((candidate) => ({ id: candidate.id, name: candidate.name, may_send: false }));
+  });
+  await expect(confirm, "or when none is left").toHaveCount(0);
+  const provider = settingsOf().provider;
+  await readAfter((now) => {
+    now.provider = null;
+  });
+  await expect(sectionButton("Turn on decision model"), "with no provider named there is nothing to confirm and nothing to turn on").toBeDisabled();
+  await readAfter((now) => {
+    now.provider = provider;
+    now.projects = listed;
+  });
+  await showConfirm(pressSwitchOn);
+  await confirm.getByRole("button", { name: "Turn on", exact: true }).click();
+  await expect(sectionButton("Turn off decision model")).toBeVisible();
+
   const shownRevision = settingsOf().revision;
   settingsOf().revision += 3;
   settingsOf().daily_cap = 25;
@@ -356,9 +409,11 @@ try {
   await reopenSettings();
   await expect(section.getByRole("alert"), "a section opened again in the same session says the route went away").toContainText("404");
   await review("decision-model-gone", '[data-feature="settings"]', section.getByRole("alert"), openSettings);
-  fixture.decisionModel = servedModel;
+  const retried = page.waitForRequest((request) => request.method() === "GET" && new URL(request.url()).pathname === "/v2/decision-model");
   await section.getByRole("alert").getByRole("button", { name: "Retry", exact: true }).click();
-  await expect(section.getByRole("alert"), "and Retry reads it again").toHaveCount(0);
+  await retried;
+  fixture.decisionModel = servedModel;
+  await expect(section.getByRole("alert"), "and the section comes back once the route answers").toHaveCount(0);
   await expect(sectionButton("Turn off decision model")).toBeVisible();
 
   settingsOf().projects[1] = { ...settingsOf().projects[1], name: MARKUP };

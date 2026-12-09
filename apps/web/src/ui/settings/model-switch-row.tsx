@@ -11,7 +11,7 @@ export function ModelSwitchRow({ model, isBusy, onPress }: ModelSwitchRowProps) 
   const detail = model.provider?.name ?? "No provider";
   const action = model.enabled ? "Turn off" : "Turn on";
   const button = (
-    <TextButton aria-label={`${action} decision model`} disabled={isBusy} onClick={onPress}>
+    <TextButton aria-label={`${action} decision model`} disabled={isBusy || (!model.enabled && model.provider === null)} onClick={onPress}>
       {action}
     </TextButton>
   );

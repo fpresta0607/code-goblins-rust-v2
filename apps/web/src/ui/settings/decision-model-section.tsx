@@ -16,7 +16,7 @@ import { ModelDecisionRow } from "./model-decision-row";
 import { ModelSwitchRow } from "./model-switch-row";
 import { SendConfirm } from "./send-confirm";
 
-type Confirming = { kind: "on" } | { kind: "grant"; projectId: string; name: string };
+type Confirming = { kind: "on"; seen: string } | { kind: "grant"; projectId: string; seen: string };
 
 export type DecisionModelActions = {
   onSetEnabled: (isEnabled: boolean) => void;
@@ -50,13 +50,21 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
   const settings = model.data;
   const provider = providerOf(settings);
   const granted = grantedNames(settings);
+  const grantedSeen = JSON.stringify([settings.enabled, settings.provider?.name ?? null, settings.projects.filter((project) => project.may_send).map((project) => [project.id, project.name])]);
+  const projectSeen = (projectId: string) => {
+    const project = settings.projects.find((candidate) => candidate.id === projectId);
+    return project ? JSON.stringify([project.name, project.may_send, settings.provider?.name ?? null]) : null;
+  };
+  const confirmSeen = confirming && (confirming.kind === "on" ? grantedSeen : projectSeen(confirming.projectId));
+  if (confirming && confirmSeen !== confirming.seen) setConfirming(null);
   const confirm = (next: () => void) => () => {
     setConfirming(null);
     next();
   };
   const pressSwitch = () => {
     if (settings.enabled) actions.onSetEnabled(false);
-    else if (granted.length > 0) setConfirming({ kind: "on" });
+    else if (settings.provider === null) return;
+    else if (granted.length > 0) setConfirming({ kind: "on", seen: grantedSeen });
     else actions.onSetEnabled(true);
   };
   return (
@@ -86,11 +94,11 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
                 label={project.name}
                 hint={grantedDetail(project, timeZone)}
                 isChecked={project.may_send}
-                onToggle={() => (project.may_send ? actions.onSetGranted(project.id, false) : setConfirming({ kind: "grant", projectId: project.id, name: project.name }))}
+                onToggle={() => (project.may_send ? actions.onSetGranted(project.id, false) : setConfirming({ kind: "grant", projectId: project.id, seen: projectSeen(project.id) ?? "" }))}
               />
               {confirming?.kind === "grant" && confirming.projectId === project.id && (
                 <SendConfirm
-                  text={sentLine([confirming.name], provider)}
+                  text={sentLine([project.name], provider)}
                   confirmLabel="Grant"
                   isBusy={isBusy}
                   onConfirm={confirm(() => actions.onSetGranted(project.id, true))}
