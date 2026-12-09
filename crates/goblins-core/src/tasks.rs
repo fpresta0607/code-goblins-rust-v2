@@ -21,7 +21,6 @@ use crate::{
     session::{SessionError, SessionService},
     state::{Schema, StateError, StateStore, now_ms},
     task_checks::{self, CheckStore, PassedGate, QuestChecks},
-    workspace,
     workspace::Repo,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -30,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 use tokio::sync::Mutex;
@@ -46,6 +45,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';",
+        "CREATE TABLE autonomous_tasks_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
     ],
 };
 
@@ -427,6 +427,17 @@ impl TaskService {
         bridge: Arc<BridgeService>,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
+        store
+            .call(|db, _| {
+                let tx = db.transaction()?;
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomous_tasks_sandbox_upgrade_v1')", [], |r| r.get(0))? {
+                    crate::harness::upgrade_stored_sandboxes(&tx, "autonomous_tasks_v1")?;
+                    tx.execute_batch("DROP TABLE autonomous_tasks_sandbox_upgrade_v1")?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
         let check_store = CheckStore::open(store.clone()).await?;
         let rule_decisions = RuleDecisions::open(store.clone()).await?;
         let service = Arc::new(Self {
@@ -1537,31 +1548,8 @@ impl TaskService {
                 String::from_utf8_lossy(&diff)
             );
         }
-        if !read_only
-            && request.kind == HarnessKind::Acp
-            && request.options.sandbox.mode == SandboxMode::Disabled
-        {
-            request.options.sandbox.mode = SandboxMode::ProjectWrite;
-        }
-        if request.options.sandbox.mode != SandboxMode::Disabled {
-            let common = tokio::task::spawn_blocking(move || workspace::inspect(&repo))
-                .await??
-                .common_dir;
-            if !request
-                .options
-                .sandbox
-                .runtime_readonly_paths
-                .contains(&common)
-            {
-                request.options.sandbox.runtime_readonly_paths.push(common);
-            }
-        }
+
         if let Some(bridge) = &mut request.options.mcp_bridge {
-            let old = bridge
-                .args
-                .windows(2)
-                .find(|pair| pair[0] == "--bridge")
-                .map(|pair| PathBuf::from(&pair[1]));
             let path = self
                 .bridge
                 .rebind(
@@ -1571,25 +1559,6 @@ impl TaskService {
                     read_only,
                 )
                 .await?;
-            if let Some(parent) = old.as_deref().and_then(Path::parent) {
-                request
-                    .options
-                    .sandbox
-                    .runtime_readonly_paths
-                    .retain(|entry| entry != parent);
-            }
-            let parent = path
-                .parent()
-                .context("bridge descriptor has no parent")?
-                .to_owned();
-            if !request
-                .options
-                .sandbox
-                .runtime_readonly_paths
-                .contains(&parent)
-            {
-                request.options.sandbox.runtime_readonly_paths.push(parent);
-            }
             bridge.args = vec![
                 "mcp".into(),
                 "--bridge".into(),
@@ -2197,25 +2166,9 @@ fn restrict_review(profile: &mut ChatCreateRequest) {
         profile.options.pi_rpc = false;
         // Pi's built-in MCP extension can load unrelated user server config;
         // restricted review uses native read tools and supplied diff/context.
-        if let Some(bridge) = &profile.options.mcp_bridge
-            && let Some(path) = bridge
-                .args
-                .windows(2)
-                .find(|pair| pair[0] == "--bridge")
-                .map(|pair| PathBuf::from(&pair[1]))
-            && let Some(parent) = path.parent()
-        {
-            profile
-                .options
-                .sandbox
-                .runtime_readonly_paths
-                .retain(|path| path != parent);
-        }
         profile.options.mcp_bridge = None;
     }
-    if profile.kind != HarnessKind::Codex || profile.options.sandbox.mode != SandboxMode::Disabled {
-        profile.options.sandbox.mode = SandboxMode::ProjectReadonly;
-    }
+    profile.options.sandbox.mode = SandboxMode::ProjectReadonly;
 }
 
 fn stage_id(task: &StoredTask, kind: TaskStepKind) -> String {

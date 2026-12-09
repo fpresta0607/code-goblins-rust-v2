@@ -18,7 +18,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
 - Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.
 - Resource measurements, admission reservations, priority and queue reasons, plus required Linux systemd scopes where supported.
-- Required Bubblewrap profiles on suitable Linux hosts, explicit credential/runtime mounts, and private HOME.
+- Bubblewrap for every agent on Linux by default, mounts taken only from the engine's own records, and a home per agent; full access only with the owner's grant for a chat.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
@@ -36,7 +36,9 @@ A provider login remains in the provider's own storage unless a configured secre
 
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 
-A reviewer sandbox has a private HOME. It needs explicit, narrowly scoped credential and runtime mounts when the provider requires them. Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
+A reviewer sandbox has a private HOME.
+No request can add a credential or runtime mount to it.
+Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
 
 Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
 

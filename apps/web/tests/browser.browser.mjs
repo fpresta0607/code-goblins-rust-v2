@@ -46,7 +46,7 @@ const tell = (message) => lastSocket().ws.send(typeof message === "string" ? mes
 const isPainted = () => canvas.evaluate((element) => element.getContext("2d").getImageData(element.width / 2, element.height / 2, 1, 1).data[3] === 255);
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
 const settle = async () => {
-  await page.waitForFunction(() => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading/.test(line.textContent.trim())));
+  await page.waitForFunction(() => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim())));
   await page.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));

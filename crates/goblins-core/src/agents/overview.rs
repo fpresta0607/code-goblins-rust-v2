@@ -4,10 +4,10 @@
 //! order, so the first starter agent is the first one shown.
 
 use super::{
-    AgentError, AgentFailure, AgentReport, AgentService, AgentState, Candidate, PendingSignIn,
-    Result, Stage, UpdateRecord, install, safe_id,
+    AgentError, AgentFailure, AgentReport, AgentService, AgentState, Candidate, FailureCategory,
+    PendingSignIn, Result, Stage, UpdateRecord, install, safe_id,
 };
-use crate::integrations::host_platform;
+use crate::{harness::SandboxStatus, integrations::host_platform};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -17,6 +17,7 @@ pub struct AgentOverview {
     /// Registry agents with no installed version.
     pub available: Vec<AvailableAgent>,
     pub registry: RegistrySource,
+    pub sandbox: SandboxStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +98,13 @@ impl AgentService {
     pub async fn overview(&self) -> Result<AgentOverview> {
         let registry = self.registry().await?;
         let statuses = self.statuses().await?;
+        let sandbox = self.chats.sandbox().status().clone();
+        let held = match &sandbox {
+            SandboxStatus::Unavailable { reason, .. } => {
+                Some(AgentFailure::new(FailureCategory::NoSandbox, reason))
+            }
+            SandboxStatus::Ready | SandboxStatus::NotSandboxedYet { .. } => None,
+        };
         let position = |id: &str| registry.agents.iter().position(|agent| agent.id == id);
         let mut agents = Vec::new();
         for status in &statuses {
@@ -109,11 +117,15 @@ impl AgentService {
                 id: status.id.clone(),
                 name: status.name.clone(),
                 description: listed.map(|agent| agent.description.clone()),
-                state: status.state,
+                state: if held.is_some() {
+                    AgentState::Failed
+                } else {
+                    status.state
+                },
                 version: version.clone(),
                 offered_version: listed.map(|agent| agent.version.clone()),
                 update_available: listed.is_some_and(|agent| agent.version != *version),
-                reason: status.reason.clone(),
+                reason: held.clone().or_else(|| status.reason.clone()),
                 sign_in: status.sign_in.clone(),
                 previous_version: status.previous_version.clone(),
                 stage: super::stage(status),
@@ -155,6 +167,7 @@ impl AgentService {
             registry: RegistrySource {
                 source: registry.source,
             },
+            sandbox,
         })
     }
 

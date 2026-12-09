@@ -78,12 +78,19 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         fs::create_dir(path("tools")).unwrap();
-        for (name, source) in [("hc", PEER), ("npm", FAKE_NPM)] {
-            fs::write(path("tools").join(name), script(source)).unwrap();
+        let npm = script(FAKE_NPM).replacen(
+            "#!/usr/bin/python3\n",
+            &format!(
+                "#!/usr/bin/python3\nCHANNEL = None\nAGENT = {}\n",
+                json!(script(FAKE_AGENT))
+            ),
+            1,
+        );
+        for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
+            fs::write(path("tools").join(name), source).unwrap();
             fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
                 .unwrap();
         }
-        fs::write(path("tools/agent.py"), script(FAKE_AGENT)).unwrap();
         fs::write(
             path("registry.json"),
             json!({"version": "1.0.0", "agents": agents}).to_string(),
@@ -114,7 +121,7 @@ impl Fixture {
         let workflows = WorkflowService::open(service.clone()).await.unwrap();
         let application = goblinsd::application::Application::open_with_agents(
             service.clone(),
-            std::env::current_exe().unwrap(),
+            PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
             "http://127.0.0.1:32123".into(),
             AgentConfig {
                 npm: path("tools/npm"),
@@ -202,6 +209,53 @@ fn fixture_agent(mode: &str) -> Value {
         "description": "A fixture agent",
         "distribution": {"npx": {"package": "@fixture/fixture-agent@1.0.0", "args": [mode]}}
     })
+}
+
+#[tokio::test]
+async fn a_sign_in_link_leaves_the_sandbox_only_as_an_https_address_for_the_owner() {
+    let offered = "https://login.example.com/device?code=AVERY";
+    let refused = [
+        "file:///etc/passwd",
+        "http://login.example.com/device",
+        "javascript:alert(1)",
+        "https://127.0.0.1:8080/callback",
+    ];
+    let mut agent = fixture_agent("agent-auth");
+    let links: Vec<&str> = refused.iter().copied().chain([offered]).collect();
+    agent["distribution"]["npx"]["env"] = json!({"FAKE_OPEN_LINKS": json!(links).to_string()});
+    let f = Fixture::new(json!([agent])).await;
+    f.install("fixture-agent", "press-1").await;
+    let (_, before) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+
+    let (status, signed) = f
+        .call(
+            "POST",
+            "/v2/agents/fixture-agent/sign-in",
+            Some(json!({"operation_id": "press-2", "method_id": "login"})),
+        )
+        .await;
+    let (_, after) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert_eq!(before["link"], Value::Null);
+    assert_eq!(after["link"]["url"], offered);
+    let home = f
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/fixture-agent/home/default");
+    let opened: Vec<(String, i32)> =
+        serde_json::from_slice(&fs::read(home.join("opened.json")).unwrap()).unwrap();
+    for (link, code) in &opened {
+        assert_eq!(*code == 0, link == offered, "{link} exited {code}");
+    }
+    assert_eq!(opened.len(), refused.len() + 1);
 }
 
 #[tokio::test]
@@ -382,14 +436,28 @@ async fn a_chat_that_names_no_agent_runs_on_the_ready_installed_one() {
     assert_eq!(resolved.kind, goblins_core::harness::HarnessKind::Acp);
     assert!(resolved.executable.starts_with(&folder));
     assert_eq!(resolved.options.acp_arguments, ["agent-ready"]);
-    // A contained turn has to see the whole installed version, not one file of it.
-    assert!(
-        resolved
-            .options
-            .sandbox
-            .runtime_readonly_paths
-            .contains(&folder)
-    );
+}
+
+#[test]
+fn a_chat_or_task_request_cannot_name_mounts() {
+    for named in ["runtime_readonly_paths", "credential_mounts"] {
+        let sandbox = json!({"mode": "project_readonly", named: []});
+
+        let chat = serde_json::from_value::<goblinsd::application::CreateChat>(
+            json!({"id": "chat-1", "project_id": "project", "sandbox": sandbox}),
+        );
+        let task =
+            serde_json::from_value::<goblinsd::application::TaskAgent>(json!({"sandbox": sandbox}));
+
+        assert!(
+            chat.unwrap_err().to_string().contains("unknown field"),
+            "{named}"
+        );
+        assert!(
+            task.unwrap_err().to_string().contains("unknown field"),
+            "{named}"
+        );
+    }
 }
 
 #[tokio::test]

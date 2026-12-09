@@ -10,6 +10,7 @@ import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
+import { windowTitle } from "./attention-model";
 import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { CopiedNote } from "./copied-note";
@@ -27,8 +28,11 @@ import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
 import { useAway } from "./use-away";
+import { useCardNotifications } from "./use-card-notifications";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
+import { useWhatsNew } from "./use-whats-new";
+import { WhatsNewPanel } from "./whats-new-panel";
 
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
@@ -55,6 +59,7 @@ export function ShellApp() {
   const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const away = useAway(token);
+  const whatsNew = useWhatsNew();
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
@@ -95,6 +100,14 @@ export function ShellApp() {
   });
 
   const { queue } = decisions;
+  const waitingCount = away.isSilencing ? 0 : queue.length;
+  useEffect(() => {
+    document.title = windowTitle(waitingCount);
+    return () => {
+      document.title = windowTitle(0);
+    };
+  }, [waitingCount]);
+
   const isCommandCenterOpen = tiles.tiles.some((tile) => tile.content.kind === "command-center");
   useEffect(() => {
     if (!isCommandCenterOpen) return;
@@ -133,6 +146,16 @@ export function ShellApp() {
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
+  useCardNotifications({
+    queue,
+    isRead: data.isLoaded && !decisions.isLoading && !decisions.error,
+    isQuiet: away.mode !== "ask",
+    crewSources,
+    onOpen: (decisionId) => {
+      decisions.pinCard(decisionId);
+      openCommandCenter();
+    },
+  });
   const openIdea = (id: IdeaId) => {
     const target = IDEA_TARGETS[id];
     if (target.kind === "ceo") showCeoColumn("ceo");
@@ -154,8 +177,9 @@ export function ShellApp() {
     shows: data.shows,
     showsClient,
     decisions,
-    waitingCount: away.isSilencing ? 0 : queue.length,
+    waitingCount,
     away,
+    whatsNew,
     theme,
     setTheme: (next) => {
       applyTheme(next, document.documentElement);
@@ -209,6 +233,7 @@ export function ShellApp() {
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
           <AwayReturn />
+          <WhatsNewPanel />
         </div>
       </ShellContext.Provider>
     );
@@ -230,6 +255,7 @@ export function ShellApp() {
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
         {copiedNote}
         <AwayReturn />
+        <WhatsNewPanel />
       </div>
     </ShellContext.Provider>
   );
