@@ -1,7 +1,7 @@
 //! The application composition root. Runtime implementations, not client
 //! declarations, determine which integration capabilities can be routed.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
     digest::{Digest, SHA256, digest},
@@ -17,7 +17,9 @@ use goblins_core::{
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
-    harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
+    harness::{
+        ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
+    },
     integrations::{
         BrowserControlProtocol, Capability, DriverSupport, HarnessProtocol, HarnessVendor,
         IntegrationService, McpTransportKind, ResolveRequest, RouteRequest, RouteSelection,
@@ -334,7 +336,10 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
-        let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
+        let owner_home = std::env::var_os("HOME")
+            .context("HOME is not set, so the engine cannot find your tool stores")?;
+        let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
+        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
             Arc::new(SecretStore::new(secrets)),
@@ -351,7 +356,7 @@ impl Application {
             agent_config,
         )
         .await?;
-        let gates = GateService::open(sessions.clone(), projects.clone()).await?;
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone()).await?;
         let mcp =
             McpService::open(sessions.store.clone(), catalog.clone(), projects.clone()).await?;
         let bridge = BridgeService::open(
@@ -485,15 +490,6 @@ impl Application {
                 read_only: false,
             })
             .await?;
-        let mut sandbox = request.sandbox;
-        sandbox
-            .runtime_readonly_paths
-            .push(descriptor.parent().unwrap().to_owned());
-        // An installed agent is a folder of files, and a contained turn mounts
-        // programs one file at a time, so its version folder is mounted whole.
-        sandbox
-            .runtime_readonly_paths
-            .extend(self.agents.install_folder(&resolved.harness.executable));
         let options = HarnessOptions {
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
@@ -504,7 +500,7 @@ impl Application {
                     descriptor.to_string_lossy().into_owned(),
                 ],
             }),
-            sandbox,
+            sandbox: request.sandbox,
             timeout_seconds: request.timeout_seconds,
             claude_strict_mcp: resolved.harness.protocol == HarnessProtocol::JsonLines
                 && resolved.harness.vendor == HarnessVendor::ClaudeCode,

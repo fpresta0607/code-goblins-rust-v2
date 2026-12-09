@@ -65,7 +65,8 @@ For a longer prompt, replace `--text` with `--file /absolute/path/to/prompt.txt`
   chat cancel demo-chat explore-001 --operation-id cancel-explore-001
 ```
 
-The chat example explicitly uses admission estimates and no Bubblewrap boundary. It does not promise process resource caps or filesystem isolation. See [operations](../docs/operations.md) for required Linux enforcement and sandbox profiles.
+The chat example uses admission estimates and the default Bubblewrap profile with a writable project.
+It does not promise process resource caps. See [operations](../docs/operations.md) for required Linux enforcement and sandbox profiles.
 
 ## Run an autonomous task
 
@@ -79,7 +80,7 @@ The chat example explicitly uses admission estimates and no Bubblewrap boundary.
   task status demo-dev-guide
 ```
 
-The coordinator starts from the committed base in a managed worktree. Uncommitted source edits and ignored dependencies are not silently copied. Prepare your project's dependency setup accordingly. The worker and reviewer in this example both use Codex, with separate conversations. A different eligible native profile can provide cross-provider review. Claude/Pi reviewers require the supported Linux read-only Bubblewrap policy and explicit runtime/credential mounts; changing only the provider ID does not prepare that environment.
+The coordinator starts from the committed base in a managed worktree. Uncommitted source edits and ignored dependencies are not silently copied. Prepare your project's dependency setup accordingly. The worker and reviewer in this example both use Codex, with separate conversations. A different eligible native profile can provide cross-provider review. Claude/Pi reviewers require the supported Linux read-only Bubblewrap policy, whose private home does not see a login made outside it; changing only the provider ID does not prepare that environment.
 
 The example allows three repairs per failure signature and three total in the current budget epoch. A task reaching `ready` has fresh checks and an accepted independent review. Publishing is a separate explicit action. Its status reports the managed worktree and worktree project ID for inspecting and delivering the result.
 

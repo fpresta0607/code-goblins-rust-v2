@@ -15,7 +15,7 @@
     "enforcement": "admission_only"
   },
   "sandbox": {
-    "mode": "disabled",
+    "mode": "project_write",
     "network": "shared"
   },
   "timeout_seconds": 1800

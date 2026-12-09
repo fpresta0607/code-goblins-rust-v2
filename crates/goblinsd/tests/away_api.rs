@@ -159,13 +159,15 @@ impl Fixture {
 
     async fn raises_a_permission_request(&self) -> (PermissionRequest, PathBuf) {
         let chats = &self.application.chats;
+        let project = self.root.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
         chats
             .create(ChatCreateRequest {
                 id: "acp-goblin".into(),
                 title: None,
                 kind: HarnessKind::Acp,
                 executable: "/bin/true".into(),
-                cwd: self.root.path().to_owned(),
+                cwd: project,
                 model: None,
                 resources: ResourceRequest {
                     memory_bytes: 1024 * 1024,

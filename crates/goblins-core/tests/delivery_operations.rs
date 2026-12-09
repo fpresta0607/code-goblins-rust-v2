@@ -183,6 +183,7 @@ struct Fixture {
     head: String,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
+    chats: Arc<goblins_core::harness::ChatService>,
     gates: Arc<GateService>,
 }
 
@@ -235,7 +236,15 @@ impl Fixture {
             })
             .await
             .unwrap();
-        let gates = GateService::open(sessions.clone(), projects.clone())
+        let chats = goblins_core::harness::ChatService::open(
+            sessions.clone(),
+            "/bin/true".into(),
+            goblins_core::harness::Sandbox::start(Path::new("bwrap"), root.join("owner-home"))
+                .await,
+        )
+        .await
+        .unwrap();
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
         let fixture = Self {
@@ -245,6 +254,7 @@ impl Fixture {
             head,
             sessions,
             projects,
+            chats,
             gates,
         };
         fixture.pass_gate().await;
@@ -547,9 +557,13 @@ async fn run_case(name: &str, root: PathBuf) {
                 fixture.head
             );
             let before = fixture.effects();
-            let reopened = GateService::open(fixture.sessions.clone(), fixture.projects.clone())
-                .await
-                .unwrap();
+            let reopened = GateService::open(
+                fixture.sessions.clone(),
+                fixture.projects.clone(),
+                fixture.chats.clone(),
+            )
+            .await
+            .unwrap();
             let retry = reopened.ship("project", request).await.unwrap();
             assert_eq!(retry.state, "uncertain");
             assert_eq!(retry.fence, record.fence);
@@ -617,9 +631,13 @@ async fn run_case(name: &str, root: PathBuf) {
             assert_eq!(fixture.gh_count("ready"), 1);
             assert_eq!(fixture.gh_count("merge"), 1);
             let before = fixture.effects();
-            let reopened = GateService::open(fixture.sessions.clone(), fixture.projects.clone())
-                .await
-                .unwrap();
+            let reopened = GateService::open(
+                fixture.sessions.clone(),
+                fixture.projects.clone(),
+                fixture.chats.clone(),
+            )
+            .await
+            .unwrap();
             let retry = reopened.merge("project", request).await.unwrap();
             assert_eq!(retry.state, "uncertain");
             assert_eq!(retry.fence, record.fence);

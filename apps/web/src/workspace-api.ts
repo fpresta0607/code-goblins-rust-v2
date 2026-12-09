@@ -96,11 +96,7 @@ export interface TaskRequest {
   instruction: string;
   base: string;
   worker: { selection: RouteSelection; model?: string };
-  reviewer: {
-    selection: RouteSelection;
-    model?: string;
-    sandbox?: SandboxPolicy;
-  };
+  reviewer: { selection: RouteSelection; model?: string };
   gate: { argv: string[]; environment_digest?: string };
   repair_budget: { per_signature: number; total: number };
   skills?: string[];
@@ -177,12 +173,6 @@ export interface MobileDevices {
 export interface MobilePairTicket {
   origin: string;
   ticket: { code: string; device: MobileDevice };
-}
-export interface SandboxPolicy {
-  mode: "disabled" | "project_readonly" | "project_write";
-  network: "shared" | "disabled";
-  runtime_readonly_paths: string[];
-  credential_mounts: { path: string; writable: boolean }[];
 }
 export interface ProjectFile {
   path: string;

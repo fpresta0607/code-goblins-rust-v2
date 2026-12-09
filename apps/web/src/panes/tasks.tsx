@@ -130,9 +130,6 @@ export function TaskBoard({ view, project }: PaneProps) {
     workerModel: "",
     reviewerModel: "",
     skills: "",
-    reviewerRuntimePaths: "",
-    reviewerCredentialPaths: "",
-    reviewerCredentialWrites: false,
     program: "",
     args: "",
     base: "HEAD",
@@ -171,22 +168,6 @@ export function TaskBoard({ view, project }: PaneProps) {
           selection: selection(state.reviewer),
           ...(state.reviewerModel.trim()
             ? { model: state.reviewerModel.trim() }
-            : {}),
-          ...(paths(state.reviewerRuntimePaths).length ||
-          paths(state.reviewerCredentialPaths).length
-            ? {
-                sandbox: {
-                  mode: "project_readonly" as const,
-                  network: "shared" as const,
-                  runtime_readonly_paths: paths(state.reviewerRuntimePaths),
-                  credential_mounts: paths(state.reviewerCredentialPaths).map(
-                    (path) => ({
-                      path,
-                      writable: state.reviewerCredentialWrites,
-                    }),
-                  ),
-                },
-              }
             : {}),
         },
         gate: {
@@ -309,56 +290,12 @@ export function TaskBoard({ view, project }: PaneProps) {
               {reviewer
                 ? "This reviewer uses"
                 : "Claude Code and Pi reviewers use"}{" "}
-              a private HOME inside a Linux read-only sandbox. A host login
-              alone does not make its credentials available there. Add the
-              required runtime and credential paths below, or use a configured
-              secret environment profile. Codex can use its native read-only
-              mode.
+              a private home inside a Linux read-only sandbox. A login made
+              outside Goblins is not visible there, and the sandbox mounts only
+              what the engine records for the agent, never a path typed here.
+              Codex can use its native read-only mode.
             </p>
           )}
-          <details>
-            <summary>Reviewer runtime & credential paths</summary>
-            <div className="compact-form">
-              <label>
-                Read-only runtime paths, one per line
-                <textarea
-                  rows={2}
-                  value={state.reviewerRuntimePaths}
-                  onChange={(event) =>
-                    patch({ reviewerRuntimePaths: event.target.value })
-                  }
-                  placeholder="Absolute paths on the execution host"
-                />
-              </label>
-              <label>
-                Credential paths, one per line
-                <textarea
-                  rows={2}
-                  value={state.reviewerCredentialPaths}
-                  onChange={(event) =>
-                    patch({ reviewerCredentialPaths: event.target.value })
-                  }
-                  placeholder="Specific credential files or directories"
-                />
-              </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={state.reviewerCredentialWrites}
-                  onChange={(event) =>
-                    patch({ reviewerCredentialWrites: event.target.checked })
-                  }
-                />
-                Allow credential refresh writes to these paths
-              </label>
-              <p className="muted small">
-                Enter paths, never secret values. Directories expose their
-                contained settings too. The server rejects whole-home and root
-                mounts. Adding paths requires the Linux filesystem sandbox,
-                including for Codex.
-              </p>
-            </div>
-          </details>
           <div className="compact-row">
             <label>
               Verification program

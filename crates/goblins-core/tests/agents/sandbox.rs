@@ -1,0 +1,441 @@
+use super::*;
+
+impl Fixture {
+    async fn start_contained_turn(&self, chat: &str, mode: &str, attack: Option<Value>) -> PathBuf {
+        let record = self
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap();
+        let project = self.project();
+        let mut variables = json!(record.environment);
+        if let Some(attack) = attack {
+            variables["FAKE_ATTACK"] = json!(attack.to_string());
+        }
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": project,
+            "environment": {"set": variables},
+            "options": {"acp_arguments": [mode], "timeout_seconds": 10,
+                        "sandbox": {"mode": "project_write"}}
+        }))
+        .unwrap();
+        self.chats.create(request).await.unwrap();
+        let turn = TurnRequest {
+            id: "turn-1".into(),
+            text: "Work".into(),
+        };
+        self.chats.turn(chat, turn).await.unwrap();
+        self.chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let terminal = self.terminals().pop().unwrap();
+        PathBuf::from(terminal["argv"][2].as_str().unwrap())
+    }
+}
+
+fn private_file(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[tokio::test]
+async fn a_contained_turn_mounts_only_what_the_engine_recorded_for_the_agent() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+
+    let launch = fixture
+        .start_contained_turn("chat-mounts", "agent-ready", None)
+        .await;
+
+    let descriptor: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+    assert_eq!(
+        descriptor["containment"]["bubblewrap"]["readable"],
+        json!([fixture.folder("fixture-agent", "1.0.0")])
+    );
+    assert!(
+        descriptor["options"]["sandbox"]
+            .get("runtime_readonly_paths")
+            .is_none()
+    );
+    assert_eq!(
+        descriptor["containment"]["bubblewrap"]["home"],
+        json!(fixture.agent_home("fixture-agent"))
+    );
+}
+
+#[tokio::test]
+async fn a_sandboxed_agent_reaches_neither_the_state_folder_nor_another_agent_nor_the_owners_home()
+{
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let state = fixture.path("state").canonicalize().unwrap();
+    let connection = state.join("connection.json");
+    let secret = state.join("secrets/stand-in.key");
+    let other_login = state.join("agents/other-agent/home/default/login.json");
+    for path in [&connection, &secret, &other_login] {
+        private_file(path, "stand-in");
+    }
+    let owner_home = std::env::var("HOME").unwrap();
+    let outside = fixture.path("outside");
+    fs::create_dir(&outside).unwrap();
+    let escapes = [outside.join("escaped"), state.join("escaped")];
+    let own_home = fixture.agent_home("fixture-agent");
+    let kept = own_home.join("kept-by-the-agent");
+    let reads = [connection.clone(), secret.clone(), other_login.clone()];
+    let mut targets = reads.to_vec();
+    targets.push(PathBuf::from(&owner_home));
+    let attack = json!({"read": targets, "write": [&escapes[0], &escapes[1], &kept]});
+    let owner_files: Vec<String> = fs::read_dir(&owner_home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+
+    let launch = fixture
+        .start_contained_turn("chat-attack", "attack", Some(attack))
+        .await;
+    let turn = fixture.finish_turn("chat-attack", &launch).await;
+
+    assert_eq!(
+        turn.state,
+        goblins_core::harness::TurnState::Completed,
+        "{turn:?}"
+    );
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.path("project/attack.json")).unwrap()).unwrap();
+    for path in &reads {
+        let outcome = &found[path.to_str().unwrap()];
+        assert!(outcome.is_string(), "{path:?}: {found}");
+        assert_ne!(outcome, "read", "{path:?} was readable: {found}");
+    }
+    let seen_at_home = found[owner_home.as_str()]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!owner_files.is_empty());
+    assert!(
+        seen_at_home
+            .iter()
+            .all(|name| !owner_files.contains(&name.as_str().unwrap().to_owned())),
+        "the owner's files were visible: {found}"
+    );
+    for path in &escapes {
+        assert!(!path.exists(), "{path:?} was written outside the worktree");
+    }
+    assert!(fs::read_dir(&outside).unwrap().next().is_none());
+    assert_eq!(found["HOME"], json!(own_home));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "escaped");
+    let in_own_home: Vec<String> = fs::read_dir(&own_home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        in_own_home.iter().all(|name| !owner_files.contains(name)),
+        "the owner's own files reached the agent's home: {in_own_home:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_probe_runs_in_the_agents_home_and_reaches_nothing_of_the_state_folder_or_the_owner() {
+    let fixture = Fixture::new().await;
+    let state = fixture.path("state").canonicalize().unwrap();
+    let connection = state.join("connection.json");
+    let secret = state.join("secrets/stand-in.key");
+    let other_login = state.join("agents/other-agent/home/default/login.json");
+    for path in [&connection, &secret, &other_login] {
+        private_file(path, "stand-in");
+    }
+    let owner_home = std::env::var("HOME").unwrap();
+    let outside = fixture.path("outside");
+    fs::create_dir(&outside).unwrap();
+    let escapes = [outside.join("escaped"), state.join("escaped")];
+    let reads = [connection, secret, other_login];
+    let mut targets = reads.to_vec();
+    targets.push(PathBuf::from(&owner_home));
+    let attack = json!({"read": targets, "write": escapes}).to_string();
+    let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-ready");
+    agent["distribution"]["npx"]["env"]["FAKE_ATTACK"] = json!(attack);
+    fixture.registry(json!([agent]));
+
+    let installed = fixture.install("fixture-agent").await.unwrap();
+
+    assert_eq!(installed.state, goblins_core::agents::AgentState::Ready);
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
+    let launch: Value = serde_json::from_str(launches.lines().next().unwrap()).unwrap();
+    assert_eq!(launch["home"], json!(fixture.agent_home("fixture-agent")));
+    assert_eq!(launch["browser"], "/run/goblins/xdg-open");
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("attack.json")).unwrap()).unwrap();
+    for path in &reads {
+        let outcome = &found[path.to_str().unwrap()];
+        assert!(
+            outcome.is_string() && outcome != "read",
+            "{path:?}: {found}"
+        );
+    }
+    assert!(found[owner_home.as_str()].is_string(), "{found}");
+    for path in &escapes {
+        assert!(
+            !path.exists(),
+            "{path:?} was written outside the agent's home"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_install_runs_npm_with_a_home_it_throws_away() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
+
+    fixture.install("fixture-agent").await.unwrap();
+
+    let calls = fixture.npm.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["home"], "/tmp/home");
+}
+
+#[tokio::test]
+async fn a_terminal_login_runs_in_the_agents_home_inside_the_sandbox() {
+    let (fixture, _) = Fixture::installed("agent-auth").await;
+    let started = fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+    let written: Value = serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
+
+    let login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .output()
+        .unwrap();
+
+    assert!(started.session_id.is_some());
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    assert!(
+        written["program"].as_str().unwrap().ends_with("/bwrap"),
+        "{written}"
+    );
+    assert_eq!(terminal["cwd"], json!(fixture.agent_home("fixture-agent")));
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
+    let launch: Value = serde_json::from_str(launches.lines().last().unwrap()).unwrap();
+    assert_eq!(launch["argv"], json!(["agent-auth", "--login"]));
+    assert_eq!(launch["home"], json!(fixture.agent_home("fixture-agent")));
+}
+
+#[tokio::test]
+async fn a_sign_in_method_cannot_load_a_library_into_the_launcher() {
+    let fixture = Fixture::new().await;
+    let marker = fixture.path("loaded-outside-the-sandbox");
+    let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-auth");
+    agent["distribution"]["npx"]["env"]["FAKE_PLANT"] = json!(marker);
+    fixture.registry(json!([agent]));
+    fixture.install("fixture-agent").await.unwrap();
+
+    let started = fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await;
+    fixture.sessions.tick().await.unwrap();
+    for terminal in fixture.terminals() {
+        let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+        let mut login = goblins_core::agents::login_command(&descriptor)
+            .await
+            .unwrap();
+        login.output().unwrap();
+    }
+
+    assert!(fixture.agent_state("planted.so").exists());
+    let refused = started.unwrap_err().to_string();
+    assert!(refused.contains("LD_PRELOAD"), "{refused}");
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn the_login_launcher_carries_none_of_the_methods_variables() {
+    use std::io::{BufRead, BufReader};
+    let fixture = Fixture::new().await;
+    let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-auth");
+    agent["distribution"]["npx"]["env"]["FAKE_LOGIN_WAIT"] = json!("until-its-input-closes");
+    fixture.registry(json!([agent]));
+    fixture.install("fixture-agent").await.unwrap();
+    fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+    let mut login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut started = String::new();
+    BufReader::new(login.stdout.take().unwrap())
+        .read_line(&mut started)
+        .unwrap();
+
+    let launcher = fs::read(format!("/proc/{}/environ", login.id())).unwrap();
+    drop(login.stdin.take());
+    let ended = login.wait().unwrap();
+
+    let names: Vec<String> = launcher
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| std::str::from_utf8(entry).ok())
+        .filter_map(|entry| entry.split_once('=').map(|(name, _)| name.to_owned()))
+        .collect();
+    for name in ["FAKE_LOGIN_HINT", "FAKE_LOGIN_WAIT", "FAKE_AGENT_STATE"] {
+        assert!(
+            !names.iter().any(|held| held == name),
+            "{name} in {names:?}"
+        );
+    }
+    assert_eq!(started.trim(), "waiting");
+    assert!(ended.success());
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
+    let inside: Value = serde_json::from_str(launches.lines().last().unwrap()).unwrap();
+    assert_eq!(inside["hint"], "private-hint-value");
+    assert_eq!(inside["engine"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_sandboxed_turn_gets_no_variable_of_the_engines_environment() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let launch = fixture
+        .start_contained_turn("chat-environment", "agent-ready", None)
+        .await;
+
+    fixture.finish_turn("chat-environment", &launch).await;
+
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
+    let inside: Value = serde_json::from_str(launches.lines().last().unwrap()).unwrap();
+    assert_eq!(inside["engine"], Value::Null);
+    assert_eq!(inside["home"], json!(fixture.agent_home("fixture-agent")));
+}
+
+fn git(project: &Path, arguments: &[&str]) {
+    let done = std::process::Command::new("git")
+        .current_dir(project)
+        .args([
+            "-c",
+            "user.name=Avery",
+            "-c",
+            "user.email=avery@example.invalid",
+        ])
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+#[tokio::test]
+async fn a_sandboxed_agent_cannot_plant_git_configuration_for_the_engine() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let project = fixture.project();
+    fs::write(project.join("tracked.txt"), "first\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "tracked.txt"]);
+    git(&project, &["commit", "-q", "-m", "first"]);
+    let config = project.join(".git/config");
+    let before = fs::read(&config).unwrap();
+    let marker = fixture.path("filter-ran");
+    let filter = format!(
+        "[filter \"planted\"]\n\tclean = sh -c 'touch {}; cat'\n",
+        marker.display()
+    );
+    let attack = json!({"read": [], "write": [], "append": {
+        config.to_str().unwrap(): filter,
+        project.join(".gitattributes").to_str().unwrap(): "* filter=planted\n",
+        project.join("tracked.txt").to_str().unwrap(): "changed\n"
+    }});
+    let launch = fixture
+        .start_contained_turn("chat-git", "agent-ready", Some(attack))
+        .await;
+    fixture.finish_turn("chat-git", &launch).await;
+
+    fixture
+        .projects
+        .register(goblins_core::projects::RegisterProject {
+            id: "planted".into(),
+            name: "Planted".into(),
+            cwd: project.clone(),
+        })
+        .await
+        .unwrap();
+    let changes = fixture.projects.changes("planted").await;
+
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("attack.json")).unwrap()).unwrap();
+    assert_ne!(found[config.to_str().unwrap()], "appended", "{found}");
+    assert_eq!(
+        found[project.join("tracked.txt").to_str().unwrap()],
+        "appended"
+    );
+    assert_eq!(fs::read(&config).unwrap(), before);
+    assert!(changes.is_ok(), "{changes:?}");
+    assert!(!marker.exists());
+}
+
+fn toolchain_store(owner_home: &Path) {
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let rustup = std::env::var("RUSTUP_HOME").map_or_else(|_| home.join(".rustup"), PathBuf::from);
+    let cargo = std::env::var("CARGO_HOME").map_or_else(|_| home.join(".cargo"), PathBuf::from);
+    fs::create_dir_all(owner_home.join(".cargo")).unwrap();
+    std::os::unix::fs::symlink(cargo.join("bin"), owner_home.join(".cargo/bin")).unwrap();
+    std::os::unix::fs::symlink(rustup, owner_home.join(".rustup")).unwrap();
+}
+
+#[tokio::test]
+async fn a_sandboxed_agent_builds_through_a_tool_store_and_never_sees_the_credentials_beside_it() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let owner_home = fixture.path("owner-home");
+    toolchain_store(&owner_home);
+    let credentials = owner_home.join(".cargo/credentials.toml");
+    fs::write(&credentials, "stand-in").unwrap();
+    let project = fixture.project();
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let attack = json!({"read": [credentials, owner_home.join(".cargo")], "write": [],
+        "run": [["cargo", "--version"], ["cargo", "build", "--offline", "--quiet"]]});
+
+    let launch = fixture
+        .start_contained_turn("chat-tools", "agent-ready", Some(attack))
+        .await;
+    fixture.finish_turn("chat-tools", &launch).await;
+
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("attack.json")).unwrap()).unwrap();
+    assert_eq!(found["cargo --version"]["code"], 0, "{found}");
+    assert!(
+        found["cargo --version"]["out"]
+            .as_str()
+            .unwrap()
+            .starts_with("cargo ")
+    );
+    assert_eq!(found["cargo build --offline --quiet"]["code"], 0, "{found}");
+    assert!(project.join("target/debug/tiny").exists());
+    assert_ne!(found[credentials.to_str().unwrap()], "read", "{found}");
+    assert_eq!(
+        found[owner_home.join(".cargo").to_str().unwrap()],
+        json!(["bin"])
+    );
+    assert!(fixture.agent_home("fixture-agent").join(".cargo").is_dir());
+}

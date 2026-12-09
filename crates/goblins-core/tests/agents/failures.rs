@@ -18,7 +18,7 @@ impl Fixture {
 
     /// What the provider says when the fake agent is next prompted.
     fn limit(&self, words: &str) {
-        fs::write(self.path("agent-state/usage-limit"), words).unwrap();
+        fs::write(self.agent_state("usage-limit"), words).unwrap();
     }
 
     /// The typed failure events journaled for the agent, oldest first.
@@ -117,9 +117,9 @@ async fn the_agent_is_probed_again_once_the_stated_retry_time_has_passed() {
 #[tokio::test]
 async fn a_turn_refused_for_want_of_sign_in_marks_the_agent_signed_out() {
     let (fixture, _) = Fixture::installed("agent-auth").await;
-    fs::write(fixture.path("agent-state/signed-in"), "for a while").unwrap();
+    fs::write(fixture.agent_state("signed-in"), "for a while").unwrap();
     let signed_in = fixture.service.probe("fixture-agent").await.unwrap();
-    fs::remove_file(fixture.path("agent-state/signed-in")).unwrap();
+    fs::remove_file(fixture.agent_state("signed-in")).unwrap();
 
     let turn = fixture.turn("chat-1").await;
     fixture.service.tick().await.unwrap();
