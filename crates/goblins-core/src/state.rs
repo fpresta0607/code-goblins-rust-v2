@@ -152,6 +152,7 @@ type Job = Box<dyn FnOnce(&mut Connection, &dyn Clock) + Send>;
 #[derive(Clone)]
 pub struct StateStore {
     sender: mpsc::Sender<Job>,
+    clock: Arc<dyn Clock>,
     steps: Arc<AtomicU64>,
     rows_written: Arc<AtomicU64>,
 }
@@ -178,6 +179,7 @@ impl StateStore {
         let counted = steps.clone();
         let rows_written = Arc::new(AtomicU64::new(0));
         let written = rows_written.clone();
+        let writer_clock = clock.clone();
         std::thread::Builder::new()
             .name("goblins-state-writer".into())
             .spawn(move || {
@@ -204,16 +206,21 @@ impl StateStore {
                     }
                 };
                 while let Some(job) = receiver.blocking_recv() {
-                    job(&mut connection, clock.as_ref());
+                    job(&mut connection, writer_clock.as_ref());
                     written.store(connection.total_changes(), Ordering::Relaxed);
                 }
             })?;
         receive_ready.recv().map_err(|_| StateError::Closed)??;
         Ok(Self {
             sender,
+            clock,
             steps,
             rows_written,
         })
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
     }
 
     pub fn steps(&self) -> u64 {

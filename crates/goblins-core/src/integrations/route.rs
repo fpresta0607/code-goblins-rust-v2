@@ -450,11 +450,15 @@ fn candidate(
     // every decision would pay it for every adapter.
     let installed_agent =
         profile.protocol == HarnessProtocol::Acp && snapshot.agents.contains_key(&profile.id);
+    let named_elsewhere = matches!(
+        &request.selection,
+        RouteSelection::Explicit { profile_id } if *profile_id != profile.id
+    );
     let acp_unselected = profile.protocol == HarnessProtocol::Acp
         && !installed_agent
         && match &request.selection {
             RouteSelection::Auto => !policy_profiles.contains(&profile.id),
-            RouteSelection::Explicit { profile_id } => *profile_id != profile.id,
+            RouteSelection::Explicit { .. } => named_elsewhere,
         };
     // An ACP agent runs from the absolute path its install recorded. A bare
     // name is never looked up, so no program on PATH can stand in for one.
@@ -466,13 +470,14 @@ fn candidate(
         profile.protocol == HarnessProtocol::Acp
             && !(agent.ready && agent.program.as_deref() == Some(profile.executable.as_path()))
     });
-    let executable = if acp_unselected || acp_uninstalled || acp_not_ready.is_some() {
-        None
-    } else {
-        executable_path(&profile.executable, cwd)
-            .ok()
-            .filter(|path| path.to_str().is_some())
-    };
+    let executable =
+        if named_elsewhere || acp_unselected || acp_uninstalled || acp_not_ready.is_some() {
+            None
+        } else {
+            executable_path(&profile.executable, cwd)
+                .ok()
+                .filter(|path| path.to_str().is_some())
+        };
     if acp_unselected {
         block(
             &mut reasons,
@@ -494,6 +499,12 @@ fn candidate(
             } else {
                 agent.reason.clone()
             },
+        );
+    } else if named_elsewhere {
+        block(
+            &mut reasons,
+            RouteReasonCode::NotRequested,
+            "the request names another harness profile, so this profile's program is not looked for",
         );
     } else if executable.is_none() {
         block(

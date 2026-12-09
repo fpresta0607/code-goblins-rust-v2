@@ -48,6 +48,18 @@ impl AgentFailure {
         }
     }
 
+    pub(crate) fn recorded_at(self, now: i64) -> Self {
+        let stated_wait = self
+            .retry_at_ms
+            .and_then(|retry_at| retry_at.checked_sub(self.at_ms))
+            .filter(|wait| (1..=MAX_WAIT_MS).contains(wait));
+        Self {
+            retry_at_ms: stated_wait.and_then(|wait| now.checked_add(wait)),
+            at_ms: now,
+            ..self
+        }
+    }
+
     /// The failure as one sentence for a place that shows a single line.
     pub fn sentence(&self) -> String {
         let lead = match self.category {
@@ -309,12 +321,12 @@ pub(crate) struct TurnFailureReport {
 }
 
 impl TurnFailureReport {
-    pub(crate) fn into_failure(self) -> AgentFailure {
+    pub(crate) fn into_failure(self, now: i64) -> AgentFailure {
         AgentFailure {
             message: plain(&self.failure.message),
-            at_ms: self.failure.at_ms.min(crate::state::now_ms()),
             ..self.failure
         }
+        .recorded_at(now)
     }
 }
 
@@ -672,7 +684,8 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_failure_report_the_agent_could_rewrite_is_redacted_and_dated_no_later_than_now() {
+    fn a_turn_failure_report_the_agent_could_rewrite_is_redacted_and_dated_when_the_engine_reads_it()
+     {
         let printed = made_up_value(9, 32);
         let report = TurnFailureReport {
             turn_id: "turn-1".into(),
@@ -684,10 +697,39 @@ mod tests {
             },
         };
 
-        let failure = report.into_failure();
+        let failure = report.into_failure(NOW);
 
         assert_eq!(failure.message, "the agent printed [redacted]");
-        assert!(failure.at_ms <= crate::state::now_ms());
+        assert_eq!(failure.at_ms, NOW);
+    }
+
+    #[test]
+    fn a_wait_stated_on_another_clock_starts_when_the_failure_is_recorded() {
+        for (at_ms, retry_at_ms, expected) in [
+            (5_000, Some(5_000 + HOUR), Some(NOW + HOUR)),
+            (NOW + 7 * HOUR, Some(NOW + 9 * HOUR), Some(NOW + 2 * HOUR)),
+            (0, Some(MAX_WAIT_MS), Some(NOW + MAX_WAIT_MS)),
+            (0, Some(MAX_WAIT_MS + 1), None),
+            (5_000, Some(5_000), None),
+            (5_000, Some(4_000), None),
+            (i64::MIN, Some(i64::MAX), None),
+            (i64::MAX, Some(i64::MIN), None),
+            (0, None, None),
+        ] {
+            let failure = AgentFailure {
+                category: FailureCategory::UsageLimit,
+                message: "Usage limit reached".into(),
+                retry_at_ms,
+                at_ms,
+            }
+            .recorded_at(NOW);
+
+            assert_eq!(
+                (failure.at_ms, failure.retry_at_ms),
+                (NOW, expected),
+                "{at_ms} {retry_at_ms:?}"
+            );
+        }
     }
 
     #[test]

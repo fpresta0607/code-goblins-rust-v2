@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision } from "./decision-queue";
+import type { DecisionModelLink, ModelCard } from "./decision-model-api";
+import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
 import type { LandingNeed } from "./shell/merge-train-model";
 import { isChangedSinceShown, type PlanEditDraft, type PlanGraph } from "./plan-graph";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
+import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
+import { failureWithStatus, loadableFromError } from "./ui/loadable";
 import { errorMessage, usePolled } from "./use-polled";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
 
-const POLL_INTERVAL_MS = 2500;
+export const POLL_INTERVAL_MS = 2500;
 
 const orChanged = <Result>(sent: Promise<Result>): Promise<Result | "changed"> =>
   sent.catch((error: unknown) => {
@@ -15,11 +18,12 @@ const orChanged = <Result>(sent: Promise<Result>): Promise<Result | "changed"> =
     throw error;
   });
 const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
+const NO_MODEL_PROPOSALS: readonly ModelProposal[] = [];
 
 /** Everything waiting on the owner, read from the controller, and the calls
  * that answer it. An answer is sent once; the card leaves when the controller
  * stops reporting it, not when the request returns. */
-export function useDecisions(api: WorkspaceClient, intents: OperationIntents, landings: readonly LandingNeed[]) {
+export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink, landings: readonly LandingNeed[]) {
   const sources = usePolled(async (signal) => {
     const [permissions, questions, approvals, proposals, plans] = await Promise.all([
       api.acpPermissions(signal),
@@ -30,13 +34,27 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, la
     ]);
     return { permissions, questions, approvals, proposals, submittedPlanIds: plans.map((plan) => plan.id) };
   }, POLL_INTERVAL_MS);
+  const modelProposals = usePolled(async (signal): Promise<readonly ModelProposal[]> => {
+    try {
+      const cards = await decisionModel.client.cards(signal);
+      decisionModel.wasServed.current = true;
+      if (cards.length === 0) return NO_MODEL_PROPOSALS;
+      const model = await decisionModel.client.settings(signal);
+      return cards.map((card) => ({ card, model }));
+    } catch (error) {
+      if (loadableFromError(error).status === "unavailable" && !decisionModel.wasServed.current) return NO_MODEL_PROPOSALS;
+      throw new Error(failureWithStatus(error));
+    }
+  }, POLL_INTERVAL_MS);
+  useReloadWhenChanged(String(decisionModel.version), modelProposals.refresh);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
   const [editDrafts] = useState(() => new Map<string, PlanEditDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, landings }, Date.now()) : []), [value, landings]);
+  const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings }, Date.now()) : []), [value, modelValue, landings]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -75,6 +93,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, la
     showCard: (next: number) => setPinnedId(cards.at(next)?.id ?? null),
     isLoading: sources.isLoading,
     error: sources.error,
+    modelError: modelProposals.error,
     busyId,
     failure,
     reviewDrafts,
@@ -83,6 +102,14 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, la
     answerQuestion: (id: string, question: OwnerQuestion, decision: OwnerDecision) => answer(id, () => api.answerQuestion(question, decision)),
     decidePermission: (id: string, permission: AcpPermission, optionIndex: number | null) => answer(id, () => api.decideAcpPermission(permission, optionIndex)),
     decideApproval: (id: string, approval: Approval, isApproved: boolean) => answer(id, () => api.decideApproval(approval, isApproved)),
+    settleModelCard: (id: string, card: ModelCard, isApplied: boolean) =>
+      answer(id, async () => {
+        try {
+          return await (isApplied ? decisionModel.client.applyCard(card) : decisionModel.client.declineCard(card));
+        } finally {
+          decisionModel.invalidate();
+        }
+      }),
     approvePlan: (id: string, proposal: PortfolioProposalSummary, revision?: number) => answer(id, () => orChanged(api.approveProposal(proposal.id, revision))),
     declinePlan: (id: string, proposal: PortfolioProposalSummary, note: string, revision?: number) =>
       answer(id, () => orChanged(api.declineProposal(proposal.id, note.trim() || null, revision))),

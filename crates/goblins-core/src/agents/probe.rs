@@ -137,6 +137,17 @@ impl Negotiation {
         }
     }
 
+    pub(super) fn recorded_at(mut self, now: i64) -> Self {
+        self.finding = match self.finding {
+            Finding::Passed => Finding::Passed,
+            Finding::RefusedForSignIn(failure) => {
+                Finding::RefusedForSignIn(failure.recorded_at(now))
+            }
+            Finding::Failed(failure) => Finding::Failed(failure.recorded_at(now)),
+        };
+        self
+    }
+
     pub(super) fn state(&self) -> AgentState {
         match self.finding {
             Finding::Passed => AgentState::Ready,
