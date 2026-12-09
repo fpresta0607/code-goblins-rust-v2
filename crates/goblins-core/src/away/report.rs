@@ -64,6 +64,11 @@ pub enum Act {
         turn_id: String,
         text: String,
     },
+    ChangedSchedule {
+        schedule_id: String,
+        title: String,
+        change: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

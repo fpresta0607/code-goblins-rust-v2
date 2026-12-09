@@ -26,6 +26,7 @@ mod redis_cache;
 pub mod repository_index;
 pub mod resources;
 pub mod rules;
+pub mod scheduled_asks;
 pub mod secrets;
 pub mod semantic_index;
 pub mod session;

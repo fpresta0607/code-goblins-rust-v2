@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 30] = [
+const SCHEMAS: [&Schema; 31] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -94,6 +94,7 @@ const SCHEMAS: [&Schema; 30] = [
     &crate::overlap::SCHEMA,
     &crate::task_checks::SCHEMA,
     &crate::rules::SCHEMA,
+    &crate::scheduled_asks::SCHEMA,
     &crate::task_messages::SCHEMA,
     &crate::orchestration::SCHEMA,
     &crate::ceo_wake::SCHEMA,
