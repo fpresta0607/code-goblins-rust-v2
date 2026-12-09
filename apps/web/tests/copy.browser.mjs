@@ -35,8 +35,19 @@ const center = page.getByRole("region", { name: "Command Center", exact: true })
 const launcher = page.getByRole("region", { name: "New tile", exact: true });
 const pipField = pip.getByRole("textbox", { name: "Message Pip", exact: true });
 const notes = page.getByRole("status").filter({ hasText: /^Copied$/ });
+const refusals = page.getByRole("alert").filter({ hasText: /^Not copied$/ });
 const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
 const resetClipboard = () => page.evaluate((text) => navigator.clipboard.writeText(text), SENTINEL);
+const refuseWrites = (isEventCopyRefused) =>
+  page.evaluate((isRefused) => {
+    navigator.clipboard.writeText = () => Promise.reject(new DOMException("Clipboard write was blocked due to lack of user activation.", "NotAllowedError"));
+    if (isRefused) document.execCommand = () => false;
+  }, isEventCopyRefused);
+const allowWrites = () =>
+  page.evaluate(() => {
+    delete navigator.clipboard.writeText;
+    delete document.execCommand;
+  });
 const firstLineOf = (locator) =>
   locator.evaluate((element) => {
     const range = document.createRange();
@@ -91,9 +102,26 @@ try {
     const found = await page.evaluate(inspectUi);
     for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `copied line ${theme}: ${rule}`);
     await expect(notes).toHaveCount(0);
+
+    await resetClipboard();
+    await refuseWrites(true);
+    await dragAcross(await firstLineOf(pipLine));
+    await expect(refusals).toHaveCount(1);
+    if (output) await page.screenshot({ path: path.join(output, `not-copied-${engine}-${theme}.png`) });
+    const refused = await page.evaluate(inspectUi);
+    for (const [rule, offenders] of Object.entries(refused)) assert.deepEqual(offenders, [], `refused copy ${theme}: ${rule}`);
+    await expect(refusals).toHaveCount(0);
+    await allowWrites();
+    await expectNothingCopied(`a copy the browser refuses says so and claims nothing in ${theme}`);
     await page.emulateMedia({ reducedMotion: null });
   }
   await setTheme("night");
+
+  await resetClipboard();
+  await refuseWrites(false);
+  await dragAcross(await firstLineOf(pipLine));
+  await expectCopied(/refresh timer starts after the token/, "a release copies inside its own event, so a later write refused as WebKit and Firefox refuse one after a long press does not matter", pipLine);
+  await allowWrites();
 
   await resetClipboard();
   await pipLine.click();
@@ -144,7 +172,7 @@ try {
   await expectCopied(/^\$ cargo ch/, "a terminal's selection is copied", rows.nth(1));
 
   assert.deepEqual(errors, []);
-  console.log(`Copy browser check passed in ${engine} against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, with one quiet line that leaves on its own in both themes and with reduced motion; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.`);
+  console.log(`Copy browser check passed in ${engine} against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, with one quiet line that leaves on its own in both themes and with reduced motion, inside the release itself so a later refused write does not matter, and a copy the browser refuses says Not copied; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.`);
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });
