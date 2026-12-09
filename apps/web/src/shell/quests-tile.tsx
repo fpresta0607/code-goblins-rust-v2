@@ -1,17 +1,21 @@
 import { useMemo } from "react";
 import { Icon } from "../Icon";
+import { createOverlapClient } from "../overlap-api";
 import { createSettingsClient } from "../settings-api";
 import { mapLoadable } from "../ui/loadable";
+import type { QuestWorkView } from "../ui/quests/edit-types";
 import type { QuestDetailView, QuestGroupView } from "../ui/quests/quest-types";
 import { QuestsPanel } from "../ui/quests/quests-panel";
 import { WaitingReason } from "../ui/quests/waiting-reason";
 import { useLoadable } from "../ui/use-loadable";
 import { CrewDetail } from "./crew-detail";
 import { crewLabel } from "./crew-model";
+import { assignmentView, editsView, isHeld, planNodeFor, waitsForView } from "./overlap-model";
 import { questDetail, questGroups, questList } from "./quest-model";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 import { useQuestData } from "./use-quest-data";
+import { useQuestEdits } from "./use-quest-edits";
 import { useReloadWhenChanged } from "./use-reload-when-changed";
 
 export function QuestsTile({ tileId, questId }: { tileId: string; questId: string | null }) {
@@ -26,6 +30,18 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
   const open = quests.find((quest) => quest.id === questId) ?? null;
   const projectIds = groups.flatMap((group) => (group.projectId === null ? [] : [group.projectId]));
   const data = useQuestData(client, open?.task ?? null, projectIds, tasksRevision);
+  const overlapClient = useMemo(() => createOverlapClient(token), [token]);
+  const edits = useQuestEdits(overlapClient, open?.task ?? null);
+  const titles = new Map(quests.map((quest) => [quest.id, quest.member.title]));
+  const goblins = new Map(crewSources.chats.flatMap((chat) => (chat.name ? [[chat.id, chat.name] as const] : [])));
+  const node = open ? planNodeFor(open.id, plannedQuests) : null;
+  const work: QuestWorkView | null = open && {
+    assignment: assignmentView(node, titles),
+    waitsFor: waitsForView(node, titles),
+    edits: open.task ? mapLoadable(edits.edits, (record) => editsView(record, titles, goblins)) : null,
+    decision: edits.decision,
+  };
+  const openQuest = (id: string) => tiles.open({ kind: "quests", questId: id }, tileId);
 
   const groupViews: QuestGroupView[] = groups.map((group) => ({
     id: group.projectId ?? "",
@@ -36,7 +52,7 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
       state: member.state,
       title: member.title,
       label: waitingReason ? undefined : crewLabel({ ...member, repository: null }),
-      detail: waitingReason ? <WaitingReason reason={waitingReason} /> : <CrewDetail member={{ ...member, repository: null }} />,
+      detail: waitingReason ? <WaitingReason reason={waitingReason} isHeld={isHeld(waitingReason)} /> : <CrewDetail member={{ ...member, repository: null }} />,
     })),
     rules: group.projectId === null ? null : mapLoadable(data.rules, (projects) => projects.find((project) => project.projectId === group.projectId)?.rules ?? []),
   }));
@@ -48,10 +64,14 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
         groups={groupViews}
         openQuestId={open?.id ?? null}
         openQuest={detail}
+        openWork={work}
         failure={plans.state.status === "error" ? plans.state.message : undefined}
         onToggleQuest={(id) => tiles.open({ kind: "quests", questId: id === questId ? null : id }, tileId)}
         onRetryChecks={data.onRetryChecks}
         onRetryRules={data.onRetryRules}
+        onOpenQuest={openQuest}
+        onDecideOverlap={edits.decide}
+        onRetryEdits={edits.retry}
       />
     </TileFrame>
   );

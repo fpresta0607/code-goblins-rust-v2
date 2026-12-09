@@ -90,6 +90,8 @@ struct StoredTurn {
     pictures_shown: usize,
     #[serde(default)]
     program: Option<PathBuf>,
+    #[serde(default)]
+    edits_recorded: usize,
 }
 
 /// One owner next to SessionService. This coordinator persists conversation
@@ -708,6 +710,7 @@ impl ChatService {
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
+            edits_recorded: 0,
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -868,6 +871,7 @@ impl ChatService {
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
+            edits_recorded: 0,
         };
         chat.updated_at_ms = now;
         let chat_encoded = serde_json::to_string(&chat)?;
@@ -1502,6 +1506,22 @@ impl ChatService {
             crate::shows::show_picture(&self.store, chat_id, &turn.record.id, number, bytes)
                 .await?;
             turn.pictures_shown = number;
+        }
+        let edits_path = turn.directory.join(crate::overlap::EDITS_FILE);
+        if edits_path.exists() {
+            let report: crate::overlap::EditsReport =
+                wrapper::read_private(&edits_path, crate::overlap::MAX_REPORT_BYTES)?;
+            if report.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "edit report belongs to another turn".into(),
+                ));
+            }
+            if let Some(added) = report.paths.get(turn.edits_recorded..)
+                && !added.is_empty()
+            {
+                crate::overlap::record_reported(&self.store, chat_id, added).await?;
+                turn.edits_recorded = report.paths.len();
+            }
         }
         let failure_path = turn.directory.join(super::FAILURE_FILE);
         if turn.record.failure.is_none() && failure_path.exists() {

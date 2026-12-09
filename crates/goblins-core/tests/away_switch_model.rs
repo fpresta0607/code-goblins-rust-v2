@@ -387,6 +387,7 @@ impl World {
                                 task: json!({"project_id":"project","title":"work","instruction":"test",
                                     "worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
                                 follows: None,
+                                assignment: None,
                             }],
                             not_before_ms: None,
                             deadline_ms: None,
