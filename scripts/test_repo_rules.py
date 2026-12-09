@@ -50,6 +50,7 @@ SECRET_NAMED_LITERAL = re.compile(
     r"(?=[^\n\"'`]{0,40}[\"'`](?:[^\nA-Za-z0-9\"'`]{0,6}[\"'`])?([^\s\"'`]{16,})[\"'`])")
 COMMAND_LINE_SECRET = re.compile(
     r"(?i)--(?:password|passwd|token|secret|api[-_]?key)[ =]+[^\s\"'<${}]{6,}")
+CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
 RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
@@ -250,6 +251,11 @@ def em_dashes(texts):
             if EM_DASH in text and Path(path).name not in LOCK_FILES}
 
 
+def control_characters(texts):
+    counts = {path: len(CONTROL_CHARACTER.findall(text)) for path, text in texts.items()}
+    return {path: count for path, count in counts.items() if count}
+
+
 def credential_shapes(texts: dict[str, str]) -> dict[str, int]:
     counts = {path: len(CREDENTIAL_SHAPE.findall(text)) for path, text in texts.items()
               if Path(path).name not in LOCK_FILES}
@@ -364,6 +370,16 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{path}: em_dash allows 0 and found {count}. Replace each U+2014 with a plain hyphen, or write it as an escape in code."
             for path, count in sorted(em_dashes(tracked_text()).items())
         ])
+
+    def test_control_character_matching(self):
+        texts = {"a.mjs": "/^Loading\b/", "b.ts": "/^Loading\\b/ and\ttabs\r\nlines", "c.sh": "printf '\x1b[0m'"}
+        self.assertEqual(control_characters(texts), {"a.mjs": 1, "c.sh": 1})
+
+    def test_no_tracked_text_file_holds_a_control_character(self):
+        self.assert_no_problems([
+            f"{path}: holds {count} control characters, such as a backspace where a script meant to write the regex escape \\b. "
+            "Write the escape sequence itself, so the pattern keeps its word boundary."
+            for path, count in sorted(control_characters(tracked_text()).items())])
 
     def test_credential_shape_matching(self):
         token = ".".join(["eyJ" + "a" * 12, "b" * 12, "c" * 12])
