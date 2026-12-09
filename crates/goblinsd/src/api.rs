@@ -45,6 +45,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const LAUNCH_BODY_LIMIT: usize = 256;
+const MAX_DESKTOP_TICKETS: usize = 128;
+const MAX_PHONE_TICKETS: usize = 16;
 const ENGINE_PROOF_CONTEXT: &[u8] = b"goblins-engine-proof:";
 
 pub fn routes() -> Router<Control> {
@@ -1589,9 +1591,19 @@ async fn terminal_ticket(
     let _ = c.sessions.terminal_target(&id).await?;
     let observe = r.observe || !session.unresolved_operations.is_empty();
     let ticket = Uuid::new_v4().simple().to_string();
+    let is_phone = phone.is_some();
+    let budget = if is_phone {
+        MAX_PHONE_TICKETS
+    } else {
+        MAX_DESKTOP_TICKETS
+    };
     let mut tickets = c.app.tickets.lock().await;
     tickets.retain(|_, ticket| ticket.expires > Instant::now());
-    if tickets.len() >= 128 {
+    let pending = tickets
+        .values()
+        .filter(|ticket| ticket.phone.is_some() == is_phone)
+        .count();
+    if pending >= budget {
         return Err(anyhow::anyhow!("too many pending terminal attachments").into());
     }
     tickets.insert(

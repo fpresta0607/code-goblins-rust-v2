@@ -1811,3 +1811,29 @@ async fn moving_the_listener_ends_the_old_listeners_streams_and_sockets() {
     assert_eq!(status_line(&served), "HTTP/1.1 200 OK");
     f.application.phone.stop().await;
 }
+
+#[tokio::test]
+async fn a_phone_has_a_terminal_ticket_budget_of_its_own() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    assert_eq!(f.start_shell("shell", None).await, StatusCode::ACCEPTED);
+
+    let mut minted = Vec::new();
+    for _ in 0..16 {
+        minted.push(f.phone_ticket("shell", &phone).await.0);
+    }
+    let (over_budget, _) = f.phone_ticket("shell", &phone).await;
+    let (desktop, desktop_ticket) = f
+        .owner(
+            "POST",
+            "/v2/sessions/shell/terminal/ticket",
+            Some(json!({"cols": 80, "rows": 24})),
+        )
+        .await;
+
+    assert!(minted.iter().all(|status| *status == StatusCode::OK));
+    assert_eq!(over_budget, StatusCode::BAD_REQUEST);
+    assert_eq!(desktop, StatusCode::OK, "{desktop_ticket}");
+    f.application.phone.stop().await;
+}
