@@ -21,13 +21,14 @@ VARIABLES
     state, position, nextPosition, landings,
     committed, contains, round, verified,
     tip, pushes, held, approved,
-    mergeCalls, mergeLog
+    mergeCalls, mergeLog, mergedOn, reported
 
 vars == <<state, position, nextPosition, landings, committed, contains, round,
-          verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+          verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+          mergedOn, reported>>
 
-MergeFacts == [task : Tasks, held : BOOLEAN, current : BOOLEAN,
-               verified : BOOLEAN, approved : BOOLEAN, reported : BOOLEAN]
+MergeFacts == [task : Tasks, held : BOOLEAN, verified : BOOLEAN,
+               approved : BOOLEAN]
 
 TypeOK ==
     /\ state \in [Tasks -> States]
@@ -44,6 +45,8 @@ TypeOK ==
     /\ approved \in [Tasks -> {None} \cup (0..MaxRound)]
     /\ mergeCalls \in [Tasks -> 0..2]
     /\ mergeLog \subseteq MergeFacts
+    /\ mergedOn \in [Tasks -> {None} \cup (0..MaxTip)]
+    /\ reported \in [Tasks -> BOOLEAN]
 
 Init ==
     /\ state = [t \in Tasks |-> "idle"]
@@ -60,6 +63,8 @@ Init ==
     /\ approved = [t \in Tasks |-> None]
     /\ mergeCalls = [t \in Tasks |-> 0]
     /\ mergeLog = {}
+    /\ mergedOn = [t \in Tasks |-> None]
+    /\ reported = [t \in Tasks |-> FALSE]
 
 Set(t, s) == state' = [state EXCEPT ![t] = s]
 
@@ -74,7 +79,7 @@ Land(t) ==
     /\ nextPosition' = nextPosition + 1
     /\ landings' = [landings EXCEPT ![t] = @ + 1]
     /\ UNCHANGED <<committed, contains, round, verified, tip, pushes, held,
-                   approved, mergeCalls, mergeLog>>
+                   approved, mergeCalls, mergeLog, mergedOn, reported>>
 
 Start(t) ==
     /\ state[t] = "queued"
@@ -82,21 +87,24 @@ Start(t) ==
     /\ \A u \in Tasks : state[u] = "queued" => position[t] <= position[u]
     /\ Set(t, IF committed[t] THEN "updating" ELSE "committing")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Commit(t) ==
     /\ state[t] = "committing"
     /\ Set(t, "updating")
     /\ committed' = [committed EXCEPT ![t] = TRUE]
     /\ UNCHANGED <<position, nextPosition, landings, contains, round, verified,
-                   tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   tip, pushes, held, approved, mergeCalls, mergeLog, mergedOn,
+                   reported>>
 
 Current(t) ==
     /\ state[t] = "updating"
     /\ contains[t] = tip
     /\ Set(t, IF verified[t] = contains[t] THEN "shipping" ELSE "verifying")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Updated(t) ==
     /\ state[t] = "updating"
@@ -106,33 +114,37 @@ Updated(t) ==
     /\ round' = [round EXCEPT ![t] = @ + 1]
     /\ verified' = [verified EXCEPT ![t] = None]
     /\ UNCHANGED <<position, nextPosition, landings, committed, tip, pushes,
-                   held, approved, mergeCalls, mergeLog>>
+                   held, approved, mergeCalls, mergeLog, mergedOn, reported>>
 
 Conflicted(t) ==
     /\ state[t] = "updating"
     /\ contains[t] # tip
     /\ Set(t, "failed")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Verified(t) ==
     /\ state[t] = "verifying"
     /\ Set(t, "shipping")
     /\ verified' = [verified EXCEPT ![t] = contains[t]]
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   tip, pushes, held, approved, mergeCalls, mergeLog, mergedOn,
+                   reported>>
 
 GateFailed(t) ==
     /\ state[t] = "verifying"
     /\ Set(t, "failed")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Shipped(t) ==
     /\ state[t] = "shipping"
     /\ Set(t, "merging")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 TipMoved(t) ==
     /\ state[t] = "merging"
@@ -140,7 +152,8 @@ TipMoved(t) ==
     /\ contains[t] # tip
     /\ Set(t, "updating")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 NeedsOwner(t) ==
     /\ state[t] = "merging"
@@ -150,13 +163,12 @@ NeedsOwner(t) ==
     /\ approved[t] # round[t]
     /\ Set(t, "awaiting_owner")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Facts(t) ==
-    [task |-> t, held |-> held, current |-> contains[t] = tip,
-     verified |-> verified[t] = contains[t],
-     approved |-> t \notin CriticalTasks \/ approved[t] = round[t],
-     reported |-> contains[t] # tip]
+    [task |-> t, held |-> held, verified |-> verified[t] = contains[t],
+     approved |-> t \notin CriticalTasks \/ approved[t] = round[t]]
 
 MayMerge(t) ==
     /\ state[t] = "merging"
@@ -168,7 +180,16 @@ Checked(t) ==
     /\ MayMerge(t)
     /\ Set(t, "calling")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
+
+ReadBase == {tip, None}
+
+Landed(t) ==
+    /\ tip' = tip + 1
+    /\ mergedOn' = [mergedOn EXCEPT ![t] = tip]
+    /\ \E seen \in ReadBase :
+        reported' = [reported EXCEPT ![t] = seen # contains[t]]
 
 MergeCall(t, outcome) ==
     /\ state[t] = "calling"
@@ -177,7 +198,9 @@ MergeCall(t, outcome) ==
     /\ mergeCalls' = [mergeCalls EXCEPT ![t] = @ + 1]
     /\ mergeLog' = mergeLog \cup {Facts(t)}
     /\ Set(t, outcome)
-    /\ tip' = IF outcome = "landed" THEN tip + 1 ELSE tip
+    /\ IF outcome = "landed"
+          THEN Landed(t)
+          ELSE UNCHANGED <<tip, mergedOn, reported>>
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
                    verified, pushes, held, approved>>
 
@@ -189,7 +212,7 @@ Merge(t) ==
 QueueMerged(t) ==
     /\ state[t] = "requested"
     /\ Set(t, "landed")
-    /\ tip' = tip + 1
+    /\ Landed(t)
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
                    verified, pushes, held, approved, mergeCalls, mergeLog>>
 
@@ -197,44 +220,51 @@ QueueDropped(t) ==
     /\ state[t] = "requested"
     /\ Set(t, "failed")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Unconfirmed(t) ==
     /\ state[t] \in Due
     /\ Set(t, "uncertain")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Approve(t) ==
     /\ approved[t] # round[t]
     /\ approved' = [approved EXCEPT ![t] = round[t]]
     /\ UNCHANGED <<state, position, nextPosition, landings, committed, contains,
-                   round, verified, tip, pushes, held, mergeCalls, mergeLog>>
+                   round, verified, tip, pushes, held, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Reenter(t) ==
     /\ state[t] = "awaiting_owner"
     /\ approved[t] = round[t]
     /\ Set(t, "queued")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Remove(t) ==
     /\ state[t] \in Removable
     /\ Set(t, "removed")
     /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
-                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Hold ==
     /\ held' = ~held
     /\ UNCHANGED <<state, position, nextPosition, landings, committed, contains,
-                   round, verified, tip, pushes, approved, mergeCalls, mergeLog>>
+                   round, verified, tip, pushes, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Push ==
     /\ pushes < MaxPushes
     /\ tip' = tip + 1
     /\ pushes' = pushes + 1
     /\ UNCHANGED <<state, position, nextPosition, landings, committed, contains,
-                   round, verified, held, approved, mergeCalls, mergeLog>>
+                   round, verified, held, approved, mergeCalls, mergeLog,
+                   mergedOn, reported>>
 
 Next ==
     \/ Hold
@@ -253,8 +283,10 @@ OneActiveEntry == Cardinality({t \in Tasks : state[t] \in Active}) <= 1
 
 NoMergeWhileHeld == \A fact \in mergeLog : ~fact.held
 
-NoMergeUnverifiedOrOnAnUnreportedBase ==
-    \A fact \in mergeLog : fact.verified /\ (fact.current \/ fact.reported)
+NoMergeUnverified == \A fact \in mergeLog : fact.verified
+
+NoLandingOnAnUnreportedBase ==
+    \A t \in Tasks : mergedOn[t] \notin {None, contains[t]} => reported[t]
 
 NoCriticalMergeWithoutItsDecision ==
     \A fact \in mergeLog : fact.task \in CriticalTasks => fact.approved
