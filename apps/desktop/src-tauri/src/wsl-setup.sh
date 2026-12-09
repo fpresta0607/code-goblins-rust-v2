@@ -22,7 +22,7 @@ account() {
   printf 'user=%s\n' "$(id -un 2>/dev/null)"
   printf 'interactive=%s\n' "$(first_interactive)"
   printf 'taken=%s\n' "$(taken_names)"
-  for name in git python3 bwrap node npx openssl; do
+  for name in git python3 bwrap node npx openssl Xvfb; do
     found=$(command -v "$name" 2>/dev/null) || found=
     case "$found" in
       '' | /mnt/*) echo "tool.$name=missing" ;;

@@ -679,11 +679,13 @@ pub(super) async fn contain(
     for path in readable.iter().chain(&home) {
         admit_mount(&state, path, launching)?;
     }
+    let screen = crate::screens::screen_sockets(&state, &cwd.canonicalize()?)?;
     Ok(Containment::Bubblewrap {
         program,
         readable,
         home,
         tools,
+        screen,
     })
 }
 
@@ -696,7 +698,7 @@ pub(super) fn prepare(
     provider_args: Vec<String>,
     readonly_generated: &[PathBuf],
 ) -> Result<SandboxedCommand> {
-    let (executable, readable, agent_home, tools) = match &d.containment {
+    let (executable, readable, agent_home, tools, screen) = match &d.containment {
         Containment::Uncontained => {
             return Ok(SandboxedCommand::uncontained(
                 &d.executable,
@@ -709,7 +711,8 @@ pub(super) fn prepare(
             readable,
             home,
             tools,
-        } => (program.clone(), readable, home, tools),
+            screen,
+        } => (program.clone(), readable, home, tools, screen),
     };
     let policy = &d.options.sandbox;
     if policy.network == SandboxNetwork::Disabled && d.options.mcp_bridge.is_some() {
@@ -759,6 +762,9 @@ pub(super) fn prepare(
     );
     git_arguments(&mut args, &d.cwd)?;
     tool_arguments(&mut args, tools, &[]);
+    if let Some(sockets) = screen {
+        screen_arguments(&mut args, sockets);
+    }
     // Binary/config files are individual mounts; never bind the descriptor's
     // parent or the controller state just to make a program accessible.
     for file in std::iter::once(&d.executable)
@@ -839,6 +845,20 @@ fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> 
         }
     }
     args
+}
+
+fn screen_arguments(args: &mut Vec<String>, sockets: &Path) {
+    bind(
+        args,
+        sockets,
+        Path::new(crate::screens::SCREEN_SOCKETS),
+        false,
+    );
+    args.extend([
+        "--setenv".into(),
+        "DISPLAY".into(),
+        crate::screens::SCREEN_DISPLAY.into(),
+    ]);
 }
 
 fn bind(args: &mut Vec<String>, source: &Path, target: &Path, writable: bool) {
@@ -1105,6 +1125,70 @@ mod tests {
             "WSL interop is visible inside the sandbox (exit {:?})",
             inside.status.code()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn test_screen_socket_is_bound_only_into_its_quest() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in [
+            "state/worktrees/main/quest-1",
+            "state/worktrees/main/quest-2",
+            "project",
+        ] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let state = root.path().join("state").canonicalize().unwrap();
+        let first = crate::screens::screen_sockets(&state, &state.join("worktrees/main/quest-1"))
+            .unwrap()
+            .unwrap();
+        let second = crate::screens::screen_sockets(&state, &state.join("worktrees/main/quest-2"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, state.join("screens/main/quest-1/x11"));
+        assert_eq!(second, state.join("screens/main/quest-2/x11"));
+        for elsewhere in [
+            root.path().join("project"),
+            state.clone(),
+            state.join("worktrees/main"),
+            state.join("worktrees/main/quest-1/src"),
+            state.join("screens/main/quest-1"),
+        ] {
+            assert_eq!(
+                crate::screens::screen_sockets(&state, &elsewhere).unwrap(),
+                None,
+                "{elsewhere:?}"
+            );
+        }
+        let _live = std::os::unix::net::UnixListener::bind(first.join("X0")).unwrap();
+        let reach = "import os,socket\nassert os.environ['DISPLAY']==':0'\nsocket.socket(socket.AF_UNIX).connect('/tmp/.X11-unix/X0')";
+
+        for (sockets, reaches) in [(Some(&first), true), (Some(&second), false), (None, false)] {
+            let mut arguments = base_arguments(SandboxNetwork::Shared, true);
+            if let Some(sockets) = sockets {
+                screen_arguments(&mut arguments, sockets);
+            }
+            arguments.extend([
+                "--".into(),
+                "/usr/bin/python3".into(),
+                "-c".into(),
+                reach.into(),
+            ]);
+            let ran = tokio::time::timeout(
+                START_CHECK_TIMEOUT,
+                crate::agents::async_agent_process("bwrap")
+                    .args(arguments)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(ran.status.success(), reaches, "{sockets:?}");
+        }
     }
 
     #[test]

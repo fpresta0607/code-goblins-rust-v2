@@ -127,6 +127,13 @@ enum Command {
     },
     #[command(hide = true)]
     InternalPictureTool { digits: String },
+    #[command(about = "Serve a goblin screen inside its sandbox")]
+    Screen {
+        #[arg(long)]
+        width: u16,
+        #[arg(long)]
+        height: u16,
+    },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
     /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
@@ -381,6 +388,9 @@ async fn main() -> Result<()> {
         Command::InternalPictureTool { digits } => {
             return goblins_core::qualification_picture::serve(digits).await;
         }
+        Command::Screen { width, height } => {
+            return goblins_core::screen_connector::serve(*width, *height).await;
+        }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;
             std::process::exit(code);
@@ -427,6 +437,7 @@ async fn main() -> Result<()> {
         | Command::AcpQualify { .. }
         | Command::AcpQualifyPictures { .. }
         | Command::InternalPictureTool { .. }
+        | Command::Screen { .. }
         | Command::Mcp { .. } => unreachable!(),
         Command::Serve {
             listen,

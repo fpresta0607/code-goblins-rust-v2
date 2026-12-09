@@ -1,0 +1,298 @@
+#![cfg(target_os = "linux")]
+
+use goblins_core::{
+    computer::{MouseButton, ScreenAction},
+    harness::{Sandbox, SandboxStatus},
+    screens::{SCREEN_HEIGHT, SCREEN_WIDTH, ScreenService},
+    state::StateStore,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+use tempfile::TempDir;
+use x11rb::{
+    connection::Connection,
+    protocol::{
+        Event,
+        xproto::{ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, WindowClass},
+    },
+    rust_connection::{DefaultStream, RustConnection},
+};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Fixture {
+    root: TempDir,
+    store: StateStore,
+    screens: Arc<ScreenService>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        for quest in ["quest-1", "quest-2"] {
+            fs::create_dir_all(state.join("worktrees/main").join(quest)).unwrap();
+        }
+        let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
+        let sandbox = Sandbox::start(Path::new("bwrap"), root.path().join("home")).await;
+        assert_eq!(sandbox.status(), &SandboxStatus::Ready);
+        let screens = ScreenService::new(
+            store.clone(),
+            &state,
+            sandbox,
+            vec![env!("CARGO_BIN_EXE_goblinsd").into(), "screen".into()],
+        )
+        .unwrap();
+        Self {
+            root,
+            store,
+            screens,
+        }
+    }
+
+    fn quest(&self, name: &str) -> PathBuf {
+        self.root.path().join("state/worktrees/main").join(name)
+    }
+
+    fn socket(&self, name: &str) -> PathBuf {
+        self.root
+            .path()
+            .join("state")
+            .canonicalize()
+            .unwrap()
+            .join("screens/main")
+            .join(name)
+            .join("x11/X0")
+    }
+
+    fn set_quest_state(&self, name: &str, state: &str) {
+        let database = rusqlite::Connection::open(self.root.path().join("state.sqlite3")).unwrap();
+        let stored = serde_json::json!({"record": {"worktree_project_id": name, "project_id": "main", "state": state, "updated_at_ms": 1}});
+        database
+            .execute(
+                "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET stored=excluded.stored",
+                rusqlite::params![format!("task-{name}"), stored.to_string()],
+            )
+            .unwrap();
+    }
+}
+
+fn link(path: &str) -> Option<PathBuf> {
+    fs::read_link(path).ok()
+}
+
+fn children(parent: u32) -> Vec<u32> {
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    let after = stat
+                        .rsplit_once(')')?
+                        .1
+                        .split_whitespace()
+                        .nth(1)?
+                        .to_owned();
+                    after.parse::<u32>().ok()
+                })
+                == Some(parent)
+        })
+        .collect()
+}
+
+fn is_png(picture: &[u8], width: u16, height: u16) -> bool {
+    picture.starts_with(b"\x89PNG\r\n\x1a\n")
+        && picture[16..20] == u32::from(width).to_be_bytes()
+        && picture[20..24] == u32::from(height).to_be_bytes()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_screen_server_clicks_and_types_into_a_test_window() {
+    let f = Fixture::new().await;
+    let screen = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let socket = f.socket("quest-1");
+    let (ready, mapped) = mpsc::channel();
+    let (seen, events) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let (stream, _) = DefaultStream::from_unix_stream(stream).unwrap();
+        let connection = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let root = connection.setup().roots[0].root;
+        let window = connection.generate_id().unwrap();
+        connection
+            .create_window(
+                0,
+                window,
+                root,
+                100,
+                100,
+                300,
+                200,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .background_pixel(0x00ff_ffff)
+                    .event_mask(
+                        EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS,
+                    ),
+            )
+            .unwrap();
+        connection.map_window(window).unwrap();
+        connection.flush().unwrap();
+        let setup = connection.setup();
+        let (first, last) = (setup.min_keycode, setup.max_keycode);
+        let mapping = connection
+            .get_keyboard_mapping(first, last - first + 1)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let per_code = usize::from(mapping.keysyms_per_keycode);
+        let mut announced = false;
+        loop {
+            match connection.wait_for_event().unwrap() {
+                Event::Expose(_) if !announced => {
+                    announced = true;
+                    ready.send(()).unwrap();
+                }
+                Event::ButtonPress(press) => {
+                    seen.send(format!(
+                        "click {} {} {}",
+                        press.detail, press.event_x, press.event_y
+                    ))
+                    .unwrap();
+                }
+                Event::KeyPress(press) => {
+                    let shifted = usize::from(press.state.contains(KeyButMask::SHIFT));
+                    let symbol =
+                        mapping.keysyms[usize::from(press.detail - first) * per_code + shifted];
+                    if symbol >= 0xff00 {
+                        continue;
+                    }
+                    seen.send(format!("key {}", char::from_u32(symbol).unwrap_or('?')))
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    tokio::task::spawn_blocking(move || mapped.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the test window never showed");
+
+    let clicked = screen
+        .act(&ScreenAction::Click {
+            x: 150,
+            y: 160,
+            button: MouseButton::Left,
+            clicks: 1,
+        })
+        .await
+        .unwrap();
+    let typed = screen
+        .act(&ScreenAction::Type { text: "Hi".into() })
+        .await
+        .unwrap();
+
+    let received = tokio::task::spawn_blocking(move || {
+        (0..3)
+            .map(|_| {
+                events
+                    .recv_timeout(WAIT)
+                    .expect("the test window missed an action")
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    assert_eq!(received, ["click 1 50 60", "key H", "key i"]);
+    assert!(is_png(&clicked, SCREEN_WIDTH, SCREEN_HEIGHT));
+    assert!(is_png(&typed, SCREEN_WIDTH, SCREEN_HEIGHT));
+    let zoomed = screen
+        .act(&ScreenAction::Zoom {
+            x: 100,
+            y: 100,
+            width: 300,
+            height: 200,
+        })
+        .await
+        .unwrap();
+    assert!(is_png(&zoomed, 300, 200));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_screen_has_no_network() {
+    let f = Fixture::new().await;
+    let screen = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let sandbox = screen.process_id().expect("the screen has no process");
+
+    let inside = children(sandbox);
+
+    assert_eq!(inside.len(), 1, "{inside:?}");
+    let inner = inside[0];
+    let engine_network = link("/proc/self/ns/net").unwrap();
+    let screen_network = link(&format!("/proc/{inner}/ns/net")).unwrap();
+    assert_ne!(engine_network, screen_network);
+    let interfaces = fs::read_to_string(format!("/proc/{inner}/net/dev")).unwrap();
+    let names = interfaces
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next())
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["lo"]);
+    let unix = fs::read_to_string(format!("/proc/{inner}/net/unix")).unwrap();
+    assert!(!unix.contains("@/tmp/.X11-unix"), "{unix}");
+    let engine_unix = fs::read_to_string("/proc/self/net/unix").unwrap();
+    assert!(!engine_unix.contains("@/tmp/.X11-unix/X0"), "{engine_unix}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_screen_ends_with_its_quest() {
+    let f = Fixture::new().await;
+    f.set_quest_state("quest-1", "implementing");
+    f.set_quest_state("quest-2", "reviewing");
+    let first = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let second = f
+        .screens
+        .open("quest-2", &f.quest("quest-2"))
+        .await
+        .unwrap();
+    let first_process = first.process_id().unwrap();
+    drop(first);
+    drop(second);
+
+    assert_eq!(f.screens.end_finished().await.unwrap(), 0);
+    f.set_quest_state("quest-1", "cancelled");
+    let ended = f.screens.end_finished().await.unwrap();
+
+    assert_eq!(ended, 1);
+    assert!(f.screens.running("quest-1").await.is_none());
+    assert!(f.screens.running("quest-2").await.is_some());
+    assert!(!f.socket("quest-1").exists());
+    assert!(f.socket("quest-2").exists());
+    assert!(
+        !Path::new(&format!("/proc/{first_process}")).exists(),
+        "the ended screen's sandbox still runs"
+    );
+    let _ = &f.store;
+}

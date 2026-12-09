@@ -124,7 +124,7 @@ pub struct Tool {
 
 /// What the engine needs inside the distribution, and the name shown for it.
 /// OpenSSL is what the signed-manifest install verifies with.
-pub static TOOLS: [Tool; 6] = [
+pub static TOOLS: [Tool; 7] = [
     Tool {
         command: "git",
         name: "Git",
@@ -154,6 +154,11 @@ pub static TOOLS: [Tool; 6] = [
         command: "openssl",
         name: "OpenSSL",
         package: "openssl",
+    },
+    Tool {
+        command: "Xvfb",
+        name: "Xvfb",
+        package: "xvfb",
     },
 ];
 
@@ -1355,7 +1360,7 @@ mod tests {
         }
     }
 
-    const ALL_PRESENT: &str = "tool.git=present\ntool.python3=present\ntool.bwrap=present\ntool.node=present\ntool.npx=present\ntool.openssl=present\n";
+    const ALL_PRESENT: &str = "tool.git=present\ntool.python3=present\ntool.bwrap=present\ntool.node=present\ntool.npx=present\ntool.openssl=present\ntool.Xvfb=present\n";
 
     #[test]
     fn the_account_names_the_default_user_or_the_first_interactive_one_under_root() {
@@ -1454,7 +1459,7 @@ mod tests {
                 "Turn on Linux support in Windows: Windows Subsystem for Linux and Virtual Machine Platform. Windows asks for your permission and may need one restart.",
                 "Install Ubuntu 24.04 LTS, the Linux system Code Goblins works in, as Ubuntu-24.04.",
                 "Create the Linux user ada in Ubuntu-24.04, with no password.",
-                "Add to Ubuntu-24.04 whichever of these programs it lacks: git, python3, bubblewrap, nodejs, npm and openssl.",
+                "Add to Ubuntu-24.04 whichever of these programs it lacks: git, python3, bubblewrap, nodejs, npm, openssl and xvfb.",
             ]
         );
         let his = Proposal {
@@ -1607,7 +1612,7 @@ mod tests {
     #[test]
     fn probe_names_missing_tools_and_the_selected_version() {
         let found = probe(&told(&format!(
-            "tool.git=present\ntool.python3=present\ntool.bwrap=missing\ntool.node=missing\ntool.npx=missing\ntool.openssl=present\nselection={{\"previous\":null,\"schema\":1,\"selected\":\"{COMMIT}\"}}\nherdr=present\n"
+            "tool.git=present\ntool.python3=present\ntool.bwrap=missing\ntool.node=missing\ntool.npx=missing\ntool.openssl=present\ntool.Xvfb=present\nselection={{\"previous\":null,\"schema\":1,\"selected\":\"{COMMIT}\"}}\nherdr=present\n"
         )));
         assert_eq!(
             found,

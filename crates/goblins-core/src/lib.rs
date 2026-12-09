@@ -44,6 +44,7 @@ pub mod checking;
 pub mod computer;
 pub mod driving;
 pub mod qualification_picture;
+pub mod screen_connector;
 pub mod screens;
 
 pub mod worker_ledger;
