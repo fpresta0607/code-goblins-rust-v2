@@ -22,10 +22,11 @@ pub enum ReasonCode {
     AskEmptyOrLong,
     AddressChanged,
     OverCeiling,
+    SettingsChanged,
 }
 
 impl ReasonCode {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Answered,
         Self::BelowFloor,
         Self::Off,
@@ -45,6 +46,7 @@ impl ReasonCode {
         Self::AskEmptyOrLong,
         Self::AddressChanged,
         Self::OverCeiling,
+        Self::SettingsChanged,
     ];
 
     pub fn name(self) -> &'static str {
@@ -68,6 +70,7 @@ impl ReasonCode {
             Self::AskEmptyOrLong => "ask_empty_or_long",
             Self::AddressChanged => "address_changed",
             Self::OverCeiling => "over_ceiling",
+            Self::SettingsChanged => "settings_changed",
         }
     }
 

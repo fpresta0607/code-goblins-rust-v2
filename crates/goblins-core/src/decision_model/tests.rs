@@ -2376,3 +2376,32 @@ async fn the_ceo_switch_needs_one_plain_sentence_asking_for_that_direction() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_settings_change_before_the_reservation_sends_nothing() {
+    let server = StandIn::start(vec![chat_answer("debug", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(6)).await;
+    let on = fixture.turn_on(None).await;
+
+    let (answer, ceiling) = tokio::join!(
+        fixture
+            .service
+            .ask_kind("raced", "atlas", "Fix the crash in the upload list."),
+        fixture.service.set_ceiling(
+            Some(Ceiling {
+                per_million: 5.0,
+                currency: "USD".into(),
+            }),
+            on.revision,
+        ),
+    );
+
+    ceiling.unwrap();
+    assert_eq!(answer.unwrap().class, None);
+    assert!(server.seen().is_empty());
+    assert_eq!(
+        fixture.reason_of(&fixture.service, "raced").await.name(),
+        "settings_changed"
+    );
+}

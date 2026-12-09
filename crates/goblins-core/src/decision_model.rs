@@ -1413,6 +1413,7 @@ impl DecisionService {
             input_sha256.clone(),
         );
         let (provider_id, model_id) = (model.provider.id.clone(), model.model.id.clone());
+        let revision = settings.revision;
         let reservation = self
             .store
             .call(move |db, clock| {
@@ -1434,6 +1435,9 @@ impl DecisionService {
                 )?;
                 if !is_granted {
                     return Ok(Reservation::Refused(ReasonCode::NotGranted));
+                }
+                if current.revision != revision {
+                    return Ok(Reservation::Refused(ReasonCode::SettingsChanged));
                 }
                 if window_calls(&tx, now)? >= current.daily_cap {
                     return Ok(Reservation::Refused(ReasonCode::OverCap));
