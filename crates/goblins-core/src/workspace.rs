@@ -403,6 +403,8 @@ impl Repo {
                 "core.fsmonitor=false",
                 "-c",
                 "core.hooksPath=/dev/null",
+                "-c",
+                "diff.ignoreSubmodules=all",
             ])
             .arg("-C")
             .arg(&self.work_tree)
