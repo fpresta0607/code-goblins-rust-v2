@@ -2,6 +2,7 @@
 //! in goblinsd. A window close is not an engine shutdown.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod connection;
+mod edit_menu;
 #[cfg(unix)]
 #[path = "engine_unix.rs"]
 mod engine;
@@ -202,7 +203,11 @@ fn main() {
                 .separator()
                 .text("quit", engine::QUIT_LABEL)
                 .build()?;
-            app.set_menu(MenuBuilder::new(app).item(&workshop).build()?)?;
+            let mut menu_bar = MenuBuilder::new(app).item(&workshop);
+            if edit_menu::IS_SHOWN {
+                menu_bar = menu_bar.item(&edit_menu::build(app)?);
+            }
+            app.set_menu(menu_bar.build()?)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
                 .text("quit", "Quit desktop")
