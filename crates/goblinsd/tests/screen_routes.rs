@@ -636,6 +636,31 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_the_owner_ends_one_quests_screen() {
+    let f = Fixture::new().await;
+    let screens = f.application.computer.screens();
+
+    let (unsigned, _) = f
+        .owner(reqwest::Method::DELETE, "/v2/screens/quest-1", false)
+        .await;
+    let survived = screens.running("quest-1").await.is_some();
+    let (ended, said) = f
+        .owner(reqwest::Method::DELETE, "/v2/screens/quest-1", true)
+        .await;
+    let (again, refused) = f
+        .owner(reqwest::Method::DELETE, "/v2/screens/quest-1", true)
+        .await;
+    let (ticket, _) = f.mint(Some(("X-Goblins-Token", OWNER_TOKEN.into()))).await;
+
+    assert_eq!(unsigned, 403);
+    assert!(survived, "an unauthenticated request ended the screen");
+    assert_eq!(ended, 200, "{said}");
+    assert!(screens.running("quest-1").await.is_none());
+    assert_eq!(again, 404, "{refused}");
+    assert_eq!(ticket, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_the_actions_list_shows_a_record_that_made_room_as_no_longer_kept() {
     let f = Fixture::new().await;
     let mut database =

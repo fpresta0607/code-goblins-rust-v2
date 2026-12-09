@@ -7,7 +7,7 @@ use crate::{
     state::StateStore,
     tasks::TaskState,
 };
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::Engine;
 use rmcp::{
     Peer, ServiceExt,
@@ -38,6 +38,7 @@ pub const SCREEN_MEDIA_TYPE: &str = "image/png";
 const SCREENS_FOLDER: &str = "screens";
 const SOCKETS_FOLDER: &str = "x11";
 pub const ENDED_FILE: &str = "ended";
+pub const STOPPED_ANSWERING: &str = "the display stopped answering";
 const ENDED_REASON_BYTES: u64 = 1024;
 const START_LIMIT: Duration = Duration::from_secs(20);
 const ANSWER_LIMIT: Duration = Duration::from_secs(30);
@@ -115,7 +116,7 @@ pub struct Screen {
     process_id: Option<u32>,
     peer: Peer<RoleClient>,
     closing: std::sync::Mutex<Option<RunningServiceCancellationToken>>,
-    ended: watch::Receiver<Option<String>>,
+    ended: Arc<watch::Sender<Option<String>>>,
     watching: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -125,14 +126,19 @@ impl Screen {
             .as_object()
             .cloned()
             .context("a screen request is an object")?;
-        let result = tokio::time::timeout(
+        let Ok(answered) = tokio::time::timeout(
             ANSWER_LIMIT,
             self.peer
                 .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments)),
         )
         .await
-        .context("the goblin screen gave no answer in time")?
-        .map_err(|_| anyhow!("the goblin screen's answer was lost"))?;
+        else {
+            self.fail(STOPPED_ANSWERING).await;
+            bail!(
+                "{STOPPED_ANSWERING}, so Goblins ended this screen; the next action starts a fresh one"
+            );
+        };
+        let result = answered.map_err(|_| anyhow!("the goblin screen's answer was lost"))?;
         if result.is_error == Some(true) {
             let said = result
                 .content
@@ -188,7 +194,15 @@ impl Screen {
     }
 
     pub fn ended(&self) -> watch::Receiver<Option<String>> {
-        self.ended.clone()
+        self.ended.subscribe()
+    }
+
+    pub async fn fail(&self, reason: &str) {
+        end_with(&self.ended, reason);
+        self.close();
+        if let Some(watching) = self.watching.lock().await.take() {
+            let _ = watching.await;
+        }
     }
 
     pub fn process_id(&self) -> Option<u32> {
@@ -340,6 +354,16 @@ fn sockets_folder(sockets: &Path) -> Result<()> {
     Ok(())
 }
 
+fn end_with(ended: &watch::Sender<Option<String>>, reason: &str) {
+    ended.send_if_modified(|ended| {
+        let is_first = ended.is_none();
+        if is_first {
+            *ended = Some(reason.to_owned());
+        }
+        is_first
+    });
+}
+
 fn ended_reason(sockets: &Path) -> String {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
     let mut said = Vec::new();
@@ -469,14 +493,15 @@ impl ScreenService {
             .map_err(|_| anyhow!("the goblin screen did not start"))?;
         let peer = service.peer().clone();
         let closing = service.cancellation_token();
-        let (ending, ended) = watch::channel(None);
+        let ended = Arc::new(watch::Sender::new(None));
+        let ending = ended.clone();
         let watched = sockets.clone();
         let watching = tokio::spawn(async move {
             let reason = match service.waiting().await {
                 Ok(QuitReason::Cancelled) => "Goblins closed the screen".to_owned(),
                 _ => ended_reason(&watched),
             };
-            ending.send_replace(Some(reason));
+            end_with(&ending, &reason);
         });
         let screen = Arc::new(Screen {
             project_id: project_id.into(),

@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::io::AsyncBufReadExt;
+use tokio::{io::AsyncBufReadExt, sync::Semaphore};
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::{
@@ -36,6 +36,7 @@ use x11rb::{
 };
 
 const READY_LIMIT: Duration = Duration::from_secs(15);
+const WAITING_CALLS: usize = 4;
 const SHIFT: u32 = 0xffe1;
 
 struct Keyboard {
@@ -112,7 +113,7 @@ impl Keyboard {
 }
 
 struct Display {
-    connection: RustConnection,
+    connection: Arc<RustConnection>,
     root: Window,
     width: u16,
     height: u16,
@@ -148,7 +149,7 @@ impl Display {
         let root = screen.root;
         let keyboard = Keyboard::read(&connection)?;
         Ok(Self {
-            connection,
+            connection: Arc::new(connection),
             root,
             width,
             height,
@@ -359,6 +360,7 @@ impl Display {
 
 struct ScreenConnector {
     display: Arc<Mutex<Display>>,
+    calls: Arc<Semaphore>,
 }
 
 enum Answer {
@@ -371,7 +373,13 @@ impl ScreenConnector {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let display = self.display.clone();
         let name = request.name.to_string();
+        let Ok(waiting) = self.calls.clone().try_acquire_owned() else {
+            return Err(anyhow!(
+                "the screen is busy with {WAITING_CALLS} earlier requests; ask again once they are answered"
+            ));
+        };
         tokio::task::spawn_blocking(move || {
+            let _waiting = waiting;
             let mut display = display
                 .lock()
                 .map_err(|_| anyhow!("the screen's display is unusable"))?;
@@ -487,24 +495,41 @@ pub async fn serve(number: u16, width: u16, height: u16) -> Result<()> {
     let socket = Path::new(SCREEN_SOCKETS).join(format!("X{number}"));
     let display =
         tokio::task::spawn_blocking(move || Display::connect(&socket, width, height)).await??;
+    let (broken, closed) = tokio::sync::oneshot::channel();
+    let watched = display.connection.clone();
+    std::thread::spawn(move || {
+        let error = loop {
+            if let Err(error) = watched.wait_for_event() {
+                break error;
+            }
+        };
+        let _ = broken.send(error.to_string());
+    });
     let service = ScreenConnector {
         display: Arc::new(Mutex::new(display)),
+        calls: Arc::new(Semaphore::new(WAITING_CALLS)),
     }
     .serve(rmcp::transport::stdio())
     .await?;
-    tokio::select! {
+    let reason = tokio::select! {
+        biased;
+        stopped = display_server.wait() => match stopped {
+            Ok(status) => format!("the virtual display stopped ({status})"),
+            Err(error) => format!("the virtual display stopped: {error}"),
+        },
+        closed = closed => match display_server.try_wait() {
+            Ok(Some(status)) => format!("the virtual display stopped ({status})"),
+            _ => format!(
+                "the screen's connection to its virtual display closed: {}",
+                closed.unwrap_or_default()
+            ),
+        },
         waited = service.waiting() => {
             waited?;
             display_server.kill().await?;
-            Ok(())
+            return Ok(());
         }
-        stopped = display_server.wait() => {
-            let reason = match stopped {
-                Ok(status) => format!("the virtual display stopped ({status})"),
-                Err(error) => format!("the virtual display stopped: {error}"),
-            };
-            std::fs::write(Path::new(SCREEN_SOCKETS).join(ENDED_FILE), &reason)?;
-            Err(anyhow!(reason))
-        }
-    }
+    };
+    std::fs::write(Path::new(SCREEN_SOCKETS).join(ENDED_FILE), &reason)?;
+    Err(anyhow!(reason))
 }

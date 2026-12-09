@@ -345,7 +345,7 @@ async fn test_a_screen_whose_display_dies_reads_as_ended_with_a_reason() {
         .clone()
         .unwrap();
 
-    assert!(reason.contains("the virtual display stopped"), "{reason}");
+    assert!(reason.contains("virtual display"), "{reason}");
     assert!(!screen.is_running());
     assert!(f.screens.running("quest-1").await.is_none());
     assert_eq!(
@@ -358,4 +358,123 @@ async fn test_a_screen_whose_display_dies_reads_as_ended_with_a_reason() {
         .await
         .unwrap();
     assert!(again.is_running());
+}
+
+fn display_server(screen_process: u32) -> u32 {
+    descendants(screen_process)
+        .into_iter()
+        .find(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim() == "Xvfb")
+        })
+        .expect("the screen runs no Xvfb")
+}
+
+fn is_alive(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .and_then(|(_, after)| after.split_whitespace().next())
+            .is_some_and(|state| state != "Z")
+    })
+}
+
+fn grab_until_the_display_ends(socket: PathBuf) -> mpsc::Receiver<()> {
+    let (grabbed, held) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let (stream, _) = DefaultStream::from_unix_stream(stream).unwrap();
+        let connection = RustConnection::connect_to_stream(stream, 0).unwrap();
+        connection.grab_server().unwrap();
+        connection.get_input_focus().unwrap().reply().unwrap();
+        grabbed.send(()).unwrap();
+        while connection.wait_for_event().is_ok() {}
+    });
+    held
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_screen_whose_display_connection_closes_reads_as_ended() {
+    let f = Fixture::new().await;
+    let screen = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let display = display_server(screen.process_id().unwrap());
+
+    assert_eq!(
+        unsafe { libc::kill(i32::try_from(display).unwrap(), libc::SIGHUP) },
+        0
+    );
+    let reason = tokio::time::timeout(WAIT, screen.ended().wait_for(Option::is_some))
+        .await
+        .expect("the screen never read as ended")
+        .unwrap()
+        .clone()
+        .unwrap();
+
+    assert!(reason.contains("connection"), "{reason}");
+    assert!(f.screens.running("quest-1").await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_screen_that_stops_answering_is_ended_and_the_next_one_is_fresh() {
+    let f = Fixture::new().await;
+    let screen = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let process = screen.process_id().unwrap();
+    let grabbed = grab_until_the_display_ends(f.socket("quest-1"));
+    tokio::task::spawn_blocking(move || grabbed.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the display was never grabbed");
+
+    let looked = screen.act(&ScreenAction::Screenshot).await;
+
+    let said = looked.unwrap_err().to_string();
+    assert!(said.contains("stopped answering"), "{said}");
+    assert_eq!(
+        screen.ended().borrow().as_deref(),
+        Some("the display stopped answering")
+    );
+    assert!(
+        !is_alive(process),
+        "the stalled screen's sandbox still runs"
+    );
+    assert!(f.screens.running("quest-1").await.is_none());
+    let fresh = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    assert!(fresh.act(&ScreenAction::Screenshot).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_stalled_screen_refuses_calls_past_its_bound_at_once() {
+    let f = Fixture::new().await;
+    let screen = f
+        .screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let grabbed = grab_until_the_display_ends(f.socket("quest-1"));
+    tokio::task::spawn_blocking(move || grabbed.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the display was never grabbed");
+
+    let answered = futures_util::future::join_all((0..8).map(|_| screen.frame())).await;
+
+    let busy = answered
+        .iter()
+        .filter(|answer| {
+            answer
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("busy"))
+        })
+        .count();
+    assert_eq!(busy, 4, "{answered:?}");
 }

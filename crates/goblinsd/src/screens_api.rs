@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use goblins_core::{
     driving::DriverState,
@@ -35,6 +35,7 @@ const MAX_WHEEL_STEPS: i16 = 10;
 
 pub fn routes() -> Router<Control> {
     Router::new()
+        .route("/v2/screens/{project_id}", delete(end_screen))
         .route("/v2/screens/{project_id}/ticket", post(ticket))
         .route("/v2/screens/{project_id}/ws", get(socket))
         .route("/v2/computer/{project_id}/actions", get(actions))
@@ -61,6 +62,19 @@ async fn ticket(State(c): State<Control>, Path(project_id): Path<String>) -> Api
         "path": format!("/v2/screens/{project_id}/ws"),
     }))
     .into_response())
+}
+
+async fn end_screen(
+    State(c): State<Control>,
+    Path(project_id): Path<String>,
+) -> ApiResult<Response> {
+    if !c.app.computer.screens().stop(&project_id).await? {
+        return Ok(answer(
+            StatusCode::NOT_FOUND,
+            "this quest has no screen running",
+        ));
+    }
+    Ok(Json(json!({"ended": true})).into_response())
 }
 
 async fn socket(
