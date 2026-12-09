@@ -1487,6 +1487,33 @@ async fn test_notes_refuse_unknown_project() {
 }
 
 #[tokio::test]
+async fn test_note_refuses_a_path_that_is_not_plain_and_inside_the_project() {
+    let f = Fixture::new().await;
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+
+    for (index, path) in [
+        "../outside.rs",
+        "/etc/passwd",
+        "src/../../outside.rs",
+        "./src/main.rs",
+        "src/ma\u{7}in.rs",
+        "src/main.rs\nline 9",
+        "src/\u{1b}[31mmain.rs",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut note = review_note(&format!("note-{index}"), &head, "Here.");
+        note["path"] = json!(path);
+
+        let (status, refused) = f.add_note(note).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path:?}: {refused}");
+    }
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+}
+
+#[tokio::test]
 async fn test_note_refuses_moved_head() {
     let f = Fixture::new().await;
     let shown = project_git(&f, &["rev-parse", "HEAD"]);

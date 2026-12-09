@@ -1162,7 +1162,11 @@ impl ProjectService {
 
     pub async fn add_note(&self, id: &str, request: AddNote) -> Result<ProjectNote> {
         validate_id(&request.operation_id)?;
-        bounded_text(&request.path, 4096, false)?;
+        validate_relative(&request.path, false)?;
+        ensure!(
+            !request.path.chars().any(char::is_control),
+            "a note's path is a relative path inside the project without control characters"
+        );
         bounded_text(&request.text, MAX_NOTE_BYTES, false)?;
         ensure!(request.line >= 1, "a note's line counts from 1");
         ensure!(
