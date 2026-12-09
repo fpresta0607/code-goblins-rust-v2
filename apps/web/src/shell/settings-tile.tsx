@@ -49,6 +49,7 @@ export function SettingsTile({ tileId }: { tileId: string }) {
           {whatsNew.note && (
             <AccountLine lead={<Icon name="sparkle" className="mx-1 size-icon-lg text-muted" />} name="What's new" detail={`Goblins ${whatsNew.note.version}`} onSelect={whatsNew.open} />
           )}
+          <AccountLine lead={<Icon name="phone" className="mx-1 size-icon-lg text-muted" />} name="Phone" detail="pairing, devices" onSelect={() => tiles.open({ kind: "phone" }, tileId)} />
           <AccountLine lead={<Icon name="spark" className="mx-1 size-icon-lg text-muted" />} name="Help" detail="ways to start, keys" onSelect={() => tiles.open({ kind: "help" }, tileId)} />
           <AccountLine
             lead={<Icon name="external" className="mx-1 size-icon-lg text-muted" />}

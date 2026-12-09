@@ -699,7 +699,7 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
         fixture.tick().await;
     }
     assert_eq!(fixture.calls("terminal.run"), count);
-    assert!(fixture.tasks.cleanup("task").await.is_err());
+    assert!(fixture.tasks.cleanup("task", None).await.is_err());
     assert!(
         fixture
             .tasks
@@ -868,11 +868,11 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     assert_eq!(fixture.calls("terminal.run"), launches);
     let path = task.worktree.unwrap().path;
     fs::write(path.join("keep-my-work.txt"), "retained content\n").unwrap();
-    let task = fixture.tasks.cleanup("task").await.unwrap();
+    let task = fixture.tasks.cleanup("task", None).await.unwrap();
     assert_eq!(task.cleanup, CleanupState::Pending);
     assert!(path.join("keep-my-work.txt").is_file());
     fs::remove_file(path.join("keep-my-work.txt")).unwrap();
-    let task = fixture.tasks.cleanup("task").await.unwrap();
+    let task = fixture.tasks.cleanup("task", None).await.unwrap();
     assert_eq!(task.cleanup, CleanupState::Removed);
     assert!(!path.exists());
     assert!(fixture.source.join("README.md").exists());
@@ -3028,7 +3028,7 @@ async fn removing_a_worktree_never_runs_a_git_folder_an_agent_put_in_it_and_keep
 
     let removed = fixture
         .projects
-        .remove_worktree("source", "removed")
+        .remove_worktree("source", "removed", None)
         .await
         .unwrap();
 
@@ -3630,8 +3630,13 @@ async fn a_stand_in_goblin_shows_its_first_plan_its_step_and_its_picture_in_a_re
             ("progress", "Build", false),
             ("picture", "Build", true),
             ("picture", "Build", false),
+            ("picture", "Build", false),
             ("progress", "Build", false),
         ]
+    );
+    assert_eq!(
+        shows[4]["progress"]["happened"],
+        "the agent sent a picture that is not a PNG or JPEG of a size the screen can show"
     );
     assert_eq!(shows[1]["progress"]["happened"], "Made a plan of 3 steps");
     assert!(

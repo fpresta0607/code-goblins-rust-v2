@@ -8,6 +8,7 @@ import { Artifact } from "./artifact";
 import { CompactionRow } from "./compaction-row";
 import { MarkdownText } from "./markdown-text";
 import { useShell } from "./shell-context";
+import { StreamFile } from "./stream-file";
 import { StreamNote } from "./stream-note";
 import { ThoughtFold } from "./thought-fold";
 import { ToolFold } from "./tool-fold";
@@ -38,8 +39,10 @@ export function StreamBlockView({ block, pointsToCards, projectId, onPickChoice 
       return <ThoughtFold thought={block} />;
     case "attachment":
       return <StreamNote icon={block.attachment.icon} text={block.attachment.label} detail={block.attachment.detail || undefined} />;
+    case "file":
+      return <StreamFile name={block.name} path={block.path} projectId={projectId} />;
     case "artifact":
-      return <Artifact widget={block.widget} projectId={projectId} onPickChoice={onPickChoice} />;
+      return <Artifact part={block.part} projectId={projectId} onPickChoice={onPickChoice} />;
     case "tools":
       return (
         <div className="grid grid-cols-1 gap-1">

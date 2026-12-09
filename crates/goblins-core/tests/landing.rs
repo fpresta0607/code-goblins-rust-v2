@@ -1,4 +1,5 @@
 #![cfg(unix)]
+#![recursion_limit = "256"]
 
 use goblins_core::{
     away::{Away, Requester},
@@ -13,7 +14,7 @@ use goblins_core::{
     resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
     tasks::{
-        CleanupState, CreateTask, EntryState, LandRequest, Lander, RepairBudget, TaskRecord,
+        CleanupState, CreateTask, Entry, EntryState, LandRequest, Lander, RepairBudget, TaskRecord,
         TaskService, TaskState, TaskStepKind,
     },
 };
@@ -62,34 +63,55 @@ from pathlib import Path
 root=Path(os.environ['GOBLINS_LANDING_ROOT'])
 state_file=root/'github.json'
 state=json.loads(state_file.read_text())
+prs=state.setdefault('prs',{})
 args=sys.argv[1:]
-with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps({'argv':args})+'\n')
+with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps({'argv':args,'cwd':os.getcwd()})+'\n')
 def option(name): return args[args.index(name)+1]
 def save(): state_file.write_text(json.dumps(state))
 def fail(message):
  print(message,file=sys.stderr)
  sys.exit(1)
+def git(*command): return subprocess.check_output(['/usr/bin/git',*command],text=True).strip()
+def find(target):
+ pr=next((pr for pr in prs.values() if target in [pr['branch'],pr['url']]),None)
+ if pr is not None and pr['state']=='OPEN':
+  pushed=git('ls-remote',pr['origin'],'refs/heads/'+pr['branch']).split()
+  if pushed: pr['headRefOid']=pushed[0]
+ return pr
 if args[:2]==['pr','view']:
- pr=state.get('pr')
+ pr=find(args[2])
  if pr is None: fail('fixture: no pull request')
- if args[2] not in [pr['branch'],pr['url']]: fail('fixture: unknown pull request')
+ save()
+ if pr['branch'] in state.get('failing_views',[]): fail('fixture: the host did not answer')
  print(json.dumps({key:pr.get(key) for key in option('--json').split(',')}))
 elif args[:2]==['pr','create']:
- if state.get('pr') is not None: fail('fixture: duplicate PR creation')
  branch=option('--head')
- remote=subprocess.check_output(['/usr/bin/git','ls-remote','--exit-code','origin','refs/heads/'+branch],text=True).split()[0]
- state['pr']={'url':'https://example.invalid/acme/project/pull/1','branch':branch,'headRefOid':remote,'state':'OPEN','isDraft':'--draft' in args,'autoMergeRequest':None}
+ if find(branch) is not None: fail('fixture: duplicate PR creation')
+ remote=git('ls-remote','--exit-code','origin','refs/heads/'+branch).split()[0]
+ pr={'url':'https://example.invalid/acme/project/pull/'+str(len(prs)+1),'branch':branch,'headRefOid':remote,'state':'OPEN','isDraft':'--draft' in args,'autoMergeRequest':None,'title':option('--title'),'origin':git('remote','get-url','origin')}
+ prs[branch]=pr
  save()
- print(state['pr']['url'])
+ print(pr['url'])
 elif args[:2]==['pr','ready']:
- state['pr']['isDraft']=False
+ find(args[2])['isDraft']=False
  save()
 elif args[:2]==['pr','merge']:
- if args[2]!=state['pr']['url']: fail('fixture: wrong merge target')
+ pr=find(args[2])
+ if pr is None or args[2]!=pr['url']: fail('fixture: wrong merge target')
  if '--auto' in args or '--admin' in args: fail('fixture: unsafe merge flag')
- if option('--match-head-commit')!=state['pr']['headRefOid']: fail('fixture: changed HEAD')
- if state['pr']['state']!='OPEN': fail('fixture: the pull request is not open')
- state['pr']['state']='MERGED'
+ if '--squash' not in args: fail('fixture: expected squash policy')
+ if option('--match-head-commit')!=pr['headRefOid']: fail('fixture: changed HEAD')
+ if pr['state']!='OPEN': fail('fixture: the pull request is not open')
+ if pr['branch'] in state.get('queued_branches',[]):
+  save()
+  sys.exit(0)
+ origin=['--git-dir',pr['origin']]
+ merged=subprocess.run(['/usr/bin/git',*origin,'merge-tree','--write-tree','refs/heads/main',pr['headRefOid']],capture_output=True,text=True)
+ if merged.returncode!=0: fail('fixture: the pull request does not merge cleanly')
+ identity={**os.environ,'GIT_AUTHOR_NAME':'Host','GIT_AUTHOR_EMAIL':'host@example.invalid','GIT_COMMITTER_NAME':'Host','GIT_COMMITTER_EMAIL':'host@example.invalid'}
+ squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',pr['title']],text=True,env=identity).strip()
+ git(*origin,'update-ref','refs/heads/main',squash)
+ pr['state']='MERGED'
  save()
  if state.get('lose_merge_reply'): fail('fixture: reply lost after merge')
 else: fail('fixture: unexpected gh command')
@@ -179,6 +201,7 @@ fn resources() -> ResourceRequest {
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
+    projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     gates: Arc<GateService>,
@@ -186,36 +209,39 @@ struct Fixture {
     tasks: Arc<TaskService>,
 }
 
+fn repository(source: &Path, remote: &Path) {
+    fs::create_dir(source).unwrap();
+    fs::create_dir(remote).unwrap();
+    git(
+        remote,
+        &["init", "--quiet", "--bare", "--initial-branch", "main"],
+    );
+    git(source, &["init", "--quiet", "--initial-branch", "main"]);
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(source, &["config", key, value]);
+    }
+    fs::write(source.join("README.md"), "original\n").unwrap();
+    git(source, &["add", "README.md"]);
+    git(source, &["commit", "--quiet", "-m", "fixture"]);
+    git(
+        source,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(source, &["push", "--quiet", "origin", "main"]);
+    git(
+        source,
+        &["branch", "--quiet", "--set-upstream-to", "origin/main"],
+    );
+}
+
 impl Fixture {
     async fn new(root: PathBuf) -> Self {
         let source = root.join("source");
-        let remote = root.join("origin.git");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&remote).unwrap();
-        git(
-            &remote,
-            &["init", "--quiet", "--bare", "--initial-branch", "main"],
-        );
-        git(&source, &["init", "--quiet", "--initial-branch", "main"]);
-        for (key, value) in [
-            ("user.name", "Fixture"),
-            ("user.email", "fixture@example.invalid"),
-            ("commit.gpgsign", "false"),
-        ] {
-            git(&source, &["config", key, value]);
-        }
-        fs::write(source.join("README.md"), "original\n").unwrap();
-        git(&source, &["add", "README.md"]);
-        git(&source, &["commit", "--quiet", "-m", "fixture"]);
-        git(
-            &source,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&source, &["push", "--quiet", "origin", "main"]);
-        git(
-            &source,
-            &["branch", "--quiet", "--set-upstream-to", "origin/main"],
-        );
+        repository(&source, &root.join("origin.git"));
         fs::write(root.join("github.json"), "{}").unwrap();
         let hc = PathBuf::from(std::env::var_os("GOBLINS_LANDING_BIN").unwrap()).join("hc");
         Self::open(root, source, &hc).await
@@ -290,12 +316,27 @@ impl Fixture {
         Self {
             root,
             source,
+            projects,
             sessions,
             chats,
             gates,
             bridge,
             tasks,
         }
+    }
+
+    async fn add_project(&self, id: &str) -> PathBuf {
+        let source = self.root.join(id);
+        repository(&source, &self.root.join(format!("{id}-origin.git")));
+        self.projects
+            .register(RegisterProject {
+                id: id.into(),
+                name: id.into(),
+                cwd: source.clone(),
+            })
+            .await
+            .unwrap();
+        source
     }
 
     async fn reopened(self) -> Self {
@@ -310,12 +351,16 @@ impl Fixture {
     }
 
     fn profile(&self, id: &str) -> ChatCreateRequest {
+        self.profile_in(id, &self.source)
+    }
+
+    fn profile_in(&self, id: &str, source: &Path) -> ChatCreateRequest {
         ChatCreateRequest {
             id: id.into(),
             title: None,
             kind: HarnessKind::Codex,
             executable: "/bin/true".into(),
-            cwd: self.source.clone(),
+            cwd: source.to_path_buf(),
             model: None,
             resources: resources(),
             priority: 0,
@@ -360,10 +405,10 @@ impl Fixture {
         .unwrap();
     }
 
-    async fn running(&self, kind: TaskStepKind) -> TaskRecord {
+    async fn running(&self, task_id: &str, kind: TaskStepKind) -> TaskRecord {
         for _ in 0..20 {
             self.tick().await;
-            let task = self.task().await;
+            let task = self.tasks.get(task_id).await.unwrap();
             assert!(
                 !matches!(task.state, TaskState::NeedsAttention | TaskState::Uncertain),
                 "{:?}: {:?}",
@@ -384,8 +429,8 @@ impl Fixture {
         panic!("the task never ran its {kind:?} stage");
     }
 
-    async fn finish_chat(&self, kind: TaskStepKind, message: &str) {
-        let task = self.running(kind).await;
+    async fn finish_chat(&self, task_id: &str, kind: TaskStepKind, message: &str) {
+        let task = self.running(task_id, kind).await;
         let step = task.steps.last().unwrap();
         let (chat_id, turn_id) = (
             step.chat_id.as_ref().unwrap(),
@@ -410,22 +455,33 @@ impl Fixture {
         self.tick().await;
     }
 
-    async fn finish_gate(&self) {
-        self.running(TaskStepKind::Verify).await;
+    async fn finish_gate(&self, task_id: &str) {
+        self.running(task_id, TaskStepKind::Verify).await;
         self.finish_live_terminals();
         self.tick().await;
     }
 
     async fn ready(&self, plan: &str) -> TaskRecord {
+        let source = self.source.clone();
+        self.ready_task("task", "source", &source, plan).await
+    }
+
+    async fn ready_task(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        source: &Path,
+        plan: &str,
+    ) -> TaskRecord {
         self.tasks
             .create(CreateTask {
-                id: "task".into(),
-                project_id: "source".into(),
+                id: task_id.into(),
+                project_id: project_id.into(),
                 title: "Write the notes".into(),
                 instruction: "Write the notes file with one line.".into(),
                 base: "HEAD".into(),
-                worker: self.profile("worker-template"),
-                reviewer: self.profile("review-template"),
+                worker: self.profile_in(&format!("{task_id}-worker"), source),
+                reviewer: self.profile_in(&format!("{task_id}-review"), source),
                 implementer: None,
                 repairer: None,
                 skills: Vec::new(),
@@ -442,18 +498,19 @@ impl Fixture {
             })
             .await
             .unwrap();
-        self.finish_chat(TaskStepKind::Plan, plan).await;
-        let implementing = self.running(TaskStepKind::Implement).await;
+        self.finish_chat(task_id, TaskStepKind::Plan, plan).await;
+        let implementing = self.running(task_id, TaskStepKind::Implement).await;
         fs::write(
             implementing.worktree.unwrap().path.join("notes.txt"),
             "the line\n",
         )
         .unwrap();
-        self.finish_chat(TaskStepKind::Implement, "Wrote the notes.")
+        self.finish_chat(task_id, TaskStepKind::Implement, "Wrote the notes.")
             .await;
-        self.finish_gate().await;
-        self.finish_chat(TaskStepKind::Review, APPROVED).await;
-        let task = self.task().await;
+        self.finish_gate(task_id).await;
+        self.finish_chat(task_id, TaskStepKind::Review, APPROVED)
+            .await;
+        let task = self.tasks.get(task_id).await.unwrap();
         assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
         task
     }
@@ -493,12 +550,38 @@ impl Fixture {
             .await
     }
 
+    async fn land(&self, task_id: &str, id: &str) -> Entry {
+        self.tasks
+            .land(
+                task_id,
+                LandRequest {
+                    id: id.into(),
+                    evidence: None,
+                },
+                Lander::Owner,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn ticked_until(&self, id: &str, state: EntryState) -> Entry {
+        for _ in 0..12 {
+            self.tick().await;
+            let entry = self.tasks.landing(id).await.unwrap();
+            if entry.state == state {
+                return entry;
+            }
+            self.finish_live_terminals();
+        }
+        panic!("{id} never reached {state:?}");
+    }
+
     async fn settle(&self, id: &str) -> EntryState {
         for _ in 0..12 {
             self.tick().await;
             self.finish_live_terminals();
             let state = self.tasks.landing(id).await.unwrap().state;
-            if !state.is_active() && state != EntryState::Queued && state != EntryState::Landed {
+            if !state.is_active() && state != EntryState::Queued {
                 return state;
             }
         }
@@ -545,7 +628,7 @@ async fn run_case(name: &str, root: PathBuf) {
 
             assert_eq!(queued["entry"]["state"], "queued");
             assert_eq!(queued["entry"]["lander"], "ceo");
-            assert_eq!(state, EntryState::CleanedUp);
+            assert_eq!(state, EntryState::Landed);
             let entry = fixture.tasks.landing("land-notes").await.unwrap();
             let head = entry.head.clone().unwrap();
             assert_eq!(
@@ -571,11 +654,74 @@ async fn run_case(name: &str, root: PathBuf) {
                 [("land-notes".to_owned(), "landed".to_owned())]
             );
             let after = fixture.task().await;
-            assert_eq!(after.cleanup, CleanupState::Removed);
-            assert!(!task.worktree.unwrap().path.exists());
+            assert_eq!(after.cleanup, CleanupState::Retained);
+            assert!(task.worktree.unwrap().path.join("notes.txt").exists());
             let repeated = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
-            assert_eq!(repeated["entry"]["state"], "cleaned_up");
+            assert_eq!(repeated["entry"]["state"], "landed");
             assert_eq!(fixture.gh_calls("merge"), 1);
+        }
+        "test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed" => {
+            let task = fixture.ready(PLANNED).await;
+            let worktree = task.worktree.unwrap();
+            fs::write(
+                fixture.source.join(".git/info/exclude"),
+                "local.env
+",
+            )
+            .unwrap();
+            fs::write(
+                worktree.path.join("local.env"),
+                "only copy
+",
+            )
+            .unwrap();
+            fixture
+                .tasks
+                .land(
+                    "task",
+                    LandRequest {
+                        id: "land-notes".into(),
+                        evidence: None,
+                    },
+                    Lander::Owner,
+                )
+                .await
+                .unwrap();
+
+            let state = fixture.settle("land-notes").await;
+            let refused = fixture.tasks.cleanup("task", None).await.unwrap_err();
+            let other = fixture
+                .tasks
+                .cleanup("task", Some("another-worktree"))
+                .await
+                .unwrap_err();
+
+            assert_eq!(state, EntryState::Landed);
+            assert!(
+                refused.to_string().contains("local.env")
+                    && refused
+                        .to_string()
+                        .contains(&format!("discard_ignored={}", worktree.id)),
+                "{refused:#}"
+            );
+            assert!(other.to_string().contains("local.env"), "{other:#}");
+            assert_eq!(
+                fs::read_to_string(worktree.path.join("local.env")).unwrap(),
+                "only copy
+"
+            );
+            assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
+            let removed = fixture
+                .tasks
+                .cleanup("task", Some(&worktree.id))
+                .await
+                .unwrap();
+            assert_eq!(removed.cleanup, CleanupState::Removed);
+            assert!(!worktree.path.exists());
+            assert_eq!(
+                fixture.tasks.landing("land-notes").await.unwrap().state,
+                EntryState::Landed
+            );
         }
         "test_land_refuses_a_task_with_a_required_check_not_run" => {
             fixture.ready("Write the notes.").await;
@@ -697,6 +843,167 @@ async fn run_case(name: &str, root: PathBuf) {
             fixture.tick().await;
             assert_eq!(fixture.gh_calls("merge"), 1);
         }
+        "test_a_failed_landing_resumes_from_its_committed_head" => {
+            let task = fixture.ready(PLANNED).await;
+            let worktree = task.worktree.unwrap().path;
+            let tree = git(&fixture.source, &["rev-parse", "HEAD^{tree}"]);
+            let elsewhere = git(
+                &fixture.source,
+                &["commit-tree", &tree, "-m", "Someone else's branch"],
+            );
+            git(
+                &fixture.source,
+                &[
+                    "push",
+                    "--quiet",
+                    "origin",
+                    &format!("{elsewhere}:refs/heads/goblins/task"),
+                ],
+            );
+            fixture.land("task", "land-notes").await;
+            let failed = fixture.settle("land-notes").await;
+            let first = fixture.tasks.landing("land-notes").await.unwrap();
+            git(
+                &fixture.source,
+                &["push", "--quiet", "origin", ":refs/heads/goblins/task"],
+            );
+
+            let resumed = fixture.land("task", "land-again").await;
+            let landed = fixture.settle("land-again").await;
+
+            assert_eq!(failed, EntryState::Failed);
+            assert!(
+                first
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("already exists on the remote")),
+                "{first:?}"
+            );
+            assert_eq!(resumed.head, first.head);
+            assert_eq!(landed, EntryState::Landed);
+            let second = fixture.tasks.landing("land-again").await.unwrap();
+            assert_eq!(second.head, first.head);
+            assert_eq!(
+                git(&worktree, &["rev-list", "--count", "origin/main..HEAD"]),
+                "1"
+            );
+            assert_eq!(fixture.gh_calls("merge"), 1);
+            assert_eq!(
+                fixture.ends(),
+                [
+                    ("land-notes".to_owned(), "failed".to_owned()),
+                    ("land-again".to_owned(), "landed".to_owned())
+                ]
+            );
+        }
+        "test_an_error_before_a_step_acts_is_retried_and_not_a_failure" => {
+            fixture.ready(PLANNED).await;
+            fixture.land("task", "land-notes").await;
+            fixture
+                .ticked_until("land-notes", EntryState::Merging)
+                .await;
+            fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+
+            fixture.tick().await;
+            let waiting = fixture.tasks.landing("land-notes").await.unwrap();
+            fixture.configure(|state| state["failing_views"] = json!([]));
+            let landed = fixture.settle("land-notes").await;
+
+            assert_eq!(waiting.state, EntryState::Merging, "{waiting:?}");
+            assert!(
+                waiting
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("did not answer")),
+                "{waiting:?}"
+            );
+            assert_eq!(landed, EntryState::Landed);
+            assert_eq!(
+                fixture.tasks.landing("land-notes").await.unwrap().note,
+                None
+            );
+            assert_eq!(fixture.gh_calls("merge"), 1);
+            assert_eq!(
+                fixture.ends(),
+                [("land-notes".to_owned(), "landed".to_owned())]
+            );
+        }
+        "test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train" => {
+            let second = fixture.add_project("second").await;
+            fixture.ready(PLANNED).await;
+            fixture
+                .ready_task("other", "second", &second, PLANNED)
+                .await;
+            fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
+            fixture.land("task", "land-task").await;
+            fixture
+                .ticked_until("land-task", EntryState::Requested)
+                .await;
+            fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+
+            fixture.land("other", "land-other").await;
+            let other = fixture.settle("land-other").await;
+            let stuck = fixture.tasks.landing("land-task").await.unwrap();
+            let removed = fixture.tasks.remove_landing("land-task").await.unwrap();
+
+            assert_eq!(other, EntryState::Landed);
+            assert_eq!(stuck.state, EntryState::Requested);
+            assert!(
+                stuck
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("did not answer")),
+                "{stuck:?}"
+            );
+            assert!(stuck.deadline_ms.is_some());
+            assert_eq!(removed.state, EntryState::Removed);
+            assert_eq!(
+                git(
+                    &fixture.root.join("second-origin.git"),
+                    &["cat-file", "-p", "main:notes.txt"]
+                ),
+                "the line"
+            );
+        }
+        "test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it" => {
+            fixture.ready(PLANNED).await;
+            fixture.land("task", "land-notes").await;
+            let verifying = fixture
+                .ticked_until("land-notes", EntryState::Verifying)
+                .await;
+            fixture.tick().await;
+            fixture
+                .database()
+                .execute(
+                    "UPDATE merge_train_v1 SET data=json_set(data,'$.deadline_ms',0) WHERE id='land-notes'",
+                    [],
+                )
+                .unwrap();
+
+            fixture.tick().await;
+            let expired = fixture.tasks.landing("land-notes").await.unwrap();
+            let removed = fixture.tasks.remove_landing("land-notes").await.unwrap();
+
+            assert!(verifying.deadline_ms.is_some_and(|deadline| deadline > 0));
+            assert_eq!(expired.state, EntryState::Uncertain);
+            assert!(
+                expired
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason
+                        .contains("verification step did not finish by its deadline")),
+                "{expired:?}"
+            );
+            assert_eq!(removed.state, EntryState::Removed);
+            assert_eq!(
+                fixture.ends(),
+                [
+                    ("land-notes".to_owned(), "uncertain".to_owned()),
+                    ("land-notes".to_owned(), "removed".to_owned())
+                ]
+            );
+            assert_eq!(fixture.gh_calls("merge"), 0);
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             fixture.ready(PLANNED).await;
             let land = |id: &str| LandRequest {
@@ -738,8 +1045,35 @@ async fn run_case(name: &str, root: PathBuf) {
 }
 
 #[test]
+fn test_a_failed_landing_resumes_from_its_committed_head() {
+    isolated_case("test_a_failed_landing_resumes_from_its_committed_head");
+}
+
+#[test]
+fn test_an_error_before_a_step_acts_is_retried_and_not_a_failure() {
+    isolated_case("test_an_error_before_a_step_acts_is_retried_and_not_a_failure");
+}
+
+#[test]
+fn test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train() {
+    isolated_case("test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train");
+}
+
+#[test]
+fn test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it() {
+    isolated_case("test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it");
+}
+
+#[test]
 fn test_an_unreadable_away_switch_lands_nothing() {
     isolated_case("test_an_unreadable_away_switch_lands_nothing");
+}
+
+#[test]
+fn test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed() {
+    isolated_case(
+        "test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed",
+    );
 }
 
 #[test]

@@ -24,7 +24,7 @@ use goblins_core::{
     resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
     state::{StateStore, now_ms},
-    tasks::TaskService,
+    tasks::{EntryState, TaskService},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -1210,6 +1210,7 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
                 title: "Land the change".into(),
                 body: String::new(),
                 draft: true,
+                branch: None,
             },
         )
         .await;
@@ -1429,6 +1430,63 @@ async fn the_return_report_lists_finished_and_running_work_and_what_needs_the_ow
         }]
     );
     assert_eq!(report.stretch.turned_on_by, Switcher::OwnerApi);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+#[tokio::test]
+async fn the_return_report_lists_merge_train_entries_that_wait_for_the_owner() {
+    let f = Fixture::new().await;
+    for task in ["task-u", "task-p", "task-f", "task-r", "task-l"] {
+        f.task(task, "ready");
+    }
+    f.away.turn_on(OWNER).await.unwrap();
+    for (position, id, task, state) in [
+        (1, "land-u", "task-u", "uncertain"),
+        (2, "land-p", "task-p", "awaiting_owner"),
+        (3, "land-f", "task-f", "failed"),
+        (4, "land-r-before", "task-r", "failed"),
+        (5, "land-r", "task-r", "queued"),
+        (6, "land-l", "task-l", "landed"),
+    ] {
+        f.sql()
+            .execute(
+                "INSERT INTO merge_train_v1(id,project_id,position,task_id,state,data) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    id,
+                    PROJECT,
+                    position,
+                    task,
+                    state,
+                    json!({"title":format!("Title of {task}"),"reason":format!("why {id}")}).to_string()
+                ],
+            )
+            .unwrap();
+    }
+
+    f.away.turn_off(OWNER).await.unwrap();
+    let report = f.away.report(None).await.unwrap();
+
+    let train: Vec<NeedsOwner> = report
+        .needs_owner
+        .into_iter()
+        .filter(|need| matches!(need, NeedsOwner::MergeTrain { .. }))
+        .collect();
+    let need = |entry_id: &str, task_id: &str, state: EntryState| NeedsOwner::MergeTrain {
+        entry_id: entry_id.into(),
+        task_id: task_id.into(),
+        project_id: PROJECT.into(),
+        title: format!("Title of {task_id}"),
+        state,
+        reason: Some(format!("why {entry_id}")),
+    };
+    assert_eq!(
+        train,
+        [
+            need("land-u", "task-u", EntryState::Uncertain),
+            need("land-p", "task-p", EntryState::AwaitingOwner),
+            need("land-f", "task-f", EntryState::Failed),
+        ]
+    );
     assert!(report.notes.is_empty(), "{:?}", report.notes);
 }
 

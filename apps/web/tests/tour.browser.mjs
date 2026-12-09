@@ -290,6 +290,7 @@ try {
   assert.equal(await storedTour(page), "offered");
 
   await page.setViewportSize(PHONE);
+  await expect(crew).toHaveCount(0);
   await page.getByRole("button", { name: "New tile", exact: true }).click();
   await page.getByRole("textbox", { name: "Search", exact: true }).fill("help");
   await page.getByRole("button", { name: /^Help/ }).click();

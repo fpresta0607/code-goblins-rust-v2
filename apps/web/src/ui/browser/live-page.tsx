@@ -1,57 +1,42 @@
-import type { CanvasHTMLAttributes, Ref } from "react";
-import { TextButton } from "../text-button";
+import type { CanvasHTMLAttributes, ReactNode, Ref } from "react";
 import { ActingLine } from "./acting-line";
-import { AddressBar } from "./address-bar";
-import { LEAVE_KEY, type ActingView, type Control } from "./browser-types";
+import type { ActingView } from "./browser-types";
 
 export type PageEvents = Pick<CanvasHTMLAttributes<HTMLCanvasElement>, "onPointerDown" | "onMouseDown" | "onMouseUp" | "onMouseMove" | "onKeyDown" | "onKeyUp" | "onContextMenu">;
 
-const CONTROL_LABELS: Readonly<Record<Control, string>> = { watching: "Take control", asking: "Taking control", driving: "Release" };
-
 type LivePageProps = {
+  addressLine: ReactNode;
+  tabList: ReactNode;
   acting: ActingView | null;
-  control: Control;
-  canControl: boolean;
+  actions: ReactNode;
+  hasTab: boolean;
+  isNarrow: boolean;
+  isInteractive: boolean;
   label: string;
-  draft: string;
-  refusal: string | null;
   canvasRef: Ref<HTMLCanvasElement>;
-  controlRef: Ref<HTMLButtonElement>;
   pageEvents: PageEvents;
-  onTake: () => void;
-  onRelease: () => void;
-  onDraftChange: (draft: string) => void;
-  onOpen: () => void;
 };
 
-export function LivePage({ acting, control, canControl, label, draft, refusal, canvasRef, controlRef, pageEvents, onTake, onRelease, onDraftChange, onOpen }: LivePageProps) {
-  const isDriving = control === "driving";
+export function LivePage({ addressLine, tabList, acting, actions, hasTab, isNarrow, isInteractive, label, canvasRef, pageEvents }: LivePageProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {acting && (
-        <ActingLine
-          acting={acting}
-          action={
-            canControl && (
-              <TextButton ref={controlRef} disabled={control === "asking"} aria-keyshortcuts={isDriving ? LEAVE_KEY : undefined} onClick={isDriving ? onRelease : onTake}>
-                {CONTROL_LABELS[control]}
-              </TextButton>
-            )
-          }
-        />
-      )}
-      {!canControl && <p className="flex-none px-4 pb-2 text-xs text-muted">Control needs a wider screen</p>}
-      {isDriving && <AddressBar draft={draft} refusal={refusal} onDraftChange={onDraftChange} onOpen={onOpen} />}
-      <div data-feature="browser-page" className="relative min-h-browser-page flex-1 bg-sunk">
-        <div className="absolute inset-4">
-          <canvas
-            ref={canvasRef}
-            role={isDriving ? "application" : "img"}
-            aria-label={label}
-            tabIndex={isDriving ? 0 : undefined}
-            {...pageEvents}
-            className="absolute inset-x-0 top-0 mx-auto max-h-full max-w-full ring-1 ring-divider"
-          />
+      {addressLine}
+      {tabList}
+      <div className={tabList ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+        {acting && <ActingLine acting={acting} action={actions} />}
+        {isNarrow && <p className="flex-none px-4 pb-2 text-xs text-muted">Control needs a wider screen</p>}
+        {!hasTab && <p className="flex-none px-4 py-2 text-muted">No tabs open</p>}
+        <div data-feature="browser-page" className={hasTab ? "relative min-h-browser-page flex-1 bg-sunk" : "hidden"}>
+          <div className="absolute inset-4">
+            <canvas
+              ref={canvasRef}
+              role={isInteractive ? "application" : "img"}
+              aria-label={label}
+              tabIndex={isInteractive ? 0 : undefined}
+              {...pageEvents}
+              className="absolute inset-x-0 top-0 mx-auto max-h-full max-w-full ring-1 ring-divider"
+            />
+          </div>
         </div>
       </div>
     </div>

@@ -3,11 +3,19 @@ import { useEffect, useRef, useState } from "react";
 // How close to the end still counts as reading the latest output.
 const FOLLOW_SLACK_PX = 24;
 
+type Scroll = { wasFollowing: boolean; previousTop: number; top: number; height: number; clientHeight: number };
+
+export function isFollowingAfterScroll({ wasFollowing, previousTop, top, height, clientHeight }: Scroll): boolean {
+  const isAtEnd = height - top - clientHeight <= FOLLOW_SLACK_PX;
+  return isAtEnd || (wasFollowing && top >= previousTop);
+}
+
 /** Keeps a stream on its newest output until the reader scrolls up. */
 export function useFollowScroll() {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isFollowingRef = useRef(true);
+  const shownTopRef = useRef(0);
   const [isFollowing, setIsFollowing] = useState(true);
 
   useEffect(() => {
@@ -15,7 +23,9 @@ export function useFollowScroll() {
     const content = contentRef.current;
     if (!scroller || !content) return;
     const observer = new ResizeObserver(() => {
-      if (isFollowingRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (!isFollowingRef.current) return;
+      scroller.scrollTop = scroller.scrollHeight;
+      shownTopRef.current = scroller.scrollTop;
     });
     observer.observe(content);
     return () => observer.disconnect();
@@ -32,11 +42,17 @@ export function useFollowScroll() {
     isFollowing,
     onScroll: () => {
       const scroller = scrollerRef.current;
-      if (scroller) follow(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= FOLLOW_SLACK_PX);
+      if (!scroller) return;
+      const { scrollTop: top, scrollHeight: height, clientHeight } = scroller;
+      follow(isFollowingAfterScroll({ wasFollowing: isFollowingRef.current, previousTop: shownTopRef.current, top, height, clientHeight }));
+      shownTopRef.current = top;
     },
     jumpToLatest: () => {
       const scroller = scrollerRef.current;
-      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+        shownTopRef.current = scroller.scrollTop;
+      }
       follow(true);
     },
   };

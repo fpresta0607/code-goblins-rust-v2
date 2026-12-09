@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 
 const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
@@ -30,6 +31,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/shows(\/|$)/,
   /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
+  /^\/v2\/phone(\/|$)/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
 const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
@@ -46,6 +48,23 @@ function pictureOf(bytes) {
   throw new Error("fixture pictures are PNG or JPEG");
 }
 
+export function plainPng(width, height) {
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "latin1"), data])));
+    return Buffer.concat([length, Buffer.from(type, "latin1"), data, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 0, 0, 0, 0], 8);
+  const rows = Buffer.alloc((width + 1) * height, 0x9c);
+  for (let row = 0; row < height; row++) rows[row * (width + 1)] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
 export function serveShows(fixture) {
   fixture.shows = { records: [], pictures: new Map(), quiet: false };
   return fixture.shows;
@@ -56,6 +75,115 @@ export function addShowPicture(fixture, bytes) {
   fixture.shows.pictures.set(sha256, bytes);
   const { width, height } = pictureOf(bytes);
   return { sha256, width, height };
+}
+
+export const PHONE_ORIGIN = "https://box.example.ts.net";
+export const PHONE_PORT = 47100;
+export const PAIRING_CODE = "7K3MQ9XD2HRT";
+const PAIRING_LIFETIME_MS = 10 * 60_000;
+const QR_MODULES = 29;
+const QR_QUIET_ZONE = 4;
+const DAY_MS = 24 * 60 * 60_000;
+
+function isQrModuleDark(x, y) {
+  const finder = [[0, 0], [QR_MODULES - 7, 0], [0, QR_MODULES - 7]].find(([left, top]) => x >= left - 1 && x <= left + 7 && y >= top - 1 && y <= top + 7);
+  if (!finder) return (x * 7 + y * 13 + x * y) % 5 < 2;
+  const ring = Math.max(Math.abs(x - finder[0] - 3), Math.abs(y - finder[1] - 3));
+  return ring !== 2 && ring < 4;
+}
+
+export function phoneQrSvg() {
+  const span = QR_MODULES + 2 * QR_QUIET_ZONE;
+  const modules = [];
+  for (let y = 0; y < QR_MODULES; y += 1) {
+    for (let x = 0; x < QR_MODULES; x += 1) if (isQrModuleDark(x, y)) modules.push(`M${x + QR_QUIET_ZONE} ${y + QR_QUIET_ZONE}h1v1h-1z`);
+  }
+  return `<?xml version="1.0" standalone="yes"?><svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${span}" height="${span}" viewBox="0 0 ${span} ${span}" shape-rendering="crispEdges"><rect width="${span}" height="${span}" fill="#fff"/><path fill="#000" d="${modules.join("")}"/></svg>`;
+}
+
+export function phoneDevice(id, label, change = {}) {
+  const at = Date.now();
+  return { id, label, kind: "owner_phone", created_at_ms: at - DAY_MS, expires_at_ms: at + 29 * DAY_MS, idle_expires_at_ms: at + 7 * DAY_MS, last_seen_at_ms: at - 5 * 60_000, status: "paired", push: true, ...change };
+}
+
+export function servePhone(fixture, { origin = PHONE_ORIGIN, running = origin !== null, port = PHONE_PORT, devices = [], isPushEnabled = true } = {}) {
+  fixture.phone = { listener: { port, origin, running }, devices, push: { enabled: isPushEnabled }, codes: [PAIRING_CODE], qrSvg: phoneQrSvg(), pairingLifetimeMs: PAIRING_LIFETIME_MS, pairingRefusal: null, revokeRefusal: null, issued: 0 };
+  return fixture.phone;
+}
+
+function answerPhone(phone, method, parts, body) {
+  const path = parts.slice(3).join("/");
+  const at = Date.now();
+  if (method === "GET" && path === "") {
+    const devices = phone.devices.map((device) => (device.status === "pending" && device.expires_at_ms <= at ? { ...device, status: "expired" } : device));
+    return { value: { listener: phone.listener, devices, push: phone.push } };
+  }
+  if (method === "POST" && path === "setup") {
+    assert.deepEqual(Object.keys(body).sort(), ["origin", "port"], "setup carries the origin and the port alone");
+    if (body.port < 1024) return { status: 400, error: `port ${body.port} is reserved; choose one from 1024 to 65535` };
+    phone.listener = { port: body.port, origin: body.origin, running: true };
+    return { value: { listener: phone.listener } };
+  }
+  if (method === "POST" && path === "pairing") {
+    assert.deepEqual(Object.keys(body), ["label"], "pairing carries the label alone");
+    if (phone.pairingRefusal) return { status: 409, error: phone.pairingRefusal };
+    if (!phone.listener.running) return { status: 409, error: "the phone listener is not running" };
+    phone.issued += 1;
+    const id = `pairing-${phone.issued}`;
+    const expiresAt = at + phone.pairingLifetimeMs;
+    phone.devices.push({ id, label: body.label, kind: "owner_phone", created_at_ms: at, expires_at_ms: expiresAt, idle_expires_at_ms: null, last_seen_at_ms: null, status: "pending", push: false });
+    const code = phone.codes[(phone.issued - 1) % phone.codes.length];
+    return { value: { pairing: { id, code, expires_at_ms: expiresAt, address: `${phone.listener.origin}/`, qr_svg: phone.qrSvg } } };
+  }
+  if (method === "POST" && parts[3] === "devices" && parts[5] === "revoke" && parts.length === 6) {
+    assert.deepEqual(body, {}, "a revoke carries an empty body");
+    if (phone.revokeRefusal) return { status: 409, error: phone.revokeRefusal };
+    const device = phone.devices.find((candidate) => candidate.id === decodeURIComponent(parts[4]));
+    if (!device) return { status: 404, error: "no phone has that id" };
+    if (device.status === "pending" || device.status === "paired") Object.assign(device, { status: "revoked", push: false });
+    return { value: { device } };
+  }
+  throw new Error(`Unexpected fixture phone API: ${method} /v2/phone/${path}`);
+}
+
+export const SAMPLE_SITE_PICTURE = readFileSync(new URL("../src/gallery/sample-site.jpg", import.meta.url));
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const WEB_PROTOCOLS = new Set(["http:", "https:"]);
+const NOBODY_DRIVES = { who: "nobody", chat_id: null, tool: null, refused: 0 };
+const PAGE_TITLES = new Map([
+  ["http://localhost:3000/", "Maple Lane Bakery"],
+  ["http://localhost:3000/login", "Sign in"],
+  ["http://localhost:3000/signup", "Sign up"],
+  ["http://localhost:3000/dashboard", "Dashboard"],
+  ["http://127.0.0.1:5173/", "Vite app"],
+]);
+
+export function serveSites(fixture) {
+  fixture.sites = { list: { scanned_at_ms: 0, truncated: false, sites: [] }, pictures: new Map() };
+  return fixture.sites;
+}
+
+export function addSitePicture(fixture, bytes) {
+  const sha256 = digestOf(bytes);
+  fixture.sites.pictures.set(sha256, bytes);
+  const { width, height } = pictureOf(bytes);
+  return { sha256, width, height };
+}
+
+export function fixtureTab({ id, owner, chat_id = null, title, addresses, at = addresses.length - 1, driver = NOBODY_DRIVES }) {
+  return { id, owner, chat_id, title, history: [...addresses], at, driver };
+}
+
+function titleOf(address) {
+  return PAGE_TITLES.get(address) ?? (URL.canParse(address) ? new URL(address).host : "");
+}
+
+function addressRefusal(address) {
+  if (!URL.canParse(address)) return "Only http and https addresses open";
+  const url = new URL(address);
+  if (url.protocol === "file:") return "Files do not open here";
+  if (!WEB_PROTOCOLS.has(url.protocol)) return "Only http and https addresses open";
+  return url.origin === origin ? "The engine's own address does not open here" : null;
 }
 
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
@@ -492,8 +620,11 @@ export function createFixtureController() {
     speech: { isReady: false, heard: "Check the test suite" },
     speechUploads: [],
     browsers: null,
+    sites: null,
+    tabsOpened: 0,
     browserSockets: [],
     browserMessages: [],
+    phone: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -514,9 +645,92 @@ export function createFixtureController() {
     socket.ws.send(frame);
     return true;
   }
+  function shownTabOf(socket) {
+    return socket.browser.tabs.find((tab) => tab.id === socket.shown) ?? null;
+  }
+  function sendBrowser(socket, message) {
+    socket.ws.send(JSON.stringify(message));
+  }
+  function sendTabs(socket) {
+    const tabs = socket.browser.tabs.map((tab) => ({ id: tab.id, owner: tab.owner, chat_id: tab.chat_id, title: tab.title, address: tab.history[tab.at] }));
+    sendBrowser(socket, { type: "tabs", tabs, shown: socket.shown });
+  }
+  function sendPage(socket) {
+    const tab = shownTabOf(socket);
+    if (!tab) return;
+    const address = tab.history[tab.at];
+    const url = URL.canParse(address) ? new URL(address) : null;
+    const isLoopback = url !== null && WEB_PROTOCOLS.has(url.protocol) && LOOPBACK_HOSTS.has(url.hostname);
+    const isSite = isLoopback && socket.browser.siteOrigins.includes(url.origin);
+    const page = { type: "page", tab: tab.id, address, can_back: tab.at > 0, can_forward: tab.at < tab.history.length - 1, local: isLoopback ? isSite : null, started_by_chat_id: isSite ? socket.browser.startedBy : null };
+    sendBrowser(socket, page);
+    sendBrowserFrame(socket);
+  }
+  function sendDriver(socket, tab, driver = tab.driver) {
+    sendBrowser(socket, { type: "driver", tab: tab.id, ...driver });
+  }
   function grantBrowser(socket, change = {}) {
-    socket.isOwner = true;
-    socket.ws.send(JSON.stringify({ type: "driver", ...socket.browser.driver, who: "owner", tool: null, ...change }));
+    const tab = shownTabOf(socket);
+    socket.ownerTab = tab.id;
+    sendDriver(socket, tab, { who: "owner", chat_id: tab.chat_id, tool: null, refused: 0, ...change });
+  }
+  function showBrowserTab(socket, tabId) {
+    socket.shown = tabId;
+    sendTabs(socket);
+    const tab = shownTabOf(socket);
+    if (!tab) return;
+    sendDriver(socket, tab);
+    sendPage(socket);
+  }
+  function navigateBrowser(socket, address) {
+    const refusal = addressRefusal(address);
+    if (refusal) {
+      sendBrowser(socket, { type: "refused", address, reason: refusal });
+      return;
+    }
+    const tab = shownTabOf(socket);
+    tab.history = [...tab.history.slice(0, tab.at + 1), address];
+    tab.at = tab.history.length - 1;
+    tab.title = titleOf(address);
+    sendTabs(socket);
+    sendPage(socket);
+  }
+  function openBrowserTab(socket, address) {
+    const refusal = address === undefined ? null : addressRefusal(address);
+    if (refusal) {
+      sendBrowser(socket, { type: "refused", address, reason: refusal });
+      return;
+    }
+    fixture.tabsOpened += 1;
+    const opened = fixtureTab({ id: `opened-${fixture.tabsOpened}`, owner: "you", title: titleOf(address ?? ""), addresses: [address ?? "about:blank"] });
+    socket.browser.tabs.push(opened);
+    showBrowserTab(socket, opened.id);
+  }
+  function closeBrowserTab(socket, tabId) {
+    socket.browser.tabs = socket.browser.tabs.filter((tab) => tab.id !== tabId);
+    if (socket.shown === tabId) showBrowserTab(socket, socket.browser.tabs.at(-1)?.id ?? null);
+    else sendTabs(socket);
+  }
+  function goBrowser(socket, to) {
+    const tab = shownTabOf(socket);
+    if (to === "back") tab.at = Math.max(0, tab.at - 1);
+    if (to === "forward") tab.at = Math.min(tab.history.length - 1, tab.at + 1);
+    sendTabs(socket);
+    sendPage(socket);
+  }
+  function receiveBrowserMessage(socket, message) {
+    if (message.type === "ack") socket.isAwaitingAck = false;
+    if (message.type === "take" && socket.browser.grantsControl) grantBrowser(socket);
+    if (message.type === "release") {
+      socket.ownerTab = null;
+      const tab = shownTabOf(socket);
+      if (tab) sendDriver(socket, tab, NOBODY_DRIVES);
+    }
+    if (message.type === "open") navigateBrowser(socket, message.address);
+    if (message.type === "go") goBrowser(socket, message.to);
+    if (message.type === "tab" && message.action === "show") showBrowserTab(socket, message.tab);
+    if (message.type === "tab" && message.action === "new") openBrowserTab(socket, message.address);
+    if (message.type === "tab" && message.action === "close") closeBrowserTab(socket, message.tab);
   }
   async function install(page) {
     const goto = page.goto.bind(page);
@@ -546,32 +760,22 @@ export function createFixtureController() {
     await page.routeWebSocket(/ws:\/\/127\.0\.0\.1:49000\/v2\/browsers\/[^/]+\/ws/, (ws) => {
       const id = decodeURIComponent(new URL(ws.url()).pathname.split("/")[3]);
       const browser = fixture.browsers.get(id);
-      const socket = { id, ws, browser, url: ws.url(), isAwaitingAck: false, isOwner: false, isClosed: false, framesSent: 0 };
+      const socket = { id, ws, browser, url: ws.url(), shown: browser.shown, ownerTab: null, isAwaitingAck: false, isClosed: false, framesSent: 0 };
       fixture.browserSockets.push(socket);
       ws.onMessage((data) => {
         const message = JSON.parse(String(data));
-        fixture.browserMessages.push({ id, isOwner: socket.isOwner, isAwaitingAck: socket.isAwaitingAck, ...message });
-        if (message.type === "ack") socket.isAwaitingAck = false;
-        if (message.type === "take" && browser.grantsControl) grantBrowser(socket);
-        if (message.type === "release") {
-          socket.isOwner = false;
-          ws.send(JSON.stringify({ type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }));
-        }
-        if (message.type === "open" && new URL(message.address).origin === origin) {
-          ws.send(JSON.stringify({ type: "refused", address: message.address, reason: "The engine's own address does not open here" }));
-        } else if (message.type === "open") {
-          ws.send(JSON.stringify({ type: "page", address: message.address }));
-          sendBrowserFrame(socket);
-        }
+        const isOwner = socket.ownerTab !== null && socket.ownerTab === socket.shown;
+        fixture.browserMessages.push({ id, isOwner, isOwnTab: shownTabOf(socket)?.owner === "you", shownTab: socket.shown, isAwaitingAck: socket.isAwaitingAck, ...message });
+        receiveBrowserMessage(socket, message);
       });
       ws.onClose(() => {
         socket.isClosed = true;
       });
-      ws.send(JSON.stringify({ type: "ready", ...PAGE_SIZE }));
-      ws.send(JSON.stringify({ type: "page", address: browser.address }));
-      ws.send(JSON.stringify({ type: "driver", ...browser.driver }));
-      sendBrowserFrame(socket);
-      if (browser.closeReason) ws.send(JSON.stringify({ type: "closed", reason: browser.closeReason }));
+      sendBrowser(socket, { type: "ready", ...PAGE_SIZE });
+      sendTabs(socket);
+      for (const tab of browser.tabs) sendDriver(socket, tab);
+      sendPage(socket);
+      if (browser.closeReason) sendBrowser(socket, { type: "closed", reason: browser.closeReason });
     });
     await page.route("http://localhost:3000/**", (route) =>
       route.fulfill({
@@ -642,6 +846,15 @@ export function createFixtureController() {
               }
             }
           }
+        }
+        else if (parts[2] === "phone" && fixture.phone) {
+          const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
         }
         else if (url.pathname === "/v2/shows" && method === "GET" && fixture.shows) {
           const after = Number(url.searchParams.get("after_seq"));
@@ -982,6 +1195,13 @@ export function createFixtureController() {
             path: `/v2/sessions/${parts[3]}/terminal/ws`,
             observe: body.observe,
           };
+        } else if (url.pathname === "/v2/browsers/sites" && method === "GET" && fixture.sites) {
+          value = fixture.sites.list;
+        } else if (parts[2] === "browsers" && parts[3] === "sites" && parts[4] === "pictures" && parts.length === 6 && method === "GET" && fixture.sites?.pictures.has(parts[5])) {
+          const bytes = fixture.sites.pictures.get(parts[5]);
+          const picture = pictureOf(bytes);
+          await route.fulfill({ status: 200, body: bytes, headers: { "content-type": picture.type, "x-goblins-sha256": parts[5], "x-goblins-image-width": String(picture.width), "x-goblins-image-height": String(picture.height) } });
+          return;
         } else if (parts[2] === "browsers" && parts[4] === "ticket" && method === "POST" && fixture.browsers) {
           if (!fixture.browsers.has(decodeURIComponent(parts[3]))) {
             fixture.failedOnPurpose.add(url.href);
@@ -1017,9 +1237,10 @@ export function createFixtureController() {
           return;
         } else if (parts[2] === "projects" && parts[4] === "image") {
           const bytes = fixture.pictures.get(url.searchParams.get("path")) ?? Buffer.from(PIXEL_PNG, "base64");
+          const picture = pictureOf(bytes);
           await route.fulfill({ status:200, body:bytes, headers: {
-            "content-type":"image/png", "x-goblins-sha256":digestOf(bytes),
-            "x-goblins-image-width":String(bytes.readUInt32BE(16)),"x-goblins-image-height":String(bytes.readUInt32BE(20)),
+            "content-type":picture.type, "x-goblins-sha256":digestOf(bytes),
+            "x-goblins-image-width":String(picture.width),"x-goblins-image-height":String(picture.height),
           }});
           return;
         }

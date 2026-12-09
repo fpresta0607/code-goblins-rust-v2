@@ -228,10 +228,33 @@ test("artifacts render where the goblin produced them, between its sentences", (
   const metrics = JSON.stringify({ version: 1, kind: "metrics", title: "Suite", items: [{ label: "passed", value: "14" }] });
   const message = ["Before.", "```goblin-ui", metrics, "```", "After.", "```goblin-ui", "{not json", "```", "```a2ui", "{}", "```"].join("\n");
   const items = reply(turnStreamItems(TURN, journal([{ kind: "message", text: message }])));
-  assert.deepEqual(kinds(items), ["text", "artifact", "text", "note", "note"]);
-  assert.equal(items[1].kind === "artifact" && items[1].widget.title, "Suite");
-  assert.equal(items[3].kind === "note" && items[3].text, "Unreadable artifact");
-  assert.equal(items[4].kind === "note" && items[4].text, "A2UI surface");
+  assert.deepEqual(kinds(items), ["text", "artifact", "text", "artifact", "artifact"]);
+  assert.deepEqual(items[1].kind === "artifact" && items[1].part, { kind: "widget", widget: JSON.parse(metrics) });
+  assert.deepEqual(items[3].kind === "artifact" && items[3].part, { kind: "invalid" });
+  assert.deepEqual(items[4].kind === "artifact" && items[4].part, { kind: "a2ui", raw: "{}" });
+});
+
+const fenced = (label: string, body: string) => ["```" + label, body, "```"].join("\n");
+const HOSTILE_ARTIFACTS: readonly (readonly [string, string])[] = [
+  ["an SVG picture", fenced("goblin-ui", JSON.stringify({ version: 1, kind: "image", title: "Logo", path: "docs/logo.svg", sha256: "a".repeat(64) }))],
+  ["an HTML body", fenced("goblin-ui", JSON.stringify({ version: 1, kind: "html", title: "Page", body: "<img src=x onerror=alert(1)>" }))],
+  ["a remote address", fenced("goblin-ui", JSON.stringify({ version: 1, kind: "image", title: "Shot", path: "https://example.org/shot.png", sha256: "a".repeat(64) }))],
+  ["an oversize widget", fenced("goblin-ui", JSON.stringify({ version: 1, kind: "table", title: "Rows", columns: ["Cell"], rows: Array.from({ length: 30 }, () => ["x".repeat(180)]) }).padEnd(25_000))],
+  ["an oversize component", fenced("a2ui", "x".repeat(25_000))],
+  ["an invalid widget", fenced("goblin-ui", "{not json")],
+];
+
+for (const [name, fence] of HOSTILE_ARTIFACTS) {
+  test(`${name} in a message is drawn as an unreadable part and nothing else`, () => {
+    const items = reply(turnStreamItems(TURN, journal([{ kind: "message", text: fence }])));
+    assert.deepEqual(items, [{ kind: "artifact", id: "turn:1:0", part: { kind: "invalid" } }]);
+  });
+}
+
+test("a component reaches the stream as its own words for the catalog to check", () => {
+  const surface = '{"version":"v0.9.1","createSurface":{"surfaceId":"s","catalogId":"https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json"}}';
+  const items = reply(turnStreamItems(TURN, journal([{ kind: "message", text: fenced("a2ui", surface) }])));
+  assert.deepEqual(items, [{ kind: "artifact", id: "turn:1:0", part: { kind: "a2ui", raw: surface } }]);
 });
 
 test("an artifact still arriving shows nothing until its fence closes", () => {
@@ -417,10 +440,25 @@ test("a block inside a thought is listed with it, and a block in a message is a 
   );
   assert.deepEqual(items[0].kind === "thought" && items[0].attachments, [{ icon: "image", label: "Image", detail: "image/png" }]);
   assert.deepEqual(items.slice(1), [
-    { kind: "attachment", id: "turn:3", attachment: { icon: "file", label: "report.md", detail: "file:///project/report.md" } },
+    { kind: "file", id: "turn:3", name: "report.md", path: "/project/report.md" },
     { kind: "attachment", id: "turn:4", attachment: { icon: "question", label: "Video clip", detail: "" } },
   ]);
 });
+
+const LINKS: readonly (readonly [string, Record<string, unknown>, StreamItem])[] = [
+  ["a file with spaces in its name", { uri: "file:///projects/atlas/docs/login%20flow.md" }, { kind: "file", id: "turn:1", name: "login flow.md", path: "/projects/atlas/docs/login flow.md" }],
+  ["a file named by its title", { uri: "file:///projects/atlas/out.csv", title: "Export", name: "out.csv" }, { kind: "file", id: "turn:1", name: "Export", path: "/projects/atlas/out.csv" }],
+  ["a page on another site", { uri: "https://example.org/report", name: "Report" }, { kind: "attachment", id: "turn:1", attachment: { icon: "file", label: "Report", detail: "https://example.org/report" } }],
+  ["a file on another host", { uri: "file://server/share/report.md", name: "report.md" }, { kind: "attachment", id: "turn:1", attachment: { icon: "file", label: "report.md", detail: "file://server/share/report.md" } }],
+  ["a file address that does not decode", { uri: "file:///projects/atlas/%E0%A4%A.md", name: "broken.md" }, { kind: "attachment", id: "turn:1", attachment: { icon: "file", label: "broken.md", detail: "file:///projects/atlas/%E0%A4%A.md" } }],
+];
+
+for (const [name, block, expected] of LINKS) {
+  test(`a link in a message to ${name} is shown as ${expected.kind === "file" ? "a file row" : "a plain row"}`, () => {
+    const items = reply(turnStreamItems(TURN, journal([{ kind: "message_content", data: { block: { type: "resource_link", ...block } } }])));
+    assert.deepEqual(items, [expected]);
+  });
+}
 
 test("a tool row opens to the output its call reported", () => {
   const [row] = reply(
