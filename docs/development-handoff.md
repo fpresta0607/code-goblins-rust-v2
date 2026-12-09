@@ -57,7 +57,7 @@ The round's items: an explicit git directory for every engine git call in a work
 The largest open security item, confirmed again by that review: `crates/goblinsd/src/control.rs` writes the instance token into the page it serves without authentication, and a sandboxed agent shares the network, so an agent can fetch the page and call any owner route.
 A design for an owner session that the page does not carry is in the section "Design for the owner session" and is not built, and the sandbox on by default (the first four steps of its design, further down) is being built on `~/goblins-target-b`.
 Until both land, an owner decision, a permission answer and the Away switch are only as strong as that token.
-Read-only design passes are also running for the Browser tile (gate E07) and for the app updater with the one update checker (gate H07); their results belong in this document as design sections.
+The Browser tile (gate E07) has its design in the section "Design for the Browser tile", and a read-only design pass is running for the app updater with the one update checker (gate H07); its result belongs in this document as a design section.
 Web workers running: the Away row wired to the engine's routes, and tile swap by drag with the recorded contrast check and goblin mentions.
 Pushes are held while a desktop qualification run is in flight when its verdict is wanted, as it was for the smoke fix.
 
@@ -443,6 +443,45 @@ After it a sandboxed agent still reaches the static page, `/v2/health`, `/v2/lau
 An agent that is not sandboxed and runs as the same user reads `connection.json` and remains the owner; only the sandbox changes that, which is why both pieces are needed.
 Rejected: a cookie, because cookies ignore the port, so the browser would send it to an agent's preview server on another loopback port; the shell injecting the credential while browsers use a code, because that is two mechanisms and puts the token into the Windows shell; a socket with no TCP listener, because no browser or webview loads a page from one and WSL forwards none to WebView2; and a second secret for owner decisions, because the first token still starts any command.
 Not established: whether a browser's stored history keeps the first address after `replaceState` (its code is spent by then); whether a bridge tool can create a chat with mounts the caller chose; and whether a Windows program can take the forwarded port and receive a code, since the Windows shell checks health only.
+
+## Design for the Browser tile
+
+Made from the code at `976c3d3` on December 8 by a read-only design pass for gate E07; none of it is built.
+It rests on these facts.
+The terminal streams on a WebSocket opened by a single-use ticket and paced by credit (`crates/goblinsd/src/api.rs` 1266 to 1381, `apps/web/src/shell/terminal-screen.tsx` 95 to 141).
+A goblin's only MCP server is the engine's bridge, so each connector call passes `mcp.rs` 130 to 222, which never resends an uncertain call (`harness/acp.rs` 354 to 364, `bridge.rs` 797 to 870).
+The engine starts each connector outside the sandbox, per project folder (`mcp.rs` 449 to 556).
+A goblin shares the engine's network, so a browser beside it reaches its dev server on localhost, inside WSL (`harness/sandbox.rs` 80 to 144).
+The shell loads only the engine's origin (`apps/desktop/src-tauri/src/main.rs` 222 to 245).
+Playwright MCP attaches to a running Chromium with `--cdp-endpoint`, and its own guards are documented as not a security boundary.
+The Chrome DevTools Protocol's `Page.startScreencast` emits frames that must each be acknowledged, and `Input.dispatchMouseEvent` and `Input.dispatchKeyEvent` take viewport pixels.
+
+The mechanism: the engine starts one headless Chromium per project beside the goblin's sandbox, in a Bubblewrap profile that binds no home and no project, with a profile folder deleted at stop.
+It keeps one protocol socket and gives the endpoint to Playwright MCP, so the goblin and the tile act on one page, and the engine closes any second page.
+The tile opens a ticketed socket like the terminal's and paints JPEG frames on a canvas, so it is live in a plain browser too, there is no second browser engine in the shell, and only pixels reach the app's origin.
+Take control is one message: the engine lets a call in flight finish or become uncertain, then refuses goblin calls before a record is written and turns the owner's pointer and keys into input events.
+Release, or a closed socket, hands back and queues one message to each goblin that was refused.
+A preview is the same browser at an address the owner opens while in control: `http` or `https`, except the engine's own listeners and the debugging port; `file:` is refused.
+Bounds: one unacknowledged frame per viewer, fifteen frames a second, 512 KiB each, 4 KiB inbound, no page logs; at phone width the tile shows frames without control.
+
+Steps:
+
+1. The browser service: new `crates/goblins-core/src/browser.rs` and a tool profile in `harness/sandbox.rs`, with `tokio-tungstenite`, already in the lock file, as a direct dependency.
+   Tests: units for the address policy and the caps, and engine tests with a stand-in browser for pacing, the one-page rule and owner-only input.
+2. Routes: new `crates/goblinsd/src/browser_api.rs`, `application.rs`, `control.rs`.
+   Tests: a ticket needs the token and the Origin and works once; a bridge capability mints none; closing the socket releases control.
+3. The tile: new `apps/web/src/browser-api.ts`, `shell/browser-tile.tsx`, `browser-screen.tsx`, `browser-model.ts`, with the tile kind, the launcher, the feature map, the fixture controller and a browser suite.
+4. Install: a pinned `@playwright/mcp`, Chromium installed under the state root, its libraries through `wsl-setup.sh`, and a probe that needs one frame; it waits on connector install.
+5. The goblin's side: a `browser_endpoint` argument template, the refusal in `mcp.rs`, and the actor and hand-back message in `bridge.rs`; it waits on the owner session and, for native tools, on the broker.
+6. Delete the framed preview (`control.rs` 109 to 126); Chrome DevTools MCP becomes catalog data with its usage statistics turned off.
+
+Shapes: `POST /v2/browsers/{project_id}/ticket` answers `ticket` and `path`; `GET /v2/browsers/{project_id}/ws` takes the ticket.
+Outbound: binary JPEG frames, `ready {width, height}`, `page {address}`, `driver {who, chat_id, tool, refused}`, `closed {reason}`.
+Inbound: `ack`, `take`, `release`, `open {address}`, `pointer {action, x, y, button, clicks, delta_x, delta_y, modifiers}`, `key {action, key, code, text, modifiers}`.
+Rejected: a child webview, which is unstable in Tauri, sits on the Windows side away from WSL and cannot be reached by a goblin's MCP; letting Playwright MCP launch the browser, because there is no documented way to learn its port; holding goblin calls during take control, because a held click lands on a changed page; and `file:` pages.
+Open, and to settle in step 1 before the port exists: a goblin shares the network, so it could attach to the browser's debugging port directly, bypassing the refusal and reading any project's session.
+The candidate fix is a browser started with a debugging pipe and no port, behind an engine socket whose address carries a secret that only the connector's arguments hold.
+Not established: Chromium under Bubblewrap in WSL 2 and on macOS; a screencast from the headless build; Playwright MCP reusing the existing page beside a second client; and a page a goblin paints to look like a sign-in form, which the tile must label as the goblin's page.
 
 ## How to work here without losing time
 
