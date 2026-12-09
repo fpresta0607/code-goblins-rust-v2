@@ -18,7 +18,7 @@ const SMALL_TEXT_CLASS = /(?:^|\s)text-(?:xs|sm|md)(?=\s|$)/;
 const PIXEL_FONT_CLASS = /(?:^|\s)font-display(?=\s|$)/;
 const JSX_TEXT = />([^<>{}]+)</g;
 const COPY_SENTENCE = /(?:^|\s)[A-Z][\w'’]*(?:\s+[\w'’,-]+){3,}\.(?=\s|$)/;
-const ERROR_MESSAGE = /Error\(/;
+const ERROR_MESSAGE = /\bError\(/;
 const FIXTURE_DIRECTORY = "src/gallery/";
 const TEACHING_CONTENT_FILE = "src/ui/help/help-content.ts";
 
