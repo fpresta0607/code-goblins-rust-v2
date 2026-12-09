@@ -76,7 +76,7 @@ async fn usage(
                 is_this_month && limit.retry_at_ms.is_none_or(|resets| resets > now)
             });
             if let Some(limit) = in_force {
-                plan["used_ratio"] = json!(1);
+                plan["limit"] = json!({"message": limit.message, "reached_at_ms": limit.at_ms});
                 if let Some(resets) = limit.retry_at_ms {
                     plan["resets_at_ms"] = json!(resets);
                 }

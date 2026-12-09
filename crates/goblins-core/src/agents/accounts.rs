@@ -1,5 +1,6 @@
 use super::{
-    AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory, Result,
+    AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory,
+    InstallRecord, Result,
     life::{self, Finding},
 };
 use crate::state::{StateError, StateStore};
@@ -353,6 +354,18 @@ impl AgentService {
         if self.load_account(agent_id, account_id).await?.is_none() {
             let opened = AgentAccount::opened(agent_id, account_id, self.store.now_ms());
             self.save_account(&opened).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_held_accounts(&self, record: &InstallRecord) -> Result<()> {
+        for account in self.named_accounts(&record.agent_id).await? {
+            if account.is_available() {
+                continue;
+            }
+            let found = self.negotiate_with(record, None, None, &account.id).await?;
+            self.account_checked(&record.agent_id, &account.id, &found.finding)
+                .await?;
         }
         Ok(())
     }

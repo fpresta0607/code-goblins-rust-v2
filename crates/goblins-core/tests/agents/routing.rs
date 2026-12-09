@@ -453,6 +453,47 @@ async fn a_full_access_turn_at_a_limit_or_signed_out_leaves_the_first_account_as
 }
 
 #[tokio::test]
+async fn a_named_account_held_by_a_limit_with_no_stated_reset_comes_back_when_the_agent_answers() {
+    let fixture = Fixture::signed_in_twice().await;
+    for account in ["default", "work"] {
+        fs::write(
+            fixture.account_state(account, "usage-limit"),
+            "Usage limit reached.",
+        )
+        .unwrap();
+    }
+    let first = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &first).await;
+    fixture.service.tick().await.unwrap();
+    let second = fixture.start_turn("chat-2").await;
+    fixture.finish_turn("chat-2", &second).await;
+    fixture.service.tick().await.unwrap();
+    fixture.clock.advance(30 * 24 * 3_600_000);
+    fixture.service.tick().await.unwrap();
+    let held = fixture
+        .service
+        .account("fixture-agent", "work")
+        .await
+        .unwrap();
+
+    fixture.service.probe("fixture-agent").await.unwrap();
+
+    let back = fixture
+        .service
+        .account("fixture-agent", "work")
+        .await
+        .unwrap();
+    assert_eq!(mounted_home(&second), json!(fixture.account_home("work")));
+    let limit = held.limit.as_ref().unwrap();
+    assert_eq!(
+        (limit.category, limit.retry_at_ms),
+        (FailureCategory::UsageLimit, None)
+    );
+    assert!(!held.is_available());
+    assert!(back.is_available(), "{back:?}");
+}
+
+#[tokio::test]
 async fn a_turn_stored_before_accounts_existed_still_ends_on_the_first_account() {
     let fixture = Fixture::signed_in_twice().await;
     fixture.at_limit("default");

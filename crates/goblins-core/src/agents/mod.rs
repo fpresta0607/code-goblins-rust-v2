@@ -499,12 +499,16 @@ impl AgentService {
     async fn probe_locked(&self, agent_id: &str) -> Result<AgentStatus> {
         let (status, record) = self.active(agent_id).await?;
         let outcome = self.negotiate(&record, None).await?;
-        if outcome.state() == AgentState::NeedsSignIn
-            && let Some(signed) = self.sign_in_with_stored_keys(&status, &record).await?
-        {
-            return Ok(signed);
-        }
-        self.probed(record, outcome).await
+        let signed = match outcome.state() {
+            AgentState::NeedsSignIn => self.sign_in_with_stored_keys(&status, &record).await?,
+            _ => None,
+        };
+        let probed = match signed {
+            Some(signed) => signed,
+            None => self.probed(record.clone(), outcome).await?,
+        };
+        self.check_held_accounts(&record).await?;
+        Ok(probed)
     }
 
     /// An agent's status and the install record of the version it runs.

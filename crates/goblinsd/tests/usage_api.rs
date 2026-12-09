@@ -31,6 +31,7 @@ const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
 const OWNER_TOKEN: &str = "usage-test-instance";
 const SAVED_VALUE: &str = "or-good-usage-route-value";
 const LIMIT_WORDS: &str = "You've hit your usage limit. Try again in 2 hours.";
+const LIMIT_WITHOUT_RESET: &str = "You've hit your usage limit.";
 
 fn script(source: &str) -> String {
     source.replace("\r\n", "\n")
@@ -285,44 +286,51 @@ async fn accounts_and_usage_are_not_read_without_the_owners_token() {
 
 #[tokio::test]
 async fn usage_shows_a_plan_at_its_stated_limit_and_no_figure_nobody_reported() {
-    let fixture = Fixture::signed_in_twice().await;
-    fs::write(fixture.home("default").join("session-limit"), LIMIT_WORDS).unwrap();
-    let (probed, _) = fixture
-        .call(
-            "POST",
-            "/v2/agents/fixture-agent/probe",
-            Some(OWNER_TOKEN),
-            None,
-        )
-        .await;
-    let (saved, _) = fixture
-        .post("/v2/keys/openrouter", json!({"secret": SAVED_VALUE}))
-        .await;
-    let asked_at = goblins_core::state::now_ms();
-    let month = this_month();
+    for (words, states_a_reset) in [(LIMIT_WORDS, true), (LIMIT_WITHOUT_RESET, false)] {
+        let fixture = Fixture::signed_in_twice().await;
+        fs::write(fixture.home("default").join("session-limit"), words).unwrap();
+        let (probed, _) = fixture
+            .call(
+                "POST",
+                "/v2/agents/fixture-agent/probe",
+                Some(OWNER_TOKEN),
+                None,
+            )
+            .await;
+        let (saved, _) = fixture
+            .post("/v2/keys/openrouter", json!({"secret": SAVED_VALUE}))
+            .await;
+        let asked_at = goblins_core::state::now_ms();
+        let month = this_month();
 
-    let (status, usage) = fixture.get(&format!("/v2/usage?month={month}")).await;
+        let (status, usage) = fixture.get(&format!("/v2/usage?month={month}")).await;
 
-    assert_eq!(probed, StatusCode::OK);
-    assert_eq!(saved, StatusCode::OK);
-    assert_eq!(status, StatusCode::OK, "{usage}");
-    assert_eq!(usage["month"], json!(month));
-    let plans = usage["plans"].as_array().unwrap();
-    assert_eq!(plans.len(), 2, "{usage}");
-    assert_eq!(plans[0]["account_id"], "fixture-agent.default");
-    assert_eq!(plans[0]["used_ratio"], json!(1));
-    let resets = plans[0]["resets_at_ms"].as_i64().unwrap();
-    assert!(
-        (asked_at + 7_100_000..=asked_at + 7_300_000).contains(&resets),
-        "{resets}"
-    );
-    assert_eq!(
-        plans[1],
-        json!({"account_id": "fixture-agent.work", "provider": "fixture-agent"})
-    );
-    assert_eq!(usage["keys"], json!([{"provider": "openrouter"}]));
-    assert_eq!(usage.get("actions"), None);
-    assert!(!usage.to_string().contains(SAVED_VALUE));
+        assert_eq!(probed, StatusCode::OK);
+        assert_eq!(saved, StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "{usage}");
+        assert_eq!(usage["month"], json!(month));
+        let plans = usage["plans"].as_array().unwrap();
+        assert_eq!(plans.len(), 2, "{usage}");
+        assert_eq!(plans[0]["account_id"], "fixture-agent.default");
+        assert_eq!(plans[0].get("used_ratio"), None, "{usage}");
+        let limit = plans[0]["limit"]["message"].as_str().unwrap_or_default();
+        assert!(limit.contains(words), "{usage}");
+        assert!(plans[0]["limit"]["reached_at_ms"].as_i64().unwrap() <= asked_at);
+        match plans[0].get("resets_at_ms").and_then(Value::as_i64) {
+            Some(resets) => assert!(
+                states_a_reset && (asked_at + 7_100_000..=asked_at + 7_300_000).contains(&resets),
+                "{resets}"
+            ),
+            None => assert!(!states_a_reset, "{usage}"),
+        }
+        assert_eq!(
+            plans[1],
+            json!({"account_id": "fixture-agent.work", "provider": "fixture-agent"})
+        );
+        assert_eq!(usage["keys"], json!([{"provider": "openrouter"}]));
+        assert_eq!(usage.get("actions"), None);
+        assert!(!usage.to_string().contains(SAVED_VALUE));
+    }
 }
 
 #[tokio::test]
