@@ -300,8 +300,8 @@ async fn only_a_quest_without_a_recorded_route_answers_not_found() {
             "lane_may_go_down": true
         })
     };
-    let item = |index: usize| json!({"id": format!("item-{index}"), "input": "Fix the crash.", "label": "debug"});
-    let scoring = |items: Vec<Value>| json!({"use": "kind", "items": items, "budget_micros": 10, "worst_micros": 1, "floor": 0.8});
+    let item = |index: usize| json!({"id": format!("item-{index}"), "project_id": "atlas", "input": "Fix the crash.", "label": "debug"});
+    let scoring = |items: Vec<Value>| json!({"use": "kind", "items": items, "budget_micros": 10, "floor": 0.8});
     let failures = [
         (
             "POST",

@@ -1134,7 +1134,10 @@ async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
         &fixture,
         &[
             ("owner-1", "Turn the decision model on please."),
-            ("owner-2", "Also turn the decision model on, with its cap low."),
+            (
+                "owner-2",
+                "Also turn the decision model on, with its cap low.",
+            ),
             ("ceo-wake-1", "Turn the decision model on please."),
         ],
     )
@@ -1144,13 +1147,16 @@ async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
     let older =
         switch(json!({"on": true, "owner_words": "Turn the decision model on please."})).await;
     let unquoted = switch(json!({"on": true})).await;
-    let newest =
-        switch(json!({"on": true, "owner_words": "Also  turn the decision model on,   with its cap low."}))
-            .await
-            .unwrap();
+    let newest = switch(
+        json!({"on": true, "owner_words": "Also  turn the decision model on,   with its cap low."}),
+    )
+    .await
+    .unwrap();
     switch(json!({"on": false})).await.unwrap();
-    let replayed =
-        switch(json!({"on": true, "owner_words": "Also turn the decision model on, with its cap low."})).await;
+    let replayed = switch(
+        json!({"on": true, "owner_words": "Also turn the decision model on, with its cap low."}),
+    )
+    .await;
     let settings = fixture.service.settings().await.unwrap();
 
     assert!(older.is_err());
@@ -1432,6 +1438,7 @@ fn kind_items(labels: &[&str]) -> Vec<ScoreItem> {
         .enumerate()
         .map(|(index, label)| ScoreItem {
             id: format!("item-{index}"),
+            project_id: "atlas".into(),
             input: format!("Fix the crash number {index} in the export job."),
             label: (*label).to_owned(),
         })
@@ -1446,7 +1453,6 @@ async fn score_refuses_unknown_labels_first() {
     fixture.turn_on(None).await;
     let limits = ScoreLimits {
         budget_micros: 10_000,
-        worst_micros: 1_000,
         floor: 0.6,
     };
 
@@ -1460,6 +1466,7 @@ async fn score_refuses_unknown_labels_first() {
             Use::Triage,
             &[ScoreItem {
                 id: "a".into(),
+                project_id: "atlas".into(),
                 input: "{\"repository\":\"acme/atlas\"}".into(),
                 label: "open".into(),
             }],
@@ -1485,7 +1492,6 @@ async fn score_stops_before_the_budget() {
     fixture.turn_on(None).await;
     let limits = ScoreLimits {
         budget_micros: 1_500,
-        worst_micros: 1_000,
         floor: 0.6,
     };
 
@@ -1500,7 +1506,6 @@ async fn score_stops_before_the_budget() {
     assert!(asked >= 1 && report.unasked >= 1);
     assert_eq!(asked + report.unasked, 4);
     assert!(report.spent * 1_000_000.0 <= 1_500.0);
-    assert!(report.spent * 1_000_000.0 + 1_000.0 > 1_500.0);
     assert_eq!(report.right_answered as usize, asked);
 }
 
@@ -1513,7 +1518,6 @@ async fn score_rejudges_reused_answers_at_this_floor() {
     let items = kind_items(&["debug"]);
     let at = |floor| ScoreLimits {
         budget_micros: 100_000,
-        worst_micros: 1_000,
         floor,
     };
 
@@ -1964,12 +1968,12 @@ async fn score_refuses_too_many_items_or_a_long_input_before_any_call() {
     fixture.turn_on(None).await;
     let limits = ScoreLimits {
         budget_micros: 1_000_000_000,
-        worst_micros: 1,
         floor: 0.8,
     };
     let many: Vec<ScoreItem> = (0..301)
         .map(|index| ScoreItem {
             id: format!("item-{index}"),
+            project_id: "atlas".into(),
             input: format!("Fix the crash number {index}."),
             label: "debug".into(),
         })
@@ -2003,7 +2007,6 @@ async fn score_counts_the_worst_case_when_usage_is_missing_or_implausible() {
     fixture.turn_on(Some("cheap")).await;
     let limits = ScoreLimits {
         budget_micros: 10_000_000,
-        worst_micros: 1_000_000,
         floor: 0.8,
     };
 
@@ -2013,8 +2016,15 @@ async fn score_counts_the_worst_case_when_usage_is_missing_or_implausible() {
         .await
         .unwrap();
 
+    let worst: f64 = server
+        .seen()
+        .iter()
+        .map(|seen| {
+            (seen.body.to_string().len() as f64 * 0.1 + wire::MAX_OUTPUT_TOKENS as f64 * 0.3).ceil()
+        })
+        .sum();
     assert_eq!(server.seen().len(), 2);
-    assert_eq!(report.spent, 2.0);
+    assert_eq!(report.spent, worst / 1_000_000.0);
 }
 
 #[tokio::test]
@@ -2404,4 +2414,70 @@ async fn a_settings_change_before_the_reservation_sends_nothing() {
         fixture.reason_of(&fixture.service, "raced").await.name(),
         "settings_changed"
     );
+}
+
+#[tokio::test]
+async fn score_goes_through_the_gate() {
+    let server = StandIn::start(vec![chat_answer("debug", 0.9), chat_answer("debug", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(7)).await;
+    let limits = ScoreLimits {
+        budget_micros: 1_000_000,
+        floor: 0.8,
+    };
+    let on = fixture.turn_on(None).await;
+    let off = |revision: i64, model_id: Option<&str>, enabled: bool| SettingsChange {
+        revision,
+        enabled,
+        provider_id: Some("p".into()),
+        model_id: model_id.map(Into::into),
+        daily_cap: 10,
+        confidence_floor: 0.8,
+        uses: Uses {
+            kind: true,
+            triage: true,
+        },
+        lane_may_go_down: true,
+    };
+    fixture
+        .service
+        .change(off(on.revision, None, false), ChangedBy::Owner)
+        .await
+        .unwrap();
+
+    let while_off = fixture
+        .service
+        .score(Use::Kind, &kind_items(&["debug"]), limits)
+        .await;
+    fixture.turn_on(None).await;
+    let mut elsewhere = kind_items(&["debug"]);
+    elsewhere[0].project_id = "vault".into();
+    let ungranted = fixture.service.score(Use::Kind, &elsewhere, limits).await;
+    with_cap(&fixture, 1).await;
+    let capped = fixture
+        .service
+        .score(Use::Kind, &kind_items(&["debug", "debug"]), limits)
+        .await
+        .unwrap();
+    let revision = fixture.service.settings().await.unwrap().revision;
+    fixture
+        .service
+        .change(off(revision, Some("one"), true), ChangedBy::Owner)
+        .await
+        .unwrap();
+    let unpriced = fixture
+        .service
+        .score(Use::Kind, &kind_items(&["build"]), limits)
+        .await;
+
+    assert!(
+        format!("{:#}", while_off.unwrap_err()).contains("decision model is off"),
+    );
+    assert!(format!("{:#}", ungranted.unwrap_err()).contains("vault"));
+    assert!(capped.is_stopped_at_limit);
+    assert_eq!((capped.unasked, capped.answered), (1, 1));
+    assert!(format!("{:#}", unpriced.unwrap_err()).contains("no listed price"));
+    assert_eq!(server.seen().len(), 1);
+    let window = fixture.service.view().await.unwrap().window;
+    assert_eq!(window.calls, 1);
 }

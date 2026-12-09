@@ -22,7 +22,7 @@ pub enum Question {
 #[derive(Subcommand)]
 pub enum DecideCommand {
     #[command(
-        about = "Ask the decision model every item of a labelled set of JSON lines with id, input and label, never spending past the budget"
+        about = "Ask the decision model, while the owner has it on, every item of a labelled set of JSON lines with id, project_id, input and label, each project granted, within the daily cap and never spending past the budget at the model's listed price"
     )]
     Score {
         question: Question,
@@ -33,8 +33,6 @@ pub enum DecideCommand {
             help = "The most the scoring record may count, all runs together"
         )]
         budget: f64,
-        #[arg(long, help = "What one call may cost at most")]
-        worst: f64,
         #[arg(long, default_value_t = 0.8)]
         floor: f64,
     },
@@ -68,7 +66,6 @@ pub async fn decide(state: &Path, command: DecideCommand) -> Result<()> {
             question,
             set,
             budget,
-            worst,
             floor,
         } => {
             let items = read_bounded(&set)?
@@ -76,7 +73,7 @@ pub async fn decide(state: &Path, command: DecideCommand) -> Result<()> {
                 .filter(|line| !line.trim().is_empty())
                 .map(serde_json::from_str::<Value>)
                 .collect::<std::result::Result<Vec<_>, _>>()
-                .context("the set is JSON lines of id, input and label")?;
+                .context("the set is JSON lines of id, project_id, input and label")?;
             let question = match question {
                 Question::Kind => "kind",
                 Question::Triage => "triage",
@@ -90,7 +87,6 @@ pub async fn decide(state: &Path, command: DecideCommand) -> Result<()> {
                         "use": question,
                         "items": items,
                         "budget_micros": micros(budget, "budget")?,
-                        "worst_micros": micros(worst, "worst case")?,
                         "floor": floor,
                     })),
                     SCORE_WAIT,

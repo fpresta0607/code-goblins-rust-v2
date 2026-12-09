@@ -156,6 +156,7 @@ const PRUNED_PER_WRITE: u32 = 64;
 const KEPT_NOTICES: i64 = 100;
 const AGREEMENT_DAYS: u32 = 30;
 const MAX_DAILY_CAP: u32 = 1000;
+const SCORED_ITEM: &str = "score:";
 const USAGE_BYTES_PER_TOKEN_AT_MOST: u64 = 16;
 const EXPIRE_STALE_CARDS: &str = "UPDATE decision_cards_v1 SET state='stale',settled_at_ms=?1
     WHERE state='pending' AND settings_revision<>(SELECT revision FROM decision_settings_v1 WHERE id=1)";
@@ -702,7 +703,7 @@ fn decision_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     Ok(Decision {
         call_id: row.get(0)?,
         use_,
-        task_id: (use_ == Use::Kind).then(|| item.clone()),
+        task_id: (use_ == Use::Kind && !item.starts_with(SCORED_ITEM)).then(|| item.clone()),
         item,
         project_id: row.get(3)?,
         at_ms: row.get(4)?,
@@ -1665,7 +1666,7 @@ fn read_snapshot(
         .unwrap_or(false);
     let agreement = db.query_row(
         "SELECT count(*),COALESCE(sum(proposed=rules_class),0),COALESCE(sum(effect='raised'),0),COALESCE(sum(effect='lane_down'),0)
-         FROM decision_calls_v1 WHERE started_at_ms>?1 AND use='kind' AND outcome='answered'",
+         FROM decision_calls_v1 WHERE started_at_ms>?1 AND use='kind' AND outcome='answered' AND rules_class IS NOT NULL",
         [now.saturating_sub(i64::from(AGREEMENT_DAYS) * WINDOW_MS)],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;

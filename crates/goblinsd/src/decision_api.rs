@@ -91,7 +91,6 @@ struct Scoring {
     use_: Use,
     items: Vec<ScoreItem>,
     budget_micros: u64,
-    worst_micros: u64,
     floor: f64,
 }
 
@@ -178,7 +177,6 @@ async fn score(
 ) -> DecisionResult<Json<Value>> {
     let limits = ScoreLimits {
         budget_micros: request.budget_micros,
-        worst_micros: request.worst_micros,
         floor: request.floor,
     };
     Ok(Json(json!({

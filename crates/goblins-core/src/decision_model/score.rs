@@ -1,13 +1,15 @@
 use super::{
-    CostSource, DecisionService, MAX_INPUT_BYTES, Use, counted_micros, digest, kind_question,
+    Call, DecisionService, MAX_INPUT_BYTES, Outcome, ReasonCode, Use, digest, kind_question,
+    read_ceiling,
     triage::TriageCase,
     wire::{self, Question},
+    worst_case_micros,
 };
-use crate::secrets::Scrubber;
+use crate::projects::validate_id;
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 const MAX_ITEMS: usize = 300;
 
@@ -15,6 +17,7 @@ const MAX_ITEMS: usize = 300;
 #[serde(deny_unknown_fields)]
 pub struct ScoreItem {
     pub id: String,
+    pub project_id: String,
     pub input: String,
     pub label: String,
 }
@@ -22,7 +25,6 @@ pub struct ScoreItem {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScoreLimits {
     pub budget_micros: u64,
-    pub worst_micros: u64,
     pub floor: f64,
 }
 
@@ -42,12 +44,6 @@ pub struct ScoreReport {
     pub p90_ms: u64,
     pub unasked: usize,
     pub is_stopped_at_limit: bool,
-}
-
-struct Scored {
-    proposed: Option<String>,
-    confidence: Option<f64>,
-    ms: u64,
 }
 
 fn question_for(use_: Use) -> Question {
@@ -81,8 +77,8 @@ impl DecisionService {
         limits: ScoreLimits,
     ) -> Result<ScoreReport> {
         ensure!(
-            limits.budget_micros > 0 && limits.worst_micros > 0,
-            "a scoring run needs a budget and a worst case above zero"
+            limits.budget_micros > 0,
+            "a scoring run needs a budget above zero"
         );
         ensure!(
             limits.floor.is_finite() && (0.0..=1.0).contains(&limits.floor),
@@ -109,6 +105,8 @@ impl DecisionService {
                 item.label,
                 use_.name()
             );
+            validate_id(&item.project_id)
+                .with_context(|| format!("item {} names no valid project", item.id))?;
             let state = state_of(use_, &item.input)
                 .with_context(|| format!("item {} is not a {} input", item.id, use_.name()))?;
             ensure!(
@@ -120,45 +118,58 @@ impl DecisionService {
             states.push(state);
         }
         let settings = self.settings().await?;
-        let ceiling = self
-            .store
-            .call(|db, _| Ok(super::read_ceiling(db)?))
-            .await?;
-        let resolved = self
-            .resolve(&settings, ceiling.as_ref())
-            .context("no model is chosen or under the ceiling")?;
-        let api = resolved
-            .provider
-            .api
-            .clone()
-            .context("the catalog records no address")?;
+        let is_used = match use_ {
+            Use::Kind => settings.uses.kind,
+            Use::Triage => settings.uses.triage,
+        };
         ensure!(
-            settings.address.as_deref() == Some(api.as_str()),
-            "the provider's address is not confirmed; confirm it in Settings first"
+            settings.enabled && is_used,
+            "the decision model is off for {} questions, and it scores only while the owner has it on",
+            use_.name()
         );
-        let key = self
-            .key(&resolved.provider.id)
-            .await
-            .context("no key is saved for this provider")?;
-        let secrets = self
-            .stored_secrets()
-            .await
-            .context("the stored secrets cannot be read to check the inputs")?;
-        let scrubber = Scrubber::new(&secrets);
-        let model = resolved.model.clone();
-        let (path, _) = wire::request(model.protocol, &model.id, &question, "");
-        let url = format!("{}/{path}", api.trim_end_matches('/'));
-        let mut spent: u64 = self
+        let projects: BTreeSet<String> =
+            items.iter().map(|item| item.project_id.clone()).collect();
+        let (ceiling, ungranted, spent) = self
             .store
-            .call(|db, _| {
-                Ok(db.query_row(
+            .call(move |db, _| {
+                let mut ungranted = Vec::new();
+                for project in projects {
+                    let is_granted: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM decision_disclosure_v1 WHERE project_id=?1)",
+                        [&project],
+                        |row| row.get(0),
+                    )?;
+                    if !is_granted {
+                        ungranted.push(project);
+                    }
+                }
+                let spent: i64 = db.query_row(
                     "SELECT COALESCE(sum(counted_micros),0) FROM decision_scores_v1",
                     [],
-                    |row| row.get::<_, i64>(0),
-                )?)
+                    |row| row.get(0),
+                )?;
+                Ok((read_ceiling(db)?, ungranted, spent))
             })
-            .await?
-            .try_into()?;
+            .await?;
+        ensure!(
+            ungranted.is_empty(),
+            "the owner has not granted {} to the decision model",
+            ungranted.join(", ")
+        );
+        let model = self
+            .resolve(&settings, ceiling.as_ref())
+            .context("no model is chosen or under the ceiling")?
+            .model
+            .clone();
+        let worst = states
+            .iter()
+            .map(|state| {
+                let (_, body) = wire::request(model.protocol, &model.id, &question, state);
+                worst_case_micros(&model, body.to_string().len())
+            })
+            .collect::<Option<Vec<u64>>>()
+            .context("the model has no listed price, so a scoring run cannot be held to a budget in money")?;
+        let mut spent: u64 = spent.try_into()?;
         let mut report = ScoreReport {
             model: model.id.clone(),
             items: items.len(),
@@ -176,97 +187,63 @@ impl DecisionService {
             is_stopped_at_limit: false,
         };
         let mut times = Vec::new();
-        for (index, (item, state)) in items.iter().zip(&states).enumerate() {
-            let sent = digest(&serde_json::to_string(&(
-                question.instructions,
-                &question.options,
-                state,
-            ))?);
-            let (use_name, model_id, known_digest) = (use_.name(), model.id.clone(), sent.clone());
-            let known: Option<(Option<String>, Option<f64>, i64)> = self
-                .store
-                .call(move |db, _| {
-                    Ok(db
-                        .query_row(
-                            "SELECT proposed,confidence,ms FROM decision_scores_v1
-                             WHERE use=?1 AND model_id=?2 AND input_sha256=?3 AND outcome!='failed' ORDER BY seq DESC LIMIT 1",
-                            params![use_name, model_id, known_digest],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )
-                        .optional()?)
-                })
-                .await?;
-            let scored = match known {
-                Some((proposed, confidence, ms)) => Scored {
-                    proposed,
-                    confidence,
-                    ms: ms.try_into().unwrap_or(0),
-                },
+        for (index, ((item, state), worst)) in items.iter().zip(&states).zip(&worst).enumerate() {
+            let key = format!(
+                "{}{}",
+                super::SCORED_ITEM,
+                digest(&format!("{}\n{}\n{state}", use_.name(), model.id))
+            );
+            let known = self
+                .decision(use_, &key)
+                .await?
+                .filter(|decision| decision.outcome.is_asked());
+            let decision = match known {
+                Some(decision) => decision,
                 None => {
-                    if spent.saturating_add(limits.worst_micros) > limits.budget_micros {
+                    if spent.saturating_add(*worst) > limits.budget_micros {
                         report.unasked = items.len() - index;
                         report.is_stopped_at_limit = true;
                         break;
                     }
-                    let (scored, counted, outcome) = if scrubber.scrub(&item.input) != item.input
-                        || crate::integrations::holds_credential(&item.input)
+                    let started = Instant::now();
+                    self.ask(Call {
+                        use_,
+                        item: key.clone(),
+                        project_id: item.project_id.clone(),
+                        input: state.clone(),
+                        screened: item.input.clone(),
+                        question: question_for(use_),
+                        minimum_floor: 0.0,
+                    })
+                    .await?;
+                    let decision = self
+                        .decision(use_, &key)
+                        .await?
+                        .context("the scored call left no record")?;
+                    if decision.outcome == Outcome::NotAsked
+                        && decision.reason == ReasonCode::OverCap
                     {
-                        (
-                            Scored {
-                                proposed: None,
-                                confidence: None,
-                                ms: 0,
-                            },
-                            0,
-                            "failed",
-                        )
-                    } else {
-                        let (_, body) = wire::request(model.protocol, &model.id, &question, state);
-                        let started = Instant::now();
-                        let posted = wire::post(&self.client, &url, &key, &body).await;
-                        let ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-                        let reply = posted
-                            .ok()
-                            .map(|bytes| wire::read_reply(model.protocol, &question, &bytes));
-                        let counted = match counted_micros(
-                            &model,
-                            reply.as_ref().and_then(|reply| reply.usage),
-                            body.to_string().len(),
-                        ) {
-                            (Some(micros), CostSource::ReportedTokens) => micros,
-                            (computed, _) => computed.unwrap_or(0).max(limits.worst_micros),
-                        };
-                        match reply.map(|reply| reply.choice) {
-                            Some(Ok((proposed, confidence))) => (
-                                Scored {
-                                    proposed: Some(proposed.to_owned()),
-                                    confidence: Some(confidence),
-                                    ms,
-                                },
-                                counted,
-                                "proposed",
-                            ),
-                            _ => (
-                                Scored {
-                                    proposed: None,
-                                    confidence: None,
-                                    ms,
-                                },
-                                counted,
-                                "failed",
-                            ),
-                        }
-                    };
+                        report.unasked = items.len() - index;
+                        report.is_stopped_at_limit = true;
+                        break;
+                    }
+                    let ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+                    let counted = decision
+                        .cost
+                        .map_or(0, |cost| (cost * 1_000_000.0).round() as u64);
                     spent = spent.saturating_add(counted);
-                    let (use_name, model_id, item_id, stored, confidence, ms) = (
+                    if decision.outcome.is_asked() {
+                        times.push(ms);
+                    }
+                    let is_proposed = decision.proposed.is_some() && decision.confidence.is_some();
+                    let (use_name, model_id, sent, item_id, proposed, confidence) = (
                         use_.name(),
                         model.id.clone(),
+                        digest(state),
                         item.id.clone(),
-                        scored.proposed.clone(),
-                        scored.confidence,
-                        scored.ms,
+                        decision.proposed.clone(),
+                        decision.confidence,
                     );
-                    let sent = sent.clone();
                     self.store
                         .call(move |db, clock| {
                             db.execute(
@@ -277,8 +254,8 @@ impl DecisionService {
                                     model_id,
                                     sent,
                                     item_id,
-                                    outcome,
-                                    stored,
+                                    if is_proposed { "proposed" } else { "failed" },
+                                    proposed,
                                     confidence,
                                     i64::try_from(counted).unwrap_or(i64::MAX),
                                     i64::try_from(ms).unwrap_or(i64::MAX),
@@ -288,11 +265,10 @@ impl DecisionService {
                             Ok(())
                         })
                         .await?;
-                    scored
+                    decision
                 }
             };
-            times.push(scored.ms);
-            match (scored.proposed.as_deref(), scored.confidence) {
+            match (decision.proposed.as_deref(), decision.confidence) {
                 (Some(proposed), Some(confidence)) => {
                     let is_right = proposed == item.label;
                     report.proposed += 1;
