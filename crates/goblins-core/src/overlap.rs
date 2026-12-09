@@ -149,3 +149,132 @@ fn state_list(states: &[TaskState]) -> crate::state::Result<String> {
         .collect::<crate::state::Result<Vec<_>>>()?
         .join(","))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SCHEMA, pass::overlaps_of};
+    use crate::state::StateStore;
+    use rusqlite::Connection;
+
+    const TABLES_OF_THIS_MODULE: [&str; 9] = [
+        "chat_edits_v1",
+        "task_sessions_v1",
+        "task_observations_v1",
+        "task_edits_v1",
+        "edit_overlap_decisions_v2",
+        "edit_overlaps_v1",
+        "edit_overlap_cursors_v1",
+        "edit_overlap_running_v1",
+        "overlap_schema",
+    ];
+
+    type DecisionRow = (i64, i64, String, String, String, i64);
+    type InForce = Option<(String, String, String)>;
+
+    fn stored(db: &Connection) -> (i64, Vec<DecisionRow>, Vec<InForce>, bool) {
+        let version = db
+            .query_row("SELECT version FROM overlap_schema", [], |row| row.get(0))
+            .unwrap();
+        let rows = db
+            .prepare(
+                "SELECT seq,overlap_seq,continues_task_id,decided_by,reason,decided_at_ms
+                 FROM edit_overlap_decisions_v2 ORDER BY seq",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let in_force = ["quest-a", "quest-d"]
+            .into_iter()
+            .flat_map(|task_id| overlaps_of(db, task_id).unwrap())
+            .map(|overlap| {
+                overlap
+                    .decision
+                    .map(|decision| (decision.continues, decision.decided_by, decision.reason))
+            })
+            .collect();
+        let is_old_table_kept = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='edit_overlap_decisions_v1')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (version, rows, in_force, is_old_table_kept)
+    }
+
+    #[test]
+    fn decisions_stored_before_the_owner_could_overrule_move_to_the_new_table_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        drop(StateStore::open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        for table in TABLES_OF_THIS_MODULE {
+            db.execute_batch(&format!("DROP TABLE {table};")).unwrap();
+        }
+        for migration in &SCHEMA.migrations[..3] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "CREATE TABLE overlap_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);
+             INSERT INTO overlap_schema VALUES(1,3);
+             INSERT INTO edit_overlaps_v1(project_id,first_task_id,second_task_id,path,first_regions,second_regions,detected_at_ms)
+             VALUES('alpha','quest-a','quest-b','src/form.rs',NULL,NULL,1),
+                   ('alpha','quest-a','quest-c','src/form.rs',NULL,NULL,2),
+                   ('beta','quest-d','quest-e','notes.md',NULL,NULL,3);
+             INSERT INTO edit_overlap_decisions_v1(overlap_seq,continues_task_id,decided_by,reason,decided_at_ms)
+             VALUES(1,'quest-a','ceo','Quest A owns the form.',4),
+                   (3,'quest-e','owner','The owner chose E.',5);",
+        )
+        .unwrap();
+
+        drop(StateStore::open(&path).unwrap());
+        let migrated = stored(&db);
+        drop(StateStore::open(&path).unwrap());
+        let reopened = stored(&db);
+
+        let text = |value: &str| value.to_owned();
+        assert_eq!(migrated.0, SCHEMA.migrations.len() as i64);
+        assert_eq!(
+            migrated.1,
+            vec![
+                (
+                    1,
+                    1,
+                    text("quest-a"),
+                    text("ceo"),
+                    text("Quest A owns the form."),
+                    4
+                ),
+                (
+                    2,
+                    3,
+                    text("quest-e"),
+                    text("owner"),
+                    text("The owner chose E."),
+                    5
+                ),
+            ]
+        );
+        assert_eq!(
+            migrated.2,
+            vec![
+                Some((text("quest-a"), text("ceo"), text("Quest A owns the form."))),
+                None,
+                Some((text("quest-e"), text("owner"), text("The owner chose E."))),
+            ]
+        );
+        assert!(!migrated.3);
+        assert_eq!(reopened, migrated);
+    }
+}
