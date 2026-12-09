@@ -6,6 +6,7 @@ The owner set this scope on December 8, 2026 (US Central), replacing the Decembe
 On December 9 he narrowed two requirements for the 2.0 release: which agents must pass a live qualification, under B02, and when the macOS installer joins the stable release, under H05.
 The same day he moved the Redis context layer (D02 to D06, D08 and D09), mobile (H01 to H04) and the browser profile that keeps his sign-ins (E06) into 2.0, and named distributed execution for 2.1.
 The December 6 list had 79 gates; 65 of them are required for v2.0 and 14 are deferred until after the release.
+Two gates were added on December 9 for a goblin's own screen (E12 and E13), which makes 67 for v2.0.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -65,6 +66,7 @@ Every integration point is an open standard pinned to a version, and Goblins own
 | Streaming to the UI | AG-UI events | The mapping from ACP updates to AG-UI events, and replay |
 | Generated UI | A2UI | The allowlisted Goblins catalog |
 | Turn records | OpenTelemetry generative AI names | The local turn record and stall detection |
+| Computer use | Model Context Protocol tools through the engine's bridge, mobile-mcp for emulators | The goblin screen, the record of every action and the stop |
 | Terminals and processes | Herdr Core | Nothing |
 
 A pinned version moves only together with a passing qualification run, so an upstream change cannot break a working install.
@@ -84,7 +86,8 @@ Browser control in 2.0 is a connector like any other, Playwright MCP by default,
 Each project has its own browser profile, which keeps the owner's sign-ins between sessions, is never his own browser's profile and is never shared between projects.
 A goblin acts on a site in that browser only after the owner has allowed that site for that project, sign-in pages and password fields are the owner's to fill, and no goblin is ever handed a cookie, a stored sign-in or the profile's files.
 Neither needs a browser extension, and neither is treated as a security boundary.
-Control of the owner's whole desktop is after 2.0.
+A goblin's own screen is in 2.0: an application a goblin starts runs on a display of its own and never on the owner's.
+Control of the owner's own applications, with his permission for each application, is the first item for 2.1.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
 A per-use key such as OpenRouter is used through an agent that accepts any provider, and is never forced into an agent that runs on a subscription.
 A per-use key never runs a model above the owner's price ceiling unless he chose that model himself.
@@ -296,6 +299,12 @@ Test single-machine operation without Redis.
   Pictures, charts, tables and files a goblin produces open in their own tile, in both themes; drawing them in the stream is C03.
   Image editing stays after 2.0.
 - [ ] E10 Original Goblin art, light and dark themes, and reduced-motion support.
+- [ ] E12 A goblin screen: an application a goblin starts runs on a display of its own, shown live in a tile with take control, and never on the owner's screen.
+  A goblin starts its own build there, takes a picture, clicks and types, and the tile shows each action as it lands.
+  No goblin reaches another quest's screen or the owner's display, and a sandboxed goblin cannot start a Windows program.
+- [ ] E13 Computer use tools: a picture reaches the agent as an image, every action leaves a record with its picture under retention, and no uncertain action is repeated.
+  The qualification run records whether an agent takes a tool picture as an image, and an agent that does not gets no computer tools.
+  A sixth action in one second is refused, and pictures are deleted when their retention ends.
 - [ ] E11 Onboarding, alerts, settings and What's New.
   Provide one settings surface with all supported configuration routes, system diagnostics and contextual help.
   First launch is led by the CEO in three cards: agents, projects, and who runs the CEO.
@@ -470,6 +479,9 @@ Delivery:
 - G12 A project's feature map and a driver for it, built by a playbook.
 - G13 State charts of a project's own product, with a failing path shown.
 - G14 Rules proposed by the CEO from review findings.
+
+Computer use, the first item for 2.1:
+- Control of the owner's own applications on Windows, one card per application and project, with look, click and full tiers, a mark while a goblin acts and a stop at his first pointer move or key.
 
 Installation:
 - The macOS installer in the stable release, signed under the company's name, with its clean-machine install.
