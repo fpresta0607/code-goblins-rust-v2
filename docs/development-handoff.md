@@ -271,7 +271,8 @@ Required by the acceptance text with no work found: generated goblin names, the 
 
 ## Engine design for checks, rules, assignment and overlap
 
-Made from the code on December 8 by a read-only design pass; none of it is built.
+Made from the code on December 8 by a read-only design pass.
+Steps 1 to 4 (checks and rules) are built on `worktree-agent-a62b65a12082916c1` and in a fix round after two reviews, listed under work in flight; steps 5 to 8 (assignment and overlap) are not started.
 It rests on these facts.
 `checking.rs` defines the tiers and `decide`, and nothing at task creation calls it; `playbooks.rs` `instantiate` drops the playbook's tier and class.
 Every task runs plan, implement, verify and review with repairs capped at 3 (`tasks.rs`).
@@ -310,7 +311,9 @@ Assignment and overlap, a second worker, in four steps:
 The halves share only `TaskRequest.touches` and lines in the router.
 Pure functions that get an exhaustive bounded test: `claims_overlap`, `classify_rule_change`, `overlap_hold`, and that a tier never goes down.
 No new TLA+ model: admission runs in the scheduler's one transaction, and the once-only wake is the cursor protocol `CeoWake.tla` already models.
-Not established: whether real ACP adapters report a diff or a location for every write; whether goblins commit in their worktrees, on which the `commit` of a check depends; the engine has no feature map to read, so `features` in the rules file is a proposal; and the web app has no field for `assignment` yet.
+Established while building steps 1 to 4: goblins do not commit in their worktrees, because no stage prompt asks them to and the sandbox mounts the shared Git folder read-only.
+So a check carries `commit` only when the worktree was clean at HEAD, and the web contract takes `commit` as optional.
+Not established: whether real ACP adapters report a diff or a location for every write; the engine has no feature map to read, so `features` in the rules file is a proposal; and the web app has no field for `assignment` yet.
 
 ## Design for carrying V1 over
 
