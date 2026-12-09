@@ -328,7 +328,7 @@ try {
 
   const board = page.getByRole("region", { name: "Board", exact: true });
   await board.getByRole("button", { name: "New task", exact: true }).click();
-  await board.getByText(/A host login alone/).waitFor();
+  await board.getByText(/A login made outside Goblins is not visible there/).waitFor();
   await board.getByLabel("Task title", { exact: true }).fill("Build settings");
   await board
     .getByLabel("Task instruction", { exact: true })
