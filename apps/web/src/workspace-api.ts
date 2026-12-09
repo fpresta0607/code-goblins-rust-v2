@@ -7,7 +7,7 @@ import {
   type ResourceRequest,
   type Session,
 } from "./client";
-import type { StoredAttachment } from "./chat-attachments";
+import { fileNameHeader, type StoredAttachment } from "./chat-attachments";
 import { consumeJournalSse } from "./agui-observation";
 import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
 
@@ -761,9 +761,11 @@ export function createWorkspaceClient(token: string) {
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
     uploadAttachment: async (chat: string, operation: string, file: Blob, name: string): Promise<StoredAttachment> => {
       if (!token) throw new Error("Open Home from the running Goblins controller.");
+      const fileName = fileNameHeader(name);
+      if (fileName === null) throw new Error("a file name cannot hold a control character");
       const response = await fetch(`/v2/chats/${segment(chat)}/attachments/${segment(operation)}`, {
         method: "POST", body: file, cache: "no-store", redirect: "error",
-        headers: {"X-Goblins-Token":token,"Content-Type":"application/octet-stream","X-Goblins-File-Name":encodeURIComponent(name)},
+        headers: {"X-Goblins-Token":token,"Content-Type":"application/octet-stream","X-Goblins-File-Name":fileName},
       });
       const answer = await response.text();
       let value: unknown;

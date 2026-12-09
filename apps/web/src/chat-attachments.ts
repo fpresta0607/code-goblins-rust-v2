@@ -111,6 +111,12 @@ export function isUnserved(error: unknown): boolean {
   return loadableFromError(error).status === "unavailable";
 }
 
+export function fileNameHeader(name: string): string | null {
+  const bytes = new TextEncoder().encode(name);
+  if (bytes.some((byte) => byte < 0x20 || byte === 0x7f)) return null;
+  return Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+}
+
 export function attachmentNotice(error: unknown): AttachmentNotice {
   if (isUnserved(error)) return { text: "Attachments are not reported yet", tone: "muted" };
   return { text: `Not added: ${failureMessage(error)}`, tone: "danger" };

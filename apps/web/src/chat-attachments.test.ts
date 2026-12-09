@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS, attachmentNotice, createAttachmentStore, isLongPaste, isUnserved, pasteAction, readyIds, roomFor, type PasteAction, type StoredAttachment } from "./chat-attachments.ts";
+import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS, attachmentNotice, createAttachmentStore, fileNameHeader, isLongPaste, isUnserved, pasteAction, readyIds, roomFor, type PasteAction, type StoredAttachment } from "./chat-attachments.ts";
 import { ApiError } from "./client.ts";
 import type { PreferenceStorage } from "./shell/preferences.ts";
 
@@ -162,3 +162,16 @@ for (const [name, clip, expected] of PASTES) {
     assert.equal(pasteAction(clip), expected);
   });
 }
+
+test("a file name travels in a header as its UTF-8 bytes", () => {
+  assert.equal(fileNameHeader("notes.md"), "notes.md");
+  assert.equal(fileNameHeader("caf\u00e9 one.md"), "caf\u00c3\u00a9 one.md");
+  assert.equal(fileNameHeader("\u65e5.md"), "\u00e6\u0097\u00a5.md");
+});
+
+test("a file name with a control character has no header form", () => {
+  assert.equal(fileNameHeader("line\nbreak.md"), null);
+  assert.equal(fileNameHeader("nul\u0000.md"), null);
+  assert.equal(fileNameHeader("tab\there.md"), null);
+  assert.equal(fileNameHeader("delete\u007f.md"), null);
+});

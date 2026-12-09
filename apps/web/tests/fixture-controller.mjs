@@ -1079,7 +1079,7 @@ export function createFixtureController() {
           const id = createHash("sha256").update(bytes).digest("hex");
           const isPicture = bytes.subarray(1, 4).toString("latin1") === "PNG" || (bytes[0] === 0xff && bytes[1] === 0xd8);
           const kind = isPicture ? "image" : bytes.includes(0) ? "file" : "text";
-          const name = decodeURIComponent(request.headers()["x-goblins-file-name"]);
+          const name = request.headers()["x-goblins-file-name"];
           fixture.attachmentUploads.push({ chat: parts[3], operation: parts[5], id, name, text: kind === "text" ? bytes.toString("utf8") : null });
           value = { attachment: { id, name, kind, bytes: bytes.byteLength, created_at_ms: 0 } };
         } else if (parts[2] === "chats" && parts[4] === "queue" && method === "POST") {
