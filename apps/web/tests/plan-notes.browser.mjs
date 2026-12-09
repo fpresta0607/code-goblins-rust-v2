@@ -11,6 +11,7 @@ const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const OPERATION_ID = /^operation-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLLED = { timeout: 15_000 };
+const PICTURE_ROUTE = /\/v2\/projects\/[^/]+\/image\?/;
 
 const fixture = fixtureFor("reviewing-plan");
 const { requests } = fixture;
@@ -54,7 +55,7 @@ function outsideViewport() {
 }
 
 function hasLoaded() {
-  return ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^(?:Loading|Opening)/.test(line.textContent.trim()));
+  return ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^(?:Loading|Opening)\b/.test(line.textContent.trim()));
 }
 
 function wordCenter(textField, word) {
@@ -263,6 +264,17 @@ try {
   ]);
   assert.deepEqual(lastPoint, { anchor: { kind: "point", component_id: "banner:1", x: lastPoint.anchor.x, y: lastPoint.anchor.y }, text: "Not over the face." });
   assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "revising");
+  const heldPictures = [];
+  await page.route(PICTURE_ROUTE, (route) => void heldPictures.push(route));
+  await page.setViewportSize(PHONE);
+  await expect(crew).toHaveCount(0);
+  await expect(card.getByRole("status").filter({ hasText: /^Loading$/ })).toBeVisible();
+  assert.equal(await page.evaluate(hasLoaded), false, "a review waits while the redrawn card's picture is still on its way");
+  await page.unroute(PICTURE_ROUTE);
+  await Promise.all(heldPictures.map((route) => route.fallback()));
+  await page.waitForFunction(hasLoaded);
+  await page.setViewportSize(DESKTOP);
+  await expect(crew).toHaveCount(1);
   await review("plan-notes-sent");
 
   propose("receipt", "Receipt banner", 1);
