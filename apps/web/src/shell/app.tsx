@@ -8,6 +8,7 @@ import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
+import { windowTitle } from "./attention-model";
 import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { CopiedNote } from "./copied-note";
@@ -96,6 +97,14 @@ export function ShellApp() {
   });
 
   const { queue } = decisions;
+  const waitingCount = away.isSilencing ? 0 : queue.length;
+  useEffect(() => {
+    document.title = windowTitle(waitingCount);
+    return () => {
+      document.title = windowTitle(0);
+    };
+  }, [waitingCount]);
+
   const isCommandCenterOpen = tiles.tiles.some((tile) => tile.content.kind === "command-center");
   useEffect(() => {
     if (!isCommandCenterOpen) return;
@@ -153,7 +162,7 @@ export function ShellApp() {
     crew,
     crewSources,
     decisions,
-    waitingCount: away.isSilencing ? 0 : queue.length,
+    waitingCount,
     away,
     theme,
     setTheme: (next) => {
