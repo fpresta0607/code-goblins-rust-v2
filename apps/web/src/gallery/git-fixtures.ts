@@ -3,6 +3,7 @@ import type { ChangeRowView, DiffLine, FileDiffView, HistoryRowView, NoteView } 
 
 const NOW = Date.UTC(2026, 11, 8, 12);
 const HOUR = 3_600_000;
+const GOBLINS = [{ id: "fix-chat", name: "Pip" }];
 const DIFF = [
   "diff --git a/src/auth/session.rs b/src/auth/session.rs",
   "--- a/src/auth/session.rs",
@@ -35,8 +36,8 @@ export const FLOW_ROW: ChangeRowView = CHANGE_ROWS[3];
 export const SESSION_LINES: readonly DiffLine[] = VIEWS[0].diff?.lines ?? [];
 
 export const HISTORY_ROWS: readonly HistoryRowView[] = [
-  historyRow({ id: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", subject: "Read the token expiry once", author: "Pip", committed_at_ms: NOW - 2 * HOUR }, NOW),
-  historyRow({ id: "9c1e44b0a7d2f5e8c3b6a9d0e1f2a3b4c5d6e7f8", subject: "Start the login timeout fix", author: "Moss", committed_at_ms: NOW - 26 * HOUR }, NOW),
+  historyRow({ id: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", subject: "Read the token expiry once", author: "goblins-bot", chat_id: "fix-chat", committed_at_ms: NOW - 2 * HOUR }, NOW, GOBLINS),
+  historyRow({ id: "9c1e44b0a7d2f5e8c3b6a9d0e1f2a3b4c5d6e7f8", subject: "Start the login timeout fix", author: "Moss", committed_at_ms: NOW - 26 * HOUR }, NOW, GOBLINS),
 ];
 
 export const COMMIT_FILES: readonly FileDiffView[] = fileDiffViews(parseDiff(DIFF));

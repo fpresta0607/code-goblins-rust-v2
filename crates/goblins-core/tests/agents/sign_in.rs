@@ -15,6 +15,21 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_first_install_that_needs_a_sign_in_tells_routing_so() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+
+    let snapshot = fixture.catalog.catalog().await.unwrap();
+
+    let readiness = &snapshot.agents["fixture-agent"];
+    assert!(!readiness.ready);
+    assert!(
+        readiness.reason.contains("needs a sign-in"),
+        "{}",
+        readiness.reason
+    );
+}
+
+#[tokio::test]
 async fn the_agents_own_method_signs_it_in_and_a_session_then_proves_it() {
     let fixture = Fixture::signed_out("agent-auth").await;
 

@@ -27,7 +27,7 @@ export type CommitRecord = z.infer<typeof commitRecordSchema>;
 export type ShipRecord = z.infer<typeof shipRecordSchema>;
 export type MergeRecord = z.infer<typeof mergeRecordSchema>;
 
-const historyCommitSchema = z.object({ id: commitHash, subject: z.string(), author: z.string().min(1), committed_at_ms: timestamp });
+const historyCommitSchema = z.object({ id: commitHash, subject: z.string(), author: z.string().min(1), chat_id: id.nullish(), committed_at_ms: timestamp });
 const historySchema = z.object({ commits: z.array(historyCommitSchema), truncated: z.boolean() });
 const commitDiffSchema = z.object({ commit: historyCommitSchema, diff: z.string(), truncated: z.boolean() });
 export type HistoryCommit = z.infer<typeof historyCommitSchema>;

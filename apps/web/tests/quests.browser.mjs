@@ -20,7 +20,7 @@ fixture.question.answer = { kind: "skip" };
 fixture.isScriptingTurns = true;
 
 const turn = (id, state) => ({ id, session_id: `${id}-session`, state, text: "", created_at_ms: 1, updated_at_ms: 1 });
-const chat = (id, kind, state) => ({ id, title: id, kind, cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: Date.now(), turns: [turn(`${id}-turn`, state)], takeovers: [] });
+const chat = (id, name, kind, state) => ({ id, name, title: id, kind, cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: Date.now(), turns: [turn(`${id}-turn`, state)], takeovers: [] });
 const task = (id, title, parts) => ({
   id,
   project_id: "atlas",
@@ -46,16 +46,16 @@ const ran = (id, name, summary, evidence) => ({ id, name, result: "passed", summ
 const notRun = (id, name, stepId) => ({ id, name, result: "not_run", ran_by: { kind: "goblin", step_id: stepId } });
 
 chats.push(
-  { ...chat("ceo-chat", "claude_code", "completed"), title: "Goblin CEO", turns: [{ ...turn("ceo-startup-v1", "completed"), text: "Start the workshop." }] },
-  chat("planner-chat", "claude_code", "completed"),
-  chat("pip-chat", "codex", "completed"),
-  chat("moss-chat", "claude_code", "running"),
-  chat("checkout-plan", "codex", "completed"),
-  chat("checkout-build", "codex", "completed"),
-  chat("export-plan", "codex", "queued"),
-  chat("studio-plan", "codex", "running"),
-  chat("ghost-plan", "codex", "running"),
-  chat("polish-plan", "codex", "completed"),
+  { ...chat("ceo-chat", null, "claude_code", "completed"), title: "Goblin CEO", turns: [{ ...turn("ceo-startup-v1", "completed"), text: "Start the workshop." }] },
+  chat("planner-chat", "Iris", "claude_code", "completed"),
+  chat("pip-chat", "Pip", "codex", "completed"),
+  chat("moss-chat", "Moss", "claude_code", "running"),
+  chat("checkout-plan", "Hazel", "codex", "completed"),
+  chat("checkout-build", "Rollo", "codex", "completed"),
+  chat("export-plan", "Fern", "codex", "queued"),
+  chat("studio-plan", "Otis", "codex", "running"),
+  chat("ghost-plan", null, "codex", "running"),
+  chat("polish-plan", null, "codex", "completed"),
 );
 fixture.ceoFixture = { project_id: "atlas", chat_id: "ceo-chat" };
 fixture.turnEvents.set("ceo-startup-v1", [{ seq: 1, turn_id: "ceo-startup-v1", kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
@@ -267,13 +267,16 @@ try {
   await expect(tile.locator('[data-feature="quest-project"]').getByRole("button", { name: /^Rename the exports/ })).toHaveCount(0);
   assert.ok((await box(ghost)).y > (await box(projectGroup("Atlas"))).y, "a quest whose project the engine does not report goes last");
 
-  await expect(questRow("Login timeout fix")).toContainText("Reviewer");
+  await expect(questRow("Login timeout fix")).toContainText("Moss");
   await expect(questRow("Login timeout fix")).not.toContainText("Atlas");
+  await expect(questRow("Login timeout fix")).toHaveAccessibleName("Login timeout fix, Moss, Reviewer, working");
+  await expect(questRow("Rename the exports")).toContainText("Planner");
   await expect(questRow("Export speed")).toContainText("Waiting for 2 GiB of available capacity.");
   await expect(questRow("Show the retry banner")).toContainText("waiting for recorded Ready dependencies");
   await expect(questRow("Polish the footer").getByRole("img", { name: "waiting", exact: true })).toBeVisible();
   await expect(questRow("Polish the footer")).toContainText("Builder");
-  await expect(questRow("Checkout retry")).toContainText("Tester");
+  await expect(questRow("Checkout retry")).toContainText("Rollo");
+  await expect(questRow("Checkout retry")).toHaveAccessibleName("Checkout retry, Rollo, Tester, failed");
   await expect(questRow("Write the release notes")).toContainText("Goblin");
   await expect(questRow("Polish the footer")).not.toContainText("waiting");
 
@@ -306,8 +309,12 @@ try {
   await expect(linesInto("Test").first()).toHaveAttribute("data-reached", "false");
   await expect(map.locator("i.stage-line").first()).toHaveCSS("transition-duration", "0.18s");
 
+  await expect(stage("Review")).toHaveAccessibleName(/^Review .*Moss the reviewer/);
+  await expect(stage("Plan")).toHaveAccessibleName(/Iris the planner/);
+  await expect(stage("Test")).not.toHaveAccessibleName(/the tester/);
   const reviewChecks = tile.getByRole("group", { name: "Review checks", exact: true });
-  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Run by the reviewer on commit 4f2a91c");
+  await expect(reviewChecks.locator("div").first()).toContainText("Moss the reviewer");
+  await expect(reviewChecks.getByRole("button", { name: /^Review/ })).toContainText("Run by Moss on commit 4f2a91c");
   await expect(reviewChecks.getByText("Security review", { exact: true })).toBeVisible();
   await expect(reviewChecks.getByRole("button", { name: /^Security review/ })).toHaveCount(0);
 

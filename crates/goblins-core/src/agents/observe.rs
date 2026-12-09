@@ -5,7 +5,7 @@
 
 use super::{
     AgentFailure, AgentService, AgentState, AgentStatus, Event, FailureCategory, Result,
-    TurnOutcome, safe_id,
+    TurnOutcome, life, safe_id,
 };
 use crate::{harness::FinishedTurn, state::now_ms};
 use rusqlite::params;
@@ -156,21 +156,25 @@ impl AgentService {
                 }
                 None => TurnOutcome::Completed,
             };
-            self.record_event(status, &Event::TurnEnded { version, outcome })
-                .await?;
+            self.record_event(
+                &agent_id,
+                &status.name,
+                &Event::TurnEnded { version, outcome },
+            )
+            .await?;
         }
         Ok(())
     }
 
-    /// Probe an agent whose usage limit was stated to end at a time that has
-    /// now passed. A probe sends no prompt, so it cannot hit the limit again.
-    async fn probe_after_limit(&self, status: &AgentStatus) -> Result<()> {
-        let due = status.state == AgentState::Failed
+    /// Probe an agent whose stated usage limit has passed, or a new version in
+    /// doubt. A probe sends no prompt, so it cannot hit the limit again.
+    async fn probe_when_due(&self, status: &AgentStatus) -> Result<()> {
+        let limit_passed = status.state == AgentState::Failed
             && status.reason.as_ref().is_some_and(|reason| {
                 reason.category == FailureCategory::UsageLimit
                     && reason.retry_at_ms.is_some_and(|at| at <= now_ms())
             });
-        if due {
+        if limit_passed || life::in_doubt(status) {
             self.probe_locked(&status.id).await?;
         }
         Ok(())
@@ -194,7 +198,7 @@ impl AgentService {
     }
 
     async fn look_after(&self, status: &AgentStatus) -> Result<()> {
-        self.probe_after_limit(status).await?;
+        self.probe_when_due(status).await?;
         self.finish_update(&status.id).await?;
         self.finish_login(&status.id).await
     }

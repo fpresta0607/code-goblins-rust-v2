@@ -387,7 +387,9 @@ impl AgentService {
             .store(seen, std::sync::atomic::Ordering::Release);
         service.fail_interrupted_installs().await?;
         for status in service.statuses().await? {
-            service.record_event(status, &Event::Restart).await?;
+            service
+                .record_event(&status.id, &status.name, &Event::Restart)
+                .await?;
         }
         service.publish().await?;
         Ok(Arc::new(service))
@@ -427,12 +429,14 @@ impl AgentService {
                 .as_ref()
                 .map(|reason| format!(": {}", reason.message))
                 .unwrap_or_default();
-            let reason = match (status.state, &record) {
-                (_, None) => "the agent has no installed version that passed a probe".into(),
-                (AgentState::Ready, _) => String::new(),
-                (AgentState::NeedsSignIn, _) => format!("the agent needs a sign-in{words}"),
-                (AgentState::Failed, _) => format!("the agent failed its last check{words}"),
-                (AgentState::Installed | AgentState::NotInstalled, _) => {
+            let reason = match status.state {
+                AgentState::NeedsSignIn => format!("the agent needs a sign-in{words}"),
+                AgentState::Failed => format!("the agent failed its last check{words}"),
+                AgentState::Ready if record.is_some() => String::new(),
+                AgentState::Ready => {
+                    "the agent has no installed version that passed a probe".into()
+                }
+                AgentState::Installed | AgentState::NotInstalled => {
                     "the agent has not passed a probe yet".into()
                 }
             };
@@ -450,13 +454,11 @@ impl AgentService {
         Ok(())
     }
 
-    async fn record_event(&self, status: AgentStatus, event: &Event) -> Result<AgentStatus> {
+    async fn record_event(&self, agent_id: &str, name: &str, event: &Event) -> Result<AgentStatus> {
+        let status = self.status_or_fresh(agent_id, name).await?;
         let mut next = life::next(&status, event, now_ms());
-        if let Some(stored) = self.load_status(&status.id).await? {
-            next.updated_at_ms = stored.updated_at_ms;
-            if serde_json::to_value(&next)? == serde_json::to_value(&stored)? {
-                return Ok(next);
-            }
+        if serde_json::to_value(&next)? == serde_json::to_value(&status)? {
+            return Ok(next);
         }
         next.updated_at_ms = now_ms();
         self.save_status(&next).await?;
@@ -465,17 +467,20 @@ impl AgentService {
 
     async fn probed(
         &self,
-        status: AgentStatus,
         record: InstallRecord,
         outcome: probe::Negotiation,
     ) -> Result<AgentStatus> {
-        let version = record.version.clone();
+        let (agent_id, name, version) = (
+            record.agent_id.clone(),
+            record.name.clone(),
+            record.version.clone(),
+        );
         self.keep_probe(record, &outcome).await?;
         let event = Event::Probed {
             version,
             finding: outcome.finding,
         };
-        self.record_event(status, &event).await
+        self.record_event(&agent_id, &name, &event).await
     }
 
     /// Probe the active version on demand: `initialize` and a session setup,
@@ -494,7 +499,7 @@ impl AgentService {
         {
             return Ok(signed);
         }
-        self.probed(status, record, outcome).await
+        self.probed(record, outcome).await
     }
 
     /// An agent's status and the install record of the version it runs.
@@ -543,12 +548,20 @@ impl AgentService {
                 .await
                 .map_err(|error| AgentError::Other(error.into()))?
         };
-        let unchanged = match (&record.digest, &found) {
-            (Some(expected), Ok(found)) => expected == found,
-            (None, Ok(_)) => true,
-            (_, Err(_)) => false,
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
+                return Ok(probe::Negotiation::failed(
+                    FailureCategory::NotInstalled,
+                    &format!("the installed files could not be read: {error}"),
+                ));
+            }
         };
-        if !unchanged {
+        if record
+            .digest
+            .as_ref()
+            .is_some_and(|expected| *expected != found)
+        {
             return Ok(probe::Negotiation::failed(
                 FailureCategory::NotInstalled,
                 "the installed files are not the ones that were installed; install the agent again",
@@ -560,7 +573,7 @@ impl AgentService {
             .environment
             .agent_environment(&record.agent_id, candidate_key)
             .await?;
-        Ok(probe::negotiate(
+        let mut negotiation = probe::negotiate(
             &probe::Launch {
                 program,
                 arguments: &record.arguments,
@@ -571,7 +584,9 @@ impl AgentService {
             self.config.probe_timeout,
             authenticate,
         )
-        .await)
+        .await;
+        negotiation.digest = Some(found);
+        Ok(negotiation)
     }
 
     /// Keep what a probe found about one version: its report, when it was
@@ -584,12 +599,8 @@ impl AgentService {
         if outcome.report.is_some() {
             record.report = outcome.report.clone();
         }
-        if record.digest.is_none() && record.state == InstallState::Installed {
-            let directory = record.directory.clone();
-            record.digest = tokio::task::spawn_blocking(move || install::tree_digest(&directory))
-                .await
-                .map_err(|error| AgentError::Other(error.into()))?
-                .ok();
+        if record.digest.is_none() {
+            record.digest = outcome.digest.clone();
         }
         record.probed_at_ms = Some(now_ms());
         self.save_install(&record, "probe", json!({"state": outcome.state()}))
@@ -836,11 +847,10 @@ impl AgentService {
             return self.probe_locked(agent_id).await;
         }
         let record = self.install_version(agent, registry).await?;
-        let status = self.status_or_fresh(agent_id, &agent.name).await?;
         let installed = Event::Installed {
             version: record.version,
         };
-        self.record_event(status, &installed).await?;
+        self.record_event(agent_id, &agent.name, &installed).await?;
         // A newly installed agent is probed before it can be given work.
         self.probe_locked(agent_id).await
     }
@@ -893,17 +903,8 @@ impl AgentService {
             .await?;
         let staging = home.join(format!(".staging-{}", Uuid::new_v4()));
         private_dir(&staging)?;
-        let fetched = match tokio::time::timeout(
-            self.config.install_timeout,
-            install::fetch(&self.config, &plan, &agent.version, &staging),
-        )
-        .await
-        {
-            Ok(fetched) => fetched,
-            Err(_) => Err(AgentError::Install(
-                "the install ran out of time and was stopped".into(),
-            )),
-        };
+        let deadline = tokio::time::Instant::now() + self.config.install_timeout;
+        let fetched = install::fetch(&self.config, &plan, &agent.version, &staging, deadline).await;
         let placed = fetched.and_then(|fetched| {
             // A folder left here was never recorded as installed, or its program is gone.
             install::remove(&directory)?;
@@ -953,12 +954,12 @@ impl AgentService {
         record.finished_at_ms = Some(now_ms());
         self.save_install(record, "install.failed", json!({"error": message}))
             .await?;
-        let status = self.status_or_fresh(&record.agent_id, &record.name).await?;
         let event = Event::InstallFailed {
             version: record.version.clone(),
-            reason: AgentFailure::new(FailureCategory::InstallFailed, message),
+            reason: AgentFailure::stated(FailureCategory::InstallFailed, message),
         };
-        self.record_event(status, &event).await?;
+        self.record_event(&record.agent_id, &record.name, &event)
+            .await?;
         Ok(())
     }
 

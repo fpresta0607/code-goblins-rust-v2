@@ -24,6 +24,7 @@ export type QuestStageView = {
   id: string;
   name: string;
   persona: string;
+  goblin?: string;
   state: GoblinState;
   isReached: boolean;
   checks: Loadable<readonly QuestCheckView[]>;
@@ -40,6 +41,7 @@ export type QuestRowView = {
   persona: string;
   state: GoblinState;
   title: string;
+  label?: string;
   detail: ReactNode;
 };
 

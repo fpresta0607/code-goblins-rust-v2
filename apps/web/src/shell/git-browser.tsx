@@ -23,7 +23,7 @@ import { useServedPoll } from "./use-served-poll";
 const CHANGES_POLL_MS = 5000;
 
 export function GitBrowser({ tileId, project, selection }: { tileId: string; project: Project; selection: GitSelection | null }) {
-  const { token, tiles } = useShell();
+  const { token, tiles, chats } = useShell();
   const client = useMemo(() => createProjectClient(token), [token]);
   const work = useServedPoll(async (signal) => {
     const [changes, gates] = await Promise.all([client.changes(project.id, signal), client.gates(project.id, signal)]);
@@ -92,7 +92,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
               )
             }
             outcome={delivery.outcome}
-            history={mapLoadable(history.state, (list) => list.commits.map((item) => historyRow(item, Date.now())))}
+            history={mapLoadable(history.state, (list) => list.commits.map((item) => historyRow(item, Date.now(), chats)))}
             selectedCommit={commit?.id ?? null}
             onSelectChange={(path) => select({ kind: "change", path })}
             onSelectCommit={(id) => select({ kind: "commit", id })}
@@ -114,7 +114,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
               onRetry={isNewFile ? newFile.reload : work.refresh}
             />
           ) : commit ? (
-            <CommitDetail row={historyRow(commit, Date.now())} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
+            <CommitDetail row={historyRow(commit, Date.now(), chats)} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
           ) : (
             <div className="px-4 pt-2">
               <StateLine kind="note" text="Nothing open" />

@@ -145,6 +145,61 @@ pub async fn question(state: &Path, command: QuestionCommand) -> Result<()> {
 }
 
 #[derive(Subcommand)]
+pub enum AwayCommand {
+    #[command(about = "Show whether Away is on, off, turning off or cannot be read")]
+    Status,
+    #[command(about = "Turn Away on from this terminal")]
+    On,
+    #[command(
+        about = "Turn Away off from this terminal once its return report is saved; this also resets a switch that cannot be read"
+    )]
+    Off,
+    #[command(about = "Show the latest saved return report, or the one for a stretch")]
+    Report {
+        #[arg(long)]
+        stretch: Option<String>,
+    },
+    #[command(about = "Ask the CEO, once, to reconsider a decision it made while Away was on")]
+    Change {
+        decision: i64,
+        #[arg(long)]
+        text: String,
+    },
+}
+
+pub async fn away(state: &Path, command: AwayCommand) -> Result<()> {
+    let value = match command {
+        AwayCommand::Status => call(state, "GET", "/v2/away", None).await?,
+        AwayCommand::On => call(state, "POST", "/v2/away/on", None).await?,
+        AwayCommand::Off => call(state, "POST", "/v2/away/off", None).await?,
+        AwayCommand::Report { stretch: None } => {
+            call(state, "GET", "/v2/away/report", None).await?
+        }
+        AwayCommand::Report {
+            stretch: Some(stretch),
+        } => {
+            call(
+                state,
+                "GET",
+                &format!("/v2/away/report?stretch_id={}", safe_id(&stretch)?),
+                None,
+            )
+            .await?
+        }
+        AwayCommand::Change { decision, text } => {
+            call(
+                state,
+                "POST",
+                &format!("/v2/away/decisions/{decision}/change"),
+                Some(json!({"text":text})),
+            )
+            .await?
+        }
+    };
+    show(value)
+}
+
+#[derive(Subcommand)]
 pub enum CatalogCommand {
     /// Export the editable catalog and its revision. A file is never overwritten.
     Export {

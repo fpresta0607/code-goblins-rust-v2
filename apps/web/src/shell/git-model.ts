@@ -252,9 +252,14 @@ export function deliveryRefusal(message: string): string {
   return DELIVERY_REFUSALS.find(([phrase]) => message.includes(phrase))?.[1] ?? message;
 }
 
-export function historyRow(commit: { id: string; subject: string; author: string; committed_at_ms: number }, nowMs: number): HistoryRowView {
+export function historyRow(
+  commit: { id: string; subject: string; author: string; chat_id?: string | null; committed_at_ms: number },
+  nowMs: number,
+  chats: readonly { id: string; name?: string | null }[],
+): HistoryRowView {
   const age = formatAge(commit.committed_at_ms, nowMs);
-  return { id: commit.id, subject: commit.subject || "No message", shortId: commit.id.slice(0, 7), author: commit.author, age: age === "now" ? "just now" : `${age} ago` };
+  const goblinName = commit.chat_id ? chats.find((chat) => chat.id === commit.chat_id)?.name : null;
+  return { id: commit.id, subject: commit.subject || "No message", shortId: commit.id.slice(0, 7), author: goblinName || commit.author, age: age === "now" ? "just now" : `${age} ago` };
 }
 
 export function deliveryStep(

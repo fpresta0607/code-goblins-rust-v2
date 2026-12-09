@@ -3,7 +3,7 @@ import { chatContext } from "../chat-usage";
 import { Icon } from "../Icon";
 import { monthName, monthOf } from "../ui/figure-format";
 import { UsageLive } from "../ui/usage/usage-live";
-import { memberForChat } from "./crew-model";
+import { memberForChat, nameOrRole } from "./crew-model";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
@@ -13,7 +13,7 @@ export function UsageTile({ tileId, chatId }: { tileId: string; chatId: string |
     () =>
       chats.flatMap((chat) => {
         const member = memberForChat(chat.id, crewSources);
-        const context = member && chatContext({ chatId: chat.id, quest: member.title, goblinName: member.roleName, persona: member.persona }, chat.usage);
+        const context = member && chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage);
         return context ? [context] : [];
       }),
     [chats, crewSources],

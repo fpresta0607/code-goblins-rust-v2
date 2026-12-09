@@ -369,6 +369,7 @@ Finished tasks, sessions, journals and turn folders are archived on a schedule, 
 The database file is owner-only wherever the controller is started.
 No unsupported native Windows or platform claim.
 Require platform-specific signing and release checks for every distributed artifact.
+Every installer carries the company's name and never a person's: a stable release is refused when the Mac signing identity does not name the same organisation as the Windows publisher.
 Publication needs the owner's explicit approval at that time.
 The app checks for a signed update, and Settings offers it as one press: it waits for running quests or carries them across, keeps the previous version, and rolls back if the new one does not start.
 The installer and updater also check Herdr Core and Chrome, and offer the same one press when either is out of date.

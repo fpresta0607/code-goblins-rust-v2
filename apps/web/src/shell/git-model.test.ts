@@ -187,11 +187,25 @@ for (const [message, words] of DELIVERY_REFUSAL_CASES) {
 }
 
 test("a history row shows the short commit, who made it and how long ago", () => {
-  const commit = { id: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", subject: "Fix the login refresh", author: "Pip", committed_at_ms: 0 };
-  assert.deepEqual(historyRow(commit, 2 * 3_600_000), { id: commit.id, subject: "Fix the login refresh", shortId: "4f2a91c", author: "Pip", age: "2h ago" });
-  assert.equal(historyRow({ ...commit, subject: "" }, 0).subject, "No message");
-  assert.equal(historyRow(commit, 0).age, "just now");
+  const commit = { id: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", subject: "Fix the login refresh", author: "Ada Example", committed_at_ms: 0 };
+  assert.deepEqual(historyRow(commit, 2 * 3_600_000, []), { id: commit.id, subject: "Fix the login refresh", shortId: "4f2a91c", author: "Ada Example", age: "2h ago" });
+  assert.equal(historyRow({ ...commit, subject: "" }, 0, []).subject, "No message");
+  assert.equal(historyRow(commit, 0, []).age, "just now");
 });
+
+const AUTHOR_CASES: readonly { name: string; chatId: string | null; chats: readonly { id: string; name?: string | null }[]; author: string }[] = [
+  { name: "a commit a named goblin made shows the goblin's name", chatId: "fix-chat", chats: [{ id: "fix-chat", name: "Pip" }], author: "Pip" },
+  { name: "a commit whose goblin has no name yet shows the author", chatId: "fix-chat", chats: [{ id: "fix-chat", name: null }], author: "goblins-bot" },
+  { name: "a commit whose goblin is gone shows the author", chatId: "gone-chat", chats: [{ id: "fix-chat", name: "Pip" }], author: "goblins-bot" },
+  { name: "a commit no goblin made shows the author", chatId: null, chats: [{ id: "fix-chat", name: "Pip" }], author: "goblins-bot" },
+];
+
+for (const { name, chatId, chats, author } of AUTHOR_CASES) {
+  test(name, () => {
+    const commit = { id: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", subject: "Fix", author: "goblins-bot", chat_id: chatId, committed_at_ms: 0 };
+    assert.equal(historyRow(commit, 0, chats).author, author);
+  });
+}
 
 const HEAD = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
 const OLD_HEAD = "1111111aaaaaaa";

@@ -2,9 +2,9 @@ import type { CrewMember } from "./crew-model.ts";
 import { byRelevance } from "./files-model.ts";
 
 export type LauncherTool = "settings" | "usage" | "help" | "quests" | "files" | "git";
-export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: LauncherTool };
 export type NamedFileList = { projectId: string; projectName: string; paths: readonly string[] };
 export type FileResult = { projectId: string; projectName: string; path: string };
+export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: "file"; file: FileResult } | { kind: LauncherTool };
 
 export const SUGGESTION_COUNT = 3;
 export const FILE_RESULT_COUNT = 5;
@@ -23,17 +23,26 @@ function hasSession(member: CrewMember): member is CrewMember & { chatId: string
 }
 
 function matches(member: CrewMember, query: string): boolean {
-  return [member.title, member.roleName, member.repository ?? "", member.harness ?? ""].some((field) => field.toLowerCase().includes(query));
+  return [member.title, member.goblinName ?? "", member.roleName, member.repository ?? "", member.harness ?? ""].some((field) => field.toLowerCase().includes(query));
 }
 
-export function launcherResults(query: string, crew: readonly CrewMember[], everyone: readonly CrewMember[], isListingAll: boolean): LauncherResult[] {
+export function launcherResults(
+  query: string,
+  crew: readonly CrewMember[],
+  everyone: readonly CrewMember[],
+  isListingAll: boolean,
+  files: readonly FileResult[] = [],
+): LauncherResult[] {
   const search = query.trim().toLowerCase();
   const goblin = (member: CrewMember & { chatId: string }): LauncherResult => ({ kind: "goblin", member });
   if (!search) return (isListingAll ? everyone : crew.slice(0, SUGGESTION_COUNT)).filter(hasSession).map(goblin);
-  const found: LauncherResult[] = everyone
-    .filter(hasSession)
-    .filter((member) => matches(member, search))
-    .map(goblin);
+  const found: LauncherResult[] = [
+    ...everyone
+      .filter(hasSession)
+      .filter((member) => matches(member, search))
+      .map(goblin),
+    ...files.map((file): LauncherResult => ({ kind: "file", file })),
+  ];
   for (const tool of TOOL_WORDS) {
     if (tool.words.includes(search)) found.push({ kind: tool.kind });
   }

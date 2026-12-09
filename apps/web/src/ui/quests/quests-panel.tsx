@@ -28,6 +28,7 @@ export function QuestsPanel({ groups, openQuestId, openQuest, failure, initialCh
           persona={quest.persona}
           state={quest.state}
           title={quest.title}
+          label={quest.label}
           detail={quest.detail}
           isOpen={isOpen}
           isExpanded={isOpen}

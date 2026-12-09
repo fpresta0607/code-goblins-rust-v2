@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     future::Future,
-    io::Read,
+    io::{Read, Seek},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
     pin::Pin,
@@ -24,7 +24,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command};
+use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command, time::Instant};
 
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 1024 * 1024;
@@ -78,6 +78,7 @@ fn public_address(address: IpAddr) -> bool {
                         || v6.is_unique_local()
                         || v6.is_unicast_link_local()
                         || segments[..2] == [0x64, 0xff9b]
+                        || segments[..2] == [0x2001, 0]
                         || segments[0] & 0xffc0 == 0xfec0)
                 }
             }
@@ -385,7 +386,8 @@ async fn package(
     let installed = manifest["version"].as_str().unwrap_or_default();
     if installed != version {
         return Err(AgentError::Install(format!(
-            "npm installed {name} {installed}, not the registry's version {version}"
+            "npm installed {name} {}, not the registry's version {version}",
+            plain(installed)
         )));
     }
     let unscoped = name.rsplit('/').next().unwrap_or(name);
@@ -404,12 +406,11 @@ async fn package(
     Ok(Path::new("node_modules").join(".bin").join(program))
 }
 
-fn sha256(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)?;
+fn sha256(reader: &mut impl Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             return Ok(hex::encode(hasher.finalize()));
         }
@@ -417,41 +418,53 @@ fn sha256(path: &Path) -> Result<String> {
     }
 }
 
-async fn archive(
-    config: &AgentConfig,
-    url: &str,
+fn checked_unpack(
+    download: &Path,
     expected: &str,
+    packing: Packing,
     staging: &Path,
+    deadline: std::time::Instant,
 ) -> Result<String> {
-    let download = staging.join(".download");
-    config
-        .fetch
-        .fetch(url, &download, MAX_ARCHIVE)
-        .await
-        .map_err(|error| {
-            AgentError::Install(format!(
-                "the archive could not be downloaded: {}",
-                plain(&error.to_string())
-            ))
-        })?;
-    let digest = {
-        let download = download.clone();
-        tokio::task::spawn_blocking(move || sha256(&download))
-            .await
-            .map_err(|error| AgentError::Other(error.into()))??
-    };
+    let mut file = std::fs::File::open(download)?;
+    let digest = sha256(&mut file)?;
     if !expected.eq_ignore_ascii_case(&digest) {
         return Err(AgentError::Install(format!(
             "the archive does not match the registry checksum: expected {expected}, downloaded {digest}"
         )));
     }
-    let packing = packing(url)?;
-    {
-        let (download, staging) = (download.clone(), staging.to_owned());
-        tokio::task::spawn_blocking(move || archive::unpack(packing, &download, &staging))
-            .await
-            .map_err(|error| AgentError::Other(error.into()))??;
+    file.rewind()?;
+    archive::unpack(packing, file, staging, deadline)?;
+    Ok(digest)
+}
+
+async fn archive(
+    config: &AgentConfig,
+    url: &str,
+    expected: &str,
+    staging: &Path,
+    deadline: Instant,
+) -> Result<String> {
+    let download = staging.join(".download");
+    match tokio::time::timeout_at(deadline, config.fetch.fetch(url, &download, MAX_ARCHIVE)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            return Err(AgentError::Install(format!(
+                "the archive could not be downloaded: {}",
+                plain(&error.to_string())
+            )));
+        }
+        Err(_) => return Err(AgentError::Install(archive::OUT_OF_TIME.into())),
     }
+    let packing = packing(url)?;
+    let digest = {
+        let (download, expected, staging) =
+            (download.clone(), expected.to_owned(), staging.to_owned());
+        tokio::task::spawn_blocking(move || {
+            checked_unpack(&download, &expected, packing, &staging, deadline.into_std())
+        })
+        .await
+        .map_err(|error| AgentError::Other(error.into()))??
+    };
     std::fs::remove_file(&download)?;
     Ok(digest)
 }
@@ -478,7 +491,8 @@ fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
             let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
             #[cfg(not(unix))]
             let mode = 0;
-            hasher.update(format!("file\0{relative}\0{mode:o}\0{}\0", sha256(&path)?));
+            let content = sha256(&mut std::fs::File::open(&path)?)?;
+            hasher.update(format!("file\0{relative}\0{mode:o}\0{content}\0"));
         } else {
             return Err(AgentError::Install(format!(
                 "the install folder holds a special file: {relative}"
@@ -550,16 +564,19 @@ pub(super) struct Fetched {
     pub checksum: Option<String>,
 }
 
-/// Bring the planned files into `staging`. The caller bounds the time.
+/// Bring the planned files into `staging`, and stop by `deadline`.
 pub(super) async fn fetch(
     config: &AgentConfig,
     plan: &Plan,
     version: &str,
     staging: &Path,
+    deadline: Instant,
 ) -> Result<Fetched> {
     match plan {
         Plan::Package { package: name, .. } => Ok(Fetched {
-            program: package(config, name, version, staging).await?,
+            program: tokio::time::timeout_at(deadline, package(config, name, version, staging))
+                .await
+                .map_err(|_| AgentError::Install(archive::OUT_OF_TIME.into()))??,
             checksum: None,
         }),
         Plan::Archive {
@@ -568,7 +585,7 @@ pub(super) async fn fetch(
             program,
             ..
         } => Ok(Fetched {
-            checksum: Some(archive(config, url, sha256, staging).await?),
+            checksum: Some(archive(config, url, sha256, staging, deadline).await?),
             program: program.clone(),
         }),
     }
@@ -591,6 +608,7 @@ mod tests {
             "https://[64:ff9b::7f00:1]/agent.tar.gz",
             "https://[64:ff9b:1::5db8:d822]/agent.tar.gz",
             "https://[2002:a00:8::1]/agent.tar.gz",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/agent.tar.gz",
             "https://[::127.0.0.1]/agent.tar.gz",
             "https://[fec0::1]/agent.tar.gz",
             "https://198.18.0.1/agent.tar.gz",

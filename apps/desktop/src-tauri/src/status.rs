@@ -75,42 +75,81 @@ impl Problem {
 pub mod page {
     use super::{Problem, Step};
 
-    const PAGE: &str = include_str!("../../offline/index.html");
+    pub const SHELL: &str = include_str!("../../offline/index.html");
+    pub const WINDOWS: &str = include_str!("../../offline/windows.html");
 
-    pub fn assert_shows_step(step: Step) {
+    pub fn assert_shows_step(page: &str, step: Step) {
         let block = format!("id=\"{}\">{}</p>", step.anchor, step.line);
-        assert!(PAGE.contains(&block), "offline page lacks {block}");
+        assert!(page.contains(&block), "offline page lacks {block}");
     }
 
-    pub fn assert_shows_problem(problem: &Problem) {
-        let block = format!(
-            "<section class=\"state problem\" id=\"{}\">",
+    fn block<'a>(page: &'a str, anchor: &str) -> &'a str {
+        let start = ["problem", "wait"]
+            .iter()
+            .find_map(|kind| {
+                page.find(&format!("<section class=\"state {kind}\" id=\"{anchor}\">"))
+            })
+            .unwrap_or_else(|| panic!("offline page lacks a block for {anchor}"));
+        let length = page[start..]
+            .find("</section>")
+            .unwrap_or_else(|| panic!("the block for {anchor} is not closed"));
+        &page[start..start + length]
+    }
+
+    pub fn assert_offers_the_owner_a_way_on(page: &str, problem: &Problem) {
+        let block = block(page, problem.anchor);
+        assert!(block.contains("<h3>"), "{} has no heading", problem.anchor);
+        assert!(
+            block.contains("class=\"action\"") || block.contains("<p>"),
+            "{} names nothing the owner can do",
             problem.anchor
         );
-        assert!(PAGE.contains(&block), "offline page lacks {block}");
+    }
+
+    pub fn assert_has_press(page: &str, problem: &Problem) {
+        assert!(
+            block(page, problem.anchor).contains("<a class=\"action\" href=\"retry\">"),
+            "{} offers no press",
+            problem.anchor
+        );
     }
 
     #[test]
-    fn the_page_has_a_block_for_every_shared_step_and_problem() {
-        for step in [Step::FINDING, Step::STARTING, Step::WAITING] {
-            assert_shows_step(step);
-        }
-        for problem in [
-            Problem::engine_files_missing(),
-            Problem::engine_unverified(),
-            Problem::start_failed(),
-            Problem::engine_exited(),
-            Problem::start_unconfirmed(),
-        ] {
-            assert_shows_problem(&problem);
+    fn both_pages_have_a_block_for_every_shared_step_and_problem() {
+        for page in [SHELL, WINDOWS] {
+            for step in [Step::FINDING, Step::STARTING, Step::WAITING] {
+                assert_shows_step(page, step);
+            }
+            for problem in [
+                Problem::engine_files_missing(),
+                Problem::engine_unverified(),
+                Problem::start_failed(),
+                Problem::engine_exited(),
+                Problem::start_unconfirmed(),
+            ] {
+                assert_offers_the_owner_a_way_on(page, &problem);
+            }
         }
     }
 
     #[test]
-    fn the_page_shows_one_block_at_a_time_and_stays_free_of_script() {
-        assert!(!PAGE.contains("<script"));
-        assert_eq!(PAGE.matches("class=\"default\"").count(), 1);
-        let last_block = PAGE.rfind("class=\"state").expect("state blocks");
-        assert!(PAGE.find("class=\"default\"").expect("default line") > last_block);
+    fn both_pages_show_one_block_at_a_time_and_stay_free_of_script() {
+        for page in [SHELL, WINDOWS] {
+            assert!(!page.contains("<script"));
+            assert_eq!(page.matches("class=\"default\"").count(), 1);
+            let last_block = page.rfind("class=\"state").expect("state blocks");
+            assert!(page.find("class=\"default\"").expect("default line") > last_block);
+        }
+    }
+
+    #[test]
+    fn the_windows_page_lists_six_groups_under_a_meter_of_six_blocks() {
+        let meter = WINDOWS
+            .split("<div class=\"meter\" aria-hidden=\"true\">")
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .expect("meter");
+        assert_eq!(meter.matches("<i></i>").count(), 6);
+        assert_eq!(WINDOWS.matches("<li>").count(), 6);
     }
 }

@@ -8,7 +8,7 @@ import { ResultRow } from "../ui/result-row";
 import { StateLine } from "../ui/state-line";
 import { useLoadable } from "../ui/use-loadable";
 import { CrewDetail } from "./crew-detail";
-import { memberForChat, type CrewMember } from "./crew-model";
+import { crewLabel, memberForChat, type CrewMember } from "./crew-model";
 import { baseName, fileIcon, folderOf } from "./files-model";
 import { fileResults, isFileSearch, launcherResults, type LauncherTool } from "./launcher-search";
 import { projectChoices } from "./project-choices";
@@ -62,7 +62,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     }
     return [...members.values()];
   }, [chats, crewSources]);
-  const results = launcherResults(query, crew, everyone, isListingAll);
+  const results = launcherResults(query, crew, everyone, isListingAll, files);
 
   const openTool = (toolId: LauncherToolId) => {
     if (toolId === "goblin") setIsListingAll(true);
@@ -99,8 +99,25 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
           onOpenTool={openTool}
           recents={
             <>
-              {results.length === 0 && files.length === 0 && <StatusLine text={query.trim() ? "Nothing matches" : "No goblins at work"} className="px-2" />}
+              {results.length === 0 && <StatusLine text={query.trim() ? "Nothing matches" : "No goblins at work"} className="px-2" />}
               {results.map((result) => {
+                if (result.kind === "file") {
+                  const { file } = result;
+                  return (
+                    <ResultRow
+                      key={`${file.projectId}:${file.path}`}
+                      icon={fileIcon(file.path)}
+                      title={baseName(file.path)}
+                      detail={
+                        <>
+                          <span>{file.projectName}</span>
+                          {folderOf(file.path) && <span className="wrap-anywhere">{folderOf(file.path)}</span>}
+                        </>
+                      }
+                      onClick={() => tiles.choose(tile.id, { kind: "files", projectId: file.projectId, path: file.path })}
+                    />
+                  );
+                }
                 if (result.kind !== "goblin") {
                   const tool = TOOL_RESULTS[result.kind];
                   return <ResultRow key={result.kind} icon={tool.icon} title={tool.title} detail={tool.detail} onClick={() => tiles.choose(tile.id, tool.content)} />;
@@ -111,25 +128,12 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                     persona={result.member.persona}
                     state={result.member.state}
                     title={result.member.title}
+                    label={crewLabel(result.member)}
                     detail={<CrewDetail member={result.member} />}
                     onSelect={() => tiles.choose(tile.id, { kind: "goblin", chatId: result.member.chatId })}
                   />
                 );
               })}
-              {files.map((file) => (
-                <ResultRow
-                  key={`${file.projectId}:${file.path}`}
-                  icon={fileIcon(file.path)}
-                  title={baseName(file.path)}
-                  detail={
-                    <>
-                      <span>{file.projectName}</span>
-                      {folderOf(file.path) && <span className="wrap-anywhere">{folderOf(file.path)}</span>}
-                    </>
-                  }
-                  onClick={() => tiles.choose(tile.id, { kind: "files", projectId: file.projectId, path: file.path })}
-                />
-              ))}
               {isFileSearch(query) && fileLists.state.status === "error" && <StateLine kind="error" text={fileLists.state.message} onRetry={fileLists.reload} />}
             </>
           }

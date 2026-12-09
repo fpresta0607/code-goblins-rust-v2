@@ -91,8 +91,14 @@ One function turns an installed entry into a catalog profile, so a new agent nee
 An agent is installed from the registry into its own folder, `agents/<id>/<version>/` under the private state directory, by `POST /v2/agents/{id}/install` or `goblinsd agent install <id>`.
 The entry comes from the live registry, or from the starter set when the registry cannot be fetched, and the install record says which.
 A binary listed for this platform must publish a SHA-256 and is refused without one.
-It is downloaded over credential-free HTTPS from public addresses only, checked against that SHA-256, and unpacked with the system `tar` or `unzip`.
-Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts`, and the installed package must report the registry's version.
+It is downloaded over credential-free HTTPS from public addresses only, then checked against that SHA-256 and unpacked from the same open file.
+The engine unpacks it itself and accepts only `.tar.gz` and `.zip`, the formats the registry uses.
+One reader checks and writes each entry: only plain files and folders inside the install folder are made, links, special files, escaping names, duplicates, zip64, encryption and unknown compression are refused, every entry and byte is counted against a limit, and permissions are set by the engine.
+The unpacking stops when the install's ten minutes run out, and the staging folder is removed only after it has stopped.
+Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts --no-audit --no-fund`, and the installed package must report the registry's version.
+Once installed, the version's folder is made read-only, and its files' digest is recorded.
+A probe refuses to run a version whose files no longer match that digest or cannot be read.
+A version installed before digests were recorded has its digest taken at its first probe and is trusted from then on; this is left as it is on purpose.
 An agent published only for `uvx` is refused with that reason, because this build cannot install one yet.
 The catalog profile names the absolute program inside the folder and carries the distribution's arguments; its variables travel in an environment profile named `<id>-env`.
 A distribution variable whose name looks like a credential is refused, as it is for any environment profile.
@@ -112,7 +118,8 @@ An installed agent is probed before it gets work: after an install, and on deman
 A probe starts the installed program, sends `initialize` and sets a session up; it never sends a prompt, so it uses no provider allowance.
 Each step is given fifteen seconds, and the agent runs as a short-lived child of the controller, not as a Herdr session.
 The engine keeps, per agent and version, what the agent reported: the protocol version, its name and version, its capabilities, its sign-in methods and, when the session setup returned them, its model, mode and effort options.
-A sign-in method is kept with its ID, name, type and arguments; a variable it sets is kept by name only.
+A sign-in method is kept with its ID, type, and its name and arguments with anything that looks like a credential replaced; a variable it sets is kept by name only.
+A method whose ID looks like a credential is not kept, and the report says that a method was left out and why, without its ID.
 An agent is `installed` until its first probe, then `ready`, `needs_sign_in` or `failed` with the reason.
 `ready` is only ever the result of a probe that passed: `initialize` answered with ACP version 1 and the session was created.
 `needs_sign_in` means the agent refused the session with the protocol's authentication-required error, and the reason is the agent's own words.
@@ -123,6 +130,9 @@ Its program is an absolute path, so a routing decision looks at one file and sca
 A hand-added ACP profile is still run only when a request names it or an owner lane approves it, and is not looked for otherwise.
 A conversation on an installed agent mounts that version's folder read-only into a contained turn, because the sandbox otherwise mounts a program as one file.
 A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
+Every agent with a status is listed there, so one with no version that passed a probe, or whose install record is gone, is not ready and says why.
+The application opens the agent service, which fills that list, before anything routes.
+A catalog service built on its own outside the application has an empty list and treats an installed agent's profile like a hand-added one; this is left as it is on purpose.
 The auth profile kinds and their declared readiness are unchanged for every other profile.
 
 Sign-in uses the methods the agent advertises: `POST /v2/agents/{id}/sign-in` with an `operation_id` and a `method_id`, or `goblinsd agent sign-in <id> --method <method>`.
@@ -143,9 +153,11 @@ The newer version is installed into its own folder beside the running one and gi
 It takes over when its probe passed.
 When the only thing it refused was a session for want of sign-in, it does not take over: the running version keeps working, the agent's `candidate` shows the newer version at the stage `waiting_for_sign_in`, and the owner's sign-in then works on that newer version.
 It takes over only when no turn of the agent is queued, running, being cancelled or uncertain in its launch; until then the agent's `candidate` names it at the stage `waiting_for_quiet`, and the controller switches at its next look once the agent is quiet.
+After a controller restart a version waiting for quiet goes back to `update_pending` and is probed again, its files' digest included, before it can take over.
 A conversation created before the switch moves to the current version at its next turn when that version can load the saved session, and otherwise stays on the version that last ran it.
 A version that cannot be fetched or fails its probe never takes over: the agent keeps running what it ran, and the update record says `rolled_back` with the reason in plain words.
-The version that ran before is named `previous_version`, and no version folder is removed.
+Until the new version has completed a turn, `previous_version` names the version to go back to: the one that ran before, or, when a second update comes before the first has worked, the one that worked.
+No version folder is removed.
 The agent's `update` record keeps the last update's version, the version it came from, its outcome, `switched`, `waiting_for_quiet`, `waiting_for_sign_in`, `rolled_back` or `returned`, and the reason when it did not take over.
 An update is keyed by its operation ID like an install, and a repeat installs nothing again.
 When the registry offers the version that runs, an update does nothing.
@@ -166,6 +178,7 @@ A failure is told in plain words.
 When a probe, a sign-in or a turn fails for a reason the agent or its provider states, the engine journals one typed failure: a category, the agent's own words, and the time to try again when one is stated.
 The categories are `not_signed_in`, `usage_limit`, `not_installed`, `crashed`, `timed_out`, `no_answer`, `install_failed` and `other`.
 The words are cut to one line of at most 480 characters, and text that looks like a credential is replaced before anything is stored.
+Only the words of the agent, its provider, npm and the archive are redacted; the engine's own words, such as the two checksums of a mismatch, are kept as they are.
 The protocol's authentication-required error means `not_signed_in`; every other category is read from words providers commonly use, never from which agent it is.
 A retry time is kept only when it is stated and can be placed: a number of seconds or a timestamp the error carries, an RFC 3339 time, a wait such as "in 2 hours 5 minutes", or seconds since 1970 written out.
 A clock time without a date or a zone is left in the provider's words and is not guessed.
@@ -174,8 +187,12 @@ An error the agent gives in reply to the prompt makes the turn `failed`; a reply
 A turn that ends normally with the agent having said and done nothing after the prompt stays `completed` and carries a `no_answer` failure.
 An adapter can end a turn that way when its provider refused the request, and the engine then has no reason to show beyond that.
 Text an agent sends before its session reply is not taken as the answer.
-The controller copies a turn's failure onto the agent once: `not_signed_in` makes the agent `needs_sign_in`, and `usage_limit` or `not_installed` makes it `failed`, unless a probe has passed since.
-Other categories are journaled on the agent and leave its state alone.
+The controller copies a turn's failure onto the agent, also after a restart, unless a probe has passed since.
+`not_signed_in` makes the agent `needs_sign_in`, and `usage_limit` makes it `failed`.
+On a version that has a `previous_version`, `crashed`, `not_installed` or `no_answer`, from a turn or a probe, returns the agent to that version at once, and the update record says `returned` with the reason.
+Any other failure on such a version makes it `failed` with the reason, which keeps work away from it while the version stays, and the controller probes it again at its next look.
+If that fresh probe passes the version is `ready` again; if it fails too, the agent returns to `previous_version`.
+On a version that has worked, `not_installed` makes it `failed`, and other categories are journaled on the agent and leave its state alone.
 An agent failed for a usage limit is probed once when the stated time has passed; with no stated time it stays failed until the owner probes it.
 `GET /v2/agents/{id}` returns the agent's latest journal entries under `events`, where a failure is the kind `agent.failure` with its `source`, `probe` or `turn`.
 The turn wrapper still discards an adapter's standard error, so a crash during a turn is described by its exit status only.

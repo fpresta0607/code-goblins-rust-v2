@@ -142,6 +142,7 @@ try {
   await openQuestWorktree();
 
   await expect(history.getByRole("button")).toHaveText([/^Read the token expiry once4f2a91cPip2h ago$/, /^Start the login timeout fix9c1e44bMoss1d ago$/]);
+  await expect(history.getByText("goblins-bot"), "a commit a named goblin made shows its name, not the author").toHaveCount(0);
   await history.getByRole("button", { name: /^Read the token expiry once/ }).click();
   await expect(detail.getByRole("heading", { name: "Read the token expiry once", exact: true })).toBeVisible();
   await expect(detail.getByRole("group", { name: "Changes to src/auth/token.rs", exact: true }).locator(".bg-added")).toHaveCount(1);

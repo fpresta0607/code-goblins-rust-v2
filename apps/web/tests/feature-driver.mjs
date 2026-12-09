@@ -10,6 +10,7 @@ import { inspectUi } from "./inspect-ui.mjs";
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
 export const QUEST_PROJECT = "task-login-fix";
 export const QUEST_HEAD = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
+const QUEST_CHAT = "fix-chat";
 const PICTURE = readFileSync(new URL("../src/assets/roster/brand/app-icon-192.png", import.meta.url));
 const SESSION_SOURCE = [
   "use crate::auth::token::Token;",
@@ -66,7 +67,7 @@ function addCeo(fixture) {
 function addGoblin(fixture) {
   const turn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
   const usage = { turn_id: turn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
-  const chat = { id: "pip-chat", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [turn], takeovers: [], usage };
+  const chat = { id: "pip-chat", name: "Pip", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [turn], takeovers: [], usage };
   fixture.chats.push(chat);
   fixture.tasks.push({
     id: "login-quest",
@@ -119,8 +120,9 @@ function proposePlan(fixture, chatId) {
 
 function addQuest(fixture) {
   const commit = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
-  const chat = (id, kind, state) => ({
+  const chat = (id, name, kind, state) => ({
     id,
+    name,
     title: id,
     kind,
     cwd: "/projects/atlas",
@@ -130,7 +132,7 @@ function addQuest(fixture) {
     turns: [{ id: `${id}-turn`, session_id: `${id}-session`, state, text: "", created_at_ms: 1, updated_at_ms: 1 }],
     takeovers: [],
   });
-  fixture.chats.push(chat("planner-chat", "claude_code", "completed"), chat("pip-chat", "codex", "completed"), chat("moss-chat", "claude_code", "running"));
+  fixture.chats.push(chat("planner-chat", "Iris", "claude_code", "completed"), chat("pip-chat", "Pip", "codex", "completed"), chat("moss-chat", "Moss", "claude_code", "running"));
   fixture.tasks.push({
     id: "login-fix",
     project_id: "atlas",
@@ -227,6 +229,9 @@ export function addPictureToStream(fixture, turnId) {
 
 export function addQuestWork(fixture) {
   fixture.projects.push({ id: QUEST_PROJECT, name: "Login timeout fix", cwd: "/worktrees/task-login-fix", created_at_ms: 0 });
+  const turn = { id: "fix-turn", session_id: "fix-session", state: "completed", text: "Fix the login timeout.", created_at_ms: 5, updated_at_ms: 6 };
+  fixture.chats.push({ id: QUEST_CHAT, name: "Pip", title: "Login timeout fix", kind: "codex", cwd: "/worktrees/task-login-fix", model: null, created_at_ms: 5, updated_at_ms: 6, turns: [turn], takeovers: [] });
+  fixture.turnEvents.set(turn.id, []);
   fixture.tasks.push({
     id: "login-fix",
     project_id: "atlas",
@@ -234,7 +239,7 @@ export function addQuestWork(fixture) {
     state: "reviewing",
     worktree: null,
     worktree_project_id: QUEST_PROJECT,
-    steps: [],
+    steps: [{ id: "build", kind: "implement", state: "completed", chat_id: QUEST_CHAT }],
     repairs_used: 0,
     repairs_by_signature: {},
     freshness_restarts: 0,
@@ -261,7 +266,7 @@ export function addQuestWork(fixture) {
 
 export function addQuestHistory(fixture) {
   fixture.history.set(QUEST_PROJECT, [
-    { id: QUEST_HEAD, subject: "Read the token expiry once", author: "Pip", committed_at_ms: Date.now() - 2 * 3_600_000 },
+    { id: QUEST_HEAD, subject: "Read the token expiry once", author: "goblins-bot", chat_id: QUEST_CHAT, committed_at_ms: Date.now() - 2 * 3_600_000 },
     { id: "9c1e44b0a7d2f5e8c3b6a9d0e1f2a3b4c5d6e7f8", subject: "Start the login timeout fix", author: "Moss", committed_at_ms: Date.now() - 26 * 3_600_000 },
   ]);
   fixture.commitDiffs.set(QUEST_HEAD, ["diff --git a/src/auth/token.rs b/src/auth/token.rs", "--- a/src/auth/token.rs", "+++ b/src/auth/token.rs", "@@ -3,2 +3,2 @@", " pub fn expiry(token: &Token) -> u64 {", "-    token.claims().exp", "+    token.expiry"].join("\n"));

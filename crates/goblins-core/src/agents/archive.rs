@@ -1,10 +1,13 @@
-use super::{AgentError, Result};
+use super::{AgentError, Result, failure::plain};
 use flate2::read::{DeflateDecoder, GzDecoder};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
+
+pub(super) const OUT_OF_TIME: &str = "the install ran out of time and was stopped";
 
 const MAX_UNPACKED: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MEMBERS: usize = 200_000;
@@ -40,21 +43,37 @@ fn refused(reason: &str) -> AgentError {
 }
 
 fn shown(name: &str) -> String {
-    name.chars().take(160).collect()
+    plain(&name.chars().take(160).collect::<String>())
 }
 
 struct Unpacking<'a> {
     root: &'a Path,
     members: usize,
     bytes: u64,
+    deadline: Instant,
 }
 
 impl Unpacking<'_> {
-    fn place(&mut self, name: &str) -> Result<PathBuf> {
-        self.members += 1;
-        if self.members > MAX_MEMBERS {
-            return Err(refused("it holds more files than an agent may take"));
+    fn on_time(&self) -> Result<()> {
+        if Instant::now() >= self.deadline {
+            return Err(AgentError::Install(OUT_OF_TIME.into()));
         }
+        Ok(())
+    }
+
+    fn admit(&mut self, bytes: u64) -> Result<()> {
+        self.members += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.members > MAX_MEMBERS {
+            return Err(refused("it holds more entries than an agent may take"));
+        }
+        if self.bytes > MAX_UNPACKED {
+            return Err(refused("it unpacks to more bytes than an agent may take"));
+        }
+        self.on_time()
+    }
+
+    fn place(&self, name: &str) -> Result<PathBuf> {
         let parts: Vec<&str> = name
             .split('/')
             .filter(|part| !part.is_empty() && *part != ".")
@@ -71,7 +90,7 @@ impl Unpacking<'_> {
         Ok(self.root.join(parts.iter().collect::<PathBuf>()))
     }
 
-    fn folder(&mut self, name: &str) -> Result<()> {
+    fn folder(&self, name: &str) -> Result<()> {
         let path = self.place(name)?;
         fs::create_dir_all(&path)?;
         Ok(())
@@ -122,6 +141,7 @@ impl Unpacking<'_> {
             if self.bytes > MAX_UNPACKED {
                 return Err(refused("it unpacks to more bytes than an agent may take"));
             }
+            self.on_time()?;
             file.write_all(&buffer[..read])?;
         }
         if written != size {
@@ -154,8 +174,7 @@ fn utf8(name: &[u8]) -> Result<&str> {
     std::str::from_utf8(name).map_err(|_| refused("a member's name is not UTF-8"))
 }
 
-fn unzip(archive: &Path, into: &mut Unpacking) -> Result<()> {
-    let mut file = fs::File::open(archive)?;
+fn unzip(mut file: fs::File, into: &mut Unpacking) -> Result<()> {
     let length = file.metadata()?.len();
     let tail_length = length.min(65_557);
     file.seek(SeekFrom::Start(length - tail_length))?;
@@ -181,6 +200,7 @@ fn unzip(archive: &Path, into: &mut Unpacking) -> Result<()> {
         .read_to_end(&mut directory)?;
     let mut at = 0_usize;
     for _ in 0..count {
+        into.admit(0)?;
         if little(&directory, at, 4)? != 0x0201_4b50 {
             return Err(refused("its zip directory is damaged"));
         }
@@ -346,6 +366,11 @@ fn untar(source: &mut impl Read, into: &mut Unpacking) -> Result<()> {
         }
         let size = extended.size.take().unwrap_or(octal(&header[124..136])?);
         let kind = header[156];
+        into.admit(if matches!(kind, b'L' | b'x' | b'g') {
+            size
+        } else {
+            0
+        })?;
         let name = match extended.path.take() {
             Some(path) => path,
             None => {
@@ -384,18 +409,21 @@ fn untar(source: &mut impl Read, into: &mut Unpacking) -> Result<()> {
     }
 }
 
-pub(super) fn unpack(packing: Packing, archive: &Path, into: &Path) -> Result<()> {
+pub(super) fn unpack(
+    packing: Packing,
+    archive: fs::File,
+    into: &Path,
+    deadline: Instant,
+) -> Result<()> {
     let mut unpacking = Unpacking {
         root: into,
         members: 0,
         bytes: 0,
+        deadline,
     };
     match packing {
         Packing::Zip => unzip(archive, &mut unpacking),
-        Packing::TarGzip => untar(
-            &mut GzDecoder::new(fs::File::open(archive)?),
-            &mut unpacking,
-        ),
+        Packing::TarGzip => untar(&mut GzDecoder::new(archive), &mut unpacking),
     }
 }
 
@@ -434,6 +462,7 @@ mod tests {
             root: folder.path(),
             members: 0,
             bytes: 0,
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
         };
         let mut reader = stream;
         let result = untar(&mut reader, &mut unpacking);
@@ -533,7 +562,13 @@ mod tests {
         fs::write(&archive, zip(members)).unwrap();
         let into = folder.path().join("into");
         fs::create_dir(&into).unwrap();
-        let result = unpack(Packing::Zip, &archive, &into);
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let result = unpack(
+            Packing::Zip,
+            fs::File::open(&archive).unwrap(),
+            &into,
+            deadline,
+        );
         (folder, result)
     }
 
@@ -560,6 +595,31 @@ mod tests {
             assert!(result.is_err());
             assert!(!folder.path().join("agent").exists());
         }
+    }
+
+    #[test]
+    fn records_count_against_the_budget_and_the_deadline_stops_the_reader() {
+        let endless: Vec<(&str, u8, &[u8])> = vec![("global", b'g', b"10 a=bcdef\n"); 64];
+        let stream = tar(&endless);
+        let folder = tempfile::tempdir().unwrap();
+        let mut over_budget = Unpacking {
+            root: folder.path(),
+            members: MAX_MEMBERS - 10,
+            bytes: 0,
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let mut late = Unpacking {
+            root: folder.path(),
+            members: 0,
+            bytes: 0,
+            deadline: Instant::now(),
+        };
+
+        let counted = untar(&mut stream.as_slice(), &mut over_budget).unwrap_err();
+        let stopped = untar(&mut stream.as_slice(), &mut late).unwrap_err();
+
+        assert!(counted.to_string().contains("more entries"), "{counted}");
+        assert!(stopped.to_string().contains("ran out of time"), "{stopped}");
     }
 
     #[test]
