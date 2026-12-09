@@ -143,6 +143,7 @@ impl DecisionService {
                 let mut settings = read_settings(&tx)?;
                 let now = clock.now_ms();
                 match quoted {
+                    None if !settings.enabled => return Ok(settings),
                     None => settings.enabled = false,
                     Some(quoted) => {
                         let turns_seen: i64 = tx.query_row(

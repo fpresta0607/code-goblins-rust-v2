@@ -2617,3 +2617,40 @@ async fn a_card_expires_after_a_week_and_lists_clean_names_one_to_a_line() {
         card.text
     );
 }
+
+#[tokio::test]
+async fn switching_off_a_model_already_off_changes_nothing() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    with_ceo(&fixture, &[]).await;
+    let card = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(20),
+            project_ids: vec![],
+        })
+        .await
+        .unwrap();
+    let before = fixture.service.settings().await.unwrap();
+
+    let off = call_tool(
+        &fixture.service,
+        "goblins_decision_model_switch",
+        json!({"on": false}),
+    )
+    .await
+    .unwrap();
+    let after = fixture.service.settings().await.unwrap();
+    let shown: Vec<String> = fixture
+        .service
+        .cards()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+
+    assert_eq!(off["revision"], json!(before.revision));
+    assert_eq!(after, before);
+    assert_eq!(shown, [card.id]);
+}
