@@ -136,6 +136,14 @@ The Ubuntu disk file is 348 GB and holds 309 GB: about 135 GB of it is this work
 The second drive letter is a virtual disk whose file sits on the system drive, so moving anything to it frees nothing.
 Deleting inside Ubuntu gives no space back to Windows until Ubuntu is shut down and its disk file is compacted from an administrator window, which stops every running worker.
 The owner was shown the numbers and asked whether to delete the finished build folders and the Windows caches; nothing is deleted until he says so, and no worker that builds starts before there is room.
+He answered "Yes, do 1 to 3": the Windows caches and every build folder in the Ubuntu home (`goblins-target-*` and `goblins-verify`) were deleted, which took Ubuntu from 309 GB to 176 GB used and the system drive from 1.9 GB to 13 GB free.
+Ubuntu was trimmed and shut down, but the compaction of its disk file has not run: the administrator prompt was cancelled or timed out, and it is raised again only on his word.
+Until it runs the file keeps its size and new builds reuse the freed space inside it; the compaction itself shuts Ubuntu down, so no build should be running when he accepts it.
+Every worker now needs a fresh build folder.
+Pull request 63 is at `3fc2518` with all eight branches and every local check passed; it merges when its GitHub checks pass.
+The website pull request is open in the website repository as number 93, for the owner to approve; it is not merged or deployed.
+The weekly allowance stood at 94 percent at 23:15 UTC with six days to the reset and no usage credits, so no new worker is started.
+The fix round for pull request 64, the elicitation card and the second pre-release wait for the reset or for his word on credits.
 Near 17:10 Central on December 9 the pre-release `v2.0.0-1` was published on GitHub as a pre-release, on the owner's word.
 Told that the draft had to stay a draft because its Mac app is signed under a person's name, and that nothing was on the website, he wrote: "I don't care if it's under a different name. Or if it's signed under a person's name, that's fine for now. fix any remaining owkr".
 So a pre-release whose Mac app is signed by a person may be published until he says otherwise; its notes now say who signed the Mac app instead of "Do not publish", and the release workflow still writes the old sentence, which is edited at publishing or changed in the workflow.
