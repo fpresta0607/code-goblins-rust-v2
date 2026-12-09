@@ -8,6 +8,7 @@ mod engine;
 #[cfg(windows)]
 #[path = "engine_windows.rs"]
 mod engine;
+mod link;
 #[cfg(windows)]
 mod native_windows;
 #[cfg(unix)]
@@ -240,7 +241,12 @@ fn main() {
                         refresh(&retry, false);
                         return false;
                     }
-                    connection::allowed_navigation(url, origin.as_ref())
+                    let is_kept = connection::allowed_navigation(url, origin.as_ref());
+                    drop(origin);
+                    if !is_kept && let Some(address) = link::BrowserAddress::checked(url) {
+                        address.open();
+                    }
+                    is_kept
                 })
                 .on_page_load(move |_, payload| {
                     if payload.event() == PageLoadEvent::Started
@@ -249,7 +255,12 @@ fn main() {
                         *current = Some(payload.url().clone());
                     }
                 })
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_new_window(|url, _| {
+                    if let Some(address) = link::BrowserAddress::checked(&url) {
+                        address.open();
+                    }
+                    NewWindowResponse::Deny
+                })
                 .build()?;
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {

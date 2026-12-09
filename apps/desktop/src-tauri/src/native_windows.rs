@@ -1,4 +1,5 @@
 use crate::{
+    link::BrowserAddress,
     setup::{self, Boot, Ended},
     wsl::{self, Presence},
 };
@@ -54,7 +55,7 @@ use windows_sys::{
                 SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
                 ShellExecuteExW,
             },
-            WindowsAndMessaging::SW_HIDE,
+            WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL},
         },
     },
     core::{GUID, PWSTR},
@@ -389,6 +390,22 @@ pub fn elevate(owner: Option<isize>, step: setup::Step) -> Ended {
     // SAFETY: the handle is still open and owned here.
     unsafe { CloseHandle(execute.hProcess) };
     ended
+}
+
+pub fn open_in_browser(address: &BrowserAddress) -> bool {
+    let verb = wide("open");
+    let file = wide(address.as_str());
+    let _apartment = Apartment::enter();
+    let mut execute = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: every string the structure points to is NUL-terminated and outlives the call.
+    unsafe { ShellExecuteExW(&mut execute) != 0 }
 }
 
 fn resume_command() -> Option<Vec<u16>> {
