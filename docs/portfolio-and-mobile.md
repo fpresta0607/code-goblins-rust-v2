@@ -70,7 +70,7 @@ An agent that reports no context figures is treated as having room.
 For a task that is still running, the CEO sends the instruction with `goblins_task_message_send`; the worker reads it in its current implementing or repairing stage.
 A claimed follow-up that the task did not record is dispatched again under its own follow-up id, because applying a follow-up is repeatable by that id.
 
-With `portfolio=true`, `goblins_orchestration_current` also returns `work`: the live tasks and the ready tasks, newest first and at most 128 of each, and the 16 most recently cancelled ones, each with its project, title, state, branch, last activity time, why it waits for capacity and the conversation a follow-up would continue, with the context figures its agent last reported.
+With `portfolio=true`, `goblins_orchestration_current` also returns `work`: the live tasks and the ready tasks, newest first and at most 128 of each, and the 16 most recently cancelled ones, each with its project, title, state, branch, last activity time, why it waits for capacity and the conversation a follow-up would continue, with its goblin's name and the context figures its agent last reported.
 A `work_not_listed` count says how many live, ready and cancelled tasks the list left out, and `work_project_id` lists one project's work.
 The branch is empty while the worktree is detached, which it is until the owner commits to a task branch.
 Fixture tests cover these rules; no live agent has received a follow-up.

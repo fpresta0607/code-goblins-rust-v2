@@ -96,6 +96,17 @@ A worker listed as running belongs to that session; if the session has ended, re
   Security: the archive check and the extractor parse an archive differently, so a hostile archive whose checksum the registry lists can pass the check and then extract a symlink or a parent path (`agents/archive.rs`); the fix is one in-process parser that both checks and writes.
   Redaction still passes a secret inside a word that holds a web address, a key and value separated by spaces, and short or single-class tokens (`agents/failure.rs`); sign-in method arguments and the turn failure report reach storage unredacted.
   An agent that writes inside its own install folder fails its next probe as changed and is rolled back, so what real agents write there must be established.
+  Round three is on the integration branch as the one commit `14ac582`, picked from the branch's `37581aa`.
+  Both reviewers confirmed the high findings closed, each with a test on the real store: archives are unpacked in-process by one reader that both checks and writes, accepting only `.tar.gz` and `.zip`, and the three life cycle bugs are fixed.
+  A fourth round on the same branch takes what they found new.
+  A passing failure on an updated agent's first turn, such as a network error, now rolls the update back and nothing retries; return only on a crash, a missing program or no answer, and otherwise after a failed fresh probe.
+  Long-name and extended header records in an archive are not counted against any budget and the unpack thread cannot be cancelled, so a small hostile archive can hold a thread and race the cleanup of its staging folder.
+  Redaction now hides dated model names and checksums, so the checksum mismatch message cannot be acted on.
+  Lower: a digest error leaves a version unpinned silently, the checksum and the unpack open the download separately, and a first install that needs sign-in shows the wrong reason.
+  Rounds four and five are on the integration branch as `005be6e` and `36fbe97`: all ten follow-ups fixed, and every made-up secret in the tests built at run time by `made_up_value` in `agents/failure.rs`.
+  An updated agent that fails in an unclear way is now held on the new version, shown as failed with the agent's own words, and probed again at the controller's next look; only a crash, a missing program or no answer returns it at once.
+  GitHub's secret scanner had reported three made-up values from round three as incident `42896787`, each a random-looking literal assigned to a variable named `token`; the owner marked it on December 8 and `4a8bf8a` adds a repository rule that matches exactly those lines.
+  The scan before a push now also counts such lines and lines holding the owner's first name.
   The life cycle is now one transition function in `crates/goblins-core/src/agents/life.rs`, with an exploration test that stops between any two writes.
   Not fixed: the sign-in reply is still `{agent, sign_in}` where the web contract expects `{card_id}`, because the Command Center has no step card that carries an agent, a version, steps and a login session and closes when a probe passes; that card source, its route and a `step` kind are separate work.
   A conversation moves to an updated agent only when the new version reports `loadSession` and accepts `session/load` with the saved session id; otherwise it stays on its last version.
@@ -108,6 +119,10 @@ A worker listed as running belongs to that session; if the session has ended, re
   Composer parity for gates C06 and C09: drafts that survive a reload, Up and Down history recall, Escape to stop, the interrupt key and `@` file mentions.
   A stable generated name for every goblin, assigned by the engine at session creation from a data file and shown in the crew row, the tile title and the Quests tile; on December 8 the owner looked at the sidebar, which shows the stage's role where the name belongs, and asked whether each goblin still has its own name with its task under the CEO.
   The website page's downloads and truth pass, in the website repository's worktree, with nothing pushed or deployed.
+  Merged since: the terminal and connections tiles with a reading pass (`e3e2c68`, `f34c0e9`), composer parity (`516a9ce`), and the checks timeline with role portraits (`37fbf19`), each verified on the merged tree.
+  The Windows first launch is built on `worktree-agent-a1d2aeee9f36be44d` and not merged: a security review found that the elevated step located `wsl.exe` through the `SystemRoot` environment variable, which a process running as the user can point at its own program, and that Ubuntu, the Linux user and the packages were installed with no press; a fix round is running, and every change to the machine must wait for one press on a window that names what will be done.
+  Goblin names are built on `worktree-agent-ab2c6dfd811a30a34` and not merged: the engine assigns a name from V1's list of first names when a session is created, and a review asked for the assignment order to come from the stored creation time and for creation not to read all history.
+  Started on the night of December 8: the checking tiers, rules and the two Quests routes in the engine (steps 1 to 4 of the design below, with the first stage of a quest that has not started), the Files and Git tiles, and the version set to `2.0.0-1` with a rule that keeps every place it is stated in step.
   The Quests tile rework merged as `ceab6a7` after the owner asked for a roadmap and for the goblin styling to be fixed.
   The stage map is a line that branches and joins, laid out by `apps/web/src/ui/stage-graph-layout.ts`, left to right when its own width fits the stages and top to bottom otherwise; quests are grouped under their project; and every portrait sits in one round frame, placed by per-portrait ear line and head center in `apps/web/src/ui/goblin-art.ts`.
   Its pictures are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
@@ -376,6 +391,11 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
   Before any merge with `--no-ff`, run `git merge-base --is-ancestor 817adb6 <branch>`; a branch that holds it gets its own commits cherry-picked instead.
   The old line is kept locally as `backup/integration-before-clean` and must never be pushed.
   `scripts/test_repo_rules.py` now fails on a credential-shaped literal in any tracked file, and the scan before a push reads every commit in the range, not only the final difference.
+- The secret scanner reads every commit of a push, so a later commit that removes a made-up value does not help: the earlier commit still shows it.
+  On December 8 round four of agent install added a test line with a flag `--password` followed by a made-up value, round five replaced it, and the two were pushed as two commits; the scanner reported the first as incident `42897292`, a "Generic CLI Secret".
+  When a worker's later commit cleans up secret-looking test values from its earlier unpublished commit, pick them as one commit.
+  The rules test now also fails on a flag such as `--password` or `--token` followed by a literal value, and on a random-looking literal beside a secret-like name; the scan before a push counts both across every commit.
+  These rules only approximate the scanner. The same engine can be run before a push with GitGuardian's own command line tool, `ggshield`, which needs the owner to sign it in to his GitGuardian account himself; that was proposed to him on December 8 and is not set up.
 
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
@@ -427,7 +447,7 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
   Both public keys were read back and are well formed: the engine key is an Ed25519 public key and the update key decodes to a minisign public key, each equal to the public file he generated.
   His key files were in `C:\Users\fpres\goblins-release-keys`, to be saved in his password manager and then removed by him.
   Later still that day every name the release workflow reads was present: the eleven secrets and `APPLE_SIGNING_IDENTITY`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` in the `release` environment, and `ENGINE_SIGNING_PUBLIC_KEY`, `TAURI_UPDATER_PUBLIC_KEY` and `SIGNING_PUBLISHER` on the repository.
-  He placed every secret himself; `APPLE_SIGNING_IDENTITY` was set for him from the certificate subject he pasted, `Developer ID Application: Francesco Presta (22283JJ33Q)`, and only the `macos-sign` job reads it.
+  He placed every secret himself; `APPLE_SIGNING_IDENTITY` was set for him from the certificate subject he pasted, and only the `macos-sign` job reads it; its value is on GitHub and is not repeated here.
   When given the Mac steps he said "i dont have a mac", after answering "Silicon" about his Mac earlier that day, so ask which it is before planning the Mac install check.
   He made the Apple certificate from Windows: an RSA 2048 key and a request with OpenSSL in WSL, the request uploaded at Apple's developer site for a Developer ID Application certificate, and the downloaded certificate joined with the key by `openssl pkcs12 -export -legacy`, whose older algorithms are the ones the Mac's `security import` reads.
   Not confirmed from here: that the federated credential is saved in Azure with the subject above, and that he has saved the private keys in his password manager and removed the folder.
@@ -449,6 +469,19 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
 - On December 8 he said he marked GitGuardian incident `42894230` as a test credential; it was one made-up signed token that an earlier commit carried in a test in `crates/goblins-core/src/integrations/validate.rs`.
   The scanner's check on pull request 43 still read as failed on `7b6342f` minutes later; read it again after the next push.
 - His Mac has Apple silicon (he answered "Silicon" on December 8), so the Apple silicon build the release makes is the one he needs and no universal build is required for him.
+- The Mac app must be signed under the company: asked on December 8 whether to keep the personal certificate or use the company, he answered "Company".
+  The certificate he made that day is an individual one, so the Mac secrets in place sign under a person's name and are good only for an unpublished pre-release that proves the pipeline.
+  His steps, from Apple's pages read that day: get the company's D-U-N-S number (free, up to five business days, then up to two more for Apple to receive it), then ask Apple to change the individual membership to an organisation at `developer.apple.com/contact/request/migrate-individual-account`, which needs him to be the founder, a work email on the company's domain and a public company website.
+  Apple's pages do not say what happens to the team id or the existing certificates, nor how long the change takes.
+  Once the membership names the company he makes a new Developer ID Application certificate the same way as before and replaces `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY`; the API key changes only if the team does.
+  The release workflow refuses a stable release whose Mac identity is not the Windows publisher (`efd4d2b`, `3f8a012`): `macos-sign` reads the identity from the imported certificate, masks it and the name inside it before printing anything, refuses a stable tag before signing when the name is not `SIGNING_PUBLISHER`, and checks the signed app's own authority afterwards.
+  There is no `APPLE_SIGNING_IDENTITY` setting any more; a setting's value is printed in public logs before a step can mask it, so it was removed from the repository and the environment.
+  A pre-release with an individual's certificate is allowed and says in a warning and in the draft notes, without the name, that it must not be published.
+  He then set a condition: "I guess my personal if it's gonna cost money though".
+  Apple's pages, read that day, give one price for the program, 99 US dollars per membership year, which he already pays as an individual, and a free D-U-N-S number; they state neither a fee nor the absence of one for changing a membership to an organisation.
+  So the company stays the plan unless Apple asks him for a payment during the change; if it does, he keeps the personal certificate, and then the contract sentence on the company's name and the workflow check that enforces it are both taken out.
+  Later on December 8 he said he had the company's D-U-N-S number and that he sent Apple the request; the next step is his when Apple answers.
+  He asked whether a friend on a Mac will still be able to use Goblins: yes, on Apple silicon, from the signed and notarised disk image, sent privately from a pre-release or downloaded from the public release; that friend may be the first real Mac install.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
@@ -457,6 +490,9 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.
+- Drive C fell to 24 GB free late on December 8, from 40 GB an hour earlier, because the WSL disk file grew to 309 GB under parallel builds.
+  The Linux clone's incremental build cache, 19 GB, was removed to stop the growth, and no new engine worker is started until space is back.
+  Space returns to drive C only when the WSL disk file is compacted, which needs every worker stopped for about ten minutes and his agreement on the moment; the incremental caches in `~/goblins-target-a` (25 GB) and `~/goblins-target-b` (16 GB) can be removed first, when no build is running.
 
 ## Notes and scripts outside the repository
 

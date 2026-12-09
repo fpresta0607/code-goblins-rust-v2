@@ -156,6 +156,7 @@ pub struct SessionContext {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct HeldSession {
     pub chat_id: String,
+    pub name: Option<String>,
     pub context: Option<SessionContext>,
 }
 
@@ -179,6 +180,7 @@ pub enum FollowUpRoute {
     ExistingSession {
         task_id: String,
         chat_id: String,
+        goblin_name: Option<String>,
         context: Option<SessionContext>,
     },
     NotRouted {
@@ -420,7 +422,8 @@ impl TaskService {
                 CREATE TRIGGER IF NOT EXISTS task_events_no_update BEFORE UPDATE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
                 CREATE TRIGGER IF NOT EXISTS task_events_no_delete BEFORE DELETE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
-                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));")?;
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';")?;
             tx.commit()?;Ok(())
         }).await?;
         let check_store = CheckStore::open(store.clone()).await?;
@@ -1114,6 +1117,7 @@ impl TaskService {
         Ok(FollowUpRoute::ExistingSession {
             task_id: id.clone(),
             chat_id: chat.id,
+            goblin_name: chat.name,
             context,
         })
     }
@@ -1192,6 +1196,7 @@ impl TaskService {
                     Ok(chat) => Some(HeldSession {
                         context: session_context(&chat),
                         chat_id: chat.id,
+                        name: chat.name,
                     }),
                     Err(HarnessError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),

@@ -54,6 +54,12 @@ pub struct PermissionCard {
     pub request: PermissionRequest,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Hold {
+    until_ms: Option<i64>,
+}
+
 fn invalid(message: &str) -> HarnessError {
     HarnessError::Invalid(message.into())
 }
@@ -116,6 +122,44 @@ pub(super) fn close(directory: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn hold_state(directory: &Path, id: &str) -> Result<Option<Hold>> {
+    let file = path(directory, id, "held")?;
+    if !file.exists() {
+        return Ok(None);
+    }
+    Ok(Some(wrapper::read_private(&file, MAX_RECORD_BYTES)?))
+}
+
+pub(super) fn deadline(directory: &Path, request: &PermissionRequest) -> Result<Option<i64>> {
+    Ok(match hold_state(directory, &request.id)? {
+        Some(hold) => hold.until_ms,
+        None => Some(request.expires_at_ms),
+    })
+}
+
+pub(super) fn is_open(directory: &Path, request: &PermissionRequest) -> Result<bool> {
+    Ok(deadline(directory, request)?.is_none_or(|deadline| now_ms() < deadline))
+}
+
+pub(super) fn hold(directory: &Path, id: &str) -> Result<()> {
+    if hold_state(directory, id)? != Some(Hold { until_ms: None }) {
+        write_json(&path(directory, id, "held")?, &Hold { until_ms: None })?;
+    }
+    Ok(())
+}
+
+pub(super) fn release(directory: &Path, id: &str) -> Result<()> {
+    if hold_state(directory, id)? == Some(Hold { until_ms: None }) {
+        write_json(
+            &path(directory, id, "held")?,
+            &Hold {
+                until_ms: Some(now_ms() + WAIT_MS),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionRequest>> {
     let root = directory.join("permissions");
     if !root.exists() || directory.join("result.json").exists() {
@@ -131,7 +175,7 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
             break;
         }
         let request = request(directory, turn_id, id)?;
-        if request.expires_at_ms > now_ms()
+        if is_open(directory, &request)?
             && !path(directory, id, "closed")?.exists()
             && decision(directory, id)?.is_none()
         {
@@ -161,7 +205,7 @@ pub(super) fn answer(
         ));
     }
     if !active
-        || request.expires_at_ms <= now_ms()
+        || !is_open(directory, &request)?
         || path(directory, id, "closed")?.exists()
         || directory.join("result.json").exists()
     {
@@ -248,6 +292,35 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_held_request_never_expires_and_gets_a_full_wait_once_released() {
+        let (root, mut request) = fixture();
+        request.expires_at_ms = now_ms() - 1;
+        write_json(
+            &path(root.path(), &request.id, "request").unwrap(),
+            &request,
+        )
+        .unwrap();
+        let expired = pending(root.path(), "turn").unwrap();
+
+        hold(root.path(), &request.id).unwrap();
+        let held = pending(root.path(), "turn").unwrap();
+        let held_deadline = deadline(root.path(), &request).unwrap();
+        release(root.path(), &request.id).unwrap();
+        let released_deadline = deadline(root.path(), &request).unwrap().unwrap();
+        hold(root.path(), &request.id).unwrap();
+        let choice = PermissionDecision {
+            option_index: Some(1),
+        };
+        let answered = answer(root.path(), "turn", &request.id, choice.clone(), true).unwrap();
+
+        assert!(expired.is_empty());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held_deadline, None);
+        assert!(released_deadline > now_ms() + WAIT_MS - 60_000);
+        assert_eq!(answered, choice);
     }
 
     #[test]

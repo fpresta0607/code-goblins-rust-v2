@@ -1,7 +1,9 @@
 import functools
 import json
+import math
 import re
 import subprocess
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -19,6 +21,18 @@ TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
 SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
 KEYRING_TEST_PACKAGES = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin")
 WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
+PRODUCT_VERSION_FIELDS = (
+    ("Cargo.toml", ("workspace", "package", "version")),
+    ("apps/desktop/src-tauri/Cargo.toml", ("package", "version")),
+    ("apps/desktop/src-tauri/tauri.conf.json", ("version",)),
+    ("apps/web/package.json", ("version",)),
+    ("apps/web/package-lock.json", ("version",)),
+    ("apps/web/package-lock.json", ("packages", "", "version")),
+)
+DESKTOP_SMOKE_SCRIPT = "scripts/native-desktop-smoke.sh"
+LINUX_SHELL_REASON_SOURCES = ("apps/desktop/src-tauri/src/status.rs", "apps/desktop/src-tauri/src/engine_unix.rs")
+WAITED_WINDOW_TITLE = re.compile(r"capture_window '([^']+)'")
+SHELL_PROBLEM_REASON = re.compile(r'(?:Self|Problem)::new\(\s*"[a-z-]+",\s*"([^"]+)"')
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -29,6 +43,11 @@ CREDENTIAL_SHAPE = re.compile("|".join([
     r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
 ]))
+SECRET_NAMED_LITERAL = re.compile(
+    r"(?i)\b(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key)s?\b"
+    r"[^\n\"'`]{0,40}[\"'`]([A-Za-z0-9+/=_\-]{16,})[\"'`]")
+COMMAND_LINE_SECRET = re.compile(
+    r"(?i)--(?:password|passwd|token|secret|api[-_]?key)[ =]+[^\s\"'<${}]{6,}")
 
 RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
 RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
@@ -235,6 +254,27 @@ def credential_shapes(texts: dict[str, str]) -> dict[str, int]:
     return {path: count for path, count in counts.items() if count}
 
 
+def looks_random(literal: str) -> bool:
+    shares = [literal.count(character) / len(literal) for character in set(literal)]
+    entropy = -sum(share * math.log2(share) for share in shares)
+    return (any(character.islower() for character in literal)
+            and any(character.isupper() for character in literal)
+            and any(character.isdigit() for character in literal)
+            and entropy >= 3.5)
+
+
+def secret_named_literals(texts: dict[str, str]) -> dict[str, int]:
+    counts = {path: sum(looks_random(literal) for literal in SECRET_NAMED_LITERAL.findall(text))
+              for path, text in texts.items() if Path(path).name not in LOCK_FILES}
+    return {path: count for path, count in counts.items() if count}
+
+
+def command_line_secrets(texts: dict[str, str]) -> dict[str, int]:
+    counts = {path: len(COMMAND_LINE_SECRET.findall(text)) for path, text in texts.items()
+              if Path(path).name not in LOCK_FILES}
+    return {path: count for path, count in counts.items() if count}
+
+
 def markdown_files(paths):
     return {path for path in paths if path.lower().endswith(".md")}
 
@@ -263,6 +303,32 @@ def jobs_missing_test_packages(workflow: str) -> list[str]:
     return [name for name, body in jobs
             if any(script in body for script in SOURCE_CHECK_SCRIPTS)
             and not all(package in body for package in KEYRING_TEST_PACKAGES)]
+
+
+def product_versions(texts: dict[str, str]) -> dict[str, str | None]:
+    versions = {}
+    for path, keys in PRODUCT_VERSION_FIELDS:
+        node = tomllib.loads(texts[path]) if path.endswith(".toml") else json.loads(texts[path])
+        for key in keys:
+            node = node.get(key) if isinstance(node, dict) else None
+        versions[f"{path}#/{'/'.join(keys)}"] = node
+    return versions
+
+
+def version_disagreements(versions: dict[str, str | None]) -> list[str]:
+    if len(set(versions.values())) == 1 and None not in versions.values():
+        return []
+    return [f"{field} = {json.dumps(value)}" for field, value in versions.items()]
+
+
+def shell_window_titles(sources: list[str]) -> list[str]:
+    return ["Code Goblins"] + [f"Code Goblins | {reason}"
+                               for source in sources for reason in SHELL_PROBLEM_REASON.findall(source)]
+
+
+def title_waits_the_shell_never_meets(script: str, titles: list[str]) -> list[str]:
+    return [pattern for pattern in WAITED_WINDOW_TITLE.findall(script)
+            if not any(re.search(pattern, title) for title in titles)]
 
 
 def ratchet_problems(rule, recorded, found, advice):
@@ -308,6 +374,42 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{path}: holds text shaped like a credential, {count} times. Build a made-up test value at run time from pieces, "
             "so that no secret scanner reports it and a real one cannot hide among made-up ones."
             for path, count in sorted(credential_shapes(tracked_text()).items())])
+
+    def test_secret_named_literal_matching(self):
+        mixed = "".join(chr(ord("a") + index % 26) if index % 3 == 0 else chr(ord("A") + index % 26) if index % 3 == 1 else str(index % 10)
+                        for index in range(16))
+        texts = {
+            "named.rs": f'let token = ["{mixed}", "{mixed}"].concat();',
+            "plain.rs": f'let printed = "{mixed}";',
+            "words.rs": 'const TOKEN: &str = "token-recognisable-3303";',
+            "short.py": 'password = "Ab1"',
+            "x/Cargo.lock": f'token = "{mixed}"',
+        }
+        self.assertEqual(secret_named_literals(texts), {"named.rs": 1})
+
+    def test_no_secret_named_variable_holds_a_random_looking_literal(self):
+        self.assert_no_problems([
+            f"{path}: a name such as token, secret, password or key sits beside a random-looking literal, {count} times. "
+            "The secret scanner reports that as a leaked secret. Build the value at run time and name the variable for its role in the test."
+            for path, count in sorted(secret_named_literals(tracked_text()).items())])
+
+    def test_command_line_secret_matching(self):
+        value = "plain" + "value" + str(77)
+        texts = {
+            "flag.rs": f'"ran login --password {value} --verbose"',
+            "equals.sh": f"tool --api-key={value}",
+            "placeholder.md": "tool --token <your token>",
+            "variable.sh": 'tool --password "$PASSWORD"',
+            "built.rs": 'format!("ran login --password {value} --verbose")',
+            "x/Cargo.lock": f"--secret {value}",
+        }
+        self.assertEqual(command_line_secrets(texts), {"flag.rs": 1, "equals.sh": 1})
+
+    def test_no_tracked_text_file_passes_a_secret_on_a_command_line(self):
+        self.assert_no_problems([
+            f"{path}: a flag such as --password or --token is followed by a literal value, {count} times. "
+            "The secret scanner reports that as a leaked secret. Build a made-up value at run time, or read a real one from the environment."
+            for path, count in sorted(command_line_secrets(tracked_text()).items())])
 
     def test_markdown_matching_takes_only_markdown_paths(self):
         paths = ["docs/a.md", "NOTES.MD", "docs/a.mdx", "a.md.txt", "md/readme.txt"]
@@ -411,6 +513,54 @@ class RepositoryRuleTests(unittest.TestCase):
             "which the keyring tests need. Add the install step before the checks."
             for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
             for job in jobs_missing_test_packages(text)])
+
+    def test_product_version_matching(self):
+        texts = {
+            "Cargo.toml": '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "2.0.0-1"\n',
+            "apps/desktop/src-tauri/Cargo.toml": '[package]\nname = "d"\nversion = "2.0.0-1"\n\n[dependencies]\ntauri = { version = "2" }\n',
+            "apps/desktop/src-tauri/tauri.conf.json": '{"version": "2.0.0-1", "plugins": {"version": "9"}}',
+            "apps/web/package.json": '{"version": "2.0.0-1", "dependencies": {"react": "19.0.0"}}',
+            "apps/web/package-lock.json": '{"version": "2.0.0-1", "packages": {"": {"version": "2.0.0-1"}, "node_modules/react": {"version": "19.0.0"}}}',
+        }
+        self.assertEqual(version_disagreements(product_versions(texts)), [])
+        drifted = dict(texts, **{"apps/web/package.json": '{"version": "2.0.0"}',
+                                 "apps/web/package-lock.json": '{"version": "2.0.0-1", "packages": {"": {}}}'})
+        self.assertEqual(version_disagreements(product_versions(drifted)), [
+            'Cargo.toml#/workspace/package/version = "2.0.0-1"',
+            'apps/desktop/src-tauri/Cargo.toml#/package/version = "2.0.0-1"',
+            'apps/desktop/src-tauri/tauri.conf.json#/version = "2.0.0-1"',
+            'apps/web/package.json#/version = "2.0.0"',
+            'apps/web/package-lock.json#/version = "2.0.0-1"',
+            'apps/web/package-lock.json#/packages//version = null',
+        ])
+
+    def test_product_version_fields_agree(self):
+        self.assert_no_problems([
+            f"{field}, and every product version field must hold the same release version. "
+            "Set them together, and regenerate the lock files with cargo and npm."
+            for field in version_disagreements(product_versions(tracked_text()))])
+
+    def test_window_title_wait_matching(self):
+        status = 'Self::new(\n            "engine-exited",\n            "The engine stopped while it was starting",\n        )'
+        unix = 'Problem::new("herdr-missing", "Herdr Core 0.1.23 is not installed")'
+        titles = shell_window_titles([status, unix])
+        self.assertEqual(titles, ["Code Goblins",
+                                  "Code Goblins | The engine stopped while it was starting",
+                                  "Code Goblins | Herdr Core 0.1.23 is not installed"])
+        script = ("capture_window '^Code Goblins \\| Herdr Core [0-9.]+ is not installed$' \"$SCREENSHOT\"\n"
+                  "capture_window '^(Code Goblins|Goblins . Home)$' \"$CONNECTED\"\n"
+                  "capture_window '^Code Goblins.*[Dd]isconnected' \"$SCREENSHOT\"\n")
+        self.assertEqual(title_waits_the_shell_never_meets(script, titles), ["^Code Goblins.*[Dd]isconnected"])
+        self.assertEqual(title_waits_the_shell_never_meets("", titles), [])
+
+    def test_the_desktop_smoke_waits_only_for_titles_the_shell_shows(self):
+        texts = tracked_text()
+        titles = shell_window_titles([texts[path] for path in LINUX_SHELL_REASON_SOURCES])
+        self.assert_no_problems([
+            f"{DESKTOP_SMOKE_SCRIPT}: waits for a window title matching {pattern}, which the Linux shell never shows, "
+            "so the smoke would time out. Match a title that apps/desktop/src-tauri/src/main.rs builds from the reasons in "
+            + " and ".join(LINUX_SHELL_REASON_SOURCES) + "."
+            for pattern in title_waits_the_shell_never_meets(texts[DESKTOP_SMOKE_SCRIPT], titles)])
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}

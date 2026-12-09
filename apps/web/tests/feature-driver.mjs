@@ -21,7 +21,7 @@ function addCeo(fixture) {
 function addGoblin(fixture) {
   const turn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
   const usage = { turn_id: turn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
-  const chat = { id: "pip-chat", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [turn], takeovers: [], usage };
+  const chat = { id: "pip-chat", name: "Pip", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [turn], takeovers: [], usage };
   fixture.chats.push(chat);
   fixture.tasks.push({
     id: "login-quest",
@@ -74,8 +74,9 @@ function proposePlan(fixture, chatId) {
 
 function addQuest(fixture) {
   const commit = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
-  const chat = (id, kind, state) => ({
+  const chat = (id, name, kind, state) => ({
     id,
+    name,
     title: id,
     kind,
     cwd: "/projects/atlas",
@@ -85,7 +86,7 @@ function addQuest(fixture) {
     turns: [{ id: `${id}-turn`, session_id: `${id}-session`, state, text: "", created_at_ms: 1, updated_at_ms: 1 }],
     takeovers: [],
   });
-  fixture.chats.push(chat("planner-chat", "claude_code", "completed"), chat("pip-chat", "codex", "completed"), chat("moss-chat", "claude_code", "running"));
+  fixture.chats.push(chat("planner-chat", "Iris", "claude_code", "completed"), chat("pip-chat", "Pip", "codex", "completed"), chat("moss-chat", "Moss", "claude_code", "running"));
   fixture.tasks.push({
     id: "login-fix",
     project_id: "atlas",

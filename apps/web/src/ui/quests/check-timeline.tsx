@@ -19,6 +19,7 @@ export function CheckTimeline({ stage, openCheckId, onToggleCheck, onRetry }: Ch
       <div className="flex items-center gap-3">
         <Goblin persona={stage.persona} state="idle" size="sm" className={joinClasses(!stage.isReached && "opacity-60")} />
         <span className="leading-snug font-semibold">{stage.name}</span>
+        {stage.goblin && <span className="text-xs text-muted">{stage.goblin}</span>}
         {checks.status === "ready" && <span className="text-xs text-muted">{resultsTally(checks.data)}</span>}
       </div>
       {checks.status === "ready" ? (

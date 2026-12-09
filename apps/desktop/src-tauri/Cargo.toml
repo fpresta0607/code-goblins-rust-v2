@@ -1,6 +1,6 @@
 [package]
 name = "goblins-desktop"
-version = "0.1.0"
+version = "2.0.0-1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -23,6 +23,22 @@ reqwest = { version = "=0.12.28", default-features = false, features = ["blockin
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 uuid = "=1.29.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+  "Wdk_System_SystemServices",
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_Services",
+  "Win32_System_SystemInformation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

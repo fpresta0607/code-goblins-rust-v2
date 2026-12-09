@@ -83,6 +83,8 @@ if mode.startswith('agent-'):
                 fail(request, -32000, 'Authentication required', 'Run the fixture login first')
             elif mode == 'agent-key' and not key.startswith('or-good'):
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
+            elif (state / ('refuse-session-' + sys.argv[0].split('/')[-4])).exists():
+                fail(request, -32603, 'Internal error', 'the session service is unavailable')
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':

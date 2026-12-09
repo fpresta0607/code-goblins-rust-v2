@@ -6,7 +6,10 @@ use crate::{
 use std::{
     env,
     fs::{self, OpenOptions},
-    os::unix::{fs::{MetadataExt, OpenOptionsExt, PermissionsExt}, process::CommandExt},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -22,7 +25,9 @@ pub struct Engine {
 }
 
 fn home_dir() -> connection::Result<PathBuf> {
-    let home = env::var_os("HOME").map(PathBuf::from).ok_or("HOME is missing")?;
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is missing")?;
     Ok(home.canonicalize()?)
 }
 
@@ -58,7 +63,7 @@ fn herdr() -> connection::Result<PathBuf> {
 }
 
 impl Engine {
-    pub fn locate(resources: PathBuf) -> connection::Result<Self> {
+    pub fn locate(resources: PathBuf, _local_data: PathBuf) -> connection::Result<Self> {
         let home = home_dir()?;
         let state = env::var_os("GOBLINS_STATE_DIR")
             .map(PathBuf::from)
@@ -68,7 +73,11 @@ impl Engine {
 
     /// Reach the running engine, or start the bundled one. Each step is
     /// announced before it begins.
-    pub fn start_or_connect(&self, progress: &dyn Fn(Step)) -> Result<Url, Problem> {
+    pub fn start_or_connect(
+        &self,
+        progress: &dyn Fn(Step),
+        _is_pressed: bool,
+    ) -> Result<Url, Problem> {
         let (state, resources) = (self.state.as_path(), self.resources.as_path());
         progress(Step::FINDING);
         if let Ok(url) = record::connect(state) {
@@ -81,7 +90,9 @@ impl Engine {
         }
         let binary = executable(&resources.join("runtime/goblinsd"))
             .map_err(|_| Problem::engine_files_missing())?;
-        let ui = resources.join("runtime/web").canonicalize()
+        let ui = resources
+            .join("runtime/web")
+            .canonicalize()
             .map_err(|_| Problem::engine_files_missing())?;
         if !ui.join("index.html").is_file() {
             return Err(Problem::engine_files_missing());
@@ -98,13 +109,17 @@ impl Engine {
                 Err(_) => return Err(Problem::start_failed()),
             }
             if let Ok(url) = record::connect(state) {
-                thread::spawn(move || { let _ = child.wait(); });
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
                 return Ok(url);
             }
             thread::sleep(Duration::from_millis(200));
         }
         // Never kill or relaunch on timeout. Reconcile the possible live child.
-        thread::spawn(move || { let _ = child.wait(); });
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
         Err(Problem::start_unconfirmed())
     }
 
@@ -125,19 +140,26 @@ fn launch(state: &Path, binary: &Path, ui: &Path, hc: &Path) -> connection::Resu
         .open(state.join("desktop-engine.log"))?;
     let metadata = log.metadata()?;
     // SAFETY: geteuid has no arguments.
-    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() }
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
         || metadata.mode() & 0o077 != 0
     {
         return Err("engine log is not a private regular file".into());
     }
     let stderr = log.try_clone()?;
     Ok(Command::new(binary)
-        .arg("--state-dir").arg(state)
+        .arg("--state-dir")
+        .arg(state)
         .arg("serve")
-        .arg("--hc").arg(hc)
-        .arg("--ui-dist").arg(ui)
-        .arg("--listen").arg("127.0.0.1:0")
-        .stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(stderr))
+        .arg("--hc")
+        .arg(hc)
+        .arg("--ui-dist")
+        .arg(ui)
+        .arg("--listen")
+        .arg("127.0.0.1:0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr))
         .process_group(0)
         .spawn()?)
 }
@@ -146,6 +168,7 @@ fn launch(state: &Path, binary: &Path, ui: &Path, hc: &Path) -> connection::Resu
 mod tests {
     #[test]
     fn the_offline_page_has_a_block_for_missing_herdr() {
-        crate::status::page::assert_shows_problem(&super::herdr_missing());
+        use crate::status::page;
+        page::assert_offers_the_owner_a_way_on(page::SHELL, &super::herdr_missing());
     }
 }

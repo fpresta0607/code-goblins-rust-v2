@@ -83,6 +83,7 @@ pub fn router(control: Control) -> Router {
         )
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
+        .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
@@ -665,6 +666,16 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
+        } else if let Some(error) = self.0.downcast_ref::<goblins_core::away::AwayError>() {
+            use goblins_core::{away::AwayError, state::StateError};
+            match error {
+                AwayError::Refused(_) => StatusCode::CONFLICT,
+                AwayError::Invalid(_) | AwayError::State(StateError::InvalidInput(_)) => {
+                    StatusCode::BAD_REQUEST
+                }
+                AwayError::NotFound(_) => StatusCode::NOT_FOUND,
+                AwayError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
         } else if let Some(error) = self.0.downcast_ref::<WorkflowError>() {
             match error {
                 WorkflowError::Invalid(_) => StatusCode::BAD_REQUEST,

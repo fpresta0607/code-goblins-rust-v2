@@ -1,12 +1,12 @@
 import { Icon } from "../Icon";
 import { HarnessMark } from "../ui/harness-mark";
-import type { CrewMember } from "./crew-model";
+import { nameOrRole, type CrewMember } from "./crew-model";
 
-/** A goblin's second line: its role, then its repository and harness when the controller reports them. */
-export function CrewDetail({ member }: { member: Pick<CrewMember, "roleName" | "repository" | "harness"> }) {
+/** A goblin's second line: its name, then its repository and harness when the controller reports them. */
+export function CrewDetail({ member }: { member: Pick<CrewMember, "goblinName" | "roleName" | "repository" | "harness"> }) {
   return (
     <>
-      {member.roleName}
+      {nameOrRole(member)}
       {member.repository && (
         <span className="inline-flex items-center gap-1">
           <Icon name="repo" className="size-3" />

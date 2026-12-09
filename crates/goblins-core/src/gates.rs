@@ -420,6 +420,9 @@ impl GateService {
         validate_id(&request.operation_id)?;
         bounded_text(&request.title, 256, false)?;
         bounded_text(&request.body, 64 * 1024, true)?;
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let _guard = self.shipping.lock().await;
         let project = self.projects.get(project_id).await?;
@@ -469,8 +472,18 @@ impl GateService {
         let digest_to_save = digest.clone();
         record.fence = self
             .store
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
+                crate::away::require_readable(&tx)?;
+                crate::away::record_act(
+                    &tx,
+                    &crate::away::Act::Delivery {
+                        operation: "ship".into(),
+                        project_id: to_save.project_id.clone(),
+                        operation_id: to_save.operation_id.clone(),
+                    },
+                    clock.now_ms(),
+                )?;
                 tx.execute(
                     "UPDATE ship_fence_v1 SET token=token+1 WHERE singleton=1",
                     [],
@@ -631,6 +644,7 @@ impl GateService {
         let expected = record.fence;
         self.store
             .call(move |db, _| {
+                crate::away::require_readable(db)?;
                 let token: i64 = db.query_row(
                     "SELECT token FROM ship_fence_v1 WHERE singleton=1",
                     [],

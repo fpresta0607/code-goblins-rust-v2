@@ -170,7 +170,7 @@ async fn a_binary_agent_is_downloaded_checked_against_its_checksum_and_unpacked(
 #[tokio::test]
 async fn an_archive_with_the_wrong_checksum_is_refused_and_nothing_becomes_runnable() {
     let fixture = Fixture::new().await;
-    let (archive, _) = fixture.archive();
+    let (archive, digest) = fixture.archive();
     fixture.serve(ARCHIVE_URL, archive);
     fixture.registry(json!([fixture.binary_agent(Some(&"0".repeat(64)))]));
 
@@ -181,7 +181,10 @@ async fn an_archive_with_the_wrong_checksum_is_refused_and_nothing_becomes_runna
     let status = fixture.service.status("binary-agent").await.unwrap();
     assert_eq!(status.state, AgentState::Failed);
     assert_eq!(status.version, None);
-    assert!(status.reason.unwrap().message.contains("checksum"));
+    let shown = status.reason.unwrap().message;
+    assert!(shown.contains("checksum"), "{shown}");
+    assert!(shown.contains(&"0".repeat(64)), "{shown}");
+    assert!(shown.contains(&digest), "{shown}");
     assert!(!fixture.folder("binary-agent", "3.1.0").exists());
     assert!(fixture.harness("binary-agent").await.is_none());
     let record = fixture
@@ -291,6 +294,47 @@ async fn the_installed_files_are_read_only_and_a_change_made_anyway_fails_the_ne
             .digest
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn files_that_cannot_be_read_fail_the_probe_and_pin_nothing() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE agent_installs SET record=json_remove(record,'$.digest')",
+            [],
+        )
+        .unwrap();
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    let locked = folder.join("locked");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let digest = || async {
+        fixture
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap()
+            .digest
+    };
+
+    let failed = fixture.service.probe("fixture-agent").await.unwrap();
+    let unpinned = digest().await;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir(&locked).unwrap();
+    let passed = fixture.service.probe("fixture-agent").await.unwrap();
+    let pinned = digest().await;
+
+    assert_eq!(failed.state, AgentState::Failed);
+    let reason = failed.reason.unwrap();
+    assert_eq!(reason.category, FailureCategory::NotInstalled);
+    assert!(reason.message.contains("could not be read"), "{reason:?}");
+    assert_eq!(unpinned, None);
+    assert_eq!(passed.state, AgentState::Ready);
+    assert!(pinned.is_some());
 }
 
 #[tokio::test]

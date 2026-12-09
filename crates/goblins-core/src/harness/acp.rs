@@ -341,6 +341,8 @@ async fn exchange(
     let permission_directory = directory.to_owned();
     let permission_active = Arc::new(AtomicBool::new(false));
     let prompt_active = permission_active.clone();
+    let permission_held = Arc::new(AtomicBool::new(false));
+    let prompt_held = permission_held.clone();
     let allow_owner = descriptor.options.sandbox.mode == SandboxMode::ProjectWrite
         && !descriptor.options.restricted_review;
     let cwd = descriptor.cwd.clone();
@@ -386,6 +388,7 @@ async fn exchange(
                     &permissions,
                     &permission_directory,
                     &permission_active,
+                    &permission_held,
                     allow_owner,
                 )
                 .await;
@@ -507,12 +510,23 @@ async fn exchange(
                 ))
                 .block_task();
             tokio::pin!(prompt);
-            let response = match tokio::time::timeout(prompt_timeout, &mut prompt).await {
-                Ok(response) => {
+            let mut deadline = tokio::time::Instant::now() + prompt_timeout;
+            let finished = loop {
+                match tokio::time::timeout_at(deadline, &mut prompt).await {
+                    Ok(response) => break Some(response),
+                    Err(_) if prompt_held.load(Ordering::Acquire) => {
+                        deadline = tokio::time::Instant::now()
+                            + Duration::from_millis(permission::WAIT_MS as u64);
+                    }
+                    Err(_) => break None,
+                }
+            };
+            let response = match finished {
+                Some(response) => {
                     prompt_active.store(false, Ordering::Release);
                     response.map_err(|error| heard(&trouble, error))?
                 }
-                Err(_) => {
+                None => {
                     prompt_active.store(false, Ordering::Release);
                     connection.send_notification(CancelNotification::new(session))?;
                     tokio::time::timeout(CANCEL_GRACE, &mut prompt)
@@ -629,6 +643,7 @@ async fn resolve_permission(
     output: &Mutex<AcpOutput>,
     directory: &Path,
     active: &AtomicBool,
+    held: &AtomicBool,
     allow_owner: bool,
 ) -> RequestPermissionResponse {
     let cancelled = || RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
@@ -637,13 +652,14 @@ async fn resolve_permission(
     else {
         return cancelled();
     };
-    let until = tokio::time::Instant::now() + Duration::from_millis(permission::WAIT_MS as u64);
     let selected = loop {
-        if !active.load(Ordering::Acquire)
-            || tokio::time::Instant::now() >= until
-            || crate::state::now_ms() >= record.expires_at_ms
-        {
+        if !active.load(Ordering::Acquire) {
             break None;
+        }
+        match permission::deadline(directory, &record) {
+            Ok(Some(deadline)) if crate::state::now_ms() >= deadline => break None,
+            Ok(deadline) => held.store(deadline.is_none(), Ordering::Release),
+            Err(_) => break None,
         }
         match permission::decision(directory, &record.id) {
             Ok(Some(choice)) => break choice.option_index,
@@ -651,12 +667,12 @@ async fn resolve_permission(
             Err(_) => break None,
         }
     };
+    held.store(false, Ordering::Release);
     // Recheck after observing a durable choice; a cancelled/expired request
     // never authorizes a new turn. Close before dispatching any selected option.
     let selected = selected.filter(|_| {
         active.load(Ordering::Acquire)
-            && tokio::time::Instant::now() < until
-            && crate::state::now_ms() < record.expires_at_ms
+            && permission::is_open(directory, &record).is_ok_and(|is_open| is_open)
     });
     if permission::close(directory, &record.id).is_err() {
         return cancelled();
@@ -1414,9 +1430,10 @@ mod tests {
             )
             .unwrap();
         };
+        let held = AtomicBool::new(false);
         let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
-                resolve_permission(&request, &output, root.path(), &active, true),
+                resolve_permission(&request, &output, root.path(), &active, &held, true),
                 owner
             )
         })
@@ -1430,17 +1447,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_held_permission_marks_the_prompt_held_until_it_is_answered() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let held = AtomicBool::new(false);
+        let owner = async {
+            let cards = loop {
+                let cards = permission::pending(root.path(), "turn").unwrap();
+                if !cards.is_empty() {
+                    break cards;
+                }
+                tokio::task::yield_now().await;
+            };
+            permission::hold(root.path(), &cards[0].id).unwrap();
+            while !held.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+            permission::answer(
+                root.path(),
+                "turn",
+                &cards[0].id,
+                permission::PermissionDecision {
+                    option_index: Some(1),
+                },
+                true,
+            )
+            .unwrap();
+        };
+
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                resolve_permission(&request, &output, root.path(), &active, &held, true),
+                owner
+            )
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["outcome"],
+            json!({"outcome":"selected","optionId":"once"})
+        );
+        assert!(!held.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
     async fn permissions_cancel_inactive_or_uncontained_turns() {
         let root = tempfile::tempdir().unwrap();
         let (output, request) = permission_fixture(root.path());
         let active = AtomicBool::new(true);
-        let response = resolve_permission(&request, &output, root.path(), &active, false).await;
+        let held = AtomicBool::new(false);
+        let response =
+            resolve_permission(&request, &output, root.path(), &active, &held, false).await;
         assert_eq!(
             serde_json::to_value(response).unwrap()["outcome"],
             json!({"outcome":"cancelled"})
         );
         active.store(false, Ordering::Release);
-        let response = resolve_permission(&request, &output, root.path(), &active, true).await;
+        let response =
+            resolve_permission(&request, &output, root.path(), &active, &held, true).await;
         assert_eq!(
             serde_json::to_value(response).unwrap()["outcome"],
             json!({"outcome":"cancelled"})

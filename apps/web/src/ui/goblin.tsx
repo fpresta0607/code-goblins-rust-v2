@@ -17,12 +17,13 @@ type GoblinProps = {
   persona: string;
   state: GoblinState;
   size: GoblinSize;
+  label?: string;
   isLive?: boolean;
   isChosen?: boolean;
   className?: string;
 };
 
-export function Goblin({ persona, state, size, isLive = false, isChosen = false, className }: GoblinProps) {
+export function Goblin({ persona, state, size, label = "", isLive = false, isChosen = false, className }: GoblinProps) {
   const portrait = PORTRAITS[portraitKey(persona)];
   const shouldPlay = playsLoop(state, isLive);
   return (
@@ -34,7 +35,7 @@ export function Goblin({ persona, state, size, isLive = false, isChosen = false,
         {shouldPlay && <source media="(prefers-reduced-motion: reduce)" srcSet={portrait} className="hidden" />}
         <img
           src={shouldPlay ? ANIMATIONS[animationKey(persona, state)] : portrait}
-          alt=""
+          alt={label}
           draggable={false}
           style={portraitPlacement(persona)}
           className="absolute block h-auto max-w-none"

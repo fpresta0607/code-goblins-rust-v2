@@ -492,10 +492,60 @@ fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
     })
 }
 
-fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProposal>> {
+pub(crate) fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProposal>> {
     let mut statement = db.prepare(&format!("{PROPOSAL_ROWS} WHERE p.id=?1"))?;
     let mut rows = statement.query([id])?;
     rows.next()?.map(read_proposal).transpose()
+}
+
+pub(crate) fn resolve_in(
+    db: &Connection,
+    id: &str,
+    decision: &ProposalDecision,
+    now: i64,
+) -> Result<ProposalOutcome> {
+    let mut proposal =
+        load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+    match (&proposal.status, decision) {
+        (ProposalStatus::Pending, ProposalDecision::Approve) => {
+            db.execute(
+                "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,resolved_at_ms) VALUES(?1,'approved',?2)",
+                params![id, now],
+            )?;
+            proposal.status = ProposalStatus::Approved {
+                resolved_at_ms: now,
+            };
+        }
+        (ProposalStatus::Pending, ProposalDecision::Decline { note }) => {
+            db.execute(
+                "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,note,resolved_at_ms) VALUES(?1,'declined',?2,?3)",
+                params![id, note, now],
+            )?;
+            proposal.status = ProposalStatus::Declined {
+                resolved_at_ms: now,
+                note: note.clone(),
+            };
+        }
+        (ProposalStatus::Approved { .. }, ProposalDecision::Approve) => {}
+        (ProposalStatus::Declined { note: recorded, .. }, ProposalDecision::Decline { note }) => {
+            if recorded != note {
+                return Err(invalid(
+                    "proposal was already declined with a different note",
+                ));
+            }
+        }
+        (ProposalStatus::Approved { .. }, ProposalDecision::Decline { .. }) => {
+            return Err(invalid("proposal was already approved"));
+        }
+        (ProposalStatus::Declined { .. }, ProposalDecision::Approve) => {
+            return Err(invalid("proposal was already declined"));
+        }
+    }
+    let plan = match decision {
+        ProposalDecision::Approve => Some(submit_plan(db, now, proposal.spec.clone())?),
+        ProposalDecision::Decline { .. } => None,
+    };
+    Ok(ProposalOutcome { proposal, plan })
 }
 
 impl PortfolioQueue {
@@ -507,7 +557,7 @@ impl PortfolioQueue {
                 CREATE INDEX IF NOT EXISTS portfolio_open_plans_v1 ON portfolio_plans_v1(id) WHERE json_extract(body,'$.record.finished_at_ms') IS NULL;
                 CREATE INDEX IF NOT EXISTS portfolio_finished_plans_v1 ON portfolio_plans_v1(json_extract(body,'$.record.finished_at_ms')) WHERE json_extract(body,'$.record.finished_at_ms') IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS portfolio_stalls_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL,node_id TEXT NOT NULL,project_id TEXT NOT NULL,title TEXT NOT NULL,reason TEXT NOT NULL,created_at_ms INTEGER NOT NULL);")?;
-            Ok(())
+            crate::away::create_schema(db)
         }).await?;
         Ok(Self(store))
     }
@@ -556,6 +606,13 @@ impl PortfolioQueue {
                     "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
                     params![stored.id, serde_json::to_string(&stored)?],
                 )?;
+                crate::away::route_while_silenced(
+                    &tx,
+                    crate::away::RoutedKind::Proposal,
+                    "",
+                    &stored.id,
+                    None,
+                )?;
                 tx.commit()?;
                 Ok(PlanProposal {
                     id: stored.id,
@@ -584,55 +641,25 @@ impl PortfolioQueue {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                let mut proposal =
-                    load_proposal(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
-                let now = clock.now_ms();
-                match (&proposal.status, &decision) {
-                    (ProposalStatus::Pending, ProposalDecision::Approve) => {
-                        tx.execute(
-                            "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,resolved_at_ms) VALUES(?1,'approved',?2)",
-                            params![id, now],
-                        )?;
-                        proposal.status = ProposalStatus::Approved {
-                            resolved_at_ms: now,
-                        };
-                    }
-                    (ProposalStatus::Pending, ProposalDecision::Decline { note }) => {
-                        tx.execute(
-                            "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,note,resolved_at_ms) VALUES(?1,'declined',?2,?3)",
-                            params![id, note, now],
-                        )?;
-                        proposal.status = ProposalStatus::Declined {
-                            resolved_at_ms: now,
-                            note: note.clone(),
-                        };
-                    }
-                    (ProposalStatus::Approved { .. }, ProposalDecision::Approve) => {}
-                    (
-                        ProposalStatus::Declined { note: recorded, .. },
-                        ProposalDecision::Decline { note },
-                    ) => {
-                        if recorded != note {
-                            return Err(invalid(
-                                "proposal was already declined with a different note",
-                            ));
-                        }
-                    }
-                    (ProposalStatus::Approved { .. }, ProposalDecision::Decline { .. }) => {
-                        return Err(invalid("proposal was already approved"));
-                    }
-                    (ProposalStatus::Declined { .. }, ProposalDecision::Approve) => {
-                        return Err(invalid("proposal was already declined"));
-                    }
+                crate::away::require_readable(&tx)?;
+                let was_pending = load_proposal(&tx, &id)?
+                    .is_some_and(|proposal| proposal.status == ProposalStatus::Pending);
+                let outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
+                if was_pending {
+                    crate::away::record_act(
+                        &tx,
+                        &crate::away::Act::ResolvedProposal {
+                            proposal_id: id,
+                            decision: match decision {
+                                ProposalDecision::Approve => "approved".into(),
+                                ProposalDecision::Decline { .. } => "declined".into(),
+                            },
+                        },
+                        clock.now_ms(),
+                    )?;
                 }
-                let plan = match decision {
-                    ProposalDecision::Approve => {
-                        Some(submit_plan(&tx, now, proposal.spec.clone())?)
-                    }
-                    ProposalDecision::Decline { .. } => None,
-                };
                 tx.commit()?;
-                Ok(ProposalOutcome { proposal, plan })
+                Ok(outcome)
             })
             .await
     }
@@ -650,10 +677,15 @@ impl PortfolioQueue {
                         JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
                         ORDER BY r.seq DESC LIMIT {MAX_LISTED_HISTORY})"
                 ))?;
+                let routed_to_ceo =
+                    crate::away::silenced_items(db, &[crate::away::RoutedKind::Proposal])?;
                 let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
                 while let Some(row) = rows.next()? {
                     let proposal = read_proposal(row)?;
+                    if routed_to_ceo.contains(&(String::new(), proposal.id.clone())) {
+                        continue;
+                    }
                     proposals.push(ProposalSummary {
                         id: proposal.id,
                         chat_id: proposal.chat_id,

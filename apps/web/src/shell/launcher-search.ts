@@ -16,7 +16,7 @@ function hasSession(member: CrewMember): member is CrewMember & { chatId: string
 }
 
 function matches(member: CrewMember, query: string): boolean {
-  return [member.title, member.roleName, member.repository ?? "", member.harness ?? ""].some((field) => field.toLowerCase().includes(query));
+  return [member.title, member.goblinName ?? "", member.roleName, member.repository ?? "", member.harness ?? ""].some((field) => field.toLowerCase().includes(query));
 }
 
 export function launcherResults(query: string, crew: readonly CrewMember[], everyone: readonly CrewMember[], isListingAll: boolean): LauncherResult[] {

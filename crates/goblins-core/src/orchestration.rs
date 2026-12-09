@@ -28,6 +28,8 @@ pub struct Observation {
     pub source_updated_at_ms: i64,
     pub observed_at_ms: i64,
     pub baseline: bool,
+    #[serde(default)]
+    pub goblin_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,10 +91,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Observation> {
         source_updated_at_ms: r.get(8)?,
         observed_at_ms: r.get(9)?,
         baseline: r.get(10)?,
+        goblin_name: r.get(11)?,
     })
 }
 
-const FIELDS: &str = "e.seq,e.project_id,e.kind,e.parent_id,e.entity_id,e.state,e.session_id,e.reservation_held,e.source_updated_at_ms,e.observed_at_ms,e.baseline";
+const FIELDS: &str = "e.seq,e.project_id,e.kind,e.parent_id,e.entity_id,e.state,e.session_id,e.reservation_held,e.source_updated_at_ms,e.observed_at_ms,e.baseline,json_extract(goblin.stored,'$.name')";
+const GOBLIN: &str =
+    "LEFT JOIN harness_chats goblin ON e.kind IN ('turn','takeover') AND goblin.id=e.parent_id";
 const SCOPE: &str = "((?1 IS NULL AND e.project_id IS NULL) OR (e.project_id IS NOT NULL AND (?1 IS NULL OR e.project_id=?1) AND EXISTS(SELECT 1 FROM projects_v1 p WHERE p.id=e.project_id AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=p.id))))";
 
 pub struct Orchestration {
@@ -264,7 +269,7 @@ impl Orchestration {
         self.counters.sqlite_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.store.call(move |db, _| {
             let revision = db.query_row("SELECT revision FROM orchestration_meta_v1 WHERE singleton=1", [], |r| r.get(0))?;
-            let sql = format!("SELECT {FIELDS} FROM orchestration_current_v1 c JOIN orchestration_events_v1 e ON e.seq=c.seq WHERE {SCOPE} ORDER BY e.seq DESC LIMIT ?2");
+            let sql = format!("SELECT {FIELDS} FROM orchestration_current_v1 c JOIN orchestration_events_v1 e ON e.seq=c.seq {GOBLIN} WHERE {SCOPE} ORDER BY e.seq DESC LIMIT ?2");
             let mut stmt = db.prepare(&sql)?;
             let mut observations = stmt.query_map(params![scope, (LIMIT+1) as i64], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
             let truncated = observations.len() > LIMIT;
@@ -289,7 +294,7 @@ impl Orchestration {
         ensure!(after >= 0, "negative observation cursor");
         let scope = project.map(str::to_owned);
         Ok(self.store.call(move |db, _| {
-            let sql = format!("SELECT {FIELDS} FROM orchestration_events_v1 e WHERE {SCOPE} AND e.seq>?2 ORDER BY e.seq LIMIT ?3");
+            let sql = format!("SELECT {FIELDS} FROM orchestration_events_v1 e {GOBLIN} WHERE {SCOPE} AND e.seq>?2 ORDER BY e.seq LIMIT ?3");
             let mut stmt = db.prepare(&sql)?;
             let mut observations = stmt.query_map(params![scope,after,(LIMIT+1) as i64], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
             let more = observations.len() > LIMIT;

@@ -164,28 +164,52 @@ async fn an_update_waiting_for_quiet_is_probed_again_after_a_restart_before_it_t
 }
 
 #[tokio::test]
-async fn a_switched_version_whose_first_turn_brings_no_answer_or_an_unexplained_error_returns() {
-    for (file, words, category) in [
-        ("say-nothing", "", FailureCategory::NoAnswer),
-        (
-            "usage-limit",
-            "the model refused the request",
-            FailureCategory::Other,
-        ),
-    ] {
+async fn a_switched_version_whose_first_turn_brings_no_answer_returns() {
+    let fixture = Fixture::with_update("agent-ready").await;
+    fixture.update().await.unwrap();
+    fs::write(fixture.path("agent-state/say-nothing"), "").unwrap();
+
+    let launch = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &launch).await;
+    fixture.service.tick().await.unwrap();
+    let status = fixture.service.status("fixture-agent").await.unwrap();
+
+    assert_eq!(status.version.as_deref(), Some("1.0.0"));
+    let record = status.update.unwrap();
+    assert_eq!(record.outcome, UpdateOutcome::Returned);
+    assert_eq!(record.reason.unwrap().category, FailureCategory::NoAnswer);
+}
+
+#[tokio::test]
+async fn an_unclear_first_turn_failure_returns_only_when_a_fresh_probe_fails_too() {
+    for probe_fails in [false, true] {
         let fixture = Fixture::with_update("agent-ready").await;
         fixture.update().await.unwrap();
-        fs::write(fixture.path(&format!("agent-state/{file}")), words).unwrap();
+        fs::write(
+            fixture.path("agent-state/usage-limit"),
+            "the connection to the provider was reset",
+        )
+        .unwrap();
+        if probe_fails {
+            fs::write(fixture.path("agent-state/refuse-session-1.1.0"), "").unwrap();
+        }
 
         let launch = fixture.start_turn("chat-1").await;
-        fixture.finish_turn("chat-1", &launch).await;
+        let turn = fixture.finish_turn("chat-1", &launch).await;
+        let probes = fixture.agent_requests().len();
         fixture.service.tick().await.unwrap();
         let status = fixture.service.status("fixture-agent").await.unwrap();
 
-        assert_eq!(status.version.as_deref(), Some("1.0.0"), "{file}");
-        let record = status.update.unwrap();
-        assert_eq!(record.outcome, UpdateOutcome::Returned, "{file}");
-        assert_eq!(record.reason.unwrap().category, category, "{file}");
+        assert_eq!(turn.failure.unwrap().category, FailureCategory::Other);
+        assert!(fixture.agent_requests().len() > probes, "a fresh probe ran");
+        if probe_fails {
+            assert_eq!(status.version.as_deref(), Some("1.0.0"));
+            assert_eq!(status.update.unwrap().outcome, UpdateOutcome::Returned);
+        } else {
+            assert_eq!(status.version.as_deref(), Some("1.1.0"));
+            assert_eq!(status.state, AgentState::Ready);
+            assert_eq!(status.previous_version.as_deref(), Some("1.0.0"));
+        }
     }
 }
 

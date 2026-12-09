@@ -9,7 +9,7 @@ import { useChatSession } from "../use-chat-session";
 import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
 import { CrewDetail } from "./crew-detail";
-import { memberForChat } from "./crew-model";
+import { memberForChat, nameOrRole } from "./crew-model";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
@@ -33,9 +33,9 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
     );
   }
 
-  const placeholder = `Message ${member.roleName}`;
+  const placeholder = `Message ${nameOrRole(member)}`;
   const onStop = session.canStop ? session.stop : undefined;
-  const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: member.roleName, persona: member.persona }, chat.usage);
+  const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage);
   const failure = session.error || slash.error;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
 

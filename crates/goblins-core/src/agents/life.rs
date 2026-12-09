@@ -1,4 +1,4 @@
-use super::{AgentFailure, AgentState, AgentStatus, FailureCategory};
+use super::{AgentFailure, AgentState, AgentStatus, FailureCategory, PendingSignIn};
 use serde::{Deserialize, Serialize};
 
 const CUT_OFF: &str =
@@ -89,14 +89,32 @@ pub(crate) enum Event {
         version: String,
         outcome: TurnOutcome,
     },
+    LoginStarted(PendingSignIn),
+    LoginEnded,
     Restart,
 }
 
 pub(crate) fn fault_of_the_version(failure: &AgentFailure) -> bool {
-    !matches!(
+    matches!(
+        failure.category,
+        FailureCategory::Crashed | FailureCategory::NotInstalled | FailureCategory::NoAnswer
+    )
+}
+
+fn names_the_account(failure: &AgentFailure) -> bool {
+    matches!(
         failure.category,
         FailureCategory::NotSignedIn | FailureCategory::UsageLimit
     )
+}
+
+pub(crate) fn in_doubt(status: &AgentStatus) -> bool {
+    status.previous_version.is_some()
+        && status.state == AgentState::Failed
+        && status
+            .reason
+            .as_ref()
+            .is_some_and(|reason| !names_the_account(reason))
 }
 
 pub(crate) fn catalog_version(status: &AgentStatus) -> Option<&str> {
@@ -199,7 +217,9 @@ fn probed_current(status: &AgentStatus, next: &mut AgentStatus, finding: &Findin
             next.reason = Some(reason.clone());
         }
         Finding::Failed(reason)
-            if status.previous_version.is_some() && fault_of_the_version(reason) =>
+            if status.previous_version.is_some()
+                && (fault_of_the_version(reason)
+                    || (in_doubt(status) && !names_the_account(reason))) =>
         {
             return_to_previous(status, next, reason, now);
         }
@@ -256,7 +276,13 @@ fn switch(status: &AgentStatus, next: &mut AgentStatus, version: &str, now: i64)
 
 fn turn_ended(status: &AgentStatus, next: &mut AgentStatus, outcome: &TurnOutcome, now: i64) {
     match outcome {
-        TurnOutcome::Completed => next.previous_version = None,
+        TurnOutcome::Completed => {
+            next.previous_version = None;
+            if in_doubt(status) {
+                next.state = AgentState::Ready;
+                next.reason = None;
+            }
+        }
         TurnOutcome::Failed(failure) if failure.category == FailureCategory::NotSignedIn => {
             next.state = AgentState::NeedsSignIn;
             next.reason = Some(failure.clone());
@@ -267,10 +293,11 @@ fn turn_ended(status: &AgentStatus, next: &mut AgentStatus, outcome: &TurnOutcom
             return_to_previous(status, next, failure, now);
         }
         TurnOutcome::Failed(failure)
-            if matches!(
-                failure.category,
-                FailureCategory::UsageLimit | FailureCategory::NotInstalled
-            ) =>
+            if status.previous_version.is_some()
+                || matches!(
+                    failure.category,
+                    FailureCategory::UsageLimit | FailureCategory::NotInstalled
+                ) =>
         {
             next.state = AgentState::Failed;
             next.reason = Some(failure.clone());
@@ -340,6 +367,8 @@ pub(crate) fn next(status: &AgentStatus, event: &Event, now: i64) -> AgentStatus
         Event::TurnEnded { version, outcome } if current == Some(version) => {
             turn_ended(status, &mut next, outcome, now);
         }
+        Event::LoginStarted(pending) => next.sign_in = Some(pending.clone()),
+        Event::LoginEnded => next.sign_in = None,
         Event::Restart => match &status.candidate {
             Some(Candidate {
                 version,
@@ -379,11 +408,27 @@ mod tests {
     const NEWER: &str = "1.1.0";
     const NEWEST: &str = "1.2.0";
 
-    fn names_the_account(failure: &AgentFailure) -> bool {
+    fn of_the_account(failure: &AgentFailure) -> bool {
         matches!(
             failure.category,
             FailureCategory::NotSignedIn | FailureCategory::UsageLimit
         )
+    }
+
+    fn beyond_doubt(failure: &AgentFailure) -> bool {
+        matches!(
+            failure.category,
+            FailureCategory::Crashed | FailureCategory::NotInstalled | FailureCategory::NoAnswer
+        )
+    }
+
+    fn undecided(status: &AgentStatus) -> bool {
+        status.previous_version.is_some()
+            && status.state == AgentState::Failed
+            && status
+                .reason
+                .as_ref()
+                .is_some_and(|reason| !of_the_account(reason))
     }
 
     fn failure(category: FailureCategory) -> AgentFailure {
@@ -507,6 +552,7 @@ mod tests {
         for outcome in [
             TurnOutcome::Completed,
             TurnOutcome::Failed(failure(FailureCategory::NoAnswer)),
+            TurnOutcome::Failed(failure(FailureCategory::TimedOut)),
             TurnOutcome::Failed(failure(FailureCategory::NotSignedIn)),
             TurnOutcome::Failed(failure(FailureCategory::UsageLimit)),
         ] {
@@ -693,8 +739,17 @@ mod tests {
             );
             assert!(
                 after.status.state != AgentState::Failed
-                    || after.status.reason.as_ref().is_some_and(names_the_account),
-                "a failed update stayed on with a fallback in reach: {}",
+                    || after
+                        .status
+                        .reason
+                        .as_ref()
+                        .is_some_and(|reason| !beyond_doubt(reason)),
+                "a version at fault beyond doubt stayed on with a fallback in reach: {}",
+                at()
+            );
+            assert!(
+                !(undecided(&after.status) && routable(&after.status)),
+                "work goes to a new version whose failure is still undecided: {}",
                 at()
             );
         }
@@ -757,16 +812,44 @@ mod tests {
                     found.push((restarted, format!("{name} stopped after write {index}")));
                 }
             }
-            let blamed = match step {
-                Step::Probe(version, Finding::Failed(reason)) => {
-                    world.status.version.as_ref() == Some(version) && !names_the_account(reason)
-                }
-                Step::TurnEnds(TurnOutcome::Failed(reason)) => {
-                    world.turn.as_ref().map(|(version, _)| version) == world.status.version.as_ref()
-                        && !names_the_account(reason)
-                }
-                _ => false,
+            let on_current = match step {
+                Step::Probe(version, Finding::Failed(reason)) => world
+                    .status
+                    .version
+                    .as_ref()
+                    .filter(|current| *current == version)
+                    .map(|_| (reason, true)),
+                Step::TurnEnds(TurnOutcome::Failed(reason)) => world
+                    .turn
+                    .as_ref()
+                    .filter(|(version, _)| world.status.version.as_ref() == Some(version))
+                    .map(|_| (reason, false)),
+                _ => None,
             };
+            let blamed = on_current.is_some_and(|(reason, probed)| {
+                beyond_doubt(reason)
+                    || (probed && undecided(&world.status) && !of_the_account(reason))
+            });
+            let doubted = on_current.is_some_and(|(reason, _)| {
+                !blamed && !beyond_doubt(reason) && !of_the_account(reason)
+            });
+            if let Step::Probe(version, Finding::Passed) = step
+                && world.status.version.as_ref() == Some(version)
+                && undecided(&world.status)
+            {
+                assert!(
+                    partial.status.version == world.status.version && routable(&partial.status),
+                    "a fresh probe that passed did not settle the doubt: {} -> {name}",
+                    at()
+                );
+            }
+            if let (true, Some(_)) = (doubted, &world.status.previous_version) {
+                assert!(
+                    partial.status.version == world.status.version && undecided(&partial.status),
+                    "a failure that may not be the new version's own was not held for a fresh probe: {} -> {name}",
+                    at()
+                );
+            }
             if let (true, Some(fallback)) = (blamed, &world.status.previous_version) {
                 let record = partial.status.update.as_ref();
                 assert!(
@@ -831,6 +914,61 @@ mod tests {
     fn updates_across_three_versions_keep_a_fallback_that_worked() {
         let states = explore(&steps_across_three_versions(), 8);
         assert!(states > 5_000, "explored {states} states");
+    }
+
+    #[test]
+    fn a_new_version_whose_first_turn_fails_for_an_unclear_reason_waits_for_a_fresh_probe() {
+        let mut switched = fresh();
+        for event in [
+            Event::Installed {
+                version: FIRST.into(),
+            },
+            Event::Probed {
+                version: FIRST.into(),
+                finding: Finding::Passed,
+            },
+            Event::UpdateRequested {
+                version: NEWER.into(),
+            },
+            Event::Probed {
+                version: NEWER.into(),
+                finding: Finding::Passed,
+            },
+            Event::Activity {
+                waiting_for: Vec::new(),
+            },
+        ] {
+            switched = next(&switched, &event, 0);
+        }
+        let timed_out = failure(FailureCategory::TimedOut);
+        let probed = |status: &AgentStatus, finding: Finding| {
+            let event = Event::Probed {
+                version: NEWER.into(),
+                finding,
+            };
+            next(status, &event, 0)
+        };
+
+        let held = next(
+            &switched,
+            &Event::TurnEnded {
+                version: NEWER.into(),
+                outcome: TurnOutcome::Failed(timed_out.clone()),
+            },
+            0,
+        );
+        let kept = probed(&held, Finding::Passed);
+        let returned = probed(&held, Finding::Failed(timed_out.clone()));
+
+        assert_eq!(held.version.as_deref(), Some(NEWER));
+        assert_eq!(held.previous_version.as_deref(), Some(FIRST));
+        assert_eq!(held.state, AgentState::Failed);
+        assert_eq!(held.reason.as_ref(), Some(&timed_out));
+        assert!(in_doubt(&held) && !routable(&held));
+        assert_eq!(kept.version.as_deref(), Some(NEWER));
+        assert!(routable(&kept) && !in_doubt(&kept));
+        assert_eq!(returned.version.as_deref(), Some(FIRST));
+        assert_eq!(returned.update.unwrap().outcome, UpdateOutcome::Returned);
     }
 
     #[test]
