@@ -24,9 +24,9 @@ mod probe;
 mod programs;
 mod sign_in;
 mod update;
-pub(crate) use accounts::account_for_new_session;
+pub(crate) use accounts::{AccountChoice, account_for_new_session};
 pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
-pub use failure::{AgentFailure, FailureCategory};
+pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
@@ -433,19 +433,21 @@ impl AgentService {
                     "the agent has not passed a probe yet".into()
                 }
             };
-            let through_another_account = accounts::held_by_its_account(&status)
-                && self
-                    .named_accounts(&status.id)
-                    .await?
-                    .iter()
-                    .any(AgentAccount::is_available);
+            let held = accounts::held_by_its_account(&status);
+            let named = if held {
+                self.named_accounts(&status.id).await?
+            } else {
+                Vec::new()
+            };
+            let through_another_account = named.iter().any(AgentAccount::is_available);
             let ready = record.is_some()
                 && (life::routable(&status) || through_another_account)
                 && refusal.is_none();
-            let reason = refusal
-                .as_ref()
-                .map(|refusal| format!("the agent cannot run in its sandbox: {refusal}"))
-                .unwrap_or(reason);
+            let reason = match &refusal {
+                Some(refusal) => format!("the agent cannot run in its sandbox: {refusal}"),
+                None if held && !through_another_account => accounts::held_reason(&status, &named),
+                None => reason,
+            };
             readiness.insert(
                 status.id,
                 AgentReadiness {

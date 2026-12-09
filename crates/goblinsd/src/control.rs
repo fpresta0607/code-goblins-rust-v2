@@ -716,7 +716,7 @@ impl IntoResponse for ApiError {
             use goblins_core::harness::HarnessError;
             match error {
                 HarnessError::Invalid(_) => StatusCode::BAD_REQUEST,
-                HarnessError::Conflict(_) => StatusCode::CONFLICT,
+                HarnessError::Conflict(_) | HarnessError::AccountsHeld(_) => StatusCode::CONFLICT,
                 HarnessError::NotFound(_) => StatusCode::NOT_FOUND,
                 HarnessError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,

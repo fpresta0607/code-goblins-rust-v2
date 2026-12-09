@@ -1265,9 +1265,12 @@ impl ChatService {
                     .to_owned(),
             ));
         }
-        Ok(TurnAccount::Account(
-            crate::agents::account_for_new_session(&self.store, agent.to_owned()).await?,
-        ))
+        match crate::agents::account_for_new_session(&self.store, agent.to_owned()).await? {
+            crate::agents::AccountChoice::Free(account) => Ok(TurnAccount::Account(account)),
+            crate::agents::AccountChoice::EveryAccountHeld(reason) => {
+                Err(HarnessError::AccountsHeld(reason))
+            }
+        }
     }
 
     async fn turn_rows(

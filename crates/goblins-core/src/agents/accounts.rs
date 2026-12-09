@@ -1,6 +1,7 @@
 use super::{
     AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory,
     InstallRecord, Result,
+    failure::utc_time,
     life::{self, Finding},
 };
 use crate::state::{StateError, StateStore};
@@ -92,10 +93,27 @@ fn named_accounts_in(
         .collect()
 }
 
+pub(crate) enum AccountChoice {
+    Free(String),
+    EveryAccountHeld(String),
+}
+
+pub(super) fn held_reason(status: &AgentStatus, named: &[AgentAccount]) -> String {
+    let held: Vec<String> = std::iter::once(&AgentAccount::first(status))
+        .chain(named)
+        .map(AgentAccount::held_for)
+        .collect();
+    format!(
+        "every account of {} is held: {}",
+        status.name,
+        held.join("; ")
+    )
+}
+
 pub(crate) async fn account_for_new_session(
     store: &StateStore,
     agent_id: String,
-) -> std::result::Result<String, StateError> {
+) -> std::result::Result<AccountChoice, StateError> {
     store
         .call(move |connection, _| {
             let status: Option<String> = connection
@@ -106,16 +124,17 @@ pub(crate) async fn account_for_new_session(
                 )
                 .optional()?;
             let Some(status) = status else {
-                return Ok(FIRST_ACCOUNT.to_owned());
+                return Ok(AccountChoice::Free(FIRST_ACCOUNT.to_owned()));
             };
             let status: AgentStatus = serde_json::from_str(&status)?;
             if life::routable(&status) || !held_by_its_account(&status) {
-                return Ok(FIRST_ACCOUNT.to_owned());
+                return Ok(AccountChoice::Free(FIRST_ACCOUNT.to_owned()));
             }
-            Ok(named_accounts_in(connection, &agent_id)?
-                .into_iter()
-                .find(AgentAccount::is_available)
-                .map_or_else(|| FIRST_ACCOUNT.to_owned(), |account| account.id))
+            let named = named_accounts_in(connection, &agent_id)?;
+            Ok(match named.iter().find(|account| account.is_available()) {
+                Some(account) => AccountChoice::Free(account.id.clone()),
+                None => AccountChoice::EveryAccountHeld(held_reason(&status, &named)),
+            })
         })
         .await
 }
@@ -158,6 +177,20 @@ impl AgentAccount {
 
     pub fn is_available(&self) -> bool {
         self.state == Some(AccountState::SignedIn) && self.limit.is_none()
+    }
+
+    fn held_for(&self) -> String {
+        let id = &self.id;
+        match (&self.limit, self.state) {
+            (Some(limit), _) => match limit.retry_at_ms {
+                Some(resets) => format!("{id} is at its usage limit until {}", utc_time(resets)),
+                None => {
+                    format!("{id} is at its usage limit and its provider stated no time it resets")
+                }
+            },
+            (None, Some(AccountState::SignedOut)) => format!("{id} needs a sign-in"),
+            (None, _) => format!("{id} has not finished a sign-in"),
+        }
     }
 
     fn turn_ended(&mut self, failure: Option<&AgentFailure>) {

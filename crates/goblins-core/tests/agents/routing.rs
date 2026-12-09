@@ -327,6 +327,66 @@ async fn an_agent_with_every_account_at_its_limit_is_not_chosen() {
 }
 
 #[tokio::test]
+async fn a_chat_started_while_every_account_is_held_is_refused_naming_each_and_until_when() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.at_limit("default");
+    fixture.at_limit("work");
+    for chat in ["chat-1", "chat-2"] {
+        let launch = fixture.start_turn(chat).await;
+        fixture.finish_turn(chat, &launch).await;
+        fixture.service.tick().await.unwrap();
+    }
+    let record = fixture
+        .service
+        .install_record("fixture-agent", "1.0.0")
+        .await
+        .unwrap()
+        .unwrap();
+    let request: ChatCreateRequest = serde_json::from_value(json!({
+        "id": "chat-3", "kind": "acp", "executable": record.program, "cwd": fixture.project(),
+        "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
+    }))
+    .unwrap();
+    fixture.chats.create(request).await.unwrap();
+
+    let refused = fixture
+        .chats
+        .turn(
+            "chat-3",
+            TurnRequest {
+                id: "turn-1".into(),
+                text: "Work".into(),
+            },
+        )
+        .await;
+    let decision = fixture.automatic().await;
+
+    let held = "every account of Fixture Agent is held: default is at its usage limit until 1970-01-01T02:16:40Z; work is at its usage limit until 1970-01-01T02:16:40Z";
+    assert_eq!(refused.unwrap_err().to_string(), held);
+    assert!(
+        fixture
+            .chats
+            .status("chat-3")
+            .await
+            .unwrap()
+            .turns
+            .is_empty()
+    );
+    let routed = decision
+        .candidates
+        .iter()
+        .find(|candidate| candidate.profile_id == "fixture-agent")
+        .unwrap();
+    assert!(
+        routed.reasons.iter().any(|reason| {
+            reason.code == RouteReasonCode::AgentNotReady && reason.message == held
+        }),
+        "{:?}",
+        routed.reasons
+    );
+}
+
+#[tokio::test]
 async fn a_session_stays_with_its_account_after_that_account_reaches_its_limit() {
     let fixture = Fixture::signed_in_twice().await;
     fixture.at_limit("default");

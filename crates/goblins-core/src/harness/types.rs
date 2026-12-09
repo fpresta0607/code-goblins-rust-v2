@@ -14,6 +14,8 @@ pub enum HarnessError {
     Conflict(String),
     #[error("chat or turn does not exist: {0}")]
     NotFound(String),
+    #[error("{0}")]
+    AccountsHeld(String),
     #[error(transparent)]
     Session(#[from] SessionError),
     #[error(transparent)]
