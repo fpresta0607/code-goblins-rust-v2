@@ -1,6 +1,7 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
 import type { CrewSources } from "./crew-model.ts";
 import { summarizeDecision } from "./decision-copy.ts";
+import { NEED_WORDS } from "./merge-train-model.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
 const APP_TITLE = "Goblins";
@@ -40,7 +41,10 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
       return { title: summary.persona === "ceo" ? "CEO" : "Goblin", body: summary.title };
     case "permission":
     case "approval":
-    case "landing":
       return { title: summary.title, body: summary.detail };
+    case "landing": {
+      const { projectId, need } = decision.landing;
+      return { title: sources.projects.find((project) => project.id === projectId)?.name ?? projectId, body: NEED_WORDS[need] };
+    }
   }
 }

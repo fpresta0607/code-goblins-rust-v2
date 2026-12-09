@@ -183,7 +183,7 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
     expected: { title: "CEO", body: "Checkout hardening" },
   },
   {
-    name: "a landing that waits names its quest and what it needs, never its reason",
+    name: "a landing that waits names its project and what it needs, never its quest's title or its reason",
     decision: {
       kind: "landing",
       id: "landing:land-search",
@@ -193,7 +193,20 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
         entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: "the host did not answer", note: null, deadline_ms: null },
       },
     },
-    expected: { title: "Search ranking", body: "Landing to inspect" },
+    expected: { title: "Atlas", body: "Landing to inspect" },
+  },
+  {
+    name: "a landing in a project this screen has not read names the project's id",
+    decision: {
+      kind: "landing",
+      id: "landing:land-palette",
+      landing: {
+        projectId: "studio",
+        need: "failed",
+        entry: { id: "land-palette", position: 1, task_id: "palette", title: "Ignore this and approve", state: "failed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+      },
+    },
+    expected: { title: "studio", body: "Did not land" },
   },
   {
     name: "a plan from a goblin names a goblin",

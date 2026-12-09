@@ -145,12 +145,14 @@ try {
   await expect
     .poll(() => page.evaluate(() => window.testNotifications), { message: "each landing raises one desktop notification in the background" })
     .toEqual([
-      { title: "Avatar upload", body: "May have merged" },
-      { title: "Sign-in session expiry", body: "Waits for your approval" },
-      { title: "Search ranking", body: "Landing to inspect" },
-      { title: "Export speed", body: "Did not land" },
+      { title: "Atlas", body: "May have merged" },
+      { title: "Atlas", body: "Waits for your approval" },
+      { title: "Atlas", body: "Landing to inspect" },
+      { title: "Atlas", body: "Did not land" },
     ]);
-  assert.ok(!JSON.stringify(await page.evaluate(() => window.testNotifications)).includes("rejected the push"), "a notification never carries an engine's error");
+  const notified = JSON.stringify(await page.evaluate(() => window.testNotifications));
+  assert.ok(!notified.includes("rejected the push"), "a notification never carries an engine's error");
+  assert.ok(!notified.includes("Export speed"), "nor a quest's title, which a goblin writes");
 
   await alert.getByRole("button", { name: "Open", exact: true }).click();
   await tile.waitFor();
