@@ -100,6 +100,11 @@ Expose platform-appropriate application menu items, keyboard shortcuts and acces
 | Install update / Restart to update | Stage and verify the package, check running jobs and compatibility, coordinate required drains, back up consistent state, apply atomically where supported, reconnect and verify. Retain a known-good version and an explicit rollback path. |
 | Uninstall | Remove application files/registered services; preserve projects, credentials and retained task data by default. Explicitly distinguish optional data removal. |
 
+The engine side of Uninstall is built as `goblinsd uninstall`, and the consistent state backup that an update needs is built as `goblinsd backup` and `goblinsd restore`; [capabilities](capabilities.md#state-backup-restore-and-uninstall) says what each holds, keeps and refuses.
+The uninstall removes the installed engine programs by default and keeps projects, keys and all task data; `--remove-data` is the optional data removal, and it removes only what a verified backup holds and worktrees with nothing unlanded in them.
+Not built: the desktop shell does not offer or call these commands, an update does not take the backup, and the removal of a platform package does not reach the engine's install or state folders.
+Not tested on a real machine: uninstall and restore on macOS and inside WSL on Windows.
+
 No forced update or restart while work is active unless the actual versions have proven compatibility with running wrappers and sessions. Check protocol and schema compatibility before migration. An interrupted update must retain recoverable previous state; never downgrade a database blindly. Verify platform package signatures and updater signatures; no arbitrary script execution from release notes. Stable channels and optional preview channels are separate. Downloading an update does not install it. Record attempted, staged, applied, failed and rolled-back state accurately.
 
 ## Release acceptance
