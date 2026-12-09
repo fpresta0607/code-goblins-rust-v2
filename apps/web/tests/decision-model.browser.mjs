@@ -359,6 +359,32 @@ try {
   await readAfter((now) => {
     now.projects = listed;
   });
+  const providerBefore = settingsOf().provider;
+  const modelBefore = settingsOf().model;
+  await showConfirm(pressGrant);
+  await readAfter((now) => {
+    now.provider = { ...now.provider, id: "elsewhere" };
+  });
+  await expect(confirm, "a grant line closes when another provider of the same name takes over").toHaveCount(0);
+  await readAfter((now) => {
+    now.provider = providerBefore;
+  });
+  await showConfirm(pressGrant);
+  await readAfter((now) => {
+    now.model = { ...now.model, id: `${now.model.id}-next` };
+  });
+  await expect(confirm, "or the model changes").toHaveCount(0);
+  await readAfter((now) => {
+    now.model = modelBefore;
+  });
+  await showConfirm(pressGrant);
+  await readAfter((now) => {
+    now.enabled = !now.enabled;
+  });
+  await expect(confirm, "or whether briefs go at all").toHaveCount(0);
+  await readAfter((now) => {
+    now.enabled = !now.enabled;
+  });
   await showConfirm(pressGrant);
   sent = writes().length;
   await confirm.getByRole("button", { name: "Grant", exact: true }).click();
@@ -384,6 +410,22 @@ try {
   await readAfter((now) => {
     now.provider = provider;
     now.projects = listed;
+  });
+  await showConfirm(pressSwitchOn);
+  await readAfter((now) => {
+    now.provider = { ...now.provider, id: "elsewhere" };
+  });
+  await expect(confirm, "a turn-on line closes when another provider of the same name takes over").toHaveCount(0);
+  await readAfter((now) => {
+    now.provider = provider;
+  });
+  await showConfirm(pressSwitchOn);
+  await readAfter((now) => {
+    now.model = { ...now.model, id: `${now.model.id}-next` };
+  });
+  await expect(confirm, "or the model changes").toHaveCount(0);
+  await readAfter((now) => {
+    now.model = modelBefore;
   });
   await showConfirm(pressSwitchOn);
   await confirm.getByRole("button", { name: "Turn on", exact: true }).click();

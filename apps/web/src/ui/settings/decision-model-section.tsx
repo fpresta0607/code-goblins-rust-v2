@@ -52,10 +52,11 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
   const provider = providerName(settings);
   const names = projectNames(settings.projects);
   const granted = grantedProjects(settings);
-  const grantedSeen = JSON.stringify([settings.enabled, settings.provider?.name ?? null, settings.projects.filter((project) => project.may_send).map((project) => [project.id, project.name])]);
+  const destination = [settings.enabled, settings.provider?.id ?? null, settings.provider?.name ?? null, settings.model?.id ?? null];
+  const grantedSeen = JSON.stringify([...destination, settings.projects.filter((project) => project.may_send).map((project) => [project.id, project.name])]);
   const projectSeen = (projectId: string) => {
     const project = settings.projects.find((candidate) => candidate.id === projectId);
-    return project ? JSON.stringify([project.name, project.may_send, settings.provider?.name ?? null]) : null;
+    return project ? JSON.stringify([...destination, project.name, project.may_send]) : null;
   };
   const confirmSeen = confirming && (confirming.kind === "on" ? grantedSeen : projectSeen(confirming.projectId));
   if (confirming && confirmSeen !== confirming.seen) setConfirming(null);
