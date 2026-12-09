@@ -283,7 +283,10 @@ Test single-machine operation without Redis.
   One Crew tile shows every goblin as a square, so twenty at once can be watched together, and a square opens that goblin's tile.
 - [ ] E03 A recorded review of every tile and card kind against the reference screens `DESIGN.md` names, each finding fixed or waived by the owner.
 - [ ] E05 Editable Git diffs and inline review.
-- [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
+- [ ] E07 Browser tile: a slim browser with an address line, the goblin's live browser with take control, and a live preview of a local site.
+  The tile has back, forward, reload and the address in one line at its top.
+  A local site of the project updates in the tile as a goblin's edits land, so the owner can ask for a change in the chat and watch it arrive beside it.
+  With no page open the tile shows a card for each running local site, with its name, its project, the goblins working on it and a picture of its first screen.
 - [ ] E08 Native Command Center component annotations and agent feedback.
   A plan review card takes notes on a phrase, a part of a diagram and a point on a picture, typed or dictated, and returns them to the goblin that asked.
 - [ ] E09 Image display and generated artifacts.
