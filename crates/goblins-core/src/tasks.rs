@@ -1742,6 +1742,16 @@ impl TaskService {
             text.push_str(NOTES_HINT);
             bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         }
+        text.push_str(
+            &crate::overlap::digest(
+                &self.store,
+                &task.record.id,
+                &task.record.project_id,
+                &task.spec.tiering.touches,
+            )
+            .await?,
+        );
+        bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         task.actions.push(Action::Chat {
             request: Box::new(request),
             turn: TurnRequest {

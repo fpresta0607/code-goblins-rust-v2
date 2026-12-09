@@ -945,7 +945,7 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
     if !changes.overlaps.is_empty() {
         list(&mut lines, changes.overlaps.clone());
         tools.push(
-            "goblins_overlap_decide with the overlap number, the quest that continues and your reason; the other quest waits until the one you chose leaves its running stages."
+            "goblins_overlap_decide with the overlap number, the quest that continues and your reason; the other quest waits until the one you chose leaves its running stages. goblins_pending_changes with a path says who else has changes there."
                 .into(),
         );
     }

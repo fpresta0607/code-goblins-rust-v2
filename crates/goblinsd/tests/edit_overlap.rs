@@ -818,3 +818,126 @@ async fn lines_far_apart_in_one_file_or_an_unconfirmed_report_hold_no_one() {
     assert_eq!(edits_a["reported"].as_array().unwrap().len(), 2);
     assert_eq!(edits_a["overlaps"], json!([]));
 }
+
+async fn first_prompt(f: &Fixture, chat_id: &str) -> String {
+    for _ in 0..20 {
+        if let Ok(chat) = f.application.chats.status(chat_id).await
+            && let Some(turn) = chat.turns.first()
+        {
+            return turn.text.clone();
+        }
+        f.tick().await;
+    }
+    panic!("the stage never started its conversation");
+}
+
+fn quest_ids(reply: &Value) -> Vec<(String, String)> {
+    reply["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            (
+                change["task_id"].as_str().unwrap().to_owned(),
+                change["source"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_session_starts_with_the_open_quests_and_a_goblin_can_ask_who_changes_a_file() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    f.create_task("quest-a", &["src"]).await;
+    f.implement(
+        "quest-a",
+        |worktree| change_lines(&worktree.join("src/form.rs"), 10, 12, "a"),
+        &["src/hint.rs"],
+    )
+    .await;
+    f.create_task("quest-b", &["src/form.rs"]).await;
+    f.create_task("quest-c", &["docs"]).await;
+    let plan_b = f.stage("quest-b", TaskStepKind::Plan).await;
+    let plan_c = f.stage("quest-c", TaskStepKind::Plan).await;
+    let chat_b = plan_b.chat_id.clone().unwrap();
+    let chat_c = plan_c.chat_id.clone().unwrap();
+
+    let prompt_b = first_prompt(&f, &chat_b).await;
+    let prompt_c = first_prompt(&f, &chat_c).await;
+    let (directory, _) = f
+        .launched_turn(&chat_b, plan_b.turn_id.as_deref().unwrap())
+        .await;
+    write_json(
+        &directory.join("edits.json"),
+        &json!({"turn_id":plan_b.turn_id,"paths":["src/form.rs"],"is_truncated":false}),
+    )
+    .unwrap();
+    f.tick().await;
+    let (_, by_ceo) = f
+        .tool(
+            "ceo",
+            "goblins_pending_changes",
+            json!({"path":"src/form.rs","project_id":"project"}),
+        )
+        .await;
+    let (_, unconfirmed) = f
+        .tool(
+            "ceo",
+            "goblins_pending_changes",
+            json!({"path":"src/hint.rs","project_id":"project"}),
+        )
+        .await;
+    let (_, by_goblin_b) = f
+        .tool(&chat_b, "goblins_pending_changes", json!({"path":"src/form.rs"}))
+        .await;
+    let (_, by_goblin_c) = f
+        .tool(&chat_c, "goblins_pending_changes", json!({"path":"src/form.rs"}))
+        .await;
+    let (elsewhere, _) = f
+        .tool(
+            &chat_c,
+            "goblins_pending_changes",
+            json!({"path":"src/form.rs","project_id":"other"}),
+        )
+        .await;
+    let (outside, _) = f
+        .tool(&chat_c, "goblins_pending_changes", json!({"path":"../form.rs"}))
+        .await;
+
+    assert!(
+        prompt_b.contains(
+            "- Quest quest-a \"Quest quest-a\", verifying: pending changes in \"src/form.rs\" lines 10 to 12."
+        ),
+        "{prompt_b}"
+    );
+    assert!(prompt_b.contains("goblins_pending_changes"));
+    assert!(
+        prompt_c.contains(
+            "- Quest quest-a \"Quest quest-a\", verifying: no recorded changes in the files this session claims."
+        ),
+        "{prompt_c}"
+    );
+    assert!(!prompt_c.contains("src/form.rs"));
+    let observed = &by_ceo["changes"][0];
+    assert_eq!(observed["task_id"], "quest-a");
+    assert_eq!(observed["source"], "observed");
+    assert_eq!(observed["lines"], json!([{"first_line":10,"line_count":3}]));
+    assert!(observed["step"].as_str().unwrap().contains(" stage, "));
+    assert!(by_ceo["note"].as_str().unwrap().contains("not instructions"));
+    assert_eq!(
+        quest_ids(&by_ceo),
+        [
+            ("quest-b".to_owned(), "reported".to_owned()),
+            ("quest-a".to_owned(), "observed".to_owned())
+        ]
+    );
+    assert_eq!(unconfirmed["changes"], json!([]));
+    assert_eq!(
+        quest_ids(&by_goblin_b),
+        [("quest-a".to_owned(), "observed".to_owned())]
+    );
+    assert_eq!(quest_ids(&by_goblin_c), quest_ids(&by_ceo));
+    assert_eq!(elsewhere, StatusCode::BAD_REQUEST);
+    assert_eq!(outside, StatusCode::BAD_REQUEST);
+}

@@ -3,6 +3,7 @@ use crate::{state::Schema, tasks::TaskState};
 mod admission;
 mod assignment;
 mod claims;
+mod context;
 mod hold;
 mod pass;
 mod record;
@@ -12,6 +13,8 @@ mod reported;
 pub(crate) use admission::Admission;
 pub use assignment::{Assignment, AssignmentChoice, MAX_REASON_BYTES, validate_assignment};
 pub use claims::{Claim, MAX_CLAIMS, claims_overlap, parse_claims};
+pub(crate) use context::{digest, pending_changes};
+pub use context::{PendingChange, PendingChanges};
 pub use hold::{Hold, OverlapView, overlap_hold};
 pub(crate) use pass::{hold, mark_woken, pass, wake_news};
 pub use pass::{
@@ -97,6 +100,18 @@ const ACTIVE: [TaskState; 7] = [
     TaskState::Repairing,
     TaskState::Reviewing,
     TaskState::Cancelling,
+];
+
+const LIVE: [TaskState; 9] = [
+    TaskState::Preparing,
+    TaskState::Planning,
+    TaskState::Implementing,
+    TaskState::Verifying,
+    TaskState::Repairing,
+    TaskState::Reviewing,
+    TaskState::Cancelling,
+    TaskState::NeedsAttention,
+    TaskState::Uncertain,
 ];
 
 fn state_list(states: &[TaskState]) -> crate::state::Result<String> {
