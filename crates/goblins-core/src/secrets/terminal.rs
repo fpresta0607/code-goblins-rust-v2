@@ -208,6 +208,15 @@ mod tests {
         settings.c_lflag & libc::ECHO != 0
     }
 
+    fn has_a_typed_line_waiting(terminal: &File) -> bool {
+        let mut waiting = libc::pollfd {
+            fd: terminal.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut waiting, 1, 30_000) == 1 }
+    }
+
     fn same(value: &SecretValue, expected: &str) -> bool {
         crate::secrets::Scrubber::new([value]).scrub(expected) == crate::secrets::REDACTED
     }
@@ -274,6 +283,7 @@ mod tests {
     fn a_line_typed_before_the_prompt_is_dropped_and_never_taken_for_the_key() {
         let (mut controller, terminal) = terminal_pair();
         controller.write_all(b"typed-before-the-prompt\n").unwrap();
+        assert!(has_a_typed_line_waiting(&terminal));
 
         let (typed, _, _) = typed_at(&mut controller, terminal, &format!("{TYPED}\n"));
 
