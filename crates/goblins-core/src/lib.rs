@@ -43,5 +43,6 @@ pub mod workspace;
 
 pub mod bridge;
 pub mod checking;
+pub mod context;
 
 pub mod worker_ledger;
