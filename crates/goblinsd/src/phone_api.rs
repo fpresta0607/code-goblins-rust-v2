@@ -109,7 +109,7 @@ async fn revoke(
     Path(id): Path<String>,
     Json(_): Json<Revoke>,
 ) -> ApiResult<Response> {
-    Ok(match c.app.phone_devices.revoke(id).await? {
+    Ok(match c.app.revoke_phone(id).await? {
         Some(device) => Json(json!({ "device": device })).into_response(),
         None => refused(StatusCode::NOT_FOUND, "no phone has that id"),
     })

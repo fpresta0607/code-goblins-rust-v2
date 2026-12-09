@@ -56,6 +56,7 @@ pub struct Application {
     pub mobile: goblins_core::mobile::MobileService,
     pub phone: crate::phone_listener::PhoneListener,
     pub phone_devices: goblins_core::phone_devices::PhoneDevices,
+    pub phone_sessions: crate::phone_sessions::PhoneSessions,
     pub catalog: Arc<IntegrationService>,
     pub agents: Arc<AgentService>,
     pub environment: Arc<EnvironmentService>,
@@ -82,6 +83,7 @@ pub(crate) struct TerminalTicket {
     pub observe: bool,
     pub cols: u16,
     pub rows: u16,
+    pub phone_id: Option<String>,
 }
 
 pub(crate) struct LaunchCodes {
@@ -423,6 +425,7 @@ impl Application {
             mobile,
             phone: crate::phone_listener::PhoneListener::new(sessions.store.clone()),
             phone_devices: goblins_core::phone_devices::PhoneDevices::new(sessions.store.clone()),
+            phone_sessions: crate::phone_sessions::PhoneSessions::default(),
             catalog,
             agents,
             environment,
@@ -442,6 +445,19 @@ impl Application {
             tickets: Mutex::new(BTreeMap::new()),
             launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
+    }
+
+    pub async fn revoke_phone(
+        &self,
+        id: String,
+    ) -> Result<Option<goblins_core::phone_devices::PhoneDevice>> {
+        let revoked = self.phone_devices.revoke(id.clone()).await?;
+        self.phone_sessions.end(&id);
+        self.tickets
+            .lock()
+            .await
+            .retain(|_, ticket| ticket.phone_id.as_deref() != Some(id.as_str()));
+        Ok(revoked)
     }
 
     /// Freeze an eligible route into a typed native request. The browser never

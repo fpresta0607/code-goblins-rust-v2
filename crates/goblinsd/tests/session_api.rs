@@ -1377,7 +1377,7 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         )
         .await
         .0,
-        StatusCode::NOT_FOUND
+        StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         call(

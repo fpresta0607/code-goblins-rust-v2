@@ -60,7 +60,17 @@ pub struct Control {
     pub ui_dist: Option<PathBuf>,
 }
 
+pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024 + 4096;
+
 pub fn router(control: Control) -> Router {
+    owner_routes()
+        .fallback(static_file)
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(control.clone(), guard))
+        .with_state(control)
+}
+
+pub(crate) fn owner_routes() -> Router<Control> {
     Router::new()
         .route("/v2/health", get(health))
         .route("/v2/resources", get(resources))
@@ -86,10 +96,6 @@ pub fn router(control: Control) -> Router {
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
         .merge(crate::phone_api::routes())
-        .fallback(static_file)
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
-        .layer(middleware::from_fn_with_state(control.clone(), guard))
-        .with_state(control)
 }
 
 async fn guard(State(control): State<Control>, request: Request, next: Next) -> Response {

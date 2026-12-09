@@ -14,10 +14,12 @@ use goblins_core::{
 use goblinsd::{
     application::Application,
     control::{ConnectionInfo, Control, router},
+    phone::{OWNER_ROUTES, Reach},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
@@ -340,8 +342,30 @@ async fn through(
     }
     let response = router.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
-    let body = body.collect().await.unwrap().to_bytes().to_vec();
+    let is_stream = parts
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
+    let body = if is_stream {
+        Vec::new()
+    } else {
+        body.collect().await.unwrap().to_bytes().to_vec()
+    };
     (parts.status, parts.headers, body)
+}
+
+fn probe(pattern: &str) -> String {
+    pattern
+        .split('/')
+        .map(|segment| {
+            if segment.starts_with('{') {
+                "probe"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn json_of(body: &[u8]) -> Value {
@@ -532,22 +556,28 @@ async fn an_unpaired_phone_reaches_only_health_pairing_and_assets() {
         )
         .await;
     let mut elsewhere = Vec::new();
-    for (method, path) in [
+    let owner_routes = OWNER_ROUTES
+        .iter()
+        .filter(|(_, _, reach)| matches!(reach, Reach::Phone | Reach::Denied))
+        .map(|(method, path, _)| (*method, probe(path)));
+    let phone_routes = [
         ("GET", "/api/status"),
         ("GET", "/api/ceo"),
         ("GET", "/v2/device"),
         ("POST", "/v2/device/forget"),
-        ("GET", "/v2/questions"),
-        ("GET", "/v2/projects"),
-        ("GET", "/v2/catalog"),
-        ("GET", "/v2/keys"),
-        ("GET", "/v2/phone"),
-        ("POST", "/v2/launch"),
-        ("POST", "/v2/launch-code"),
-        ("POST", "/v2/sessions"),
-    ] {
-        let (status, _, body) = f.phone(method, path, &[], Some(json!({}))).await;
+        ("GET", "/v2/unknown"),
+    ]
+    .map(|(method, path)| (method, path.to_owned()));
+    for (method, path) in owner_routes.chain(phone_routes) {
+        let (status, _, body) = f.phone(method, &path, &[], Some(json!({}))).await;
         elsewhere.push((method, path, status, body));
+    }
+    let mut tickets = Vec::new();
+    for (method, path, _) in OWNER_ROUTES
+        .iter()
+        .filter(|(_, _, reach)| *reach == Reach::Ticket)
+    {
+        tickets.push((*method, f.phone(method, &probe(path), &[], None).await.0));
     }
     let (wrong_host, _, _) = f
         .phone("GET", "/v2/health", &[("Host", "127.0.0.1")], None)
@@ -565,12 +595,16 @@ async fn an_unpaired_phone_reaches_only_health_pairing_and_assets() {
     assert!(is_refusal(pairing, &pairing_body));
     assert_eq!(device_pairing, StatusCode::UNAUTHORIZED);
     assert!(is_refusal(device_pairing, &device_pairing_body));
+    assert!(elsewhere.len() > 100);
     for (method, path, status, body) in elsewhere {
         assert!(
             is_refusal(status, &body),
             "{method} {path}: {status} {}",
             String::from_utf8_lossy(&body)
         );
+    }
+    for (method, status) in tickets {
+        assert!(status.is_client_error(), "{method}: {status}");
     }
     assert_eq!(wrong_host, StatusCode::FORBIDDEN);
     f.application.phone.stop().await;
@@ -821,5 +855,376 @@ async fn five_wrong_codes_through_the_listener_void_the_code() {
     assert_eq!(voided, StatusCode::UNAUTHORIZED);
     assert_eq!(listed["devices"][0]["status"], "expired");
     assert!(is_secret(&fresh.key));
+    f.application.phone.stop().await;
+}
+
+fn route_call_end(text: &str) -> usize {
+    let mut depth = 1;
+    let mut in_text = false;
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        match (in_text, escaped, c) {
+            (true, true, _) => escaped = false,
+            (true, false, '\\') => escaped = true,
+            (true, false, '"') => in_text = false,
+            (true, false, _) => {}
+            (false, _, '"') => in_text = true,
+            (false, _, '(') => depth += 1,
+            (false, _, ')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return at;
+                }
+            }
+            (false, _, _) => {}
+        }
+    }
+    panic!("a .route( call is not closed")
+}
+
+fn declared_owner_routes() -> BTreeSet<(String, String)> {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut routes = BTreeSet::new();
+    for entry in fs::read_dir(&source).unwrap() {
+        let path = entry.unwrap().path();
+        let is_rust = path.extension().is_some_and(|extension| extension == "rs");
+        if !is_rust || path.file_name().is_some_and(|name| name == "phone.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(".route(") {
+            let call = &rest[at + ".route(".len()..];
+            let end = route_call_end(call);
+            let arguments = &call[..end];
+            let registered = arguments.trim_start().strip_prefix('"');
+            if let Some((route, handlers)) = registered.and_then(|literal| literal.split_once('"'))
+                && route.starts_with("/v2/")
+            {
+                let bytes = handlers.as_bytes();
+                for verb in ["get", "post", "put", "delete", "patch"] {
+                    let needle = format!("{verb}(");
+                    for (found, _) in handlers.match_indices(&needle) {
+                        let before = found.checked_sub(1).map(|index| bytes[index]);
+                        if before.is_none_or(|b| !(b.is_ascii_alphanumeric() || b == b'_')) {
+                            routes.insert((verb.to_uppercase(), route.to_owned()));
+                        }
+                    }
+                }
+            }
+            rest = &call[end..];
+        }
+    }
+    routes
+}
+
+#[tokio::test]
+async fn every_owner_route_is_classified_for_the_phone() {
+    let declared = declared_owner_routes();
+    let classified: BTreeSet<(String, String)> = OWNER_ROUTES
+        .iter()
+        .map(|(method, path, _)| ((*method).to_owned(), (*path).to_owned()))
+        .collect();
+
+    let unclassified: Vec<_> = declared.difference(&classified).collect();
+    let stale: Vec<_> = classified.difference(&declared).collect();
+
+    assert!(declared.len() > 150, "{}", declared.len());
+    assert_eq!(
+        classified.len(),
+        OWNER_ROUTES.len(),
+        "a route is listed twice"
+    );
+    assert!(
+        unclassified.is_empty(),
+        "add each new owner route to OWNER_ROUTES in crates/goblinsd/src/phone.rs as reachable by a phone or denied: {unclassified:?}"
+    );
+    assert!(stale.is_empty(), "these entries name no route: {stale:?}");
+    assert_eq!(
+        goblinsd::phone::reach("DELETE", "/v2/tasks/{id}"),
+        Reach::Denied
+    );
+    assert_eq!(
+        goblinsd::phone::reach("GET", "/v2/not-a-route"),
+        Reach::Denied
+    );
+}
+
+#[tokio::test]
+async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_workers_or_pairing() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let named = [
+        ("GET", "/v2/keys"),
+        ("POST", "/v2/keys/{provider}"),
+        ("POST", "/v2/keys/{provider}/remove"),
+        ("POST", "/v2/keys/{provider}/agents/{agent}/remove"),
+        ("POST", "/v2/environment/{name}"),
+        ("POST", "/v2/environment/{name}/remove"),
+        ("POST", "/v2/projects/{id}/environment/{name}"),
+        ("POST", "/v2/projects/{id}/environment/{name}/remove"),
+        ("POST", "/v2/secret-store"),
+        ("GET", "/v2/tool-stores"),
+        ("POST", "/v2/tool-stores"),
+        ("POST", "/v2/tool-stores/remove"),
+        ("POST", "/v2/agents/{id}/install"),
+        ("POST", "/v2/agents/{id}/update"),
+        ("POST", "/v2/agents/{id}/sign-in"),
+        ("GET", "/v2/agents/{id}/sign-in-link"),
+        ("GET", "/v2/setup"),
+        ("POST", "/v2/portfolio/ceo/setup"),
+        ("POST", "/v2/launch-code"),
+        ("POST", "/v2/launch"),
+        ("POST", "/v2/phone/pairing"),
+        ("POST", "/v2/phone/setup"),
+        ("GET", "/v2/phone"),
+        ("POST", "/v2/phone/devices/{id}/revoke"),
+        ("POST", "/v2/mobile/pairing"),
+        ("POST", "/v2/workers/enrollments"),
+        ("POST", "/v2/workers/{id}/revoke"),
+        ("POST", "/v2/tasks/{id}/cleanup"),
+        ("POST", "/v2/projects/{id}/worktrees/{worktree}/remove"),
+        ("POST", "/v2/projects/{id}/repository-index/clear"),
+    ];
+    let denied: Vec<(&str, &str)> = OWNER_ROUTES
+        .iter()
+        .filter(|(_, _, reach)| *reach == Reach::Denied)
+        .map(|(method, path, _)| (*method, *path))
+        .collect();
+    let with_owner_token = [
+        ("Cookie", phone.cookie.as_str()),
+        ("X-Goblins-Device", phone.key.as_str()),
+        ("X-Goblins-Token", f.token.as_str()),
+    ];
+
+    let mut attempts = Vec::new();
+    for (method, path) in &denied {
+        let (status, _, body) = f
+            .phone(method, &probe(path), &phone.credential(), Some(json!({})))
+            .await;
+        let (with_token, _, _) = f
+            .phone(method, &probe(path), &with_owner_token, Some(json!({})))
+            .await;
+        attempts.push((method, path, status, body, with_token));
+    }
+    let (allowed, _, _) = f
+        .phone("GET", "/v2/questions", &phone.credential(), None)
+        .await;
+    let (_, listed) = f.owner("GET", "/v2/phone", None).await;
+
+    for (method, path) in named {
+        assert!(
+            denied.contains(&(method, path)),
+            "{method} {path} is not denied"
+        );
+    }
+    for (method, path, status, body, with_token) in attempts {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert!(is_refusal(status, &body), "{method} {path}");
+        assert_eq!(with_token, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+    assert_eq!(allowed, StatusCode::OK);
+    assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
+    f.application.phone.stop().await;
+}
+
+async fn read_head(stream: &mut tokio::net::TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        assert_eq!(
+            stream.read(&mut byte).await.unwrap(),
+            1,
+            "{:?}",
+            String::from_utf8_lossy(&head)
+        );
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap()
+}
+
+async fn read_until_closed(mut stream: tokio::net::TcpStream) -> std::time::Instant {
+    let mut buffer = [0_u8; 4096];
+    while stream.read(&mut buffer).await.unwrap_or(0) > 0 {}
+    std::time::Instant::now()
+}
+
+#[tokio::test]
+async fn revoking_a_device_closes_its_terminal_and_stream_within_a_second() {
+    let f = Fixture::new().await;
+    let port = f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let project = f.root.path().join("project");
+    let (status, started) = f
+        .owner(
+            "POST",
+            "/v2/sessions",
+            Some(json!({"id":"shell","cwd":project,"argv":["/bin/echo","shell"],
+                "resources":{"memory_bytes":1048576,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"},
+                "priority":0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    f.service.tick().await.unwrap();
+    let (status, _, ticket) = f
+        .phone(
+            "POST",
+            "/v2/sessions/shell/terminal/ticket",
+            &phone.credential(),
+            Some(json!({"cols": 80, "rows": 24})),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&ticket)
+    );
+    let ticket = json_of(&ticket)["ticket"].as_str().unwrap().to_owned();
+    let nonce = format!("{}==", &uuid::Uuid::new_v4().simple().to_string()[..22]);
+    let mut terminal = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    terminal
+        .write_all(
+            format!(
+                "GET /v2/sessions/shell/terminal/ws HTTP/1.1\r\nHost: {PHONE_HOST}\r\nOrigin: {PHONE_ORIGIN}\r\n\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Protocol: goblins-terminal, ticket.{ticket}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let upgraded = read_head(&mut terminal).await;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            format!(
+                "GET /v2/orchestration/stream HTTP/1.1\r\nHost: {PHONE_HOST}\r\nCookie: {}\r\n\
+                 X-Goblins-Device: {}\r\nConnection: close\r\n\r\n",
+                phone.cookie, phone.key
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let streaming = read_head(&mut stream).await;
+    let terminal_closed = tokio::spawn(read_until_closed(terminal));
+    let stream_closed = tokio::spawn(read_until_closed(stream));
+
+    let revoked_at = std::time::Instant::now();
+    let (revoked, _) = f
+        .owner(
+            "POST",
+            &format!("/v2/phone/devices/{}/revoke", phone.id),
+            Some(json!({})),
+        )
+        .await;
+    let terminal_closed_at =
+        tokio::time::timeout(std::time::Duration::from_secs(1), terminal_closed).await;
+    let stream_closed_at =
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream_closed).await;
+    let (after, _, _) = f
+        .phone(
+            "POST",
+            "/v2/sessions/shell/terminal/ticket",
+            &phone.credential(),
+            Some(json!({"cols": 80, "rows": 24})),
+        )
+        .await;
+
+    assert!(upgraded.starts_with("HTTP/1.1 101"), "{upgraded}");
+    assert!(streaming.starts_with("HTTP/1.1 200"), "{streaming}");
+    assert!(streaming.contains("text/event-stream"), "{streaming}");
+    assert_eq!(revoked, StatusCode::OK);
+    let terminal_closed_at = terminal_closed_at
+        .expect("the terminal stayed open a second after the revoke")
+        .unwrap();
+    let stream_closed_at = stream_closed_at
+        .expect("the stream stayed open a second after the revoke")
+        .unwrap();
+    assert!(terminal_closed_at.duration_since(revoked_at) < std::time::Duration::from_secs(1));
+    assert!(stream_closed_at.duration_since(revoked_at) < std::time::Duration::from_secs(1));
+    assert_eq!(after, StatusCode::UNAUTHORIZED);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn no_phone_response_carries_the_owner_token() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let (_, minted) = f.owner("POST", "/v2/launch-code", None).await;
+    let launch_code = minted["code"].as_str().unwrap().to_owned();
+    let credentials: [Vec<(&str, &str)>; 4] = [
+        vec![],
+        phone.credential().to_vec(),
+        vec![("X-Goblins-Token", f.token.as_str())],
+        vec![
+            ("Cookie", phone.cookie.as_str()),
+            ("X-Goblins-Device", phone.key.as_str()),
+            ("X-Goblins-Token", f.token.as_str()),
+        ],
+    ];
+    let mut paths: Vec<(&str, String)> = OWNER_ROUTES
+        .iter()
+        .map(|(method, path, _)| (*method, probe(path)))
+        .collect();
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/app.js"),
+        ("GET", "/sw.js"),
+        ("GET", "/manifest.webmanifest"),
+        ("GET", "/api/status"),
+        ("GET", "/api/ceo"),
+        ("GET", "/v2/device"),
+        ("GET", "/v2/unknown"),
+    ] {
+        paths.push((method, path.to_owned()));
+    }
+
+    let mut seen = Vec::new();
+    for credential in &credentials {
+        for (method, path) in &paths {
+            let (_, headers, body) = f
+                .phone(method, path, credential, Some(json!({"code": launch_code})))
+                .await;
+            for (name, value) in &headers {
+                seen.extend_from_slice(name.as_str().as_bytes());
+                seen.extend_from_slice(value.as_bytes());
+            }
+            seen.extend(body);
+        }
+    }
+    let (launched, _, _) = f
+        .phone(
+            "POST",
+            "/v2/launch",
+            &phone.credential(),
+            Some(json!({"code": launch_code})),
+        )
+        .await;
+    let (forgotten, _, forget_body) = f
+        .phone(
+            "POST",
+            "/v2/device/forget",
+            &phone.credential(),
+            Some(json!({})),
+        )
+        .await;
+    seen.extend(forget_body);
+
+    assert!(seen.len() > 10_000);
+    assert!(
+        !seen
+            .windows(f.token.len())
+            .any(|window| window == f.token.as_bytes())
+    );
+    assert_eq!(launched, StatusCode::FORBIDDEN);
+    assert_eq!(forgotten, StatusCode::OK);
     f.application.phone.stop().await;
 }

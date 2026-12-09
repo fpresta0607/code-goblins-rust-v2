@@ -3,11 +3,12 @@
 use crate::{
     application::{CreateChat, TaskRequest, TerminalTicket},
     control::{ApiResult, Control},
+    phone::{ArrivedOnPhone, PhoneCaller},
 };
 use anyhow::{Context, ensure};
 use aws_lc_rs::hmac;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{
         DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
@@ -39,6 +40,7 @@ use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const LAUNCH_BODY_LIMIT: usize = 256;
@@ -1501,6 +1503,7 @@ struct TicketRequest {
 async fn terminal_ticket(
     State(c): State<Control>,
     Path(id): Path<String>,
+    phone: Option<Extension<PhoneCaller>>,
     Json(r): Json<TicketRequest>,
 ) -> ApiResult<Json<Value>> {
     ensure_dimensions(r.cols, r.rows)?;
@@ -1521,6 +1524,7 @@ async fn terminal_ticket(
             observe,
             cols: r.cols,
             rows: r.rows,
+            phone_id: phone.map(|Extension(PhoneCaller(device))| device.id),
         },
     );
     Ok(Json(
@@ -1538,6 +1542,7 @@ fn ensure_dimensions(cols: u16, rows: u16) -> anyhow::Result<()> {
 async fn terminal_ws(
     State(c): State<Control>,
     Path(id): Path<String>,
+    arrived_on_phone: Option<Extension<ArrivedOnPhone>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
@@ -1564,6 +1569,16 @@ async fn terminal_ws(
             anyhow::anyhow!("terminal ticket expired or belongs to another session").into(),
         );
     }
+    if ticket.phone_id.is_some() != arrived_on_phone.is_some() {
+        return Err(anyhow::anyhow!("terminal ticket was issued to another client").into());
+    }
+    let ended = match &ticket.phone_id {
+        Some(phone) => c.app.phone_sessions.handle(phone),
+        None => CancellationToken::new(),
+    };
+    if ended.is_cancelled() {
+        return Err(anyhow::anyhow!("terminal ticket belongs to a revoked phone").into());
+    }
     let session = c.sessions.status(&id).await?;
     let observe = ticket.observe || !session.unresolved_operations.is_empty();
     let (herdr, identity) = c.sessions.terminal_target(&id).await?;
@@ -1573,17 +1588,19 @@ async fn terminal_ws(
         .protocols(["goblins-terminal"])
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| terminal_socket(socket, reader, writer)))
+        .on_upgrade(move |socket| terminal_socket(socket, reader, writer, ended)))
 }
 
 async fn terminal_socket(
     socket: WebSocket,
     mut reader: terminal::TerminalReader,
     writer: terminal::TerminalWriter,
+    ended: CancellationToken,
 ) {
     let (mut sink, mut source) = socket.split();
     loop {
         let next = tokio::select! {
+            _ = ended.cancelled() => None,
             output=reader.next()=>match output {
                 Ok(Some(TerminalOutput::Data(bytes)))=>Some(Message::Binary(bytes.into())),
                 Ok(Some(TerminalOutput::Notice(notice)))=>Some(Message::Text(serde_json::to_string(&notice).unwrap_or_default().into())),
