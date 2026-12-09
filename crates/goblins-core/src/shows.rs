@@ -1060,20 +1060,27 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-const FORMAT_CHARACTERS: [(char, char); 21] = [
+const INVISIBLE_CHARACTERS: [(char, char); 29] = [
     ('\u{ad}', '\u{ad}'),
+    ('\u{34f}', '\u{34f}'),
     ('\u{600}', '\u{605}'),
     ('\u{61c}', '\u{61c}'),
     ('\u{6dd}', '\u{6dd}'),
     ('\u{70f}', '\u{70f}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{17b4}', '\u{17b5}'),
     ('\u{890}', '\u{891}'),
     ('\u{8e2}', '\u{8e2}'),
-    ('\u{180e}', '\u{180e}'),
+    ('\u{180b}', '\u{180e}'),
     ('\u{200b}', '\u{200f}'),
     ('\u{202a}', '\u{202e}'),
     ('\u{2060}', '\u{2064}'),
     ('\u{2066}', '\u{206f}'),
+    ('\u{2800}', '\u{2800}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0f}'),
     ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
     ('\u{fff9}', '\u{fffb}'),
     ('\u{110bd}', '\u{110bd}'),
     ('\u{110cd}', '\u{110cd}'),
@@ -1082,12 +1089,13 @@ const FORMAT_CHARACTERS: [(char, char); 21] = [
     ('\u{1d173}', '\u{1d17a}'),
     ('\u{e0001}', '\u{e0001}'),
     ('\u{e0020}', '\u{e007f}'),
+    ('\u{e0100}', '\u{e01ef}'),
 ];
 
 pub(crate) fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(character, '\u{2028}' | '\u{2029}')
-        || FORMAT_CHARACTERS
+        || INVISIBLE_CHARACTERS
             .iter()
             .any(|(first, last)| (*first..=*last).contains(&character))
 }
@@ -1863,6 +1871,46 @@ mod tests {
             '\u{202f}',
         ] {
             assert!(!is_hidden(character), "{:X}", character as u32);
+        }
+    }
+
+    #[test]
+    fn invisible_fillers_and_variation_selectors_are_hidden_at_both_ends_of_each_range() {
+        for (first, last) in [
+            ('\u{fe00}', '\u{fe0f}'),
+            ('\u{e0100}', '\u{e01ef}'),
+            ('\u{34f}', '\u{34f}'),
+            ('\u{180b}', '\u{180d}'),
+            ('\u{115f}', '\u{1160}'),
+            ('\u{3164}', '\u{3164}'),
+            ('\u{ffa0}', '\u{ffa0}'),
+            ('\u{2800}', '\u{2800}'),
+            ('\u{17b4}', '\u{17b5}'),
+        ] {
+            for character in [first, last] {
+                assert!(is_hidden(character), "{:X}", character as u32);
+            }
+        }
+        for neighbour in [
+            '\u{fdff}',
+            '\u{fe10}',
+            '\u{e00ff}',
+            '\u{e01f0}',
+            '\u{34e}',
+            '\u{350}',
+            '\u{180a}',
+            '\u{115e}',
+            '\u{1161}',
+            '\u{3163}',
+            '\u{3165}',
+            '\u{ff9f}',
+            '\u{ffa1}',
+            '\u{27ff}',
+            '\u{2801}',
+            '\u{17b3}',
+            '\u{17b6}',
+        ] {
+            assert!(!is_hidden(neighbour), "{:X}", neighbour as u32);
         }
     }
 
