@@ -4,6 +4,7 @@ import { buildDecisionQueue, cardPosition, commandCenterCards, formatAge, permis
 import { readDecisionModel } from "./decision-model-api.ts";
 import SETTINGS from "./gallery/decision-model.json" with { type: "json" };
 import type { LandingNeed } from "./shell/merge-train-model.ts";
+import type { RunCard } from "./owner-cards-api.ts";
 import type { AcpPermission, Approval, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
 
 const NOW = 1_000_000;
@@ -53,7 +54,45 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], ...parts });
+const runCard = (id: string, parts: Partial<RunCard> = {}): RunCard => ({
+  kind: "run",
+  id,
+  digest: "b".repeat(64),
+  project_id: "atlas",
+  folder: "/projects/atlas",
+  argv: ["npm", "test"],
+  needs_typing: false,
+  why: "Check the tests",
+  changes: "Nothing",
+  asked_by: { role: "ceo", chat_id: "ceo" },
+  limits: { seconds: 600, output_bytes: 1048576 },
+  state: "waiting",
+  lines: [],
+  created_at_ms: NOW - 2000,
+  updated_at_ms: NOW - 2000,
+  ...parts,
+});
+
+test("a command waits in the queue by age while it waits, failed or is uncertain, and leaves it while it runs, ended cleanly or was declined", () => {
+  const runs = [
+    runCard("waiting"),
+    runCard("running", { state: "running" }),
+    runCard("clean", { state: "ended", end: { how: "exited", code: 0 } }),
+    runCard("failed", { state: "ended", end: { how: "exited", code: 1 }, created_at_ms: NOW - 9000 }),
+    runCard("unknown", { state: "uncertain", end: { how: "uncertain", reason: "the engine stopped" } }),
+    runCard("declined", { state: "declined" }),
+  ];
+  assert.deepEqual(ids({ runs, questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["run:failed", "question:atlas:q", "run:unknown", "run:waiting"]);
+});
+
+test("the command the owner is looking at stays in view after it starts and after it ends", () => {
+  const running = runCard("build", { state: "running" });
+  const queue = buildDecisionQueue(sources({ questions: [question("a", { created_at_ms: 1 })], runs: [running] }), NOW);
+  const shown = commandCenterCards(queue, [], "run:build", 1, [running]);
+  assert.deepEqual(shown.map((decision) => decision.id), ["question:atlas:a", "run:build"]);
+  assert.equal(commandCenterCards(queue, [], "run:gone", 1, [running]), queue);
+});
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {

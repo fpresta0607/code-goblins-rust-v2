@@ -24,7 +24,7 @@ mod programs;
 mod sign_in;
 mod update;
 pub use failure::{AgentFailure, FailureCategory};
-pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
+pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};

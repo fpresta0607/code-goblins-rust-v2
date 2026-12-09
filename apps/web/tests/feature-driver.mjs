@@ -6,7 +6,7 @@ import { FEATURES } from "../src/feature-map.ts";
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
-import { POSSIBLE_MERGE_REMOVAL } from "./fixture-controller.mjs";
+import { POSSIBLE_MERGE_REMOVAL, runCard, serveOwnerCards } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -1204,6 +1204,10 @@ const FIXTURE_STATES = {
   "decision-model-unpriced": (fixture) => {
     addCeo(fixture);
     addUnpricedDecisionModel(fixture);
+  },
+  "waiting-run": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [runCard("run-build")]);
   },
 };
 

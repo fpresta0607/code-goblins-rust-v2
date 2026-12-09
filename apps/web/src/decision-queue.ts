@@ -1,4 +1,5 @@
 import type { DecisionModel, ModelCard } from "./decision-model-api";
+import { isRunWaiting, type RunCard } from "./owner-cards-api.ts";
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
@@ -11,6 +12,7 @@ export type Decision =
   | { kind: "approval"; id: string; createdAtMs: number; approval: Approval }
   | { kind: "plan"; id: string; createdAtMs: number; proposal: PortfolioProposalSummary }
   | { kind: "decision-model"; id: string; createdAtMs: number; card: ModelCard; model: DecisionModel }
+  | { kind: "run"; id: string; createdAtMs: number; card: RunCard }
   | { kind: "landing"; id: string; landing: LandingNeed };
 
 export type ModelProposal = { card: ModelCard; model: DecisionModel };
@@ -25,6 +27,7 @@ export type DecisionSources = {
   submittedPlanIds: readonly string[];
   modelProposals: readonly ModelProposal[];
   landings: readonly LandingNeed[];
+  runs: readonly RunCard[];
 };
 
 const byAge = (a: TimedDecision, b: TimedDecision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
@@ -52,20 +55,25 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
     .filter((proposal) => proposal.state === "pending" && !sources.submittedPlanIds.includes(proposal.plan_id))
     .map(planDecision);
   const modelCards = sources.modelProposals.map(({ card, model }): TimedDecision => ({ kind: "decision-model", id: `decision-model:${card.id}`, createdAtMs: card.at_ms, card, model }));
+  const runs = sources.runs.filter(isRunWaiting).map(runDecision);
   const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
-  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards].sort(byAge), ...landings];
+  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...runs].sort(byAge), ...landings];
+}
+
+function runDecision(card: RunCard): Extract<Decision, { kind: "run" }> {
+  return { kind: "run", id: `run:${card.id}`, createdAtMs: card.created_at_ms, card };
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {
   return { kind: "plan", id: `plan:${proposal.id}`, createdAtMs: proposal.created_at_ms, proposal };
 }
 
-export function commandCenterCards(queue: readonly Decision[], proposals: readonly PortfolioProposalSummary[], pinnedId: string | null, lastPosition: number): readonly Decision[] {
+export function commandCenterCards(queue: readonly Decision[], proposals: readonly PortfolioProposalSummary[], pinnedId: string | null, lastPosition: number, runs: readonly RunCard[] = []): readonly Decision[] {
   if (pinnedId === null || queue.some((decision) => decision.id === pinnedId)) return queue;
-  const answered = proposals
-    .filter((proposal) => proposal.state !== "pending")
-    .map(planDecision)
-    .find((decision) => decision.id === pinnedId);
+  const answered = [
+    ...proposals.filter((proposal) => proposal.state !== "pending").map(planDecision),
+    ...runs.map(runDecision),
+  ].find((decision) => decision.id === pinnedId);
   if (!answered) return queue;
   const position = Math.max(0, Math.min(lastPosition, queue.length));
   return [...queue.slice(0, position), answered, ...queue.slice(position)];

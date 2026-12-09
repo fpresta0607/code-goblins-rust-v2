@@ -23,6 +23,12 @@ This describes the implemented standalone workspace, not every possible feature 
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
+- Run requests: the CEO or a goblin asks through the bridge tool `goblins_run_request` for one command to be run as the owner, as an argument list in a registered project or one of its worktrees, with why and what it changes.
+  The engine refuses a request whose arguments, folder or texts hold control, hidden or direction characters, keeps it durably and lists it on `GET /v2/cards`.
+  Nothing runs until the owner presses Run on that exact request: the press carries the request's digest, a changed request is refused, two presses start one run, and no goblin, no CEO and no Away decision can press or decline it.
+  A command that needs no typing runs with no terminal and no input under a ten minute and one megabyte bound, and its last lines reach the card as it goes; a command that needs typing runs in a Herdr terminal that the Home app opens beside the conversation and closes on a clean end.
+  A start the engine cannot confirm, or a run the engine lost in a restart, is shown as uncertain and never repeated.
+  Each end, and each decline with the owner's note, wakes the CEO once with how it ended and the cleaned, clipped last lines as engine information; a goblin that asked reads the same end from the tool, because a task stage's conversation takes no turn its task did not start.
 
 ## Execution ownership
 

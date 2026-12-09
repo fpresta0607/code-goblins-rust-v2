@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readDecisionModel } from "../decision-model-api.ts";
 import type { Decision } from "../decision-queue.ts";
 import SETTINGS from "../gallery/decision-model.json" with { type: "json" };
+import type { RunCard } from "../owner-cards-api.ts";
 import type { Chat, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
 import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
@@ -133,4 +134,38 @@ test("a landing whose title has no visible character is named by its quest id in
   const invisible = landing("failed", "search", "\u200b\u3164");
   assert.equal(summarizeDecision(invisible, SOURCES).title, "search");
   assert.equal(askedLine(invisible), "Landing: search");
+});
+
+const run = (asked_by: RunCard["asked_by"]): Decision => ({
+  kind: "run",
+  id: "run:run-build",
+  createdAtMs: 0,
+  card: {
+    kind: "run",
+    id: "run-build",
+    digest: "e".repeat(64),
+    project_id: "atlas",
+    folder: "/projects/atlas",
+    argv: ["npm", "run", "build"],
+    needs_typing: false,
+    why: "Check the build",
+    changes: "Writes dist",
+    asked_by,
+    limits: { seconds: 600, output_bytes: 1048576 },
+    state: "waiting",
+    lines: [],
+    created_at_ms: 0,
+    updated_at_ms: 0,
+  },
+});
+
+test("a command the CEO asks for wears the CEO, and one a goblin asks for wears that goblin", () => {
+  assert.deepEqual(summarizeDecision(run({ role: "ceo", chat_id: "ceo-chat" }), SOURCES), { persona: "ceo", title: "CEO", detail: "Asks to run a command" });
+  assert.equal(summarizeDecision(run({ role: "goblin", chat_id: "pip" }), SOURCES).title, "Login tests");
+  assert.equal(summarizeDecision(run({ role: "goblin", chat_id: "gone" }), SOURCES).title, "Atlas");
+});
+
+test("the CEO's one waiting line for a lone command never repeats the command", () => {
+  assert.deepEqual(waitingLine([run({ role: "ceo", chat_id: "ceo-chat" })]), { text: "Run a command", note: "Waits in the Command Center" });
+  assert.equal(askedLine(run({ role: "ceo", chat_id: "ceo-chat" })), "Run a command");
 });

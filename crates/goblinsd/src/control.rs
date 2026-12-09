@@ -85,6 +85,7 @@ pub fn router(control: Control) -> Router {
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::cards_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -709,6 +710,18 @@ impl IntoResponse for ApiError {
                 AgentError::Unsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 AgentError::Install(_) => StatusCode::BAD_GATEWAY,
                 AgentError::Session(error) => session_error_status(error),
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::owner_cards::CardError>()
+        {
+            use goblins_core::owner_cards::CardError;
+            match error {
+                CardError::Invalid(_) => StatusCode::BAD_REQUEST,
+                CardError::NotFound(_) => StatusCode::NOT_FOUND,
+                CardError::Conflict(_) => StatusCode::CONFLICT,
+                CardError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {

@@ -68,6 +68,7 @@ pub struct Application {
     pub tasks: Arc<TaskService>,
     pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
+    pub cards: Arc<goblins_core::owner_cards::OwnerCards>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
@@ -412,6 +413,13 @@ impl Application {
                 .await?;
         let shows =
             goblins_core::shows::ShowsService::new(sessions.store.clone(), projects.clone());
+        let cards = goblins_core::owner_cards::OwnerCards::open(
+            sessions.store.clone(),
+            projects.clone(),
+            sessions.clone(),
+            goblins_core::owner_cards::RunLimits::default(),
+        )
+        .await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -434,6 +442,7 @@ impl Application {
             tasks,
             shows,
             speech,
+            cards,
             executable,
             dispatch_policy_path,
             decision_model,
@@ -538,6 +547,10 @@ impl Application {
                 self.chats.tick().await.map_err(anyhow::Error::from),
             ),
             ("gates", self.gates.tick().await),
+            (
+                "owner cards",
+                self.cards.tick().await.map_err(anyhow::Error::from),
+            ),
             ("tasks", self.tasks.tick().await),
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),

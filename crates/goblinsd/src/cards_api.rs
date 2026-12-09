@@ -1,0 +1,94 @@
+use crate::control::{ApiError, ApiResult, Control};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    routing::{get, post},
+};
+use goblins_core::owner_cards::Card;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+pub fn routes() -> Router<Control> {
+    Router::new()
+        .route("/v2/cards", get(cards))
+        .route("/v2/cards/{id}/run", post(run))
+        .route("/v2/cards/{id}/decline", post(decline))
+        .route("/v2/cards/{id}/done", post(done))
+}
+
+fn body<T: DeserializeOwned>(bytes: &Bytes) -> ApiResult<T> {
+    serde_json::from_slice(bytes).map_err(|_| {
+        ApiError(anyhow::anyhow!(
+            "the request body does not match what this request takes"
+        ))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Press {
+    digest: String,
+    client: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decline {
+    digest: String,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Done {
+    digest: String,
+}
+
+async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    let cards: Vec<Card> = c
+        .app
+        .cards
+        .list()
+        .await?
+        .into_iter()
+        .map(Card::Run)
+        .collect();
+    Ok(Json(json!({ "cards": cards })))
+}
+
+async fn run(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let press: Press = body(&bytes)?;
+    c.app.away.owners_step("Running a command").await?;
+    let card = c.app.cards.press(&id, &press.digest, &press.client).await?;
+    Ok(Json(json!({ "card": Card::Run(card) })))
+}
+
+async fn decline(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let decline: Decline = body(&bytes)?;
+    let card = c
+        .app
+        .cards
+        .decline(&id, &decline.digest, &decline.note)
+        .await?;
+    Ok(Json(json!({ "card": Card::Run(card) })))
+}
+
+async fn done(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let done: Done = body(&bytes)?;
+    c.app.cards.done(&id, &done.digest).await?;
+    Ok(Json(json!({ "done": true })))
+}

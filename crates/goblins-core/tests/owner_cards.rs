@@ -1,0 +1,254 @@
+#![cfg(unix)]
+
+use goblins_core::{
+    owner_cards::{Asker, OwnerCards, RunAsk, RunEnd, RunLimits, RunState},
+    projects::{ProjectService, RegisterProject},
+    resources::ResourcePolicy,
+    session::SessionService,
+};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tempfile::TempDir;
+
+const PEER: &str = r#"#!/usr/bin/python3
+import json,sys
+for line in sys.stdin:
+ r=json.loads(line)
+ result={'generation':1,'version':'0.1.23','core':{'id':'cards-core','name':'fixture'},'framed':False,'methods':['hello'],'features':[]}
+ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
+"#;
+
+fn peer() -> PathBuf {
+    static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
+    let directory = DIRECTORY.get_or_init(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hc");
+        fs::write(&path, PEER).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        directory
+    });
+    directory.path().join("hc")
+}
+
+struct Fixture {
+    _root: TempDir,
+    project: PathBuf,
+    sessions: Arc<SessionService>,
+    projects: Arc<ProjectService>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let state_dir = root.path().join("state");
+        let sessions = SessionService::open(
+            &state_dir,
+            &peer(),
+            "cards-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(1024 * 1024 * 1024),
+                cpu_slot_budget: Some(2),
+                max_concurrent_jobs: 2,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 60_000,
+            },
+        )
+        .await
+        .unwrap();
+        let projects = ProjectService::open(sessions.store.clone(), state_dir)
+            .await
+            .unwrap();
+        projects
+            .register(RegisterProject {
+                id: "project".into(),
+                name: "Project".into(),
+                cwd: project.clone(),
+            })
+            .await
+            .unwrap();
+        Self {
+            _root: root,
+            project,
+            sessions,
+            projects,
+        }
+    }
+
+    async fn cards(&self, limits: RunLimits) -> Arc<OwnerCards> {
+        OwnerCards::open(
+            self.sessions.store.clone(),
+            self.projects.clone(),
+            self.sessions.clone(),
+            limits,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn ask(&self, cards: &OwnerCards, id: &str, script: &str) -> (String, String) {
+        cards
+            .requests()
+            .ask(
+                Asker::Ceo {
+                    chat_id: "ceo".into(),
+                },
+                RunAsk {
+                    id: id.into(),
+                    argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+                    folder: self.project.to_string_lossy().into_owned(),
+                    needs_typing: false,
+                    why: "Check the build".into(),
+                    changes: "Nothing outside the folder".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let card = cards
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|card| card.state == RunState::Waiting)
+            .unwrap();
+        (card.id, card.digest)
+    }
+
+    async fn run(&self, limits: RunLimits, script: &str) -> goblins_core::owner_cards::RunCard {
+        let cards = self.cards(limits).await;
+        let (id, digest) = self.ask(&cards, "check", script).await;
+        cards.press(&id, &digest, "window-a").await.unwrap();
+        cards.finished(&id).await;
+        cards.card(&id).await.unwrap()
+    }
+}
+
+fn limits(seconds: u64, output_bytes: u64) -> RunLimits {
+    RunLimits {
+        time: Duration::from_secs(seconds),
+        output_bytes,
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_command_is_stopped_at_its_time_limit_and_says_so() {
+    let f = Fixture::new().await;
+
+    let card = f.run(limits(1, 4096), "echo begun; exec sleep 30").await;
+
+    assert_eq!(card.state, RunState::Ended);
+    assert_eq!(card.end, Some(RunEnd::TimeLimit { seconds: 1 }));
+    assert_eq!(card.lines, vec!["begun".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_quiet_command_is_stopped_at_its_output_bound() {
+    let f = Fixture::new().await;
+
+    let card = f
+        .run(limits(60, 64), "while true; do echo line; done")
+        .await;
+
+    assert_eq!(card.end, Some(RunEnd::OutputLimit { bytes: 64 }));
+    assert!(card.lines.iter().all(|line| line == "line"));
+}
+
+#[tokio::test]
+async fn a_quiet_command_has_no_input_and_its_exit_status_is_kept() {
+    let f = Fixture::new().await;
+
+    let card = f
+        .run(
+            limits(60, 4096),
+            "read answer; echo \"read: $answer\"; exit 4",
+        )
+        .await;
+
+    assert_eq!(card.end, Some(RunEnd::Exited { code: 4 }));
+    assert_eq!(card.lines, vec!["read:".to_owned()]);
+}
+
+#[tokio::test]
+async fn its_last_lines_are_cleaned_and_clipped() {
+    let f = Fixture::new().await;
+    let long = "x".repeat(900);
+
+    let cards = f.cards(limits(60, 1 << 20)).await;
+    let mut ended = Vec::new();
+    for (id, script) in [
+        (
+            "shown",
+            format!("printf '\\033[1mbold\\342\\200\\256 text\\n'; echo {long}"),
+        ),
+        (
+            "many",
+            "for i in $(seq 1 30); do echo \"line $i\"; done".to_owned(),
+        ),
+    ] {
+        let (card_id, digest) = f.ask(&cards, id, &script).await;
+        cards.press(&card_id, &digest, "window-a").await.unwrap();
+        cards.finished(&card_id).await;
+        ended.push(cards.card(&card_id).await.unwrap());
+    }
+    let (shown, many) = (&ended[0], &ended[1]);
+
+    assert_eq!(many.lines.len(), 12);
+    assert_eq!(many.lines.first().unwrap(), "line 19");
+    assert_eq!(many.lines.last().unwrap(), "line 30");
+    assert_eq!(shown.lines[0], "[1mbold text");
+    assert!(shown.lines[1].ends_with("..."));
+    assert!(shown.lines[1].chars().count() <= 483);
+    assert!(
+        shown
+            .lines
+            .iter()
+            .flat_map(|line| line.chars())
+            .all(|character| !character.is_control() && character != '\u{202e}')
+    );
+}
+
+#[tokio::test]
+async fn a_restart_while_a_command_runs_leaves_it_uncertain_and_it_never_runs_again() {
+    let f = Fixture::new().await;
+    let release = f.project.join("release");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&release)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let first = f.cards(limits(60, 4096)).await;
+    let (id, digest) = f
+        .ask(
+            &first,
+            "check",
+            "echo ran >> ran.txt; cat release > /dev/null",
+        )
+        .await;
+    first.press(&id, &digest, "window-a").await.unwrap();
+
+    let restarted = f.cards(limits(60, 4096)).await;
+    let after = restarted.card(&id).await.unwrap();
+    let pressed_again = restarted.press(&id, &digest, "window-b").await.unwrap();
+    fs::write(&release, b"go").unwrap();
+    first.finished(&id).await;
+    let later = restarted.card(&id).await.unwrap();
+
+    assert_eq!(after.state, RunState::Uncertain);
+    assert!(matches!(after.end, Some(RunEnd::Uncertain { .. })));
+    assert_eq!(pressed_again.state, RunState::Uncertain);
+    assert_eq!(pressed_again.pressed.unwrap().client, "window-a");
+    assert_eq!(later.state, RunState::Uncertain);
+    assert_eq!(
+        fs::read_to_string(f.project.join("ran.txt")).unwrap(),
+        "ran\n"
+    );
+}

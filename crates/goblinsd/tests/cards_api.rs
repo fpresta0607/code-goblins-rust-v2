@@ -1,0 +1,556 @@
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use goblins_core::{
+    bridge::{AgentToolCall, BridgeScope},
+    resources::ResourcePolicy,
+    session::SessionService,
+    workflow::WorkflowService,
+};
+use goblinsd::control::{ConnectionInfo, Control, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, OnceLock, atomic::AtomicBool},
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PEER: &str = r#"#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+root=Path(os.environ['XDG_STATE_HOME']).parent.parent
+methods=['hello','server.status','terminal.run','terminal.get','terminal.list','terminal.read','terminal.send','terminal.keys','terminal.interrupt','terminal.kill','events.subscribe']
+for line in sys.stdin:
+    req=json.loads(line); p=req['params']; method=req['method']
+    state=json.loads((root/'runtime.json').read_text())
+    error=None
+    if method=='hello':
+        result={'generation':1,'version':'0.1.23','core':{'id':'cards-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
+    elif method=='terminal.run':
+        result={'address':'t'+str(len(state['terminals'])+1),'name':p['name'],'state':'live','argv':p['argv'],'cwd':p['cwd'],'labels':p['labels'],'pid':1000,'exit_code':None,'reason':None,'status':{'state':'idle'},'turn':0,'reported':True}
+        state['terminals'].append(result)
+    elif method=='terminal.list':
+        result={'terminals':[t for t in state['terminals'] if (p.get('all') or t['state']=='live') and all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
+    elif method in ['terminal.get','terminal.kill']:
+        result=next((t for t in state['terminals'] if t['address']==p['terminal']),None)
+        if result is None:
+            error={'code':-32000,'message':'no terminal','data':{'kind':'not_found'}}
+        elif method=='terminal.kill':
+            result.update(state='finished',pid=None,reason='killed',exit_code=None,status=None)
+    elif method=='terminal.read':
+        result={'text':'asked for a name\nfixture output\n','complete':True,'how':'history'}
+    else:
+        result=None; error={'code':-32601,'message':'fixture method unavailable','data':{'kind':'not_found'}}
+    (root/'runtime.tmp').write_text(json.dumps(state)); os.replace(root/'runtime.tmp',root/'runtime.json')
+    response={'jsonrpc':'2.0','id':req['id']}
+    response['error' if error else 'result']=error or result
+    print(json.dumps(response),flush=True)
+"#;
+
+const INSTANCE: &str = "cards-instance";
+
+fn peer_executable() -> PathBuf {
+    static PEER_DIRECTORY: OnceLock<TempDir> = OnceLock::new();
+    let directory = PEER_DIRECTORY.get_or_init(|| {
+        let directory = tempfile::Builder::new()
+            .prefix("goblins-cards-peer-")
+            .tempdir()
+            .unwrap();
+        let executable = directory.path().join("hc-fixture");
+        fs::write(&executable, PEER).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        directory
+    });
+    directory.path().join("hc-fixture")
+}
+
+struct Fixture {
+    root: TempDir,
+    project: PathBuf,
+    service: Arc<SessionService>,
+    app: Router,
+    application: Arc<goblinsd::application::Application>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let hc = peer_executable();
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let service = SessionService::open(
+            &root.path().join("state"),
+            &hc,
+            "goblins-cards-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(1024 * 1024 * 1024),
+                cpu_slot_budget: Some(2),
+                max_concurrent_jobs: 2,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 5_000,
+            },
+        )
+        .await
+        .unwrap();
+        let workflows = WorkflowService::open(service.clone()).await.unwrap();
+        let application = goblinsd::application::Application::open(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            "http://127.0.0.1:32124".into(),
+        )
+        .await
+        .unwrap();
+        let app = router(Control {
+            app: application.clone(),
+            sessions: service.clone(),
+            workflows,
+            connection: ConnectionInfo {
+                protocol_version: 1,
+                address: "127.0.0.1:32124".parse().unwrap(),
+                instance: INSTANCE.into(),
+                pid: 1,
+            },
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        let fixture = Self {
+            root,
+            project,
+            service,
+            app,
+            application,
+        };
+        let (status, value) = fixture
+            .call(
+                "POST",
+                "/v2/projects",
+                Some(json!({"id":"project","name":"Project","cwd":fixture.project})),
+            )
+            .await;
+        assert!(status.is_success(), "{value}");
+        fixture
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        token: &str,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", "127.0.0.1:32124")
+            .header("Origin", "http://127.0.0.1:32124")
+            .header("X-Goblins-Token", token)
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| json!({"text":String::from_utf8_lossy(&bytes)})),
+        )
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.send(method, path, body, INSTANCE).await
+    }
+
+    fn scope(&self, chat_id: &str, read_only: bool) -> BridgeScope {
+        BridgeScope {
+            chat_id: chat_id.into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only,
+        }
+    }
+
+    async fn ask(&self, scope: &BridgeScope, arguments: Value) -> anyhow::Result<Value> {
+        self.application.bridge.prepare(scope.clone()).await?;
+        self.application
+            .bridge
+            .call(
+                scope,
+                AgentToolCall {
+                    name: "goblins_run_request".into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await
+    }
+
+    fn request(&self, id: &str, argv: &[&str], needs_typing: bool) -> Value {
+        json!({"id":id,"argv":argv,"folder":self.project,"needs_typing":needs_typing,"why":"Build the site","changes":"Writes the dist folder"})
+    }
+
+    async fn cards(&self) -> Vec<Value> {
+        let (status, listed) = self.call("GET", "/v2/cards", None).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        listed["cards"].as_array().unwrap().clone()
+    }
+
+    async fn only_card(&self) -> Value {
+        let cards = self.cards().await;
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        cards[0].clone()
+    }
+
+    fn runtime(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.root.path().join("runtime.json")).unwrap()).unwrap()
+    }
+
+    async fn finish_terminals(&self, code: i64) {
+        let mut runtime = self.runtime();
+        for terminal in runtime["terminals"].as_array_mut().unwrap() {
+            terminal["state"] = json!("finished");
+            terminal["exit_code"] = json!(code);
+            terminal["pid"] = Value::Null;
+        }
+        fs::write(self.root.path().join("runtime.json"), runtime.to_string()).unwrap();
+        self.service.tick().await.unwrap();
+        self.application.cards.tick().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_goblin_asks_and_the_owner_runs_that_exact_request_once() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    let request = f.request(
+        "build",
+        &[
+            "/bin/sh",
+            "-c",
+            "echo started; echo ran >> ran.txt; echo done",
+        ],
+        false,
+    );
+
+    let asked = f.ask(&scope, request.clone()).await.unwrap();
+    let card = f.only_card().await;
+
+    assert_eq!(asked["state"], "waiting");
+    assert_eq!(card["kind"], "run");
+    assert_eq!(card["state"], "waiting");
+    assert_eq!(
+        card["argv"],
+        json!([
+            "/bin/sh",
+            "-c",
+            "echo started; echo ran >> ran.txt; echo done"
+        ])
+    );
+    assert_eq!(
+        card["asked_by"],
+        json!({"role":"goblin","chat_id":"goblin-chat"})
+    );
+    assert_eq!(card["project_id"], "project");
+    assert_eq!(
+        card["limits"],
+        json!({"seconds":600,"output_bytes":1048576})
+    );
+    let id = card["id"].as_str().unwrap().to_owned();
+    let digest = card["digest"].as_str().unwrap().to_owned();
+    assert_eq!(digest.len(), 64);
+    assert!(fs::read_dir(&f.project).unwrap().next().is_none());
+
+    let (first, pressed) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/run"),
+            Some(json!({"digest":digest,"client":"window-a"})),
+        )
+        .await;
+    let (second, again) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/run"),
+            Some(json!({"digest":digest,"client":"window-b"})),
+        )
+        .await;
+    f.application.cards.finished(&id).await;
+    let ended = f.only_card().await;
+    let repeated = f.ask(&scope, request).await.unwrap();
+
+    assert_eq!(first, StatusCode::OK, "{pressed}");
+    assert_eq!(second, StatusCode::OK, "{again}");
+    assert_eq!(again["card"]["pressed"]["client"], "window-a");
+    assert_eq!(again["card"]["pressed"]["by"], "owner");
+    assert_eq!(ended["state"], "ended");
+    assert_eq!(ended["end"], json!({"how":"exited","code":0}));
+    assert_eq!(ended["lines"], json!(["started", "done"]));
+    assert_eq!(
+        fs::read_to_string(f.project.join("ran.txt")).unwrap(),
+        "ran\n"
+    );
+    assert_eq!(repeated["state"], "ended");
+    assert_eq!(repeated["lines"], json!(["started", "done"]));
+}
+
+#[tokio::test]
+async fn a_changed_request_or_a_stale_press_is_refused() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    f.ask(&scope, f.request("build", &["/bin/true"], false))
+        .await
+        .unwrap();
+    let card = f.only_card().await;
+    let id = card["id"].as_str().unwrap();
+    let digest = card["digest"].as_str().unwrap();
+    let stale = "0".repeat(64);
+
+    let replaced = f
+        .ask(&scope, f.request("build", &["/bin/false"], false))
+        .await;
+    let cases = [
+        (
+            json!({"digest":stale,"client":"window-a"}),
+            StatusCode::CONFLICT,
+        ),
+        (json!({"digest":digest}), StatusCode::BAD_REQUEST),
+        (
+            json!({"digest":digest,"client":"window a"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"digest":digest,"client":"window-a","approved":true}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    let mut answers = Vec::new();
+    for (body, _) in &cases {
+        answers.push(
+            f.call("POST", &format!("/v2/cards/{id}/run"), Some(body.clone()))
+                .await,
+        );
+    }
+    let unknown = f
+        .call(
+            "POST",
+            "/v2/cards/run-unknown/run",
+            Some(json!({"digest":digest,"client":"window-a"})),
+        )
+        .await;
+
+    assert!(
+        replaced
+            .unwrap_err()
+            .to_string()
+            .contains("different request")
+    );
+    for ((_, expected), (status, body)) in cases.iter().zip(answers) {
+        assert_eq!(status, *expected, "{body}");
+    }
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND, "{}", unknown.1);
+    assert_eq!(f.only_card().await["state"], "waiting");
+}
+
+#[tokio::test]
+async fn a_disguised_or_out_of_place_request_is_refused_at_the_tool() {
+    let f = Fixture::new().await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let base = f.request("build", &["/bin/true"], false);
+    let with = |field: &str, value: Value| {
+        let mut request = base.clone();
+        request[field] = value;
+        request
+    };
+    let right_to_left = String::from_utf16(&[0x202e]).unwrap();
+    let zero_width = String::from_utf16(&[0x200b]).unwrap();
+    let no_break = String::from_utf16(&[0x00a0]).unwrap();
+    let bell = String::from_utf16(&[0x0007]).unwrap();
+    let project = f.project.to_string_lossy().into_owned();
+    let cases = [
+        with("argv", json!([format!("/bin/echo{bell}")])),
+        with(
+            "argv",
+            json!(["/bin/echo", format!("gpj.{right_to_left}exe")]),
+        ),
+        with("argv", json!(["/bin/echo", " leading"])),
+        with("argv", json!(["/bin/echo", ""])),
+        with("argv", json!([])),
+        with("folder", json!(format!("{project}{zero_width}"))),
+        with("folder", json!("project")),
+        with("folder", json!(elsewhere.path())),
+        with("why", json!("Build\nthen deploy")),
+        with("changes", json!(format!("Writes{no_break}dist"))),
+        with("why", json!("x".repeat(241))),
+        with("approved", json!(true)),
+    ];
+
+    let mut refusals = Vec::new();
+    for request in cases {
+        refusals.push(f.ask(&f.scope("goblin-chat", false), request).await);
+    }
+    let read_only = f.ask(&f.scope("review-chat", true), base.clone()).await;
+
+    for refusal in refusals {
+        assert!(refusal.is_err(), "{refusal:?}");
+    }
+    assert!(read_only.is_err());
+    assert!(f.cards().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_declined_request_never_runs_and_keeps_the_owners_note() {
+    let f = Fixture::new().await;
+    f.ask(
+        &f.scope("goblin-chat", false),
+        f.request("build", &["/bin/sh", "-c", "echo ran > ran.txt"], false),
+    )
+    .await
+    .unwrap();
+    let card = f.only_card().await;
+    let id = card["id"].as_str().unwrap();
+    let digest = card["digest"].as_str().unwrap();
+
+    let (declined, body) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/decline"),
+            Some(json!({"digest":digest,"note":"Use the staging folder"})),
+        )
+        .await;
+    let (pressed, _) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/run"),
+            Some(json!({"digest":digest,"client":"window-a"})),
+        )
+        .await;
+    let (hidden_note, _) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/decline"),
+            Some(json!({"digest":digest,"note":format!("no{}", String::from_utf16(&[0x202e]).unwrap())})),
+        )
+        .await;
+    let (put_away, _) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/done"),
+            Some(json!({"digest":digest})),
+        )
+        .await;
+
+    assert_eq!(declined, StatusCode::OK, "{body}");
+    assert_eq!(body["card"]["state"], "declined");
+    assert_eq!(body["card"]["note"], "Use the staging folder");
+    assert_eq!(pressed, StatusCode::CONFLICT);
+    assert_eq!(hidden_note, StatusCode::BAD_REQUEST);
+    assert_eq!(put_away, StatusCode::OK);
+    assert!(f.cards().await.is_empty());
+    assert!(!f.project.join("ran.txt").exists());
+}
+
+#[tokio::test]
+async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
+    let f = Fixture::new().await;
+    f.ask(
+        &f.scope("goblin-chat", false),
+        f.request("sign-in", &["/bin/sh", "-c", "read name"], true),
+    )
+    .await
+    .unwrap();
+    let card = f.only_card().await;
+    let id = card["id"].as_str().unwrap().to_owned();
+    let digest = card["digest"].as_str().unwrap().to_owned();
+    assert!(card.get("limits").is_none());
+
+    let (status, pressed) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/run"),
+            Some(json!({"digest":digest,"client":"window-a"})),
+        )
+        .await;
+    let session_id = pressed["card"]["session_id"].as_str().unwrap().to_owned();
+    f.service.tick().await.unwrap();
+    let running = f.only_card().await;
+    let terminal = f.runtime()["terminals"][0].clone();
+    f.finish_terminals(3).await;
+    let ended = f.only_card().await;
+
+    assert_eq!(status, StatusCode::OK, "{pressed}");
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["session_id"], session_id);
+    assert_eq!(
+        terminal["argv"],
+        json!([fs::canonicalize("/bin/sh").unwrap(), "-c", "read name"])
+    );
+    assert_eq!(terminal["cwd"], json!(f.project.canonicalize().unwrap()));
+    assert_eq!(ended["state"], "ended");
+    assert_eq!(ended["end"], json!({"how":"exited","code":3}));
+    assert_eq!(
+        ended["lines"],
+        json!(["asked for a name", "fixture output"])
+    );
+}
+
+#[tokio::test]
+async fn only_the_owner_reads_and_presses_cards_and_never_while_away() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    f.ask(&scope, f.request("build", &["/bin/true"], false))
+        .await
+        .unwrap();
+    let card = f.only_card().await;
+    let id = card["id"].as_str().unwrap();
+    let digest = card["digest"].as_str().unwrap();
+
+    let (without_token, _) = f.send("GET", "/v2/cards", None, "").await;
+    let (stale_token, _) = f
+        .send(
+            "POST",
+            &format!("/v2/cards/{id}/run"),
+            Some(json!({"digest":digest,"client":"window-a"})),
+            "not-the-instance",
+        )
+        .await;
+    let by_tool = f
+        .application
+        .bridge
+        .call(
+            &scope,
+            AgentToolCall {
+                name: "goblins_run_press".into(),
+                arguments: json!({"id":id,"digest":digest})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            },
+        )
+        .await;
+    let (away, _) = f.call("POST", "/v2/away/on", None).await;
+    let (while_away, refusal) = f
+        .call(
+            "POST",
+            &format!("/v2/cards/{id}/run"),
+            Some(json!({"digest":digest,"client":"window-a"})),
+        )
+        .await;
+
+    assert!(!without_token.is_success());
+    assert!(!stale_token.is_success());
+    assert!(by_tool.is_err());
+    assert_eq!(away, StatusCode::OK);
+    assert_eq!(while_away, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(f.only_card().await["state"], "waiting");
+}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
+import type { OwnerCard, OwnerCardsClient, RunCard } from "./owner-cards-api";
 import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
@@ -12,11 +13,12 @@ import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioPr
 export const POLL_INTERVAL_MS = 2500;
 const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
 const NO_MODEL_PROPOSALS: readonly ModelProposal[] = [];
+const NO_OWNER_CARDS: readonly OwnerCard[] = [];
 
 /** Everything waiting on the owner, read from the controller, and the calls
  * that answer it. An answer is sent once; the card leaves when the controller
  * stops reporting it, not when the request returns. */
-export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink, landings: readonly LandingNeed[]) {
+export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink, landings: readonly LandingNeed[], ownerCards: OwnerCardsClient) {
   const sources = usePolled(async (signal) => {
     const [permissions, questions, approvals, proposals, plans] = await Promise.all([
       api.acpPermissions(signal),
@@ -40,18 +42,32 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     }
   }, POLL_INTERVAL_MS);
   useReloadWhenChanged(String(decisionModel.version), modelProposals.refresh);
+  const ownerCardsServed = useRef(false);
+  const [clientId] = useState(() => `window-${crypto.randomUUID()}`);
+  const owned = usePolled(async (signal): Promise<readonly OwnerCard[]> => {
+    try {
+      const cards = await ownerCards.cards(signal);
+      ownerCardsServed.current = true;
+      return cards;
+    } catch (error) {
+      if (loadableFromError(error).status === "unavailable" && !ownerCardsServed.current) return NO_OWNER_CARDS;
+      throw new Error(failureWithStatus(error));
+    }
+  }, POLL_INTERVAL_MS);
+  const allOwnerCards = owned.value ?? NO_OWNER_CARDS;
+  const runs: readonly RunCard[] = useMemo(() => allOwnerCards.filter((card): card is RunCard => card.kind === "run"), [allOwnerCards]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings }, Date.now()) : []), [value, modelValue, landings]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, runs }, Date.now()) : []), [value, modelValue, landings, runs]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const lastPosition = useRef(0);
-  const cards = commandCenterCards(queue, value?.proposals ?? NO_PROPOSALS, pinnedId, lastPosition.current);
+  const cards = commandCenterCards(queue, value?.proposals ?? NO_PROPOSALS, pinnedId, lastPosition.current, runs);
   const position = cardPosition(cards, pinnedId, lastPosition.current);
   const current = cards.at(position);
   useEffect(() => {
@@ -73,6 +89,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
       isInFlight.current = false;
       setBusyId(null);
       refresh();
+      owned.refresh();
     }
   };
 
@@ -86,6 +103,8 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     isLoading: sources.isLoading,
     error: sources.error,
     modelError: modelProposals.error,
+    cardsError: owned.error,
+    runs,
     busyId,
     failure,
     reviewDrafts,
@@ -100,6 +119,9 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
           decisionModel.invalidate();
         }
       }),
+    runCommand: (id: string, card: RunCard) => answer(id, () => ownerCards.run(card, clientId)),
+    declineRun: (id: string, card: RunCard, note: string) => answer(id, () => ownerCards.decline(card, note)),
+    putRunAway: (id: string, card: RunCard) => answer(id, async () => (await ownerCards.done(card), true)),
     approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),
     declinePlan: (id: string, proposal: PortfolioProposalSummary, note: string) => answer(id, () => api.declineProposal(proposal.id, note.trim() || null)),
     revisePlan: (id: string, proposal: PortfolioProposalSummary, revision: number, notes: readonly PlanNote[]) =>

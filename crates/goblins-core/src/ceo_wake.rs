@@ -49,6 +49,9 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS ceo_wake_landing_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             seq INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS ceo_wake_runs_v1(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            seq INTEGER NOT NULL);",
     ],
 };
 
@@ -105,6 +108,7 @@ struct Cursor {
     away_switch_seq: i64,
     away_change_seq: i64,
     landing_seq: i64,
+    run_seq: i64,
 }
 
 struct LandingEnd {
@@ -170,6 +174,7 @@ struct Changes {
     away_switches: Vec<SwitchLogEntry>,
     away_changes: Vec<AwayChange>,
     landings: Vec<LandingEnd>,
+    run_ends: Vec<String>,
     away: Option<Stretch>,
     is_silenced: bool,
     overlaps: Vec<String>,
@@ -406,6 +411,11 @@ fn start_cursor(db: &Connection) -> StateResult<()> {
             (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1))",
         [],
     )?;
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_runs_v1(singleton,seq) VALUES(1,
+            (SELECT COALESCE(MAX(seq),0) FROM owner_run_ends_v1))",
+        [],
+    )?;
     Ok(())
 }
 
@@ -435,6 +445,7 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             (SELECT switch_seq FROM ceo_wake_away_v1 WHERE singleton=1),
             (SELECT change_seq FROM ceo_wake_away_v1 WHERE singleton=1),
             (SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1),
+            (SELECT seq FROM ceo_wake_runs_v1 WHERE singleton=1),
             (SELECT COALESCE(MAX(seq),0) FROM orchestration_events_v1),
             (SELECT COALESCE(MAX(seq),0) FROM task_messages_v1),
             (SELECT COALESCE(MAX(seq),0) FROM portfolio_proposal_resolutions_v1),
@@ -442,7 +453,8 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             (SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_switch_log_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_changes_v1),
-            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1)
+            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1),
+            (SELECT COALESCE(MAX(seq),0) FROM owner_run_ends_v1)
          FROM ceo_wake_v1 WHERE singleton=1",
         [],
         |row| {
@@ -456,16 +468,18 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
                     away_switch_seq: row.get(5)?,
                     away_change_seq: row.get(6)?,
                     landing_seq: row.get(7)?,
+                    run_seq: row.get(8)?,
                 },
                 Cursor {
-                    observation_seq: row.get(8)?,
-                    message_seq: row.get(9)?,
-                    resolution_seq: row.get(10)?,
-                    stall_seq: row.get(11)?,
-                    worker_question_seq: row.get(12)?,
-                    away_switch_seq: row.get(13)?,
-                    away_change_seq: row.get(14)?,
-                    landing_seq: row.get(15)?,
+                    observation_seq: row.get(9)?,
+                    message_seq: row.get(10)?,
+                    resolution_seq: row.get(11)?,
+                    stall_seq: row.get(12)?,
+                    worker_question_seq: row.get(13)?,
+                    away_switch_seq: row.get(14)?,
+                    away_change_seq: row.get(15)?,
+                    landing_seq: row.get(16)?,
+                    run_seq: row.get(17)?,
                 },
             ))
         },
@@ -530,6 +544,10 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
         "UPDATE ceo_wake_landing_v1 SET seq=?1 WHERE singleton=1",
         [to.landing_seq],
     )?;
+    tx.execute(
+        "UPDATE ceo_wake_runs_v1 SET seq=?1 WHERE singleton=1",
+        [to.run_seq],
+    )?;
     tx.commit()?;
     Ok(wake)
 }
@@ -545,6 +563,7 @@ impl Changes {
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
             && self.landings.is_empty()
+            && self.run_ends.is_empty()
             && self.overlaps.is_empty()
     }
 }
@@ -747,6 +766,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         away_switches,
         away_changes,
         landings,
+        run_ends: crate::owner_cards::wake_lines(db, from.run_seq, to.run_seq)?,
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
         overlaps: Vec::new(),
@@ -996,6 +1016,13 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
         tools.push(
             "goblins_orchestration_current for the task, and goblins_ceo_playbook with topic ceo-delivery for what to do next."
                 .to_owned(),
+        );
+    }
+    if !changes.run_ends.is_empty() {
+        list(&mut lines, changes.run_ends.clone());
+        tools.push(
+            "goblins_run_request with the same id reads a command's end again; a goblin that asked reads its own the same way, and you tell it through goblins_task_message_send when its work waits on it."
+                .into(),
         );
     }
     if !changes.overlaps.is_empty() {

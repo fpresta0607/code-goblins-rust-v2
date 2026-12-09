@@ -1,10 +1,21 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
+import type { RunState } from "../owner-cards-api.ts";
 import { toWords } from "../stream-items.ts";
 import { memberForChat, questMember, type CrewSources } from "./crew-model.ts";
 import { entryTitle, hasVisibleCharacter, NEED_WORDS } from "./merge-train-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
 export type WaitingLine = { text: string; note?: string };
+
+export const RUN_WORDS: Readonly<Record<RunState, string>> = {
+  waiting: "Asks to run a command",
+  starting: "Runs a command",
+  running: "Runs a command",
+  ended: "A command failed",
+  uncertain: "A command's end is unknown",
+  declined: "A command was declined",
+  closed: "A command was put away",
+};
 
 export function projectTitle(projectId: string, sources: Pick<CrewSources, "projects">): string {
   const name = sources.projects.find((project) => project.id === projectId)?.name;
@@ -25,6 +36,8 @@ export function askedLine(decision: Decision): string {
       return "Decision model change";
     case "landing":
       return `Landing: ${entryTitle(decision.landing.entry)}`;
+    case "run":
+      return decision.card.state === "waiting" ? "Run a command" : RUN_WORDS[decision.card.state];
   }
 }
 
@@ -55,6 +68,13 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       const { entry, need } = decision.landing;
       const task = sources.tasks.find((candidate) => candidate.id === entry.task_id);
       return { persona: task ? questMember(task, sources).persona : "general", title: entryTitle(entry), detail: NEED_WORDS[need] };
+    }
+    case "run": {
+      const { card } = decision;
+      const detail = RUN_WORDS[card.state];
+      if (card.asked_by.role === "ceo") return { persona: "ceo", title: "CEO", detail };
+      const member = memberForChat(card.asked_by.chat_id, sources);
+      return { persona: member?.persona ?? "general", title: member?.title ?? projectTitle(card.project_id, sources), detail };
     }
   }
 }

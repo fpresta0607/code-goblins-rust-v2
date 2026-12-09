@@ -1,0 +1,106 @@
+import { useState, type HTMLAttributes } from "react";
+import { DialogueFrame } from "../dialogue-frame";
+import { IconButton } from "../icon-button";
+import { Keycap } from "../keycap";
+import { TextButton } from "../text-button";
+import { TextField } from "../text-field";
+import { CardFoot } from "./card-foot";
+import { CardHeader } from "./card-header";
+import { CardPager } from "./card-pager";
+import { FactList, type CardFact } from "./fact-list";
+
+type CommandStatus = { text: string; tone: "working" | "waiting" | "danger" | "muted" };
+
+const STATUS_CLASSES = { working: "text-working", waiting: "text-waiting", danger: "text-danger", muted: "text-muted" } as const;
+
+type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
+  persona: string;
+  asker: string;
+  meta?: string;
+  argv: readonly string[];
+  place: string;
+  folder: string;
+  why: string;
+  changes: string;
+  limit: string | null;
+  status: CommandStatus | null;
+  lines: readonly string[];
+  note?: string;
+  pager?: { position: number; total: number; onPositionChange: (position: number) => void };
+  isBusy?: boolean;
+  onRun?: () => void;
+  onDecline?: (note: string) => void;
+  onDone?: () => void;
+  onTerminal?: () => void;
+};
+
+export function CommandCard({ persona, asker, meta, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
+  const [draft, setDraft] = useState("");
+  const facts: CardFact[] = [
+    {
+      icon: "folder",
+      text: (
+        <span className="grid min-w-0 gap-1">
+          <bdi>{place}</bdi>
+          <bdi className="font-mono text-xs wrap-anywhere">{folder}</bdi>
+        </span>
+      ),
+    },
+    { icon: "question", text: <bdi className="min-w-0 wrap-anywhere">{why}</bdi> },
+    { icon: "edit", text: <bdi className="min-w-0 wrap-anywhere">{changes}</bdi> },
+  ];
+  if (limit) facts.push({ icon: "clock", text: limit });
+  return (
+    <DialogueFrame data-feature={feature}>
+      <CardHeader persona={persona} state={onRun ? "waiting" : "idle"} title={asker} meta={meta} />
+      <ol aria-label="Command" className="flex flex-wrap gap-1 font-mono text-xs leading-relaxed">
+        {argv.map((argument, index) => (
+          <li key={index} className="max-w-full min-w-0">
+            <bdi className="block rounded-control bg-sunk px-2 py-1 whitespace-pre-wrap wrap-anywhere">{argument}</bdi>
+          </li>
+        ))}
+      </ol>
+      <FactList facts={facts} />
+      {lines.length > 0 && (
+        <ol aria-label="Last lines" aria-live="polite" className="grid rounded-control bg-sunk px-3 py-2 font-mono text-xs leading-relaxed">
+          {lines.map((line, index) => (
+            <li key={index} className="wrap-anywhere">
+              <bdi>{line}</bdi>
+            </li>
+          ))}
+        </ol>
+      )}
+      {status && (
+        <p role="status" className={`${STATUS_CLASSES[status.tone]} wrap-anywhere`}>
+          {status.text}
+        </p>
+      )}
+      {note && (
+        <p className="text-muted wrap-anywhere">
+          <bdi>{note}</bdi>
+        </p>
+      )}
+      {onDecline && <TextField icon="comment" label="Note" value={draft} onChange={setDraft} />}
+      <CardFoot>
+        {pager && <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />}
+        {onTerminal && <IconButton icon="terminal" label="Open terminal" onClick={onTerminal} />}
+        {onDecline && (
+          <TextButton disabled={isBusy} onClick={() => onDecline(draft)}>
+            Decline
+          </TextButton>
+        )}
+        <span className="flex-1" />
+        {onRun && (
+          <Keycap icon="play" disabled={isBusy} onClick={onRun}>
+            Run
+          </Keycap>
+        )}
+        {onDone && (
+          <Keycap icon="check" disabled={isBusy} onClick={onDone}>
+            Done
+          </Keycap>
+        )}
+      </CardFoot>
+    </DialogueFrame>
+  );
+}

@@ -9,6 +9,7 @@ import { LandingDecisionCard } from "./landing-decision-card";
 import { PermissionDecisionCard } from "./permission-decision-card";
 import { PlanDecisionCard } from "./plan-decision-card";
 import { QuestionDecisionCard } from "./question-decision-card";
+import { RunDecisionCard } from "./run-decision-card";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
@@ -37,8 +38,10 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
           {current?.kind === "approval" && <ApprovalDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "decision-model" && <ModelDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "landing" && <LandingDecisionCard key={current.id} decision={current} pager={pager} tileId={tileId} />}
+          {current?.kind === "run" && <RunDecisionCard key={current.id} decision={current} pager={pager} />}
           {(failure || leftFailure) && <StatusLine tone="danger" text={failure || leftFailure} />}
           {decisions.modelError && !decisions.error && <StatusLine tone="danger" text={decisions.modelError} />}
+          {decisions.cardsError && !decisions.error && <StatusLine tone="danger" text={decisions.cardsError} />}
           {!current && <StatusLine text={decisions.isLoading ? "Checking for cards" : decisions.error || "Nothing needs you"} tone={decisions.error ? "danger" : "muted"} />}
           <CommandCenterTrain tileId={tileId} />
         </CommandCenterPanel>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient, type DecisionModel } from "../decision-model-api";
+import { createOwnerCardsClient } from "../owner-cards-api";
 import { createOperationIntents } from "../operation-intents";
 import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
@@ -14,6 +15,7 @@ import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
 import { windowTitle } from "./attention-model";
+import { terminalToClose } from "./run-model";
 import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { CopiedNote } from "./copied-note";
@@ -58,6 +60,7 @@ export function ShellApp() {
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const [showsClient] = useState(() => createShowsClient(token));
   const [decisionModelClient] = useState(() => createDecisionModelClient(token));
+  const [ownerCardsClient] = useState(() => createOwnerCardsClient(token));
   const [decisionModelVersion, setDecisionModelVersion] = useState(0);
   const invalidateDecisionModel = useCallback(() => setDecisionModelVersion((version) => version + 1), []);
   const decisionModelServed = useRef(false);
@@ -70,7 +73,7 @@ export function ShellApp() {
   const trainProjectIds = useMemo(() => projectChoices(data.projects, data.tasks).projects.map((project) => project.id), [data.projects, data.tasks]);
   const mergeTrains = useMergeTrains(token, trainProjectIds);
   const landings = useMemo(() => landingNeeds(mergeTrains.trains, data.tasks), [mergeTrains.trains, data.tasks]);
-  const decisions = useDecisions(api, intents, decisionModel, landings);
+  const decisions = useDecisions(api, intents, decisionModel, landings, ownerCardsClient);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);
@@ -130,6 +133,17 @@ export function ShellApp() {
     };
   }, [waitingCount]);
 
+  const seenRuns = useRef(decisions.runs);
+  const { runs } = decisions;
+  useEffect(() => {
+    const ended = terminalToClose(seenRuns.current, runs);
+    seenRuns.current = runs;
+    for (const sessionId of ended) {
+      const tile = tiles.tiles.find((candidate) => candidate.content.kind === "terminal" && candidate.content.sessionId === sessionId);
+      if (tile) tiles.close(tile.id);
+    }
+  }, [runs, tiles]);
+
   const isCommandCenterOpen = tiles.tiles.some((tile) => tile.content.kind === "command-center");
   useEffect(() => {
     if (!isCommandCenterOpen) return;
@@ -137,7 +151,10 @@ export function ShellApp() {
   }, [isCommandCenterOpen, queue]);
 
   const waitingChatIds = useMemo(
-    () => queue.flatMap((decision) => (decision.kind === "permission" ? [decision.permission.chat_id] : decision.kind === "plan" ? [decision.proposal.chat_id] : [])),
+    () =>
+      queue.flatMap((decision) =>
+        decision.kind === "permission" ? [decision.permission.chat_id] : decision.kind === "plan" ? [decision.proposal.chat_id] : decision.kind === "run" && decision.card.state === "waiting" ? [decision.card.asked_by.chat_id] : [],
+      ),
     [queue],
   );
   const { chats, tasks, projects, ceo, isFresh } = data;

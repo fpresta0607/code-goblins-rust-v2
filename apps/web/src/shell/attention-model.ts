@@ -17,7 +17,9 @@ export function windowTitle(waitingCount: number): string {
 }
 
 export function announcementKey(decision: Decision): string {
-  return decision.kind === "landing" ? `${decision.id}:${decision.landing.need}` : decision.id;
+  if (decision.kind === "landing") return `${decision.id}:${decision.landing.need}`;
+  if (decision.kind === "run") return `${decision.id}:${decision.card.state}`;
+  return decision.id;
 }
 
 export function announcement<Card extends { id: string; announcedAs: string }>(cards: readonly Card[], announcedIds: readonly string[], moment: AnnounceMoment): { announce: Card[]; remembered: string[] } {
@@ -52,5 +54,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
       const { projectId, need } = decision.landing;
       return { title: projectTitle(projectId, sources), body: NEED_WORDS[need] };
     }
+    case "run":
+      return { title: projectTitle(decision.card.project_id, sources), body: summary.detail };
   }
 }

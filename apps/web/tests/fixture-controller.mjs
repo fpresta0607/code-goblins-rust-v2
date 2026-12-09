@@ -36,6 +36,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
   /^\/v2\/decision-model(\/|$)/,
+  /^\/v2\/cards(\/|$)/,
   /^\/v2\/tasks\/[^/]+\/route$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
@@ -161,6 +162,63 @@ export const staleSettings = (revision) => `the decision model settings changed 
 
 export function modelCard(id, revision, text, changes, atMs = Date.now()) {
   return { id, at_ms: atMs, digest: digestOf(JSON.stringify([revision, changes, text])), text, changes, revision };
+}
+
+export const RUN_SESSION = "run-session-1";
+
+export function runCard(id, parts = {}) {
+  const card = {
+    kind: "run",
+    id,
+    digest: digestOf(id),
+    project_id: "atlas",
+    folder: "/projects/atlas",
+    argv: ["npm", "run", "build"],
+    needs_typing: false,
+    why: "Check the site builds",
+    changes: "Writes the dist folder",
+    asked_by: { role: "ceo", chat_id: "ceo-chat" },
+    limits: { seconds: 600, output_bytes: 1048576 },
+    state: "waiting",
+    lines: [],
+    created_at_ms: Date.now() - 60_000,
+    updated_at_ms: Date.now() - 60_000,
+    ...parts,
+  };
+  if (card.needs_typing) delete card.limits;
+  return card;
+}
+
+export function serveOwnerCards(fixture, cards = []) {
+  fixture.ownerCards = { cards, presses: [], afterRun: (card) => ({ ...card, state: "running", ...(card.needs_typing ? { session_id: RUN_SESSION } : { lines: ["> build", "compiling 12 files"] }) }) };
+  return fixture.ownerCards;
+}
+
+function answerOwnerCards(model, method, parts, body) {
+  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards.filter((card) => card.state !== "closed") } };
+  const index = model.cards.findIndex((card) => card.id === decodeURIComponent(parts[3] ?? ""));
+  const action = parts[4];
+  if (method !== "POST" || parts.length !== 5) return { status: 404, error: "no such card route" };
+  if (index < 0) return { status: 404, error: "card does not exist" };
+  const card = model.cards[index];
+  const keys = Object.keys(body).sort();
+  const expected = { run: ["client", "digest"], decline: ["digest", "note"], done: ["digest"] }[action];
+  if (!expected) return { status: 404, error: "no such card route" };
+  assert.deepEqual(keys, expected);
+  if (body.digest !== card.digest) return { status: 409, error: "the request pressed is not the request shown" };
+  if (action === "run") {
+    model.presses.push({ id: card.id, client: body.client });
+    if (card.state === "waiting") model.cards[index] = model.afterRun({ ...card, pressed: { by: "owner", client: body.client, at_ms: Date.now() } });
+    return { value: { card: model.cards[index] } };
+  }
+  if (action === "decline") {
+    if (card.state !== "waiting") return { status: 409, error: "only a request that waits can be declined" };
+    model.cards[index] = { ...card, state: "declined", ...(body.note ? { note: body.note } : {}) };
+    return { value: { card: model.cards[index] } };
+  }
+  if (!["ended", "uncertain", "declined"].includes(card.state)) return { status: 409, error: "a request that waits or runs cannot be put away" };
+  model.cards[index] = { ...card, state: "closed" };
+  return { value: { done: true } };
 }
 
 export function serveDecisionModel(fixture, { settings = structuredClone(DECISION_MODEL), decisions = structuredClone(DECISION_MODEL_DECISIONS), cards = [], routes = new Map() } = {}) {
@@ -750,6 +808,7 @@ export function createFixtureController() {
     browserMessages: [],
     phone: null,
     decisionModel: null,
+    ownerCards: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -974,6 +1033,15 @@ export function createFixtureController() {
         }
         else if (parts[2] === "phone" && fixture.phone) {
           const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
+        else if (parts[2] === "cards" && fixture.ownerCards) {
+          const reply = answerOwnerCards(fixture.ownerCards, method, parts, body);
           if (reply.error) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: reply.status, json: { error: reply.error } });

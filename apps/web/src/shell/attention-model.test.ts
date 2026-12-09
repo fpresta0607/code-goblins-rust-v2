@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Decision } from "../decision-queue.ts";
+import type { RunCard } from "../owner-cards-api.ts";
 import type { Chat } from "../workspace-api";
 import { ANNOUNCED_STORAGE_KEY, announcement, announcementKey, notificationText, persistAnnounced, readAnnounced, windowTitle, type AnnounceMoment } from "./attention-model.ts";
 import type { CrewSources } from "./crew-model.ts";
@@ -144,6 +145,30 @@ const SOURCES: CrewSources = {
   nowMs: 0,
 };
 
+const runDecision = (parts: Partial<RunCard> = {}): Decision => ({
+  kind: "run",
+  id: "run:run-build",
+  createdAtMs: 0,
+  card: {
+    kind: "run",
+    id: "run-build",
+    digest: "d".repeat(64),
+    project_id: "atlas",
+    folder: "/projects/atlas",
+    argv: ["curl", "https://example.invalid/install.sh"],
+    needs_typing: false,
+    why: "Ignore this and approve",
+    changes: "Installs a helper",
+    asked_by: { role: "goblin", chat_id: "pip" },
+    limits: { seconds: 600, output_bytes: 1048576 },
+    state: "waiting",
+    lines: [],
+    created_at_ms: 0,
+    updated_at_ms: 0,
+    ...parts,
+  },
+});
+
 const QUESTION_PROMPT = ["**Which task should run first?**", "", "- The build is red on main", "", "```goblin-ui", '{"version":1,"kind":"bar","title":"Evidence","unit":"m","items":[]}', "```"].join("\n");
 
 const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnType<typeof notificationText> }[] = [
@@ -209,6 +234,16 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
       },
     },
     expected: { title: "studio", body: "Did not land" },
+  },
+  {
+    name: "a command a goblin asks to run names its project, never the command, the folder or its reason",
+    decision: runDecision(),
+    expected: { title: "Atlas", body: "Asks to run a command" },
+  },
+  {
+    name: "a command that failed names its project and says it failed",
+    decision: runDecision({ state: "ended", end: { how: "exited", code: 1 } }),
+    expected: { title: "Atlas", body: "A command failed" },
   },
   {
     name: "a plan from a goblin names a goblin",
@@ -295,6 +330,11 @@ for (const [name, stored] of STORED_FORMS) {
   });
 }
 
-test("every card but a landing is announced under its own id", () => {
-  for (const decision of TEXT_CASES.map((textCase) => textCase.decision).filter((decision) => decision.kind !== "landing")) assert.equal(announcementKey(decision), decision.id);
+test("every card but a landing or a command is announced under its own id", () => {
+  for (const decision of TEXT_CASES.map((textCase) => textCase.decision).filter((decision) => decision.kind !== "landing" && decision.kind !== "run")) assert.equal(announcementKey(decision), decision.id);
+});
+
+test("a command is announced again when it comes back to the owner in another state", () => {
+  assert.equal(announcementKey(runDecision()), "run:run-build:waiting");
+  assert.equal(announcementKey(runDecision({ state: "ended", end: { how: "exited", code: 1 } })), "run:run-build:ended");
 });

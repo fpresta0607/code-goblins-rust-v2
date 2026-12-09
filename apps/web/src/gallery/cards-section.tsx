@@ -5,6 +5,7 @@ import { ready } from "../ui/loadable";
 import { BarList } from "../ui/stream/bar-list";
 import { AwayReportFixture } from "./away-report-fixture";
 import { AWAY_NEEDS, AWAY_PROBLEMS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
+import { CommandStates } from "./command-states";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
@@ -100,6 +101,7 @@ export function CardsSection() {
       <SetupStates />
       <SignInStates />
       <ModelChangeStates />
+      <CommandStates />
     </GallerySection>
   );
 }
