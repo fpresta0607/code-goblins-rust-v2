@@ -849,6 +849,12 @@ async fn run_case(name: &str, root: PathBuf) {
         "test_the_update_waits_while_the_task_is_not_ready" => {
             Box::pin(the_update_waits_while_the_task_is_not_ready(fixture)).await
         }
+        "test_removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_nothing" => {
+            Box::pin(
+                removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_nothing(fixture),
+            )
+            .await
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
@@ -2271,6 +2277,35 @@ async fn the_update_waits_while_the_task_is_not_ready(fixture: Fixture) {
     );
 }
 
+async fn removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_nothing(
+    fixture: Fixture,
+) {
+    let task = fixture.ready(PLANNED).await;
+    fixture.land("task", "land-notes").await;
+    assert_eq!(fixture.settle("land-notes").await, EntryState::Landed);
+    let away = Away::open(fixture.sessions.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+
+    let refused = fixture.tasks.cleanup("task", None).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains("the owner's alone"),
+        "{refused:#}"
+    );
+    let worktree = task.worktree.unwrap();
+    assert!(worktree.path.exists());
+    let stored = fixture
+        .projects
+        .worktrees(&worktree.project_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == worktree.id)
+        .unwrap();
+    assert_ne!(stored.state, "removed");
+    assert_ne!(stored.state, "cleanup_pending");
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2427,6 +2462,13 @@ fn test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files()
 #[test]
 fn test_the_update_waits_while_the_task_is_not_ready() {
     isolated_case("test_the_update_waits_while_the_task_is_not_ready");
+}
+
+#[test]
+fn test_removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_nothing() {
+    isolated_case(
+        "test_removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_nothing",
+    );
 }
 
 #[test]
