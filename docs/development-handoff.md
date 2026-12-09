@@ -1297,6 +1297,55 @@ An item's header reads like `[code src/tasks.rs:628-636 at 1a2b3c4, keyword and 
 A stand-in cannot prove HNSW ranking, eviction under a memory limit, reconnect after a pause, throughput with several clients, a real model's identity and dimension, recall, embedding latency or a real agent's compaction; the workflow's dispatch records all but the last, and the owner's machine then needs two checks only, Settings saying what serves after he installs, and one live compaction with a signed-in agent.
 For the owner, with the recommendation: a Redis found on the usual port is used only after one press, since his projects' containers may own it; an installed embedding model is used when exactly one is installed, pinned at first use, with a switch; both run inside WSL; the embedding model is the small one CI has qualified; a session starts with about 8,000 estimated tokens of context; at 64 notes a write is refused rather than a note archived silently; and indexing is asked once when a project is added, on by default.
 
+## Design for computer use
+
+Made from the code at `58a7858` on December 9 by a read-only pass, after the owner wrote "Goblin should be able to have full computer use with permission"; none of it is built, the contract's line that control of the owner's whole desktop is after 2.0 is unchanged, and which part ships in 2.0 is his to say.
+If he meant only the built-in browser, gates E06 and E07 cover it and only step 1 below is needed, which the Browser tile needs anyway.
+Facts.
+A tool result reaches an agent only as text (`bridge.rs` 1288 to 1298), so a screenshot reaches the model today as base64 inside text, and the whole result is kept in its SQLite row (`mcp.rs` 217).
+Every connector call passes `McpService::call`: the allowlist, a pending record before the call, and an uncertain call never sent again (`mcp.rs` 150 to 224); connectors start outside the sandbox, one per project folder.
+The sandbox shares the engine's network with a private `/tmp` and `/run`, refuses a session bus on an abstract socket and does not look for an abstract X11 socket (`harness/sandbox.rs` 123 to 157, 729 to 777).
+On macOS goblins run only under a full-access grant, and the engine is a child of the app.
+On Windows the engine already starts Windows programs through interop for links (`child_process.rs` 7 to 16, 113).
+A grant cannot be a question, because the phone answers questions and an answer grants nothing; approvals are hidden while Away.
+CI already drives the app on a virtual display.
+A read-only stage loses servers and browsers (`bridge.rs` 283 to 286), yet the Deep tier's tester must use the running product.
+Not established, and it matters today whatever is decided: whether a sandboxed goblin can start a Windows program it wrote through interop, and whether the owner's X server trusts a sandboxed goblin on its abstract socket; step 2 settles both with tests.
+
+Two surfaces.
+A goblin screen, one per quest: the engine starts a virtual display in its own sandbox with no network, binds its socket into that quest's sandbox, and `goblinsd screen` is a connector that captures and sends input on it; the goblin starts its own build there; a read-only stage keeps its screen, which gives the tester the running product; Linux and Windows through WSL, not macOS; nothing of the owner's is on it, it needs no system permission and it breaks no sandbox.
+The owner's own applications: the signed shell binary in a second mode serving the tools on stdio, started by the engine as one connector for the machine, never listening on a port; on Windows through the capture and input interfaces of the system, where input cannot reach elevated windows or the secure desktop; macOS later, because the system's grants would sit on the app and every unsandboxed goblin would inherit them; Linux on X11 only, and never on Wayland, where the per-application rule cannot be enforced.
+The server is written here and not adopted: no candidate found has an application allowlist, a front-window check, a stop or a mark; `mobile-mcp` is adopted as a pinned catalog connector for the Android emulator.
+
+Permission for the owner's applications.
+One card per application per project, asked by `goblins_computer_access`, naming the goblin, the quest, the application with its publisher, the tier, the goblin's reason as its own words, the duration (this quest, today, or the project until revoked), "also while Away" off, and the line that pictures of the application go to the agent's provider; answered once, in the desktop app only.
+Tiers: look (pictures of that application's windows), click (plus left click and scroll), full (plus typing, keys and drag, inside that application).
+Ceilings from `catalog/computer-apps.json`: browsers look only, terminals and editors click at most, file managers and launchers look at most, and password managers, system settings, security and credential prompts and Goblins itself never.
+Full still refuses typing into a password field, keys in a system file dialog, opening any address or file, and a concealed clipboard; a Critical quest gets look at most; no setting allows every application without a card.
+Before every input the server checks that the session is unlocked on the default desktop, that the front window's process matches the grant, that the window under the point belongs to it and that the pointer is where it left it, and stops when the front window changed afterwards.
+The owner's own pointer or key stops it at once, as does Stop in the title line, the tray and the phone; nothing runs while locked, while Away unless the grant says so, or without the shell; the phone never grants or drives; one goblin acts at a time.
+What bounds the damage is mechanical: the granted application and tier, the refusals, five actions a second, the stop, and a record of every action with its picture kept 14 days; ungranted windows, notifications and Goblins itself are painted over before a picture leaves the helper.
+What one approved application can still do: speak as him in a mail or chat program, write anywhere through a save dialog, run code through an application's own console, and paste what the clipboard holds.
+
+Steps, each mergeable alone; the recommendation stops 2.0 after step 6.
+
+1. Engine, pictures as images: the bridge maps an image part to an image block, pictures are files and not rows, and the qualification run records whether an agent passes a tool picture to its model: `test_bridge_returns_picture_as_image_block`, `test_tool_picture_is_a_file_not_a_row`, `test_agent_without_tool_images_gets_no_computer_tools`.
+2. Engine, the sandbox's reach: an abstract X11 socket treated as an abstract bus is, and `test_sandboxed_goblin_cannot_reach_an_abstract_display` and `test_sandboxed_goblin_cannot_start_a_windows_program`.
+3. Engine, the action record in `computer.rs` with the rate limit and the picture sweep, and `goblins_computer` beside `goblins_browser`: `test_every_action_has_a_record_and_picture`, `test_sixth_action_in_a_second_is_refused`, `test_uncertain_action_is_never_resent`.
+4. Engine, goblin screens: `screens.rs`, `goblinsd screen`, the socket bind and the display package in the WSL setup: `test_screen_socket_is_bound_only_into_its_quest`, `test_screen_has_no_network`, `test_screen_server_clicks_and_types_into_a_test_window`, `test_screen_ends_with_its_quest`.
+5. Engine, screen routes on the Browser tile's frame socket and take control: `test_screen_ticket_works_once_with_owner_token`, `test_goblin_refused_while_owner_drives`, `test_bridge_capability_mints_no_screen_ticket`.
+6. Web, the screen tile on `browser-screen.tsx`, opened from the goblin's tile and its Crew square.
+7. Engine, grants: requests, grants, the seed file, the tool and owner routes: `test_one_card_per_app_per_project`, `test_grant_decided_once`, `test_away_ceo_cannot_grant`, `test_phone_has_no_grant_route`, `test_never_app_refused_without_card`, `test_tier_ceilings_hold`, `test_critical_quest_is_look_only`.
+8. Shell, the computer-use mode on Windows, tested against a test window in Windows CI: `other_app_in_front_refuses`, `click_point_in_other_window_refuses`, `password_field_refuses_typing`, `physical_input_stops_injected_does_not`, `ungranted_windows_are_painted_over`, `mark_is_not_captured`, `own_window_is_never_a_target`.
+9. Engine, one connector for the machine: `test_desktop_connector_is_one_per_machine`, `test_refused_while_locked_or_away`, `test_one_goblin_on_the_desktop_at_a_time`.
+10. Web, the card, the grants with Revoke in Settings, and Stop in the title line.
+11. A live run by the owner, `scripts/computer-use-live.ps1`: one application granted at full, a typed line checked, a refusal with another application in front, a stop when he moves the mouse, a refusal while locked, and a last picture that shows only the granted application.
+
+Gates proposed: E12 a goblin screen and E13 the computer use tools (pictures as images, a record of every action, no uncertain action repeated) under the recommendation, which makes 67; E14 permission per application and E15 safety on the owner's desktop if his own applications are in 2.0 on Windows, which makes 69.
+Shapes: `goblins_computer {operation_id, target: {screen: true} | {app: app_id}, action: screenshot | zoom | click | move | drag | scroll | type | key | open_application | read_clipboard | wait, ...}` answering an image block and `{state, refusal?, width, height, windows}`; `goblins_computer_access {request_id, app_ids, tier, reason}`; refusals `not_granted | never | tier | not_frontmost | target_elsewhere | password_field | file_dialog | locked | away | owner_input | busy | rate | critical_quest`; tables `computer_requests_v1`, `computer_grants_v1` and `computer_actions_v1`; pictures under `<state>/computer/<project>/` kept 14 days; routes under `/v2/computer` for requests, decisions, grants, revoke, stop, actions and pictures, and `/v2/screens/{project_id}` for the ticket and the frame socket.
+Rejected: a third-party desktop server, any listener on the Windows side, a grant implemented as a question, unmasked whole-screen pictures, the server inside the shell's window process, and macOS and Wayland in 2.0.
+For the owner, with the recommendation: goblin screens in 2.0 and his own applications as the first item of 2.1; no setting that allows every application; grants for a quest, a day or until revoked, with Away off unless he opts in; Stop from the phone; the emulator's device granted by card; and pictures kept 14 days with the provider named on every card.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
