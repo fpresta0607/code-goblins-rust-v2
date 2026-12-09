@@ -6,10 +6,13 @@ use goblins_core::{
         ChatCreateRequest, ChatRecord, ChatService, TakeoverRequest, TurnRequest, TurnState,
         choose_goblin_name, goblin_names, run_interactive, run_wrapper,
     },
+    projects::{ProjectService, RegisterProject},
     resources::ResourcePolicy,
     session::{SessionService, SessionStartRequest},
+    shows::ShowsService,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
@@ -1309,6 +1312,109 @@ async fn acp_chat_reports_the_latest_usage_without_replaying_the_journal() {
         assert_eq!(usage(chats.clone()).await, expected);
         previous = expected;
     }
+}
+
+#[tokio::test]
+async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let projects = ProjectService::open(sessions.store.clone(), root.path().join("state"))
+        .await
+        .unwrap();
+    projects
+        .register(RegisterProject {
+            id: "shows".into(),
+            name: "Shows".into(),
+            cwd: root.path().into(),
+        })
+        .await
+        .unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"acp-shows","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
+        "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    chats
+        .turn(
+            "acp-shows",
+            TurnRequest {
+                id: "draw".into(),
+                text: "Draw the page".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+
+    assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
+    chats.tick().await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    chats.tick().await.unwrap();
+
+    let chat = chats.status("acp-shows").await.unwrap();
+    let page = ShowsService::new(sessions.store.clone(), projects)
+        .page(0)
+        .await
+        .unwrap();
+    let shows = serde_json::to_value(page).unwrap()["shows"].clone();
+    let png = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..],
+        &64u32.to_be_bytes(),
+        &32u32.to_be_bytes(),
+        &[8, 2, 0, 0, 0, 0, 0, 0, 0],
+    ]
+    .concat();
+    assert_eq!(chat.turns[0].state, TurnState::Completed);
+    assert_eq!(
+        chat.activity
+            .map(|activity| (activity.turn_id, activity.label)),
+        Some(("draw".to_owned(), "Check the page".to_owned()))
+    );
+    assert_eq!(shows.as_array().unwrap().len(), 3, "{shows}");
+    assert_eq!(
+        (
+            &shows[0]["origin"],
+            &shows[0]["kind"],
+            &shows[0]["caption"],
+            &shows[0]["in_chat"],
+            &shows[0]["progress"]
+        ),
+        (
+            &json!("progress"),
+            &json!("progress"),
+            &Value::Null,
+            &json!(false),
+            &json!({"steps_done":1,"steps_total":3,"happened":"Made a plan of 3 steps","next":"Draw the sign-in page"})
+        )
+    );
+    assert_eq!(
+        (&shows[1]["origin"], &shows[1]["kind"], &shows[1]["in_chat"]),
+        (&json!("picture"), &json!("picture"), &json!(true))
+    );
+    assert_eq!(
+        shows[1]["pictures"],
+        json!([{"sha256":hex::encode(Sha256::digest(&png)),"width":64,"height":32}])
+    );
+    assert_eq!(
+        (&shows[2]["pictures"][0]["width"], &shows[2]["in_chat"]),
+        (&json!(96), &json!(false))
+    );
+    assert!(
+        shows
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|show| show["goblin"] == chat.name.clone().unwrap().as_str())
+    );
 }
 
 #[tokio::test]

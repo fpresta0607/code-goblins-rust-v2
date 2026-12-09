@@ -360,6 +360,21 @@ pub struct ChatUsage {
     pub reported_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatActivity {
+    pub turn_id: String,
+    pub label: String,
+    pub reported_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PlanReport {
+    pub turn_id: String,
+    pub entries: usize,
+    pub done: usize,
+    pub next: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRecord {
     pub id: String,
@@ -371,6 +386,8 @@ pub struct ChatRecord {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ChatUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ChatActivity>,
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,

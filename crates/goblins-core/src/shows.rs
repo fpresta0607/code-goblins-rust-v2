@@ -1,6 +1,8 @@
 use crate::{
-    projects::{FileChange, ProjectService, validate_id},
+    harness::PlanReport,
+    projects::{FileChange, ProjectService, raster, validate_id},
     state::{Result as StateResult, Schema, StateStore},
+    tasks::{TaskRecord, TaskStepKind, TaskStepRecord, TaskStepState},
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -58,6 +60,7 @@ pub struct ShowPolicy {
     pub per_goblin: Window,
     pub in_chat: Window,
     pub picture_bytes: usize,
+    pub turn_pictures: usize,
     pub project_picture_bytes: i64,
     pub widget_bytes: usize,
     pub page: usize,
@@ -80,32 +83,28 @@ pub const POLICY: ShowPolicy = ShowPolicy {
         within_ms: 10 * 60 * 1000,
     },
     picture_bytes: 4 * 1024 * 1024,
+    turn_pictures: 8,
     project_picture_bytes: 64 * 1024 * 1024,
     widget_bytes: 24 * 1024,
     page: 200,
 };
 
-const MAX_CAPTION: usize = 180;
+pub(crate) const MAX_CAPTION: usize = 180;
+const ENGINE_PICTURE_CAPTION: &str = "A picture this goblin's agent made while it worked";
 const MAX_EXPLAIN_TITLE: usize = 80;
 const MAX_EXPLAIN_BODY: usize = 600;
 const MAX_STEPS: u32 = 24;
 const MAX_CHANGE_LINES: usize = 96;
 const MAX_CHANGE_TEXT: usize = 512;
 const MAX_CHANGE_PATH: usize = 512;
-const STAGES: [(&str, &str); 5] = [
-    ("plan", "Plan"),
-    ("implement", "Build"),
-    ("verify", "Test"),
-    ("repair", "Repair"),
-    ("review", "Review"),
-];
 const QUEST_OF_CHAT: &str =
     "SELECT t.id,json_extract(s.value,'$.kind'),json_extract(t.stored,'$.record.project_id')
     FROM autonomous_tasks_v1 t,json_each(t.stored,'$.record.steps') s
-    WHERE json_extract(t.stored,'$.record.state')<>'cancelled'
+    WHERE json_extract(t.stored,'$.record.worktree_project_id')=?1
+      AND json_extract(t.stored,'$.record.state')<>'cancelled'
       AND json_extract(t.stored,'$.record.cleanup')<>'removed'
-      AND json_extract(s.value,'$.chat_id')=?1
-    ORDER BY t.rowid DESC,s.key DESC LIMIT 1";
+      AND json_extract(s.value,'$.chat_id')=?2
+    ORDER BY s.key DESC LIMIT 1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,6 +157,8 @@ impl ShowKind {
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     Goblin,
+    Picture,
+    Progress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +284,7 @@ struct NewShow {
     chat_id: String,
     request_id: String,
     request_digest: String,
+    quest: Option<(String, &'static str)>,
     origin: Origin,
     kind: ShowKind,
     caption: Option<String>,
@@ -412,6 +414,7 @@ impl ShowsService {
             chat_id: chat_id.to_owned(),
             request_id: request.id,
             request_digest,
+            quest: None,
             origin: Origin::Goblin,
             kind: request.kind,
             caption: Some(request.caption),
@@ -519,6 +522,151 @@ impl ShowsService {
                 is_quiet(db)
             })
             .await?)
+    }
+}
+
+fn engine_show(
+    chat_id: &str,
+    request_id: String,
+    quest: Option<(String, &'static str)>,
+    progress: Progress,
+) -> NewShow {
+    NewShow {
+        chat_id: chat_id.to_owned(),
+        request_digest: request_id.clone(),
+        request_id,
+        quest,
+        origin: Origin::Progress,
+        kind: ShowKind::Progress,
+        caption: None,
+        pictures: Vec::new(),
+        widget: None,
+        change: None,
+        explain: None,
+        progress: Some(progress),
+    }
+}
+
+pub(crate) async fn show_picture(
+    store: &StateStore,
+    chat_id: &str,
+    turn_id: &str,
+    number: usize,
+    bytes: Vec<u8>,
+) -> Result<bool> {
+    let Ok((media_type, width, height)) = raster(&bytes) else {
+        return Ok(false);
+    };
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let new = NewShow {
+        chat_id: chat_id.to_owned(),
+        request_id: format!("picture-{turn_id}-{number}"),
+        request_digest: sha256.clone(),
+        quest: None,
+        origin: Origin::Picture,
+        kind: ShowKind::Picture,
+        caption: Some(ENGINE_PICTURE_CAPTION.into()),
+        pictures: vec![Raster {
+            sha256,
+            media_type,
+            width,
+            height,
+            bytes,
+        }],
+        widget: None,
+        change: None,
+        explain: None,
+        progress: None,
+    };
+    Ok(store
+        .call(move |db, clock| store_show(db, clock.now_ms(), new))
+        .await?
+        .is_ok())
+}
+
+pub(crate) async fn show_plan(store: &StateStore, chat_id: &str, plan: PlanReport) -> Result<bool> {
+    let is_counted = (1..=MAX_STEPS as usize).contains(&plan.entries);
+    let new = engine_show(
+        chat_id,
+        format!("plan-{}", plan.turn_id),
+        None,
+        Progress {
+            steps_done: is_counted.then_some(plan.done as u32),
+            steps_total: is_counted.then_some(plan.entries as u32),
+            happened: format!(
+                "Made a plan of {} step{}",
+                plan.entries,
+                if plan.entries == 1 { "" } else { "s" }
+            ),
+            next: plan.next,
+        },
+    );
+    Ok(store
+        .call(move |db, clock| store_show(db, clock.now_ms(), new))
+        .await?
+        .is_ok())
+}
+
+pub(crate) fn show_stage_progress(
+    db: &Connection,
+    now: i64,
+    before: &[TaskStepRecord],
+    task: &TaskRecord,
+) -> StateResult<()> {
+    for (index, step) in task.steps.iter().enumerate() {
+        let was = before.get(index).map(|earlier| earlier.state);
+        let is_check = step.kind == TaskStepKind::Verify;
+        let happened = match (step.state, is_check) {
+            _ if was == Some(step.state) => continue,
+            (TaskStepState::Completed, true) => "The checks passed".to_owned(),
+            (TaskStepState::Failed, true) => "The checks failed".to_owned(),
+            (TaskStepState::Completed, false) => {
+                format!("The {} stage passed", stage_name(step.kind))
+            }
+            _ => continue,
+        };
+        let Some(chat_id) = task.steps[..=index]
+            .iter()
+            .rev()
+            .find_map(|earlier| earlier.chat_id.as_deref())
+        else {
+            continue;
+        };
+        let state = if step.state == TaskStepState::Completed {
+            "passed"
+        } else {
+            "failed"
+        };
+        record(
+            db,
+            now,
+            engine_show(
+                chat_id,
+                format!("progress-{}-{state}", step.id),
+                Some((task.id.clone(), stage_name(step.kind))),
+                Progress {
+                    steps_done: None,
+                    steps_total: None,
+                    happened,
+                    next: task
+                        .steps
+                        .get(index + 1)
+                        .map(|next| format!("{} comes next", stage_name(next.kind))),
+                },
+            ),
+        )?
+        .ok();
+    }
+    Ok(())
+}
+
+fn stage_name(kind: TaskStepKind) -> &'static str {
+    match kind {
+        TaskStepKind::Plan => "Plan",
+        TaskStepKind::Implement => "Build",
+        TaskStepKind::Verify => "Test",
+        TaskStepKind::Repair => "Repair",
+        TaskStepKind::Review => "Review",
     }
 }
 
@@ -800,29 +948,34 @@ fn goblin_of(db: &Connection, chat_id: &str) -> StateResult<Option<Goblin>> {
     let Some((Some(name), cwd)) = chat else {
         return Ok(None);
     };
+    let place: Option<String> = db
+        .query_row("SELECT id FROM projects_v1 WHERE cwd=?1", [&cwd], |row| {
+            row.get(0)
+        })
+        .optional()?;
     let quest: Option<(String, String, String)> = db
-        .query_row(QUEST_OF_CHAT, [chat_id], |row| {
+        .query_row(QUEST_OF_CHAT, params![place, chat_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
         .optional()?;
     let project_id = match &quest {
         Some((_, _, project_id)) => Some(project_id.clone()),
-        None => db.query_row(
-            "SELECT COALESCE(
-                (SELECT project_id FROM managed_worktrees_v1 WHERE json_extract(data,'$.path')=?1 LIMIT 1),
-                (SELECT id FROM projects_v1 WHERE cwd=?1))",
-            [cwd],
-            |row| row.get(0),
-        )?,
+        None => db
+            .query_row(
+                "SELECT project_id FROM managed_worktrees_v1 WHERE json_extract(data,'$.path')=?1 LIMIT 1",
+                [&cwd],
+                |row| row.get(0),
+            )
+            .optional()?
+            .or(place),
     };
     Ok(Some(Goblin {
         name,
-        stage: quest.as_ref().and_then(|(_, kind, _)| {
-            STAGES
-                .iter()
-                .find(|(stored, _)| stored == kind)
-                .map(|(_, shown)| (*shown).to_owned())
-        }),
+        stage: quest
+            .as_ref()
+            .map(|(_, kind, _)| serde_json::from_value(Value::String(kind.clone())))
+            .transpose()?
+            .map(|kind| stage_name(kind).to_owned()),
         quest_id: quest.map(|(id, _, _)| id),
         project_id,
     }))
@@ -900,10 +1053,22 @@ fn store_show(
     new: NewShow,
 ) -> StateResult<std::result::Result<ShowReceipt, String>> {
     let tx = db.transaction()?;
-    if let Some(repeated) = existing(&tx, &new.chat_id, &new.request_id, &new.request_digest)? {
+    let recorded = record(&tx, now, new)?;
+    if recorded.is_ok() {
+        tx.commit()?;
+    }
+    Ok(recorded)
+}
+
+fn record(
+    tx: &Connection,
+    now: i64,
+    new: NewShow,
+) -> StateResult<std::result::Result<ShowReceipt, String>> {
+    if let Some(repeated) = existing(tx, &new.chat_id, &new.request_id, &new.request_digest)? {
         return Ok(repeated);
     }
-    let Some(goblin) = goblin_of(&tx, &new.chat_id)? else {
+    let Some(mut goblin) = goblin_of(tx, &new.chat_id)? else {
         return Ok(Err(
             "only a goblin makes shows, and this chat has no goblin name".into(),
         ));
@@ -919,16 +1084,20 @@ fn store_show(
         }
     };
     for picture in &new.pictures {
-        if let Err(reason) = keep_picture(&tx, &project_id, picture, now)? {
+        if let Err(reason) = keep_picture(tx, &project_id, picture, now)? {
             return Ok(Err(reason));
         }
     }
-    let silence = crate::away::silence_id(&tx)?;
+    if let Some((quest_id, stage)) = new.quest {
+        goblin.quest_id = Some(quest_id);
+        goblin.stage = Some(stage.to_owned());
+    }
+    let silence = crate::away::silence_id(tx)?;
     let placed = placement(
         new.kind,
-        is_quiet(&tx)?,
+        is_quiet(tx)?,
         silence.is_some(),
-        recent(&tx, &new.chat_id, now)?,
+        recent(tx, &new.chat_id, now)?,
         &POLICY,
     );
     let in_chat = placed == Placement::Placed;
@@ -974,7 +1143,6 @@ fn store_show(
             params![picture.sha256, project_id, seq],
         )?;
     }
-    tx.commit()?;
     Ok(Ok(ShowReceipt {
         show_id: seq,
         placed: in_chat,

@@ -2112,6 +2112,18 @@ impl TaskService {
         let kind = kind.to_owned();
         self.store.call(move|db,clock| {
             let tx=db.transaction()?;
+            let before: Vec<TaskStepRecord> = tx
+                .query_row(
+                    "SELECT json_extract(stored,'$.record.steps') FROM autonomous_tasks_v1 WHERE id=?1",
+                    [&saved.record.id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .map(|steps| serde_json::from_str(&steps))
+                .transpose()?
+                .unwrap_or_default();
+            crate::shows::show_stage_progress(&tx, clock.now_ms(), &before, &saved.record)?;
             tx.execute("INSERT INTO autonomous_tasks_v1 VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET stored=excluded.stored",params![saved.record.id,serde_json::to_string(&saved)?])?;
             tx.execute("INSERT INTO autonomous_task_events_v1(task_id,kind,state,created_at_ms) VALUES(?1,?2,?3,?4)",params![saved.record.id,kind,serde_json::to_string(&saved.record.state)?,clock.now_ms()])?;
             tx.commit()?;Ok(())

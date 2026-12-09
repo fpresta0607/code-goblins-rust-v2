@@ -76,6 +76,13 @@ Each project keeps at most 64 MiB of show pictures; when a new picture does not 
 A show whose picture was removed stays, and the screen says the picture is no longer served; a full retention policy for shows is separate work.
 The owner reads shows in order with `GET /v2/shows?after_seq=`, at most 200 a page, a picture with `GET /v2/shows/pictures/{sha256}`, and sets the quiet switch with `PUT /v2/shows/quiet`.
 
+The engine makes shows of its own without a model call.
+When a quest's stage passes, or its checks pass or fail, the task service records a progress show in the same transaction as that change, naming the stage and the one that comes next, and such a show is never placed in the chat by itself.
+In an ACP turn the wrapper writes small files beside the journal, as it does for usage: `activity.json` with the title of the newest tool call, `plan.json` once for the turn's first plan, and up to eight PNG or JPEG picture blocks the agent sent, decoded and named `picture-1` and onward.
+The chat service copies the step into the chat record's `activity` field, which the Crew tile shows as a goblin's current step, turns the plan into a progress show and each picture into a picture show, and counts on the turn what it has shown so nothing is shown twice.
+A picture block that is not a bounded PNG or JPEG by its content becomes no show.
+Of the adapters installed on the development machine, codex-acp 2.13.0 sends an image block in a tool update when Codex generates an image, claude-agent-acp 0.115.1 sends one only when a model message carries an image, and pi-acp 0.0.35 sends none.
+
 ## Verification identity
 
 The workspace fingerprint records actual files, permissions, symlink targets and deletions, including nonignored untracked files. It does not rely on the Git index to represent unstaged edits. It refuses unsupported/incomplete states such as unresolved conflicts rather than issuing a partial receipt.

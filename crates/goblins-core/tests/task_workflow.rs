@@ -17,6 +17,7 @@ use goblins_core::{
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
+    shows::ShowsService,
     tasks::{
         CleanupState, CreateTask, FollowUp, FollowUpRoute, RepairBudget, ResumeTask, ReviewVerdict,
         TaskRecord, TaskService, TaskState, TaskStepKind,
@@ -3253,4 +3254,160 @@ async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier()
             raise.reasons
         );
     }
+}
+
+impl Fixture {
+    async fn shows(&self) -> Vec<Value> {
+        let page = ShowsService::new(self.sessions.store.clone(), self.projects.clone())
+            .page(0)
+            .await
+            .unwrap();
+        serde_json::to_value(page).unwrap()["shows"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+fn progress_lines(shows: &[Value]) -> Vec<(String, String, Value)> {
+    shows
+        .iter()
+        .filter(|show| show["origin"] == "progress" && show["progress"]["steps_total"].is_null())
+        .map(|show| {
+            (
+                show["stage"].as_str().unwrap().to_owned(),
+                show["progress"]["happened"].as_str().unwrap().to_owned(),
+                show["progress"]["next"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_passed_stage_and_check_is_a_progress_show_that_stays_on_the_squares() {
+    let fixture = Fixture::new().await;
+
+    let task = fixture.ready().await;
+
+    let shows = fixture.shows().await;
+    assert_eq!(
+        progress_lines(&shows),
+        [
+            (
+                "Plan".to_owned(),
+                "The Plan stage passed".to_owned(),
+                json!("Build comes next")
+            ),
+            (
+                "Build".to_owned(),
+                "The Build stage passed".to_owned(),
+                json!("Test comes next")
+            ),
+            (
+                "Test".to_owned(),
+                "The checks passed".to_owned(),
+                json!("Review comes next")
+            ),
+            (
+                "Review".to_owned(),
+                "The Review stage passed".to_owned(),
+                Value::Null
+            ),
+        ]
+    );
+    for show in &shows {
+        assert_eq!(show["quest_id"], task.id.as_str());
+        assert_eq!(show["kind"], "progress");
+        assert_eq!(show["in_chat"], false);
+        assert!(show["caption"].is_null());
+    }
+    let names = fixture.names().await;
+    assert_eq!(
+        shows[1]["goblin"],
+        names[task.steps[1].chat_id.as_deref().unwrap()]
+            .clone()
+            .unwrap()
+            .as_str()
+    );
+    assert_eq!(shows[2]["chat_id"], shows[1]["chat_id"]);
+}
+
+#[tokio::test]
+async fn a_failed_check_is_a_progress_show_and_a_stage_that_has_not_ended_is_not() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+
+    fixture.finish_gate(1).await;
+
+    let lines = progress_lines(&fixture.shows().await);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|(_, happened, _)| happened.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "The Plan stage passed",
+            "The Build stage passed",
+            "The checks failed"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stand_in_goblin_shows_its_first_plan_its_step_and_its_picture_in_a_real_quest() {
+    let fixture = Fixture::new().await;
+    if !stand_in_agent_runs(&fixture) {
+        return;
+    }
+    fixture
+        .tasks
+        .create(fixture.stand_in_request(
+            "Draw the sign-in page.\nimplement writes page.txt: drawn\nimplement shows its work",
+        ))
+        .await
+        .unwrap();
+    fixture.run_stand_in(TaskStepKind::Plan).await;
+
+    fixture.run_stand_in(TaskStepKind::Implement).await;
+
+    let task = fixture.active().await;
+    let builder = task.steps[1].chat_id.clone().unwrap();
+    let shows = fixture.shows().await;
+    let made: Vec<(&str, &str, bool)> = shows
+        .iter()
+        .map(|show| {
+            (
+                show["origin"].as_str().unwrap(),
+                show["stage"].as_str().unwrap(),
+                show["in_chat"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        made,
+        [
+            ("progress", "Plan", false),
+            ("progress", "Build", false),
+            ("picture", "Build", true),
+            ("picture", "Build", false),
+            ("progress", "Build", false),
+        ]
+    );
+    assert_eq!(shows[1]["progress"]["happened"], "Made a plan of 3 steps");
+    assert!(
+        shows[1..4]
+            .iter()
+            .all(|show| show["chat_id"] == builder.as_str())
+    );
+    assert_eq!(
+        fixture
+            .chats
+            .status(&builder)
+            .await
+            .unwrap()
+            .activity
+            .unwrap()
+            .label,
+        "Check the page"
+    );
 }
