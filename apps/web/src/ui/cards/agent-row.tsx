@@ -9,7 +9,7 @@ type AgentRowProps = {
   status: AgentStatus;
   reason?: string;
   isBusy?: boolean;
-  onAct: () => void;
+  onAct?: () => void;
 };
 
 export function AgentRow({ name, harness, status, reason, isBusy = false, onAct }: AgentRowProps) {
@@ -17,7 +17,7 @@ export function AgentRow({ name, harness, status, reason, isBusy = false, onAct 
   const text = agentStatusText(status);
   return (
     <AccountLine harness={harness} name={name} detail={reason ? `${text}, ${reason}` : text}>
-      {actionLabel ? (
+      {actionLabel && onAct ? (
         <TextButton aria-label={`${actionLabel} ${name}`} disabled={isBusy} onClick={onAct}>
           {actionLabel}
         </TextButton>

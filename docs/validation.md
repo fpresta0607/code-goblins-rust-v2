@@ -84,6 +84,9 @@ Six isolated delivery cases use real Git repositories and a temporary bare remot
 
 A stale PR head and persistent `auto:true` are rejected before merge effects. Lost create/merge replies remain uncertain across reopening and are never automatically repeated. A queued/requested merge with a subsequently changed head becomes `head_changed`. These checks exercise the actual delivery service; they do not authenticate to GitHub or validate a real repository's hosted protections.
 
+The checkout of a Critical task, or of a task with no recorded tier, merges only after the owner records a decision for that task, its gate and its exact head through `POST /v2/projects/{id}/rules/decisions`, and a new commit needs a new decision.
+Until the owner session lands, any holder of the instance token passes as the owner on that route, so these checks prove the stop and its exact-head binding, not who approved.
+
 ## Frontend checks
 
 These checks passed:
@@ -121,6 +124,9 @@ The sandbox shares the network, so loopback services and abstract sockets stay r
 A successful process exit, a fresh deterministic gate, an accepted independent review, a PR, and an observed merge remain distinct states. The application implements all of those stages; the strength of a project's verification command and an independent review still determines the strength of its result.
 
 No real Claude Code, Codex, or Pi model request, live GitHub delivery, or installed Herdr daemon was used in this environment. Native macOS and Windows/WSL2 installations were not exercised here. Linux fixture success does not certify them. The supported local platform paths and unimplemented remote/ACP/native-wrapper features are listed in [capabilities](capabilities.md).
+
+The macOS launch check in `native-desktop.yml` starts the app from its development dmg on a `macos-15` runner without Herdr, and proves only that its window shows the title for missing Herdr, that a picture of that window is not one flat colour, and that the app ends on TERM without writing `connection.json`.
+It does not prove that Home draws in WKWebView, that a notarised app launches, how system prompts behave, that the menus work, or anything about an Intel Mac.
 
 There are no throughput, idle-memory, or comparative Rust-versus-Go benchmark claims. Resource reservations are admission estimates, and only an actual supported enforced job may claim hard limits.
 

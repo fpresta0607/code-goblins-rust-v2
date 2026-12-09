@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import packageJson from "../../package.json" with { type: "json" };
 import { WHATS_NEW, type ReleaseNote } from "../ui/help/help-content.ts";
 import { isUpdate, persistSeenVersion, readSeenVersion, releaseNote, SEEN_VERSION_KEY } from "./whats-new-model.ts";
 
-const MAX_LINES = 6;
-const MARKUP = /[*_`#<>[\]|]/;
+const MAX_CHANGES = 6;
+const MAX_TITLE_WORDS = 3;
+const MARKUP = /[*_`#<>[\]|\n]/;
 const NOTES: readonly ReleaseNote[] = [
-  { version: "2.0.1", lines: ["Cards wait one at a time."] },
-  { version: "2.0.0", lines: ["You talk to one CEO."] },
+  { version: "2.0.1", changes: [{ title: "Command Center", line: "Cards wait one at a time." }] },
+  { version: "2.0.0", changes: [{ title: "One CEO", line: "You talk to one CEO." }] },
 ];
 
 function storageHolding(value: string | null = null) {
@@ -63,17 +65,24 @@ test("an update to a version without notes shows nothing", () => {
   assert.equal(readSeenVersion(storage), "2.0.2");
 });
 
+test("the running version has a What's New note", () => {
+  assert.ok(
+    releaseNote(packageJson.version, WHATS_NEW),
+    `What's New has no note for the running version ${packageJson.version}: add one to WHATS_NEW in src/ui/help/help-content.ts when the version changes`,
+  );
+});
+
 test("each version has one note", () => {
   const versions = WHATS_NEW.map((note) => note.version);
   assert.deepEqual(versions, [...new Set(versions)]);
 });
 
 for (const note of WHATS_NEW) {
-  test(`the note for ${note.version} is a few plain lines`, () => {
-    assert.ok(note.lines.length > 0 && note.lines.length <= MAX_LINES, `${note.lines.length} lines`);
-    for (const line of note.lines) {
-      assert.equal(line, line.trim(), line);
-      assert.ok(line.length > 0 && !MARKUP.test(line), line);
+  test(`the note for ${note.version} is a few changes, each a short title and one plain line`, () => {
+    assert.ok(note.changes.length > 0 && note.changes.length <= MAX_CHANGES, `${note.changes.length} changes`);
+    for (const { title, line } of note.changes) {
+      assert.ok(title.trim().split(/\s+/).length <= MAX_TITLE_WORDS && !title.endsWith("."), title);
+      for (const text of [title, line]) assert.ok(text.length > 0 && text === text.trim() && !MARKUP.test(text), text);
     }
   });
 }

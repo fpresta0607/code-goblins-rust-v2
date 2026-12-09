@@ -140,7 +140,7 @@ async function assertSettingsContent(page, label) {
     label,
   );
   assert.equal(await settings.getByText("dana@atlas.example", { exact: true }).count(), 3, `${label}: one account per provider for dana`);
-  assert.equal(await settings.getByRole("button", { name: "Add an account" }).count(), 4, `${label}: each provider can add an account`);
+  assert.equal(await settings.getByRole("button", { name: "Add an account" }).count(), 0, `${label}: an agent signs in as one account in this build, so no second one is offered`);
   await assertNamed(settings, "button", ["Update all", "Update Goblins", "Sign in Gemini CLI", "Replace OpenRouter key", "Remove OpenRouter key", "Add key for ElevenLabs", "Lower limit", "Raise limit", "Clear now"], label);
   await assertNamed(settings, "img", ["limit reached", "signed in"], label);
   await assertNamed(settings, "checkbox", ["Auto update agents and connectors, when idle"], label);
@@ -149,12 +149,12 @@ async function assertSettingsContent(page, label) {
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
   await assertShown(
     help,
-    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Swap tiles", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention goblins or files", "Hold to dictate", "Leave a page you drive"],
+    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Swap tiles", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention goblins or files", "Hold to dictate", "Larger text", "Smaller text", "Leave a page you drive"],
     label,
   );
   await assertShown(state("Help: no CEO to ask"), ["The CEO", "Away"], label);
   assert.equal(await state("Help: no CEO to ask").getByText("Start tour", { exact: true }).count(), 0, `${label}: no tour while there is no CEO`);
-  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Alt", "Shift", "Arrows", "Shift", "Tab", "Enter", "Ctrl", "Enter", "Esc", "Up", "@", "Ctrl", "Shift", "Space", "F8"], `${label}: the keys worth knowing`);
+  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Alt", "Shift", "Arrows", "Shift", "Tab", "Enter", "Ctrl", "Enter", "Esc", "Up", "@", "Ctrl", "Shift", "Space", "Ctrl", "+", "Ctrl", "-", "F8"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
   await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M"], label);
@@ -249,6 +249,37 @@ async function assertSettingsContent(page, label) {
   assert.equal(await state("Usage: no documented source").getByText(/\$/).count(), 0, `${label}: no money figure without a source`);
   await assertShown(state("Usage: context open"), ["912K of 1M", "compacts at"], label);
   await assertNamed(state("Goblin tile: context gauge"), "button", ["Context 91% full"], label);
+}
+
+async function assertSignInContent(page, label) {
+  const state = (name) => page.getByRole("group", { name: `Sign-in: ${name}`, exact: true });
+  const notUnderstood = "The controller returned a response this screen does not understand.";
+  await assertShown(state("under way in a terminal"), ["found, signing in", "Finish in the terminal"], label);
+  await assertNamed(state("under way in a terminal"), "button", ["Open terminal"], label);
+  assert.equal(await state("under way in a terminal").getByRole("button", { name: /^Sign in/ }).count(), 0, `${label}: no second login is offered while one is open`);
+  assert.equal(await state("under way in a terminal").getByRole("link").count(), 0, `${label}: no link before the login program hands one out`);
+  await assertShown(state("a link to open"), ["login.example.test"], label);
+  await assertNamed(state("a link to open"), "link", ["Open login.example.test"], label);
+  await assertNamed(state("a link to open"), "button", ["Copy address"], label);
+  assert.equal(await state("a link to open").getByText(/WXYZ|https:/).count(), 0, `${label}: a link is shown by its host, never as the address`);
+  await assertShown(state("the link not read"), [notUnderstood, "Finish in the terminal"], label);
+  await assertShown(state("choose a way"), ["Device code", "a login page and a code", "API key"], label);
+  await assertNamed(state("choose a way"), "button", ["Sign in Codex with Device code", "Sign in Codex with API key"], label);
+  assert.equal(await state("choose a way").getByRole("button", { name: "Sign in Codex", exact: true }).count(), 0, `${label}: the methods carry the next press`);
+  assert.deepEqual(
+    await state("a choice in flight").getByRole("button", { name: /^Sign in Codex with / }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
+    [true, true],
+    `${label}: no method is pressed while a press is with the engine`,
+  );
+  await assertShown(state("refused with the agent's words"), ["the code expired"], label);
+  await assertNamed(state("refused with the agent's words"), "button", ["Sign in Codex"], label);
+  await assertShown(state("refused without words"), ["Not signed in"], label);
+  assert.equal(await state("a retry in flight").getByRole("button", { name: "Sign in Codex", exact: true }).isDisabled(), true, `${label}: no retry while a press is with the engine`);
+  assert.equal(await state("signed in").getByText("found on this computer", { exact: true }).count(), 2, `${label}: a signed-in agent is shown ready`);
+  await assertShown(state("a reply not understood"), [notUnderstood], label);
+  await assertNamed(state("a reply not understood"), "button", ["Sign in Codex"], label);
+  await assertShown(state("Settings, a link to open"), ["0.9.1, signing in", "login.example.test"], label);
+  await assertNamed(state("Settings, a link to open"), "link", ["Open login.example.test"], label);
 }
 
 /** What the rows do when pressed, and that a typed secret stays in its field. */
@@ -488,6 +519,7 @@ try {
     await assertClean(page, ".ui", theme);
     await assertSettingsContent(page, theme);
     await assertToolsContent(page, theme);
+    await assertSignInContent(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
   await assertClean(page, SETTINGS_SECTION, "after pressing");
@@ -510,6 +542,7 @@ try {
     }
     await assertToolsContent(phone, label);
     await assertSettingsContent(phone, label);
+    await assertSignInContent(phone, label);
   }
   await phone.close();
 
@@ -517,6 +550,7 @@ try {
   console.log("Passed gallery button names, text sizes, border depth, clipped text and images in both themes");
   console.log("Passed settings, usage and help content, behavior, secrecy and live empty states in both themes at desktop and phone width");
   console.log("Passed terminal, browser, connections, files and Git states in both themes at desktop and phone width");
+  console.log("Passed every sign-in outcome in the first run and Settings in both themes at desktop and phone width");
 } finally {
   await browser?.close();
   server.close();

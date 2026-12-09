@@ -56,8 +56,6 @@ export type SettingsActions = {
   onSetAutoUpdate: (isAutomatic: boolean) => void;
   onOpenAccount: (accountId: string | null) => void;
   onSignInAgent: (agentId: string) => void;
-  /** Without an account it adds one for the agent. */
-  onSignInAccount: (agentId: string, accountId?: string) => void;
   onInstallAgent: (agentId: string) => void;
   onToggleRegistry: () => void;
   onChooseCeo: (choiceId: string) => void;

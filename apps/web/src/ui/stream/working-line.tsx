@@ -13,7 +13,7 @@ const WORD_CLASSES = {
 export function WorkingLine({ phase, activity }: { phase: WorkingPhase; activity?: GoblinActivity }) {
   const { word, note } = workingLineText(phase);
   return (
-    <div role="status" className="flex min-h-control-md items-center gap-3">
+    <div role="status" data-feature="working-line" className="flex min-h-control-md items-center gap-3">
       <WorkingGoblin activity={activity ?? goblinActivity(phase.kind)} label={note ? `${word}, ${note}` : word} />
       <span aria-hidden="true" className={`text-sm ${WORD_CLASSES[phase.kind]}`}>
         {word}

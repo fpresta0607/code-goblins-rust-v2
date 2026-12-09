@@ -159,7 +159,7 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 /* Work: chat beside tiles */
 .work { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); min-width: 0; min-height: 0; }
 .work.is-tiled { grid-template-columns: minmax(300px, 4fr) minmax(0, 9fr); }
-.chat { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; background: linear-gradient(var(--color-canvas) 30%, color-mix(in srgb, var(--color-canvas) 55%, transparent)), url("../src/assets/roster/backgrounds/workshop-working.webp") right bottom / auto 100% no-repeat; }
+.chat { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 [data-theme="light"] .chat { background: none; }
 .stream { display: grid; align-content: start; gap: var(--gap-block); min-height: 0; overflow: auto; padding: var(--space-6); font-size: var(--text-md); line-height: 1.6; }
 .stream p { max-width: 68ch; }
@@ -221,7 +221,7 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 .pager { padding: 0 var(--space-2); font-weight: 600; }
 
 /* Command Center */
-.cc { display: grid; align-content: start; gap: var(--space-4); min-height: 0; overflow: auto; padding: var(--space-4) var(--space-6) var(--space-6); background: linear-gradient(color-mix(in srgb, var(--color-surface) 92%, transparent) 45%, color-mix(in srgb, var(--color-surface) 35%, transparent)), url("../src/assets/roster/backgrounds/workshop-review.webp") center bottom / cover no-repeat; }
+.cc { display: grid; align-content: start; gap: var(--space-4); min-height: 0; overflow: auto; padding: var(--space-4) var(--space-6) var(--space-6); }
 [data-theme="light"] .cc { background: none; }
 .cc-head { display: flex; align-items: center; gap: var(--space-4); }
 .cc-asker { display: flex; align-items: center; gap: var(--space-2); }
@@ -264,7 +264,7 @@ svg { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; str
 kbd { display: inline-grid; place-items: center; min-width: var(--space-6); height: var(--space-6); padding: 0 var(--space-2); border-radius: var(--radius-control); background: var(--color-tint); font: 500 var(--text-xs)/1 var(--font-mono); }
 
 /* The other cards */
-.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-6); padding: var(--space-6); background: var(--wall-tile); border: 1px solid var(--color-divider); border-radius: var(--radius-surface); }
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-6); padding: var(--space-6); background: var(--color-canvas); border: 1px solid var(--color-divider); border-radius: var(--radius-surface); }
 .cmd { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); }
 .cmd-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .facts { display: grid; gap: var(--space-1); color: var(--color-muted); }
@@ -327,7 +327,7 @@ kbd { display: inline-grid; place-items: center; min-width: var(--space-6); heig
 /* Tiles */
 .tiles { display: grid; gap: 1px; min-width: 0; min-height: 0; background: var(--color-divider); border-left: 1px solid var(--color-divider); }
 .tiles.is-three { grid-template: "a b" minmax(0, 3fr) "c c" minmax(0, 2fr) / minmax(0, 1fr) minmax(0, 1fr); }
-.tile { display: grid; grid-template: var(--tile-title-height) minmax(0, 1fr) auto / minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--wall-tile); }
+.tile { display: grid; grid-template: var(--tile-title-height) minmax(0, 1fr) auto / minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--color-canvas); }
 .tile-title { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-2) 0 var(--space-3); }
 .tile-title > svg { color: var(--color-muted); margin: 0 var(--space-1); }
 .tile-name { font-weight: 600; }

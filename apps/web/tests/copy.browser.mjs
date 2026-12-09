@@ -26,7 +26,8 @@ page.on("console", (message) => {
 await fixture.install(page);
 
 const crew = page.getByRole("complementary", { name: "Crew" });
-const pip = page.getByRole("region", { name: "Login tests", exact: true });
+const ceo = page.getByRole("region", { name: "CEO", exact: true });
+const pip =page.getByRole("region", { name: "Login tests", exact: true });
 const center = page.getByRole("region", { name: "Command Center", exact: true });
 const launcher = page.getByRole("region", { name: "New tile", exact: true });
 const pipField = pip.getByRole("textbox", { name: "Message Pip", exact: true });
@@ -97,6 +98,14 @@ try {
   await expect.poll(clipboard, { message: "the keyboard copy keeps working" }).toBe("A draft that stays in the composer");
   await pipField.fill("");
 
+  const ceoFoot = ceo.locator("[data-feature='message-foot']");
+  await expect(ceoFoot, "the CEO's finished message ends with one foot").toHaveCount(1);
+  await expect(ceoFoot.getByRole("img", { name: "CEO", exact: true })).toBeVisible();
+  await expect(pip.locator("[data-feature='message-foot']"), "a turn that still runs has no foot").toHaveCount(0);
+  await resetClipboard();
+  await ceoFoot.getByRole("button", { name: "Copy", exact: true }).click();
+  await expectCopied(/^The workshop is open\.$/, "Copy on a finished message copies its words and says so");
+
   await pip.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
   const nothing = center.getByText("Nothing needs you", { exact: true });
@@ -132,8 +141,16 @@ try {
   await dragAcross(rows.nth(1), 0, 0.3);
   await expectCopied(/^\$ cargo ch/, "a terminal's selection is copied");
 
+  fixture.chats.find((chat) => chat.id === "pip-chat").turns[0].state = "completed";
+  const pipFoot = pip.locator("[data-feature='message-foot']");
+  await pipFoot.waitFor();
+  await expect(pipFoot.getByRole("img", { name: "Pip", exact: true })).toBeVisible();
+  await resetClipboard();
+  await pipFoot.getByRole("button", { name: "Copy", exact: true }).click();
+  await expectCopied(/^The refresh timer starts after the token has expired\.$/, "a goblin's finished message is copied the same way");
+
   assert.deepEqual(errors, []);
-  console.log("Copy browser check passed against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, with one quiet line that leaves on its own in both themes and with reduced motion; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.");
+  console.log("Copy browser check passed against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, and Copy on a finished message copies its words, with one quiet line that leaves on its own in both themes and with reduced motion; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

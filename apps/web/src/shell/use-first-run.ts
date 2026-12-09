@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { createSettingsClient } from "../settings-api";
 import { mapLoadable } from "../ui/loadable";
+import { useAgentSignIn } from "../ui/use-agent-sign-in";
 import { useLoadable } from "../ui/use-loadable";
 import { useOperationPress } from "../use-operation-press";
 import type { CeoBinding, Project, WorkspaceClient } from "../workspace-api";
@@ -13,10 +14,11 @@ type FirstRunSources = {
   projects: readonly Project[];
   isNeeded: boolean;
   refresh: () => void;
+  openTerminal: (sessionId: string) => void;
   onFinish: () => void;
 };
 
-export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, onFinish }: FirstRunSources) {
+export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, openTerminal, onFinish }: FirstRunSources) {
   const client = useMemo(() => createSettingsClient(token), [token]);
   const [step, setStep] = useState<FirstRunStep>("agents");
   const [chosenProjectId, setChosenProjectId] = useState<string | null>(null);
@@ -27,14 +29,24 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, onFi
   const agents = mapLoadable(overview.state, setupAgents);
   const projectId = ceo?.project_id ?? chosenProjectId;
   const isBusy = operation.busy !== null;
+  const signIn = useAgentSignIn({
+    client,
+    agents: overview.state.status === "ready" ? overview.state.data.agents : [],
+    isBusy,
+    press: (key, send) => void operation.press({ key, scope: "agents" }, send),
+    reloadAgents: overview.reload,
+    openTerminal,
+  });
 
   const act = (agentId: string) => {
     const row = agents.status === "ready" ? agents.data.find((agent) => agent.id === agentId) : undefined;
     if (!row) return;
-    const isSignIn = row.status === "found";
-    void operation.press({ key: `${isSignIn ? "sign-in" : "install"}:${agentId}`, scope: "agents" }, async (operationId) => {
-      if (isSignIn) await client.signInAgent(agentId, operationId);
-      else await client.installAgent(agentId, operationId);
+    if (row.status === "found") {
+      signIn.signIn(agentId);
+      return;
+    }
+    void operation.press({ key: `install:${agentId}`, scope: "agents" }, async (operationId) => {
+      await client.installAgent(agentId, operationId);
       overview.reload();
     });
   };
@@ -73,6 +85,7 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, onFi
     step,
     go: setStep,
     agents,
+    signInSteps: signIn.steps,
     reloadAgents: overview.reload,
     runners: mapLoadable(overview.state, ceoRunners),
     projects: projects.map((project) => ({ id: project.id, name: project.name, path: project.cwd })),

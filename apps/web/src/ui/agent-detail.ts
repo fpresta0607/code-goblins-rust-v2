@@ -19,6 +19,7 @@ export function agentStateWord(state: InstalledAgent["state"]): string {
 
 /** The one action an installed agent offers. Sign-in comes first: without it the agent takes no work. */
 export function agentAction(agent: InstalledAgent, hasUpdate: boolean): AgentAction | null {
+  if (agent.sign_in) return null;
   if (agent.state === "needs_sign_in") return "sign-in";
   if (agent.state === "installed") return null;
   return hasUpdate ? "update" : null;
@@ -28,7 +29,7 @@ export function agentAction(agent: InstalledAgent, hasUpdate: boolean): AgentAct
 export function agentDetail(agent: InstalledAgent): string {
   const parts = [agent.version];
   if (agent.billing) parts.push(BILLING_WORDS[agent.billing]);
-  parts.push(agentStateWord(agent.state));
+  parts.push(agent.sign_in ? "signing in" : agentStateWord(agent.state));
   const reason = agent.reason?.message.trim();
   if (agent.state === "failed" && reason) parts.push(reason);
   return parts.join(", ");

@@ -18,7 +18,6 @@ export function SettingsFixture({ data, failures = {}, openAccountId, hasVariabl
     onSetAutoUpdate: (isAutomatic) => setIsAutoUpdate({ status: "ready", data: isAutomatic }),
     onOpenAccount: (accountId) => setView((current) => ({ ...current, openAccountId: accountId })),
     onSignInAgent: noop,
-    onSignInAccount: noop,
     onInstallAgent: noop,
     onToggleRegistry: () => setView((current) => ({ ...current, isRegistryOpen: !current.isRegistryOpen })),
     onChooseCeo: noop,

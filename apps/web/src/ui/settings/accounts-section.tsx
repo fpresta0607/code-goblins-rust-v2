@@ -1,7 +1,5 @@
-import { Icon } from "../../Icon";
 import type { Account, AgentModels } from "../../settings-api";
 import { groupAccounts } from "../account-groups";
-import { AccountLine } from "../cards/account-line";
 import { ListGroup } from "../list-group";
 import { LoadLine } from "../load-line";
 import type { Loadable } from "../loadable";
@@ -16,7 +14,7 @@ type AccountsSectionProps = {
   isBusy?: boolean;
   now: number;
   onOpenAccount: (accountId: string | null) => void;
-  onSignIn: (agentId: string, accountId?: string) => void;
+  onSignIn: (agentId: string) => void;
   onRetry: () => void;
   onRetryModels: () => void;
 };
@@ -44,11 +42,10 @@ export function AccountsSection({ accounts, models, openAccountId, failure, isBu
               now={now}
               onToggle={() => onOpenAccount(account.id === openAccountId ? null : account.id)}
               isBusy={isBusy}
-              onSignIn={() => onSignIn(account.agent_id, account.id)}
+              onSignIn={() => onSignIn(account.agent_id)}
               onRetryModels={onRetryModels}
             />
           ))}
-          <AccountLine lead={<Icon name="plus" className="mx-1 size-icon-lg text-muted" />} name="Add an account" onSelect={() => onSignIn(group.accounts[0].agent_id)} />
         </ListGroup>
       ))}
       {failure && <StateLine kind="error" text={failure} />}

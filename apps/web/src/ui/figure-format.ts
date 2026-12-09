@@ -43,6 +43,10 @@ export function formatDay(at: number, timeZone?: string): string {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone }).format(at);
 }
 
+export function formatFinished(at: number, locales?: Intl.LocalesArgument, timeZone?: string): string {
+  return new Intl.DateTimeFormat(locales, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone }).format(at);
+}
+
 /** When a limit resets: the time today, the weekday this week, the date after that. */
 export function formatReset(at: number, now: number, timeZone?: string): string {
   const ahead = at - now;
