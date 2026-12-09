@@ -1221,7 +1221,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_search",
-            "Search this project's shared context. A task stage searches the notes of the project its task serves.",
+            "Search this project's shared notes. Each hit names the note by id, its title as a label, who wrote it, whether the owner pinned it and its size in bytes; read a note whole with goblins_context_get and note:<id>. A task stage searches the notes of the project its task serves.",
             json!({"query":string()}),
             vec!["query"],
         ),
@@ -1251,7 +1251,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_list",
-            "Read this project's shared context entries, each with who wrote it, and as repository the notes committed under .goblins/notes/, which are read-only here. A task stage reads the notes of the project its task serves and the repository notes at its base commit, which the next session also starts from.",
+            "List this project's shared notes by id, title label, author, pin and size in bytes, without their text, which goblins_context_get reads, and as repository the notes committed under .goblins/notes/, which are read-only here. A task stage reads the notes of the project its task serves and the repository notes at its base commit, which the next session also starts from.",
             json!({}),
             vec![],
         ),

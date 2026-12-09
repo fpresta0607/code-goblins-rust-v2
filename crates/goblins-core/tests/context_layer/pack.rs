@@ -178,7 +178,7 @@ async fn a_goblin_searches_its_source_project_not_its_worktree() {
     assert!(found.contains("true"));
     let entries = notes["entries"].as_array().unwrap();
     assert!(!entries.is_empty());
-    assert!(entries.iter().all(|entry| entry["project_id"] == "source"));
+    assert!(entries.iter().any(|entry| entry["id"] == "agent-cache"));
     let note = note["context"].as_str().unwrap();
     assert!(note.contains("The source cache index"), "{note}");
     assert_eq!(code["source"]["commit"], indexed.head);

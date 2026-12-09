@@ -1,7 +1,7 @@
 use super::{BridgeScope, BridgeService, empty};
 use crate::{
     context::{self, Budget, DEFAULT_BUDGET, NoteReach, RetrieveRequest},
-    projects::{NoteWriter, RepositoryNotes, WriteContext},
+    projects::{ContextEntry, NoteWriter, RepositoryNotes, WriteContext},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
@@ -18,6 +18,20 @@ pub(super) const CONTEXT_TOOLS: [&str; 7] = [
     "goblins_context_list",
     "goblins_context_write",
 ];
+
+fn note_summary(note: &ContextEntry) -> Value {
+    json!({
+        "id": context::label(&note.id),
+        "title": context::label(&note.title),
+        "author": note.author,
+        "pinned": note.pinned,
+        "bytes": note.body_bytes,
+        "updated_at_ms": note.updated_at_ms,
+        "task_id": note.task_id.as_deref().map(context::label),
+        "goblin": note.goblin.as_deref().map(context::label),
+        "origin": context::label(&note.origin),
+    })
+}
 
 impl BridgeService {
     pub(super) async fn context_tool(
@@ -64,7 +78,7 @@ impl BridgeService {
                 if self.note_reach(scope).await? == NoteReach::PinnedOnly {
                     entries.retain(|entry| entry.pinned);
                 }
-                Ok(json!({ "entries": entries }))
+                Ok(json!({ "entries": entries.iter().map(note_summary).collect::<Vec<_>>() }))
             }
             "goblins_repository_search" => {
                 #[derive(Deserialize)]
@@ -172,8 +186,8 @@ impl BridgeService {
                     None => Arc::new(RepositoryNotes::default()),
                 };
                 Ok(json!({
-                    "entries": entries,
-                    "repository": repository.notes,
+                    "entries": entries.iter().map(note_summary).collect::<Vec<_>>(),
+                    "repository": repository.notes.iter().map(note_summary).collect::<Vec<_>>(),
                     "repository_notes_skipped": repository.skipped,
                 }))
             }

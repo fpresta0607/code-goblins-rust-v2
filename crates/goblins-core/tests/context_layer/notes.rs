@@ -316,7 +316,12 @@ async fn repository_notes_are_read_at_the_base_commit() {
     assert_eq!(at_later.len(), 2);
     let repository = listed["repository"].as_array().unwrap();
     assert_eq!(repository.len(), 1);
-    assert_eq!(repository[0]["body"], "Run make check at the base.\n");
+    assert_eq!(repository[0]["id"], ".goblins/notes/build.md");
+    assert_eq!(
+        repository[0]["bytes"],
+        "Run make check at the base.\n".len()
+    );
+    assert!(repository[0].get("body").is_none());
     assert!(!listed.to_string().contains("other project"));
     assert_eq!(repository[0]["author"], "repository");
     assert!(written_over.is_err());
