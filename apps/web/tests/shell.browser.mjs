@@ -44,13 +44,18 @@ const crew = page.getByRole("complementary", { name: "Crew" });
 const ceo = page.getByRole("region", { name: "CEO", exact: true });
 const posts = (suffix) => requests.filter((request) => request.path.endsWith(suffix));
 const setTheme = (theme, on = page) => on.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const settle = (on) =>
-  on.evaluate(async () => {
+const hasNoLoadingLine = () => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim()));
+const hasEveryImage = () => [...document.images].every((image) => image.complete);
+const settle = async (on) => {
+  await on.waitForFunction(hasNoLoadingLine);
+  await on.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     // A hover that just ended is still fading: wait for it so a screenshot shows the resting state.
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await on.waitForFunction(hasEveryImage);
+};
 
 // Runs in the page: controls and headings that reach past the sides of the window.
 function outsideViewport() {
@@ -240,8 +245,8 @@ try {
   await awayRow.click();
   await expect(composer).toHaveAttribute("data-mode", "ask");
   assert.equal(posts("/away/off").length, 1, "the sidebar row turns Away off once");
-  const awayReport = page.getByRole("group", { name: "While you were away", exact: true });
-  await awayReport.getByRole("button", { name: "Got it", exact: true }).click();
+  const awayReport = page.getByRole("dialog", { name: "While you were away", exact: true });
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
   await expect(awayReport).toHaveCount(0);
   assert.equal(requests.length, 2, "switching Away is the only write");
 
@@ -601,7 +606,7 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
   await expect(awayRow).toHaveAttribute("aria-pressed", "false");
-  await awayReport.getByRole("button", { name: "Got it", exact: true }).click();
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
   await help.getByRole("button", { name: "Close tile", exact: true }).click();
 
   fixture.playbooks = [

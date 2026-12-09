@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { AwayReport, AwayStatus } from "../settings-api.ts";
 import type { ComposerMode } from "../ui/composer-mode.ts";
-import { awayMode, awayNotice, formatStretch, isSilencing, persistSeenReport, readSeenReport, reportView, SEEN_REPORT_KEY, shownReportId, switchPress, type AwayNotice } from "./away-model.ts";
+import { awayMode, awayNotice, formatStretch, isSilencing, persistSeenReport, readSeenReport, reportView, SEEN_REPORT_KEY, shownReportId, switchPress, type AwayNotice, type ReportNames } from "./away-model.ts";
 
 const status = (state: AwayStatus["switch"]["state"], lastReport: string | null = null): AwayStatus => ({ switch: { state }, last_report: lastReport });
 
@@ -128,35 +128,29 @@ const REPORT: AwayReport = {
   notes: [],
 };
 
-const NAMES = {
-  project: (id: string) => ({ atlas: "Atlas", studio: "Studio" })[id] ?? id,
-  quest: (taskId: string) => (taskId === "login-fix" ? "Login timeout fix" : null),
+const PIP = { persona: "builder", name: "Pip" };
+const MOSS = { persona: "reviewer", name: "Moss" };
+const CEO = { persona: "ceo", name: "CEO" };
+
+const NAMES: ReportNames = {
+  project: (id) => ({ atlas: "Atlas", studio: "Studio" })[id] ?? id,
+  goblinForTask: (taskId) => (taskId === "login-fix" ? PIP : null),
+  goblinForChat: (chatId) => (chatId === "moss-chat" ? MOSS : null),
 };
 
-test("the recap counts what finished, what was decided, what needs the owner and what is under way, and never counts what was spent", () => {
-  const view = reportView(REPORT, NAMES);
-  assert.equal(view.duration, "3h 12m");
-  assert.deepEqual(
-    view.stats.map((stat) => [stat.label, stat.value]),
-    [
-      ["finished", "2"],
-      ["decided", "7"],
-      ["need you", "6"],
-      ["under way", "1"],
-    ],
-  );
-  assert.equal(view.stats.find((stat) => stat.label === "need you")?.tone, "waiting");
+test("the report keeps how long Away lasted", () => {
+  assert.equal(reportView(REPORT, NAMES).duration, "3h 12m");
 });
 
-test("each decision says what was chosen and for whom, and carries what was weighed", () => {
+test("each decision wears the CEO's portrait, says what was chosen and for whom, and carries what was weighed", () => {
   const { decisions } = reportView(REPORT, NAMES);
   assert.deepEqual(
-    decisions.map((line) => [line.seq, line.question, line.detail]),
+    decisions.map((line) => [line.seq, line.question, line.detail, line.goblin]),
     [
-      [4, "Question 4?", "Chose v2, for you"],
-      [6, "Question 6?", "Approved, for you"],
-      [5, "Question 5?", "Chose v1, for Login timeout fix"],
-      [7, "Question 7?", "Chose v1, for a goblin"],
+      [4, "Question 4?", "Chose v2, for you", CEO],
+      [6, "Question 6?", "Approved, for you", CEO],
+      [5, "Question 5?", "Chose v1, for Pip", CEO],
+      [7, "Question 7?", "Chose v1, for a goblin", CEO],
     ],
   );
   assert.deepEqual(
@@ -173,64 +167,55 @@ test("each decision says what was chosen and for whom, and carries what was weig
   assert.equal(decisions[0].evidence, "Evidence 4.");
 });
 
-test("what was done in the owner's name, what finished and what is under way read in plain words", () => {
+test("what finished and what is under way name the goblin that did it, and what was done in the owner's name names nobody", () => {
   const view = reportView(REPORT, NAMES);
   assert.deepEqual(
-    view.acts.map((line) => [line.title, line.detail]),
+    view.finished.map((line) => [line.icon, line.title, line.detail, line.goblin]),
     [
-      ["Answered a question", "Atlas, in your name"],
-      ["Declined a plan", "in your name"],
-      ["Merge started", "Atlas, in your name"],
+      ["check", "Login timeout fix", "Pip, Atlas, done", PIP],
+      ["close", "Old export", "Studio, cancelled", null],
     ],
   );
   assert.deepEqual(
-    view.finished.map((line) => [line.icon, line.title, line.detail]),
-    [
-      ["check", "Login timeout fix", "Atlas, done"],
-      ["close", "Old export", "Studio, cancelled"],
-    ],
+    view.underWay.map((line) => [line.title, line.detail, line.goblin]),
+    [["Docs update", "unlisted, needs attention", null]],
   );
   assert.deepEqual(
-    view.underWay.map((line) => [line.title, line.detail]),
-    [["Docs update", "unlisted, needs attention"]],
-  );
-});
-
-test("everything still waiting for the owner names itself and why", () => {
-  const view = reportView(REPORT, NAMES);
-  assert.deepEqual(
-    view.needsYou.map((line) => [line.icon, line.title, line.detail]),
+    view.acts.map((line) => [line.title, line.detail, line.goblin]),
     [
-      ["question", "Which release first?", "Atlas, question"],
-      ["list", "Export speed", "plan to review"],
-      ["key", "Sign in to the registry", "needs your sign-in"],
-      ["merge", "Login timeout fix", "Atlas, waiting to land"],
-      ["shield", "cargo test", "permission to run"],
-      ["plug", "Create issue", "Github, call to approve"],
-    ],
-  );
-  assert.deepEqual(
-    view.facts.map((fact) => [fact.icon, fact.text, fact.tone]),
-    [
-      ["alert", "Which release first?, question", "waiting"],
-      ["alert", "Export speed, plan to review", "waiting"],
-      ["alert", "Sign in to the registry, needs your sign-in", "waiting"],
-      ["alert", "Login timeout fix, waiting to land", "waiting"],
-      ["alert", "cargo test, permission to run", "waiting"],
-      ["alert", "Create issue, call to approve", "waiting"],
+      ["Answered a question", "Atlas, in your name", null],
+      ["Declined a plan", "in your name", null],
+      ["Merge started", "Atlas, in your name", null],
     ],
   );
 });
 
-test("a quiet stretch says nothing needs the owner, and a reset or an unread section is said plainly", () => {
-  const quiet = reportView({ ...REPORT, finished: [], decided_for_owner: [], decided_for_goblins: [], done_through_owner_api: [], needs_owner: [], under_way: [], is_reset: true, notes: ["finished work could not be read: disk full"] }, NAMES);
+test("everything still waiting for the owner names itself, why, and the goblin or CEO it concerns", () => {
+  const view = reportView({ ...REPORT, needs_owner: [...REPORT.needs_owner, { kind: "permission", chat_id: "moss-chat", request_id: "r-2", title: "npm test" }] }, NAMES);
   assert.deepEqual(
-    quiet.facts.map((fact) => [fact.icon, fact.text, fact.tone]),
+    view.needsYou.map((line) => [line.icon, line.title, line.detail, line.goblin]),
     [
-      ["check", "Nothing needs you", undefined],
+      ["question", "Which release first?", "Atlas, question", null],
+      ["list", "Export speed", "CEO, plan to review", CEO],
+      ["key", "Sign in to the registry", "CEO, needs your sign-in", CEO],
+      ["merge", "Login timeout fix", "Pip, Atlas, waiting to land", PIP],
+      ["shield", "cargo test", "permission to run", null],
+      ["plug", "Create issue", "Github, call to approve", null],
+      ["shield", "npm test", "Moss, permission to run", MOSS],
+    ],
+  );
+});
+
+test("a reset or a section the engine could not read is said plainly, and a quiet stretch has nothing waiting", () => {
+  const quiet = reportView({ ...REPORT, needs_owner: [], is_reset: true, notes: ["finished work could not be read: disk full"] }, NAMES);
+  assert.deepEqual(quiet.needsYou, []);
+  assert.deepEqual(
+    quiet.problems.map((fact) => [fact.icon, fact.text, fact.tone]),
+    [
       ["warning", "Saved when Away was reset", "danger"],
       ["warning", "finished work could not be read: disk full", "danger"],
     ],
   );
-  assert.equal(quiet.stats.find((stat) => stat.label === "need you")?.tone, undefined);
+  assert.deepEqual(reportView(REPORT, NAMES).problems, []);
 });
+

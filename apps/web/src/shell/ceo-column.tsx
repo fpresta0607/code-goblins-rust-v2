@@ -5,7 +5,6 @@ import { Keycap } from "../ui/keycap";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
-import { AwayReturn } from "./away-return";
 import { FirstRun } from "./first-run";
 import type { HomeBlocker } from "./home-composer";
 import { QueuedRow } from "./queued-row";
@@ -71,7 +70,6 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
               </div>
             )}
             <Tour onClose={() => dockRef.current?.querySelector("textarea")?.focus()} />
-            <AwayReturn onClose={() => dockRef.current?.querySelector("textarea")?.focus()} />
           </>
         }
       />

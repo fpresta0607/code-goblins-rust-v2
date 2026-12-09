@@ -36,7 +36,7 @@ type LauncherTileProps = {
 
 /** The empty tile: one search field, the tools, and goblins from active work. It becomes what is chosen in it. */
 export function LauncherTile({ tile, content }: LauncherTileProps) {
-  const { token, chats, crew, crewSources, projects, tiles } = useShell();
+  const { token, chats, crew, crewSources, projects, tiles, away } = useShell();
   const settings = useMemo(() => createSettingsClient(token), [token]);
   const [query, setQuery] = useState("");
   const ownProjects = projectChoices(projects, crewSources.tasks).projects;
@@ -62,7 +62,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     }
     return [...members.values()];
   }, [chats, crewSources]);
-  const results = launcherResults(query, crew, everyone, isListingAll, files);
+  const results = launcherResults(query, crew, everyone, isListingAll, files, away.hasLatestReport);
 
   const openTool = (toolId: LauncherToolId) => {
     if (toolId === "goblin") setIsListingAll(true);
@@ -115,6 +115,17 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                         </>
                       }
                       onClick={() => tiles.choose(tile.id, { kind: "files", projectId: file.projectId, path: file.path })}
+                    />
+                  );
+                }
+                if (result.kind === "away-report") {
+                  return (
+                    <ResultRow
+                      key={result.kind}
+                      icon="moon"
+                      title="Away report"
+                      detail="The last return"
+                      onClick={away.openLatestReport}
                     />
                   );
                 }

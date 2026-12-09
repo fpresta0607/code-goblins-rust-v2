@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../Icon";
+import { Goblin } from "../goblin";
 import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
 import { NoteField } from "./note-field";
+import type { ReportGoblin } from "./report-row";
 
-export type DecisionLine = { seq: number; question: string; detail: string; options: readonly string[]; evidence: string; changedTo: string | null };
+export type DecisionLine = { seq: number; question: string; detail: string; options: readonly string[]; evidence: string; changedTo: string | null; goblin: ReportGoblin };
 
 type DecisionRowProps = {
   decision: DecisionLine;
@@ -35,7 +37,8 @@ export function DecisionRow({ decision, changed, isBusy, failure, onChange }: De
 
   return (
     <li ref={rowRef} tabIndex={-1} className="flex items-start gap-3">
-      <Icon name={isChanged ? "edit" : "check"} className="mt-1 flex-none text-muted" />
+      <Icon name={isChanged ? "edit" : "moon"} className="mt-1 flex-none text-muted" />
+      <Goblin persona={decision.goblin.persona} state="idle" size="sm" />
       <div className="grid min-w-0 flex-1 gap-2">
         <span>
           <span className="block leading-snug font-semibold wrap-anywhere">{decision.question}</span>

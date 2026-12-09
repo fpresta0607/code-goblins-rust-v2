@@ -1,4 +1,3 @@
-import type { Stat } from "../ui/stream/stat-group";
 import type { DecisionLine } from "../ui/cards/decision-row";
 import type { CardFact } from "../ui/cards/fact-list";
 import type { ReportLine } from "../ui/cards/report-row";
@@ -45,43 +44,32 @@ export const REVIEW_FACTS: readonly CardFact[] = [
   { icon: "repo", text: "fix/login-refresh into main" },
 ];
 
-export const AWAY_STATS: readonly Stat[] = [
-  { value: "2", label: "finished" },
-  { value: "3", label: "decided" },
-  { value: "1", label: "needs you", tone: "waiting" },
-  { value: "1", label: "under way" },
-];
+const PIP = { persona: "builder", name: "Pip" };
+const MOSS = { persona: "reviewer", name: "Moss" };
+const CEO = { persona: "ceo", name: "CEO" };
 
-export const AWAY_QUIET_STATS: readonly Stat[] = [
-  { value: "0", label: "finished" },
-  { value: "0", label: "decided" },
-  { value: "0", label: "need you" },
-  { value: "0", label: "under way" },
-];
-
-export const AWAY_FACTS: readonly CardFact[] = [{ icon: "alert", tone: "waiting", text: "Sign in to the registry, needs your sign-in" }];
-
-export const AWAY_QUIET_FACTS: readonly CardFact[] = [
-  { icon: "check", text: "Nothing needs you" },
-  { icon: "warning", tone: "danger", text: "Saved when Away was reset" },
-];
+export const AWAY_PROBLEMS: readonly CardFact[] = [{ icon: "warning", tone: "danger", text: "Saved when Away was reset" }];
 
 export const AWAY_FINISHED: readonly ReportLine[] = [
-  { id: "login", icon: "check", title: "Login tests", detail: "Atlas, done" },
-  { id: "export", icon: "close", title: "Old export", detail: "Studio, cancelled" },
+  { id: "login", icon: "check", title: "Login tests", detail: "Pip, Atlas, done", goblin: PIP },
+  { id: "export", icon: "close", title: "Old export", detail: "Studio, cancelled", goblin: null },
 ];
 
 export const AWAY_DECISIONS: readonly DecisionLine[] = [
-  { seq: 4, question: "Which schema should the export use?", detail: "Chose v2, for you", options: ["v1", "v2"], evidence: "v2 keeps the old readers working.", changedTo: null },
-  { seq: 5, question: "Retry the flaky checkout test?", detail: "Chose retry twice, for Login tests", options: ["retry twice", "quarantine"], evidence: "It failed 1 run in 12.", changedTo: null },
-  { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it.", changedTo: null },
+  { seq: 4, question: "Which schema should the export use?", detail: "Chose v2, for you", options: ["v1", "v2"], evidence: "v2 keeps the old readers working.", changedTo: null, goblin: CEO },
+  { seq: 5, question: "Retry the flaky checkout test?", detail: "Chose retry twice, for Pip", options: ["retry twice", "quarantine"], evidence: "It failed 1 run in 12.", changedTo: null, goblin: CEO },
+  { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it.", changedTo: "Remove it after the next release", goblin: CEO },
 ];
 
-export const AWAY_ACTS: readonly ReportLine[] = [{ id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name" }];
+export const AWAY_ACTS: readonly ReportLine[] = [{ id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name", goblin: null }];
 
-export const AWAY_NEEDS: readonly ReportLine[] = [{ id: "sign-in", icon: "key", title: "Sign in to the registry", detail: "needs your sign-in" }];
+export const AWAY_NEEDS: readonly ReportLine[] = [
+  { id: "sign-in", icon: "key", title: "Sign in to the registry", detail: "CEO, needs your sign-in", goblin: CEO },
+  { id: "land", icon: "merge", title: "Login tests", detail: "Pip, Atlas, waiting to land", goblin: PIP },
+  { id: "run", icon: "shield", title: "npm run test:e2e", detail: "Moss, permission to run", goblin: MOSS },
+];
 
-export const AWAY_UNDER_WAY: readonly ReportLine[] = [{ id: "docs", icon: "task", title: "Docs update", detail: "Studio, implementing" }];
+export const AWAY_UNDER_WAY: readonly ReportLine[] = [{ id: "docs", icon: "task", title: "Docs update", detail: "Moss, Studio, reviewing", goblin: MOSS }];
 
 export const SETUP_AGENTS: readonly SetupAgent[] = [
   { id: "claude", name: "Claude Code", harness: "claude", status: "signed-in" },

@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
-import { AwayReturn } from "./away-return";
 import { FirstRun } from "./first-run";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
@@ -57,7 +56,6 @@ export function HomeComposer({ session, slash, mention, blocker, connectionError
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>
       <Tour onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
-      <AwayReturn onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
     </>
   );
 }

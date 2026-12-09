@@ -36,7 +36,7 @@ export type FeatureId =
   | "away-saving"
   | "away-unreadable"
   | "away-report"
-  | "away-full-report"
+  | "away-report-again"
   | "away-change"
   | "ceo"
   | "slash-menu"
@@ -122,7 +122,6 @@ const IN_ATLAS_FILES: readonly Step[] = [...OPEN_FILES, press("Atlas", { isNameP
 const OPEN_GIT: readonly Step[] = [NEW_TILE, press("Git", { within: "launcher" })];
 const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", { isNamePrefix: true, within: "git" })];
 const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
-const FULL_REPORT = press("Full report", { within: "away-report" });
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -133,8 +132,13 @@ export const FEATURES = {
   "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
   "away-unreadable": { name: "Away unreadable", mark: "home", state: "away-unreadable", reach: ON_HOME },
   "away-report": { name: "Return report", mark: "away-report", state: "away-report", reach: ON_HOME },
-  "away-full-report": { name: "Full return report", mark: "away-report", state: "away-report", reach: everywhere([FULL_REPORT]) },
-  "away-change": { name: "Decision change", mark: "away-report", state: "away-report", reach: everywhere([FULL_REPORT, press("Change: Which schema?", { within: "away-report" })]) },
+  "away-change": { name: "Decision change", mark: "away-report", state: "away-report", reach: everywhere([press("Change: Which schema?", { within: "away-report" })]) },
+  "away-report-again": {
+    name: "Return report again",
+    mark: "away-report",
+    state: "away-report",
+    reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
+  },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },

@@ -1,34 +1,44 @@
-import { AwayCard } from "../ui/cards/away-card";
 import { AwayReport } from "../ui/cards/away-report";
+import { PanelDialog } from "../ui/panel-dialog";
 import { reportView, type ReportNames } from "./away-model";
+import { nameOrRole, questMember, memberForChat } from "./crew-model";
 import { useShell } from "./shell-context";
-import { StatusLine } from "./status-line";
 
-export function AwayReturn({ onClose }: { onClose: () => void }) {
-  const { away, crewSources } = useShell();
+export function AwayReturn() {
+  const { away, crewSources, isPhone, openCommandCenter } = useShell();
   const { report } = away;
-  if (report === null || report.status === "loading" || report.status === "unavailable") return null;
-  if (report.status === "error") return <StatusLine tone="danger" text={report.message} />;
+  if (report?.status !== "ready") return null;
 
   const names: ReportNames = {
     project: (projectId) => crewSources.projects.find((project) => project.id === projectId)?.name ?? projectId,
-    quest: (taskId) => crewSources.tasks.find((task) => task.id === taskId)?.title ?? null,
+    goblinForTask: (taskId) => {
+      const task = crewSources.tasks.find((candidate) => candidate.id === taskId);
+      const member = task && questMember(task, crewSources);
+      return member ? { persona: member.persona, name: nameOrRole(member) } : null;
+    },
+    goblinForChat: (chatId) => {
+      const member = memberForChat(chatId, crewSources);
+      return member ? { persona: member.persona, name: nameOrRole(member) } : null;
+    },
   };
   const view = reportView(report.data, names);
   return (
-    <AwayCard
-      data-feature="away-report"
-      duration={view.duration}
-      stats={view.stats}
-      facts={view.facts}
-      isReportOpen={away.isReportOpen}
-      onFullReport={away.toggleReport}
-      onGotIt={() => {
-        away.dismissReport();
-        onClose();
-      }}
-    >
-      <AwayReport problems={view.problems} finished={view.finished} decisions={view.decisions} acts={view.acts} needsYou={view.needsYou} underWay={view.underWay} changes={away.changes} />
-    </AwayCard>
+    <PanelDialog label="While you were away" isFullScreen={isPhone} data-feature="away-report" onClose={away.closeReport}>
+      <AwayReport
+        duration={view.duration}
+        problems={view.problems}
+        needsYou={view.needsYou}
+        finished={view.finished}
+        decisions={view.decisions}
+        acts={view.acts}
+        underWay={view.underWay}
+        changes={away.changes}
+        onOpenNeeds={() => {
+          away.closeReport();
+          openCommandCenter();
+        }}
+        onClose={away.closeReport}
+      />
+    </PanelDialog>
   );
 }

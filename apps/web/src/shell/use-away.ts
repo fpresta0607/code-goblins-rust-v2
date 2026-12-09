@@ -15,9 +15,10 @@ export function useAway(token: string) {
   const [seenId, setSeenId] = useState(() => readSeenReport(PREFERENCES));
   const [changed, setChanged] = useState<ReadonlyMap<number, string>>(() => new Map());
   const [changingSeq, setChangingSeq] = useState<number | null>(null);
-  const [openReportId, setOpenReportId] = useState<string | null>(null);
+  const [reopenedId, setReopenedId] = useState<string | null>(null);
   const mode = awayMode(status.value, status.error);
-  const reportId = shownReportId(status.value, seenId);
+  const latestReportId = status.value?.last_report ?? null;
+  const reportId = reopenedId ?? shownReportId(status.value, seenId);
   const report = useLoadable(reportId === null ? null : (signal) => client.awayReport(reportId, signal), reportId ?? "");
   const { refresh } = status;
   const isBusy = operation.busy !== null;
@@ -50,17 +51,18 @@ export function useAway(token: string) {
     mode,
     isSilencing: isSilencing(mode),
     notice: awayNotice(mode),
-    problem: mode === "unreadable" ? "" : (operation.failure?.scope === "switch" ? operation.failure.message : "") || status.error,
+    problem: mode === "unreadable" ? "" : (operation.failure?.scope === "switch" ? operation.failure.message : "") || (reportId !== null && report.state.status === "error" ? report.state.message : "") || status.error,
     switchMode: press === null ? undefined : () => flip(press),
     turnOn: () => flip("on"),
     report: reportId === null ? null : report.state,
-    isReportOpen: reportId !== null && openReportId === reportId,
-    toggleReport: () => setOpenReportId(openReportId === reportId ? null : reportId),
     changes,
-    dismissReport: () => {
+    hasLatestReport: latestReportId !== null,
+    openLatestReport: () => setReopenedId(latestReportId),
+    closeReport: () => {
       if (reportId === null) return;
       persistSeenReport(reportId, PREFERENCES);
       setSeenId(reportId);
+      setReopenedId(null);
     },
   };
 }

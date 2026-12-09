@@ -3,8 +3,8 @@ import { RunCard } from "../ui/cards/run-card";
 import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
 import { ready } from "../ui/loadable";
 import { BarList } from "../ui/stream/bar-list";
-import { AwayCardFixture } from "./away-card-fixture";
-import { AWAY_FACTS, AWAY_QUIET_FACTS, AWAY_QUIET_STATS, AWAY_STATS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
+import { AwayReportFixture } from "./away-report-fixture";
+import { AWAY_NEEDS, AWAY_PROBLEMS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
@@ -63,7 +63,7 @@ export function CardsSection() {
         </div>
       </GalleryGroup>
 
-      <GalleryGroup title="Review and recap">
+      <GalleryGroup title="Review">
         <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <ReviewCard
             persona="reviewer"
@@ -76,20 +76,13 @@ export function CardsSection() {
             onSendBack={noop}
             onMerge={noop}
           />
-          <AwayCardFixture stats={AWAY_STATS} facts={AWAY_FACTS} />
         </div>
       </GalleryGroup>
 
-      <GalleryGroup title="The return report: a quiet stretch after a reset, and the full report with one decision changed and one change refused">
-        <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
-          <AwayCardFixture stats={AWAY_QUIET_STATS} facts={AWAY_QUIET_FACTS} />
-          <AwayCardFixture
-            stats={AWAY_STATS}
-            facts={AWAY_FACTS}
-            isInitiallyOpen
-            initiallyChanged={new Map([[4, "Use v1 until the readers move"]])}
-            failure={{ seq: 6, message: "this decision was already changed with other words" }}
-          />
+      <GalleryGroup title="The return report panel: three things need you, one decision already changed and one change refused; and a quiet stretch after a reset">
+        <div className="grid grid-cols-2 items-start gap-6">
+          <AwayReportFixture label="Return report: needs you" needsYou={AWAY_NEEDS} failure={{ seq: 5, message: "this decision was already changed with other words" }} />
+          <AwayReportFixture label="Return report: nothing needs you" needsYou={[]} problems={AWAY_PROBLEMS} />
         </div>
       </GalleryGroup>
 

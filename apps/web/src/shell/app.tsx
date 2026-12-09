@@ -8,6 +8,7 @@ import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
+import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
@@ -193,6 +194,7 @@ export function ShellApp() {
       <ShellContext.Provider value={shell}>
         <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
+          <AwayReturn />
         </div>
       </ShellContext.Provider>
     );
@@ -212,6 +214,7 @@ export function ShellApp() {
           onOpenCeo={() => setView("ceo")}
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
+        <AwayReturn />
       </div>
     </ShellContext.Provider>
   );
