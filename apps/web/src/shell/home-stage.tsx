@@ -3,7 +3,6 @@ import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
 import { IconButton } from "../ui/icon-button";
 import { joinClasses } from "../ui/join-classes";
-import { Keycap } from "../ui/keycap";
 import { PixelHeading } from "../ui/pixel-heading";
 import type { ComposerMention, ComposerSlash } from "../ui/composer";
 import type { ChatSession } from "../use-chat-session";
@@ -23,9 +22,9 @@ type HomeStageProps = {
   alert: ReactNode;
 };
 
-/** Home: the CEO's greeting and one composer over the workshop, and the Command Center button only while a card waits. */
+/** Home: the CEO's greeting and one composer over the workshop. A waiting card shows on the sidebar's Command Center entry. */
 export function HomeStage({ session, slash, mention, voice, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
-  const { away, waitingCount, openCommandCenter, tiles } = useShell();
+  const { away, tiles } = useShell();
   return (
     <div data-feature="home" className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center-safe justify-items-center gap-6 overflow-auto p-8", away.mode === "away" ? "wall-away" : "wall-home")}>
       <div className="absolute top-4 right-4 flex items-center gap-4">
@@ -39,11 +38,6 @@ export function HomeStage({ session, slash, mention, voice, ceoState, blocker, c
         </PixelHeading>
       </div>
       <HomeComposer session={session} slash={slash} mention={mention} voice={voice} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
-      {waitingCount > 0 && (
-        <Keycap isLarge icon="inbox" count={waitingCount} aria-label={`Command Center, ${waitingCount} waiting`} data-feature="command-center-button" onClick={openCommandCenter}>
-          Command Center
-        </Keycap>
-      )}
     </div>
   );
 }

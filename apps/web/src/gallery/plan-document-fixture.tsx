@@ -1,4 +1,4 @@
-import { phraseAnchor, pointAt, pointWords, STAGES_COMPONENT, type NoteAnchor, type QuestionOption } from "../plan-notes";
+import { phraseAnchor, pointAt, pointWords, STAGES_COMPONENT, type NoteAnchor, type PlanMark, type QuestionOption } from "../plan-notes";
 import { MarkedPicture } from "../ui/cards/marked-picture";
 import { PlanQuestion } from "../ui/cards/plan-question";
 import { PlanStage } from "../ui/cards/plan-stage";
@@ -8,10 +8,11 @@ import { BANNER_TEXT, CHARGE_TEXT, PICTURE_TITLE, PLAN_QUESTION, PLAN_STAGE_ROWS
 import { PageSample } from "./page-sample";
 
 type PlanDocumentFixtureProps = {
-  marked: NoteAnchor | null;
+  marks: readonly PlanMark[];
   answerId: string | null;
   onPick?: (anchor: NoteAnchor, target: string) => void;
   onAnswer?: (option: QuestionOption) => void;
+  onGoToNote?: (number: number) => void;
 };
 
 const TEXTS = [
@@ -19,11 +20,12 @@ const TEXTS = [
   { stage: "Show the retry banner", id: "banner:0", text: BANNER_TEXT },
 ];
 
-export function PlanDocumentFixture({ marked, answerId, onPick, onAnswer }: PlanDocumentFixtureProps) {
+export function PlanDocumentFixture({ marks, answerId, onPick, onAnswer, onGoToNote }: PlanDocumentFixtureProps) {
   const pickPhrase = (id: string, text: string, start: number, end: number) => {
     const anchor = phraseAnchor(id, text, start, end);
     if (anchor) onPick?.(anchor, `“${anchor.quote}”`);
   };
+  const writing = marks.find((mark) => mark.isWriting)?.anchor;
   return (
     <div className="grid gap-4">
       <StageGraph
@@ -33,8 +35,9 @@ export function PlanDocumentFixture({ marked, answerId, onPick, onAnswer }: Plan
           <PlanStage
             title={stage.title}
             detail={stage.detail}
-            isMarked={marked?.kind === "part" && marked.part_id === stage.id}
+            marks={marks.filter((mark) => mark.anchor.kind === "part" && mark.anchor.part_id === stage.id)}
             onTakeNote={onPick && (() => onPick({ kind: "part", component_id: STAGES_COMPONENT, part_id: stage.id }, stage.title))}
+            onGoToNote={onGoToNote}
           />
         )}
       />
@@ -44,14 +47,24 @@ export function PlanDocumentFixture({ marked, answerId, onPick, onAnswer }: Plan
           <PlanText
             label={`${stage} instruction`}
             text={text}
-            mark={marked?.kind === "phrase" && marked.component_id === id ? marked : null}
+            marks={marks.flatMap((mark) => (mark.anchor.kind === "phrase" && mark.anchor.component_id === id ? [{ ...mark, start: mark.anchor.start, end: mark.anchor.end }] : []))}
             onPick={onPick && ((start, end) => pickPhrase(id, text, start, end))}
+            onGoToNote={onGoToNote}
           />
-          {id === "charge:0" && <PlanQuestion question={PLAN_QUESTION} answerId={answerId} isMarked={marked?.kind === "question"} onAnswer={onAnswer} />}
+          {id === "charge:0" && (
+            <PlanQuestion
+              question={PLAN_QUESTION}
+              answerId={answerId}
+              mark={marks.find((mark) => mark.anchor.kind === "question") ?? null}
+              onAnswer={onAnswer}
+              onGoToNote={onGoToNote}
+            />
+          )}
           {id === "banner:0" && (
             <MarkedPicture
               title={PICTURE_TITLE}
-              point={marked?.kind === "point" ? marked : null}
+              point={writing?.kind === "point" ? writing : null}
+              marks={marks.flatMap((mark) => (mark.anchor.kind === "point" ? [{ ...mark, x: mark.anchor.x, y: mark.anchor.y }] : []))}
               onPlace={
                 onPick &&
                 ((point) => {
@@ -59,6 +72,7 @@ export function PlanDocumentFixture({ marked, answerId, onPick, onAnswer }: Plan
                   onPick(anchor, `${PICTURE_TITLE}, ${pointWords(anchor.x, anchor.y)}`);
                 })
               }
+              onGoToNote={onGoToNote}
             >
               <PageSample />
             </MarkedPicture>

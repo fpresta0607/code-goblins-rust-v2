@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatAgo, formatDay, formatMoney, formatReset, formatShare, formatSize, formatTokens, joinWords, monthName, monthOf } from "./figure-format.ts";
+import { formatAgo, formatDay, formatFinished, formatMoney, formatReset, formatShare, formatSize, formatTokens, joinWords, monthName, monthOf } from "./figure-format.ts";
 
 const NOW = Date.UTC(2026, 11, 8, 12);
 const HOUR_MS = 3_600_000;
@@ -67,6 +67,22 @@ test("formatReset gives the time today, the weekday this week and the date after
 
 test("formatDay writes the short month and the day", () => {
   assert.equal(formatDay(Date.UTC(2026, 11, 2, 12), "UTC"), "Dec 2");
+});
+
+const FINISHED_AT = Date.UTC(2026, 11, 8, 21, 40);
+const FINISHED_CASES: readonly (readonly [string, string])[] = [
+  ["en-US", "Dec 8, 2026, 9:40 PM"],
+  ["en-GB", "8 Dec 2026, 21:40"],
+];
+
+for (const [locale, expected] of FINISHED_CASES) {
+  test(`formatFinished writes the date and the time a message finished as a ${locale} reader writes them`, () => {
+    assert.equal(formatFinished(FINISHED_AT, locale, "UTC").replace(/\s/g, " "), expected);
+  });
+}
+
+test("formatFinished puts no dot or bullet between the date and the time", () => {
+  assert.doesNotMatch(formatFinished(FINISHED_AT, "en-US", "UTC"), /[·•∙⋅]/);
 });
 
 const AGES: readonly [number, string][] = [

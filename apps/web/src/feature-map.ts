@@ -14,6 +14,7 @@ export type FixtureState =
   | "crew"
   | "steering"
   | "streaming"
+  | "ceo-working"
   | "waiting-question"
   | "waiting-permission"
   | "waiting-approval"
@@ -41,6 +42,8 @@ export type FeatureId =
   | "away-report-again"
   | "away-change"
   | "ceo"
+  | "working-line"
+  | "message-foot"
   | "slash-menu"
   | "mention-menu"
   | "goblin-mentions"
@@ -92,6 +95,7 @@ export type FeatureId =
   | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
   | "plan-notes"
+  | "plan-numbers"
   | "plan-picture"
   | "plan-questions"
   | "first-run"
@@ -133,6 +137,11 @@ const OPEN_CARD_ON_DESKTOP = press("Command Center, 1 waiting", { within: "crew-
 const OPEN_CARD_ON_PHONE = press("Command Center, 1 waiting");
 const WAITING_CARD: Reach = { desktop: [OPEN_CARD_ON_DESKTOP], phone: [OPEN_CARD_ON_PHONE] };
 const inWaitingCard = (step: Step): Reach => ({ desktop: [OPEN_CARD_ON_DESKTOP, step], phone: [OPEN_CARD_ON_PHONE, step] });
+const NOTE_ON_A_STAGE: readonly Step[] = [
+  press("Retry failed charges", { isNamePrefix: true, within: "plan-card" }),
+  { kind: "type", field: "Add a note", text: "Run this stage first." },
+  press("Add note", { within: "plan-card" }),
+];
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
 const inSettings = (...steps: readonly Step[]): Reach => ({
   desktop: [press("Settings", { within: "crew-sidebar" }), ...steps],
@@ -174,6 +183,8 @@ export const FEATURES = {
     reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
   },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
+  "working-line": { name: "CEO at work", mark: "working-line", state: "ceo-working", reach: OPEN_CEO },
+  "message-foot": { name: "Message foot", mark: "message-foot", state: "ready", reach: OPEN_CEO },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
   copied: {
@@ -204,7 +215,7 @@ export const FEATURES = {
       phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_PIP],
     },
   },
-  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },
+  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: { phone: [] } },
   alert: { name: "Alert", mark: "alert", state: "waiting-question", reach: ON_DESKTOP },
   "crew-faces": { name: "Crew faces", mark: "crew-faces", state: "crew", reach: { phone: [] } },
   "crew-sidebar": { name: "Crew sidebar", mark: "crew-sidebar", state: "crew", reach: ON_DESKTOP },
@@ -309,6 +320,7 @@ export const FEATURES = {
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
+  "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },
   "plan-picture": { name: "Point on a picture", mark: "plan-picture", state: "reviewing-plan", reach: inWaitingCard(press("Point on App icon", { within: "plan-card" })) },
   "plan-questions": {
     name: "Long plan with questions",

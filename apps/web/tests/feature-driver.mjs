@@ -54,6 +54,8 @@ const QUEST_DIFF = [
 ].join("\n");
 
 const AWAY_FOR_MS = (3 * 60 + 12) * 60_000;
+export const WORKSHOP_OPENED_AT = Date.UTC(2026, 11, 8, 21, 40);
+export const CEO_STEP = "Reading the login tests";
 
 const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
 
@@ -62,8 +64,20 @@ function addCeo(fixture) {
   const chat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [turn], takeovers: [] };
   fixture.chats.push(chat);
   fixture.ceoFixture = { project_id: "atlas", chat_id: chat.id };
-  fixture.turnEvents.set(turn.id, [row(turn, 1, "message", "The workshop is open.")]);
+  fixture.turnEvents.set(turn.id, [row(turn, 1, "message", "The workshop is open.", {}, WORKSHOP_OPENED_AT)]);
   return chat;
+}
+
+function addCeoAtWork(fixture) {
+  const chat = addCeo(fixture);
+  const turn = { id: "ceo-turn", session_id: "api-cleanup", state: "running", text: "Fix the failing login tests on atlas.", created_at_ms: 2, updated_at_ms: 2 };
+  chat.turns.push(turn);
+  chat.activity = { turn_id: turn.id, label: CEO_STEP, reported_at_ms: WORKSHOP_OPENED_AT };
+  fixture.turnEvents.set(turn.id, [
+    row(turn, 1, "text_delta", "On it. Pip has the fix and Moss will check the patch.", {}, WORKSHOP_OPENED_AT),
+    row(turn, 2, "tool_start", null, { id: "t1", kind: "read", name: "Read tests/login.rs" }, WORKSHOP_OPENED_AT + 1000),
+  ]);
+  return turn;
 }
 
 function addGoblin(fixture) {
@@ -690,6 +704,7 @@ const FIXTURE_STATES = {
       row(turn, 5, "available_commands", null, { commands }),
     ]);
   },
+  "ceo-working": addCeoAtWork,
   "waiting-question": (fixture) => {
     addCeo(fixture);
     fixture.question.answer = null;

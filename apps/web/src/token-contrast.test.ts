@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 type Rgba = { red: number; green: number; blue: number; alpha: number };
 type Theme = "night" | "light";
-type Use = { foreground: string; background: string; over?: string; minimum: number };
+type Use = { foreground: string; background: string; share?: number; over?: string; minimum: number };
 
 const TEXT = 4.5;
 const LARGE_TEXT_OR_MARK = 3;
@@ -58,7 +58,6 @@ function colors(expression: string, theme: Theme): Rgba[] {
   if (value === "transparent") return [TRANSPARENT];
   if (value.startsWith("#")) return [hex(value)];
   if (call?.[1] === "var") return colorsOf(call[2], theme);
-  if (call?.[1] === "linear-gradient") return splitArguments(call[2]).filter((stop) => !/^\d+deg$/.test(stop)).flatMap((stop) => colors(stop.replace(/\s+\d+%$/, ""), theme));
   if (call?.[1] === "color-mix") {
     const [space, first, second] = splitArguments(call[2]);
     assert.equal(space, "in srgb", `${value} mixes in sRGB`);
@@ -90,7 +89,7 @@ function contrast(first: Rgba, second: Rgba): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-const SURFACES = ["--color-canvas", "--color-sunk", "--color-surface", "--wall-tile"] as const;
+const SURFACES = ["--color-canvas", "--color-sunk", "--color-surface"] as const;
 const everySurface = (foreground: string, minimum: number): Use[] => SURFACES.map((background) => ({ foreground, background, minimum }));
 
 const USES: readonly Use[] = [
@@ -100,22 +99,22 @@ const USES: readonly Use[] = [
   ...everySurface("--color-waiting", TEXT),
   ...everySurface("--color-working", TEXT),
   { foreground: "--color-compacting", background: "--color-canvas", minimum: TEXT },
-  { foreground: "--color-compacting", background: "--wall-tile", minimum: TEXT },
   { foreground: "--color-on-action", background: "--color-action", minimum: TEXT },
   { foreground: "--color-sunk", background: "--color-waiting", minimum: TEXT },
   ...SURFACES.flatMap((surface) => [
     { foreground: "--color-text", background: "--color-tint", over: surface, minimum: TEXT },
     { foreground: "--color-muted", background: "--color-tint", over: surface, minimum: TEXT },
   ]),
-  { foreground: "--color-text", background: "--color-divider", over: "--wall-tile", minimum: TEXT },
+  { foreground: "--color-text", background: "--color-divider", over: "--color-canvas", minimum: TEXT },
   ...everySurface("--color-action", LARGE_TEXT_OR_MARK),
   ...everySurface("--color-focus", LARGE_TEXT_OR_MARK),
-  { foreground: "--color-focus", background: "--color-tint", over: "--wall-tile", minimum: LARGE_TEXT_OR_MARK },
+  { foreground: "--color-focus", background: "--color-tint", over: "--color-canvas", minimum: LARGE_TEXT_OR_MARK },
   ...everySurface("--color-edge", LARGE_TEXT_OR_MARK),
+  ...SURFACES.flatMap((surface) => [0.3, 0.4].map((share) => ({ foreground: "--color-text", background: "--color-waiting", share, over: surface, minimum: TEXT }))),
 ];
 
 function backgrounds(use: Use, theme: Theme): Rgba[] {
-  const own = colorsOf(use.background, theme);
+  const own = colorsOf(use.background, theme).map((color) => (use.share === undefined ? color : mix(color, use.share, TRANSPARENT)));
   if (!use.over) return own;
   return colorsOf(use.over, theme).flatMap((base) => own.map((top) => over(top, base)));
 }
@@ -135,15 +134,10 @@ test("the contrast math gives the WCAG ratios of known pairs", () => {
   assert.deepEqual(over(mix(black, 0.5, TRANSPARENT), white), { red: 0.5, green: 0.5, blue: 0.5, alpha: 1 });
 });
 
-test("a tile's surface is never a flat fill, and each stop of its gradient is checked", () => {
-  assert.equal(colorsOf("--wall-tile", "night").length, 3);
-  assert.equal(colorsOf("--wall-tile", "light").length, 3);
-});
-
 for (const theme of ["night", "light"] as const) {
   for (const use of USES) {
     const ratio = lowestRatio(use, theme);
-    const pair = `${use.foreground} on ${use.background}${use.over ? ` over ${use.over}` : ""} in ${theme}`;
+    const pair = `${use.foreground} on ${use.background}${use.share === undefined ? "" : ` at ${use.share * 100}%`}${use.over ? ` over ${use.over}` : ""} in ${theme}`;
     test(`${pair} has a contrast of ${ratio.toFixed(2)}, at least ${use.minimum}`, () => {
       assert.ok(ratio >= use.minimum, `${pair} has a contrast of ${ratio.toFixed(2)}, under ${use.minimum}`);
     });
