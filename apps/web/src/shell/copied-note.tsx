@@ -2,14 +2,14 @@ import { useEffect, useRef } from "react";
 import { readToken } from "./read-token";
 import type { CopiedNotice } from "./use-copy-on-select";
 
-const FADE_FROM = 0.85;
-
 export function CopiedNote({ notice, onGone }: { notice: CopiedNotice; onGone: () => void }) {
   const noteRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     const isStill = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const stay = noteRef.current?.animate([{ opacity: 1 }, { opacity: 1, offset: FADE_FROM }, { opacity: 0 }], {
-      duration: parseFloat(readToken("--copied-note-stay")),
+    const duration = parseFloat(readToken("--copied-note-stay"));
+    const fadeFrom = 1 - parseFloat(readToken("--dur-base")) / duration;
+    const stay = noteRef.current?.animate([{ opacity: 1 }, { opacity: 1, offset: fadeFrom }, { opacity: 0 }], {
+      duration,
       easing: isStill ? "steps(1, end)" : "linear",
       fill: "forwards",
     });

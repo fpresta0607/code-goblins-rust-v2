@@ -52,7 +52,7 @@
   --radius-surface: 12px;
   --dur-fast: 120ms;
   --dur-base: 180ms;
-  --copied-note-stay: 1200ms;
+  --copied-note-stay: 2000ms;
 
   /* Semantic: night theme (default) */
   color-scheme: dark;
