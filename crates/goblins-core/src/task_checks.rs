@@ -969,11 +969,12 @@ mod tests {
                 "passed",
             ),
         ];
+        let step = review_step();
         for (review, result) in cases {
             let check = acceptance_check(
                 CheckingTier::Standard,
                 &plan,
-                review.as_ref().map(|review| (&review_step(), review)),
+                review.as_ref().map(|review| (&step, review)),
             )
             .unwrap();
 
