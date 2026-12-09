@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::Mutex;
+#[cfg(test)]
+use tokio::sync::oneshot;
 use wire::Question;
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -751,6 +753,8 @@ pub struct DecisionService {
     client: reqwest_mcp::Client,
     gh: Arc<dyn GhReader>,
     serial: Mutex<()>,
+    #[cfg(test)]
+    gate_pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 
 impl DecisionService {
@@ -779,12 +783,37 @@ impl DecisionService {
             client: wire::client()?,
             gh: Arc::new(Gh),
             serial: Mutex::new(()),
+            #[cfg(test)]
+            gate_pause: Mutex::new(None),
         })
     }
 
     #[cfg(test)]
     fn with_gh(self, gh: Arc<dyn GhReader>) -> Self {
         Self { gh, ..self }
+    }
+
+    #[cfg(test)]
+    async fn pause_after_the_gate_reads(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (tell_reached, reached) = oneshot::channel();
+        let (release, wait_for_release) = oneshot::channel();
+        *self.gate_pause.lock().await = Some((tell_reached, wait_for_release));
+        (reached, release)
+    }
+
+    #[cfg(test)]
+    async fn wait_at_the_gate_pause(&self) -> Result<()> {
+        let pause = self.gate_pause.lock().await.take();
+        if let Some((tell_reached, wait_for_release)) = pause {
+            ensure!(
+                tell_reached.send(()).is_ok(),
+                "the test stopped waiting for the gate"
+            );
+            wait_for_release
+                .await
+                .context("the test dropped the gate's release")?;
+        }
+        Ok(())
     }
 
     pub fn catalog(&self) -> &ModelCatalog {
@@ -1338,6 +1367,8 @@ impl DecisionService {
                 Ok((read_settings(db)?, read_ceiling(db)?, existing, is_granted))
             })
             .await?;
+        #[cfg(test)]
+        self.wait_at_the_gate_pause().await?;
         if let Some((call_id, stored_digest, outcome, proposed)) = existing {
             let outcome = Outcome::from_name(&outcome).context("a stored outcome is unknown")?;
             if outcome.is_asked() {

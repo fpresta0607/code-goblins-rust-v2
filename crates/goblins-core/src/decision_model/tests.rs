@@ -1854,7 +1854,9 @@ async fn a_switch_off_or_a_revoked_grant_before_the_reservation_sends_nothing() 
         let fixture = fixture(&server.address).await;
         fixture.save_key("p", &test_key(6)).await;
         let on = fixture.turn_on(None).await;
+        let (reached, release) = fixture.service.pause_after_the_gate_reads().await;
         let stop = async {
+            reached.await.unwrap();
             if is_revoking {
                 fixture
                     .service
@@ -1883,6 +1885,7 @@ async fn a_switch_off_or_a_revoked_grant_before_the_reservation_sends_nothing() 
                     .await
                     .unwrap();
             }
+            release.send(()).unwrap();
         };
 
         let (answer, ()) = tokio::join!(
@@ -2394,18 +2397,27 @@ async fn a_settings_change_before_the_reservation_sends_nothing() {
     let fixture = fixture(&server.address).await;
     fixture.save_key("p", &test_key(6)).await;
     let on = fixture.turn_on(None).await;
+    let (reached, release) = fixture.service.pause_after_the_gate_reads().await;
 
     let (answer, ceiling) = tokio::join!(
         fixture
             .service
             .ask_kind("raced", "atlas", "Fix the crash in the upload list."),
-        fixture.service.set_ceiling(
-            Some(Ceiling {
-                per_million: 5.0,
-                currency: "USD".into(),
-            }),
-            on.revision,
-        ),
+        async {
+            reached.await.unwrap();
+            let ceiling = fixture
+                .service
+                .set_ceiling(
+                    Some(Ceiling {
+                        per_million: 5.0,
+                        currency: "USD".into(),
+                    }),
+                    on.revision,
+                )
+                .await;
+            release.send(()).unwrap();
+            ceiling
+        },
     );
 
     ceiling.unwrap();
