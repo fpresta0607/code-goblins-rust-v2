@@ -196,3 +196,116 @@ async fn an_agent_whose_install_record_is_gone_is_not_run_even_when_named() {
         RouteReasonCode::AgentNotReady
     ));
 }
+
+impl Fixture {
+    async fn signed_in_twice() -> Self {
+        let fixture = Self::homed("agent-auth").await;
+        fixture
+            .service
+            .sign_in("fixture-agent", &operation(), Some("login"))
+            .await
+            .unwrap();
+        fixture.sign_in_as("work", "login").await;
+        fixture
+    }
+
+    fn at_limit(&self, account: &str) {
+        fs::write(
+            self.account_state(account, "usage-limit"),
+            "Usage limit reached. Try again in 2 hours.",
+        )
+        .unwrap();
+    }
+}
+
+fn mounted_home(launch: &Path) -> Value {
+    let descriptor: Value = serde_json::from_slice(&fs::read(launch).unwrap()).unwrap();
+    descriptor["containment"]["bubblewrap"]["home"].clone()
+}
+
+#[tokio::test]
+async fn new_work_moves_to_the_next_account_when_the_first_reaches_its_limit() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.at_limit("default");
+    let limited = fixture.start_turn("chat-1").await;
+    let first_home = mounted_home(&limited);
+    fixture.finish_turn("chat-1", &limited).await;
+    fixture.service.tick().await.unwrap();
+
+    let decision = fixture.automatic().await;
+    let moved = fixture.start_turn("chat-2").await;
+    let second_home = mounted_home(&moved);
+    let finished = fixture.finish_turn("chat-2", &moved).await;
+
+    let status = fixture.service.status("fixture-agent").await.unwrap();
+    assert_eq!(status.state, AgentState::Failed);
+    assert_eq!(
+        decision.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+    assert_eq!(first_home, json!(fixture.account_home("default")));
+    assert_eq!(second_home, json!(fixture.account_home("work")));
+    assert_eq!(finished.state, goblins_core::harness::TurnState::Completed);
+}
+
+#[tokio::test]
+async fn an_agent_with_every_account_at_its_limit_is_not_chosen() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.at_limit("default");
+    fixture.at_limit("work");
+    for chat in ["chat-1", "chat-2"] {
+        let launch = fixture.start_turn(chat).await;
+        fixture.finish_turn(chat, &launch).await;
+        fixture.service.tick().await.unwrap();
+    }
+
+    let decision = fixture.automatic().await;
+    let work = fixture
+        .service
+        .account("fixture-agent", "work")
+        .await
+        .unwrap();
+
+    assert_eq!(decision.selected_profile_id, None);
+    assert!(blocked_by(
+        &decision,
+        "fixture-agent",
+        RouteReasonCode::AgentNotReady
+    ));
+    let limit = work.limit.unwrap();
+    assert_eq!(
+        limit.category,
+        goblins_core::agents::FailureCategory::UsageLimit
+    );
+    assert!(limit.retry_at_ms.is_some());
+}
+
+#[tokio::test]
+async fn a_session_stays_with_its_account_after_that_account_reaches_its_limit() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.at_limit("default");
+    let first = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &first).await;
+    fixture.service.tick().await.unwrap();
+
+    fixture
+        .chats
+        .turn(
+            "chat-1",
+            TurnRequest {
+                id: "turn-2".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    fixture.chats.tick().await.unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let second = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+
+    assert_eq!(
+        mounted_home(&second),
+        json!(fixture.account_home("default"))
+    );
+}

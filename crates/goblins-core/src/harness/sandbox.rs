@@ -561,15 +561,24 @@ fn admit_mount(state: &Path, path: &Path, agent: Option<&std::ffi::OsStr>) -> Re
     validate_path(path)
 }
 
+pub(super) struct LaunchedProgram<'a> {
+    pub executable: &'a Path,
+    pub account: &'a str,
+}
+
 pub(super) async fn contain(
     sandbox: &Sandbox,
     projects: &crate::projects::ProjectService,
     state: &Path,
     cwd: &Path,
-    executable: &Path,
+    launched: LaunchedProgram<'_>,
     options: &HarnessOptions,
     tools: ToolMounts,
 ) -> Result<Containment> {
+    let LaunchedProgram {
+        executable,
+        account,
+    } = launched;
     if options.sandbox.mode == SandboxMode::FullAccess {
         return Ok(Containment::Uncontained);
     }
@@ -583,7 +592,7 @@ pub(super) async fn contain(
         let mut parts = inside.components();
         if let (Some(agent), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
             readable.push(agents.join(agent).join(version));
-            let agent_home = agent_home(&agents, agent, crate::agents::FIRST_ACCOUNT);
+            let agent_home = agent_home(&agents, agent, account);
             crate::controller::private_dir(&agent_home)?;
             home = Some(agent_home);
             launching = Some(agent.as_os_str());

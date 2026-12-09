@@ -24,6 +24,7 @@ mod probe;
 mod programs;
 mod sign_in;
 mod update;
+pub(crate) use accounts::account_for_new_session;
 pub use accounts::{AccountState, AgentAccount, FIRST_ACCOUNT};
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
@@ -432,7 +433,15 @@ impl AgentService {
                     "the agent has not passed a probe yet".into()
                 }
             };
-            let ready = record.is_some() && life::routable(&status) && refusal.is_none();
+            let through_another_account = accounts::held_by_its_account(&status)
+                && self
+                    .named_accounts(&status.id)
+                    .await?
+                    .iter()
+                    .any(AgentAccount::is_available);
+            let ready = record.is_some()
+                && (life::routable(&status) || through_another_account)
+                && refusal.is_none();
             let reason = refusal
                 .as_ref()
                 .map(|refusal| format!("the agent cannot run in its sandbox: {refusal}"))

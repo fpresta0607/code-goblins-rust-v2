@@ -1,9 +1,9 @@
 use super::{
     AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory, Result,
-    life::Finding,
+    life::{self, Finding},
 };
-use crate::state::now_ms;
-use rusqlite::{OptionalExtension, params};
+use crate::state::{StateError, StateStore, now_ms};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 pub const FIRST_ACCOUNT: &str = "default";
@@ -38,6 +38,59 @@ pub(super) fn account_name(value: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn held_by_its_account(status: &AgentStatus) -> bool {
+    life::catalog_version(status).is_some()
+        && match status.state {
+            AgentState::NeedsSignIn => true,
+            AgentState::Failed => status.reason.as_ref().is_some_and(life::names_the_account),
+            _ => false,
+        }
+}
+
+fn named_accounts_in(
+    connection: &Connection,
+    agent_id: &str,
+) -> std::result::Result<Vec<AgentAccount>, StateError> {
+    let mut statement = connection.prepare(
+        "SELECT record FROM agent_accounts WHERE agent_id=?1
+         ORDER BY json_extract(record,'$.created_at_ms'),account_id",
+    )?;
+    let rows = statement
+        .query_map([agent_id], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    rows.iter()
+        .map(|row| Ok(serde_json::from_str(row)?))
+        .collect()
+}
+
+pub(crate) async fn account_for_new_session(
+    store: &StateStore,
+    agent_id: String,
+) -> std::result::Result<String, StateError> {
+    store
+        .call(move |connection, _| {
+            let status: Option<String> = connection
+                .query_row(
+                    "SELECT record FROM agent_status WHERE agent_id=?1",
+                    [&agent_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(status) = status else {
+                return Ok(FIRST_ACCOUNT.to_owned());
+            };
+            let status: AgentStatus = serde_json::from_str(&status)?;
+            if life::routable(&status) || !held_by_its_account(&status) {
+                return Ok(FIRST_ACCOUNT.to_owned());
+            }
+            Ok(named_accounts_in(connection, &agent_id)?
+                .into_iter()
+                .find(AgentAccount::is_available)
+                .map_or_else(|| FIRST_ACCOUNT.to_owned(), |account| account.id))
+        })
+        .await
 }
 
 impl AgentAccount {
@@ -80,6 +133,31 @@ impl AgentAccount {
         self.state == Some(AccountState::SignedIn) && self.limit.is_none()
     }
 
+    fn turn_ended(&mut self, failure: Option<&AgentFailure>) {
+        match failure.map(|failure| failure.category) {
+            None => {
+                self.state = Some(AccountState::SignedIn);
+                self.limit = None;
+            }
+            Some(FailureCategory::UsageLimit) => {
+                self.state = Some(AccountState::SignedIn);
+                self.limit = failure.cloned();
+            }
+            Some(FailureCategory::NotSignedIn) => {
+                self.state = Some(AccountState::SignedOut);
+                self.limit = None;
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn limit_has_passed(&self, now: i64) -> bool {
+        self.limit
+            .as_ref()
+            .and_then(|limit| limit.retry_at_ms)
+            .is_some_and(|resets| resets <= now)
+    }
+
     fn checked(&mut self, finding: &Finding, now: i64) {
         match finding {
             Finding::Passed => {
@@ -103,6 +181,49 @@ impl AgentService {
         self.load_account(agent_id, account_id)
             .await?
             .ok_or_else(|| AgentError::NotFound(format!("{agent_id} has no account {account_id}")))
+    }
+
+    pub(super) async fn named_accounts(&self, agent_id: &str) -> Result<Vec<AgentAccount>> {
+        let agent_id = agent_id.to_owned();
+        Ok(self
+            .store
+            .call(move |connection, _| named_accounts_in(connection, &agent_id))
+            .await?)
+    }
+
+    pub(super) async fn account_turn_ended(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+        failure: Option<&AgentFailure>,
+    ) -> Result<()> {
+        let Some(mut account) = self.load_account(agent_id, account_id).await? else {
+            return Ok(());
+        };
+        let checked_since = failure.is_some_and(|failure| {
+            account
+                .checked_at_ms
+                .is_some_and(|checked| checked > failure.at_ms)
+        });
+        let before = account.clone();
+        account.turn_ended(failure);
+        if checked_since || account == before {
+            return Ok(());
+        }
+        self.save_account(&account).await
+    }
+
+    pub(super) async fn release_passed_limits(&self) -> Result<()> {
+        let now = now_ms();
+        for status in self.statuses().await? {
+            for mut account in self.named_accounts(&status.id).await? {
+                if account.limit_has_passed(now) {
+                    account.limit = None;
+                    self.save_account(&account).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn load_account(

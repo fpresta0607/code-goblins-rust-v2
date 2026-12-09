@@ -347,6 +347,7 @@ pub struct FinishedTurn {
     pub position: TurnPosition,
     pub turn_id: String,
     pub executable: PathBuf,
+    pub account: Option<String>,
     pub failure: Option<crate::agents::AgentFailure>,
 }
 
@@ -355,6 +356,7 @@ pub(crate) struct TurnRow {
     pub position: TurnPosition,
     pub record: TurnRecord,
     pub program: PathBuf,
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

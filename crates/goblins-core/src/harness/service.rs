@@ -92,6 +92,8 @@ struct StoredTurn {
     pictures_shown: usize,
     #[serde(default)]
     program: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
     #[serde(default)]
     edits_recorded: usize,
 }
@@ -633,12 +635,18 @@ impl ChatService {
             self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
                 .await?;
         }
+        let account = self
+            .account_for(&executable, turns.last(), resume_id.is_some())
+            .await?;
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,
             &self.sessions.state_dir,
             &chat.spec.cwd,
-            &executable,
+            super::sandbox::LaunchedProgram {
+                executable: &executable,
+                account: account.as_deref().unwrap_or(crate::agents::FIRST_ACCOUNT),
+            },
             &options,
             self.tool_mounts().await?,
         )
@@ -713,6 +721,7 @@ impl ChatService {
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
+            account,
             edits_recorded: 0,
         };
         chat.updated_at_ms = now;
@@ -807,7 +816,13 @@ impl ChatService {
             &self.projects,
             &self.sessions.state_dir,
             &chat.spec.cwd,
-            &chat.spec.executable,
+            super::sandbox::LaunchedProgram {
+                executable: &chat.spec.executable,
+                account: turns
+                    .last()
+                    .and_then(|turn| turn.account.as_deref())
+                    .unwrap_or(crate::agents::FIRST_ACCOUNT),
+            },
             &chat.spec.options,
             self.tool_mounts().await?,
         )
@@ -875,6 +890,7 @@ impl ChatService {
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
+            account: None,
             edits_recorded: 0,
         };
         chat.updated_at_ms = now;
@@ -1221,6 +1237,34 @@ impl ChatService {
         .await?)
     }
 
+    async fn account_for(
+        &self,
+        executable: &Path,
+        last: Option<&StoredTurn>,
+        resuming: bool,
+    ) -> Result<Option<String>> {
+        let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
+            return Ok(None);
+        };
+        let Some(agent) = executable
+            .strip_prefix(&agents)
+            .ok()
+            .and_then(|inside| inside.components().next())
+            .and_then(|part| part.as_os_str().to_str())
+        else {
+            return Ok(None);
+        };
+        if resuming {
+            return Ok(Some(
+                last.and_then(|turn| turn.account.clone())
+                    .unwrap_or_else(|| crate::agents::FIRST_ACCOUNT.to_owned()),
+            ));
+        }
+        Ok(Some(
+            crate::agents::account_for_new_session(&self.store, agent.to_owned()).await?,
+        ))
+    }
+
     async fn turn_rows(
         &self,
         condition: &'static str,
@@ -1265,6 +1309,7 @@ impl ChatService {
                     },
                     record: turn.record,
                     program: program.into(),
+                    account: turn.account,
                 })
             })
             .collect()
@@ -1321,6 +1366,7 @@ impl ChatService {
                 position: row.position,
                 turn_id: row.record.id,
                 executable: row.program,
+                account: row.account,
                 failure: row.record.failure,
             })
             .collect())
