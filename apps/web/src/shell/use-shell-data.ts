@@ -25,6 +25,7 @@ async function readShowFeed(client: ShowsClient, previous: ShowFeed | null, sign
  * One failed read marks the whole snapshot stale rather than mixing ages. */
 export function useShellData(api: WorkspaceClient, showsClient: ShowsClient) {
   const shownFeed = useRef<ShowFeed | null>(null);
+  const isServingShows = useRef(true);
   const snapshot = usePolled<Snapshot>(async (signal) => {
     try {
       const [projects, chats, status, tasks, shows] = await Promise.all([
@@ -32,9 +33,10 @@ export function useShellData(api: WorkspaceClient, showsClient: ShowsClient) {
         api.chats(signal),
         api.ceoStatus(signal),
         api.tasks(signal),
-        readShowFeed(showsClient, shownFeed.current, signal),
+        isServingShows.current ? readShowFeed(showsClient, shownFeed.current, signal) : null,
       ]);
       shownFeed.current = shows;
+      isServingShows.current = shows !== null;
       return { projects, chats, ceo: status.ceo, wakeError: status.wakeError, tasks, shows };
     } catch (error) {
       if (error instanceof ApiError && error.status === 403) throw new Error("The engine restarted. Reload to reconnect.");

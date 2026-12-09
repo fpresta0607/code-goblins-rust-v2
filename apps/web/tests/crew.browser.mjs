@@ -56,6 +56,7 @@ function outsideViewport() {
 const checkDesign = async (label) => {
   await page.mouse.move(0, 0);
   await settle();
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
   const found = await page.evaluate(inspectUi);
   for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${label}: ${rule}`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: no sideways scroll`);

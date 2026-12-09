@@ -11,7 +11,16 @@ export function usePicture(load: ((signal: AbortSignal) => Promise<Picture>) | n
       ? null
       : async (signal) => {
           const picture = await load(signal);
-          return { url: URL.createObjectURL(picture.blob), width: picture.width, height: picture.height };
+          const url = URL.createObjectURL(picture.blob);
+          const decoded = new Image();
+          decoded.src = url;
+          try {
+            await decoded.decode();
+          } catch (error) {
+            URL.revokeObjectURL(url);
+            throw error;
+          }
+          return { url, width: picture.width, height: picture.height };
         },
     key,
   );

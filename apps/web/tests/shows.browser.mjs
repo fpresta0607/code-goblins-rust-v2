@@ -23,6 +23,7 @@ const [pip, , fern] = crew;
 
 const errors = [];
 const pictureReads = [];
+const showsReads = [];
 const outsideReads = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 const openPage = async () => {
@@ -38,6 +39,7 @@ const openPage = async () => {
     const url = new URL(request.url());
     if (url.origin !== origin) outsideReads.push(url.href);
     if (url.pathname.startsWith("/v2/shows/pictures/")) pictureReads.push({ page: opened, digest: url.pathname.split("/").at(-1) });
+    if (url.pathname === "/v2/shows") showsReads.push(url.href);
   });
   await fixture.install(opened);
   await opened.goto(origin);
@@ -79,6 +81,7 @@ const unfoldAll = async (on) => {
 const checkDesign = async (label) => {
   await page.mouse.move(0, 0);
   await settle(page);
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
   const found = await page.evaluate(inspectUi);
   for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${label}: ${rule}`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: no sideways scroll`);
@@ -90,6 +93,7 @@ const review = async (name, beforePicture = async () => {}) => {
     await setTheme(page, theme);
     for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
       await page.setViewportSize(viewport);
+      await expect(page.getByRole("complementary", { name: "Crew" })).toHaveCount(label === "phone" ? 0 : 1);
       await chat.waitFor();
       await beforePicture();
       await checkDesign(`${name} ${theme} ${label}`);
@@ -256,8 +260,11 @@ try {
 
   fixture.shows = null;
   await page.reload();
+  const readsBeforeUnserved = showsReads.length;
   await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
   await chat.getByText("I will.", { exact: true }).waitFor();
+  for (const poll of [1, 2]) await page.waitForResponse((response) => new URL(response.url()).pathname === "/v2/chats", { timeout: 10_000 * poll });
+  assert.equal(showsReads.length - readsBeforeUnserved, 1, "an engine that does not serve shows is asked once, not on every poll");
   await expect(shows).toHaveCount(0);
   await expect(folds).toHaveCount(0);
   await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
