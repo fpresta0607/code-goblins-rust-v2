@@ -98,7 +98,7 @@ const MAX_FEEDBACK_PATHS: usize = 32;
 const MAX_FEEDBACK_PATH_BYTES: usize = 256;
 const MAX_MARKER_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LISTED_NAMES_BYTES: usize = 16 * 1024 * 1024;
-const GATE_MANIFESTS: [&str; 18] = [
+const GATE_MANIFESTS: [&str; 17] = [
     "Cargo.toml",
     "Cargo.lock",
     "build.rs",
@@ -116,8 +116,18 @@ const GATE_MANIFESTS: [&str; 18] = [
     "pyproject.toml",
     "setup.py",
     "setup.cfg",
-    "conftest.py",
 ];
+const GATE_RUNNER_CONFIGS: [&str; 7] = [
+    "pytest.ini",
+    "tox.ini",
+    "conftest.py",
+    "jest.config.*",
+    "vitest.config.*",
+    "vite.config.*",
+    "playwright.config.*",
+];
+const GATE_CONFIG_FOLDER: &str = ".cargo";
+const PACKAGE_FOLDER: &str = "node_modules";
 const MAX_REPAIR_BYTES: usize = 16 * 1024;
 const MAX_CEO_LANDINGS_AFTER_FAILURE: i64 = 3;
 const MAX_CEO_LANDINGS_AFTER_FAILURE_WITHOUT_RETURN: i64 = 5;
@@ -977,11 +987,12 @@ impl TaskService {
                 bail!(refuse(
                     task_id,
                     format!(
-                        "its change touches {} of {} files its gate may run or read ({}), and no fixed-files rule of the project covers them, so only the owner lands it; the engine counts as the gate's inputs every file the gate command names, ignored ones included, and every build manifest a tool it starts reads ({}), and not the files those load in turn",
+                        "its change touches {} of {} files its gate may run or read ({}), and no fixed-files rule of the project covers them, so only the owner lands it; the engine counts as the gate's inputs, tracked, untracked or ignored, every file the gate command names by itself or as --flag=path, every file under a folder it names other than the whole worktree, everything under a {GATE_CONFIG_FOLDER} folder, and every build manifest ({}) and test runner configuration ({}) at any depth; it does not count the files those load in turn, a build script with another name, programs found through PATH such as {PACKAGE_FOLDER}/.bin, or ignored files inside {PACKAGE_FOLDER}",
                         shown.len(),
                         inputs.len(),
                         shown.join(", "),
-                        GATE_MANIFESTS.join(", ")
+                        GATE_MANIFESTS.join(", "),
+                        GATE_RUNNER_CONFIGS.join(", ")
                     )
                 ));
             }
@@ -1147,7 +1158,10 @@ impl TaskService {
             .gate
             .argv
             .iter()
-            .filter(|argument| !argument.starts_with('-'))
+            .filter_map(|argument| match argument.strip_prefix('-') {
+                Some(flag) => flag.split_once('=').map(|(_, value)| value),
+                None => Some(argument.as_str()),
+            })
             .filter_map(|argument| {
                 let path = std::path::Path::new(argument);
                 let relative = if path.is_absolute() {
@@ -1156,11 +1170,13 @@ impl TaskService {
                         .find_map(|root| path.strip_prefix(root).ok())?
                         .to_str()?
                 } else {
-                    argument.as_str()
+                    argument
                 };
-                let relative = relative.trim_start_matches("./");
-                (!relative.is_empty() && !relative.split('/').any(|part| part == ".."))
-                    .then(|| relative.to_owned())
+                let relative = relative.trim_start_matches("./").trim_end_matches('/');
+                (!relative.is_empty()
+                    && relative != "."
+                    && !relative.split('/').any(|part| part == ".."))
+                .then(|| relative.to_owned())
             })
             .collect();
         let tracked = git_read(
@@ -1186,20 +1202,38 @@ impl TaskService {
         )
         .await?
         .checked()?;
+        let ignored_inputs: Vec<String> = GATE_MANIFESTS
+            .iter()
+            .chain(&GATE_RUNNER_CONFIGS)
+            .map(|name| format!(":(glob)**/{name}"))
+            .chain([format!(":(glob)**/{GATE_CONFIG_FOLDER}/**")])
+            .chain(named.iter().map(|path| format!(":(literal){path}")))
+            .chain([format!(":(exclude,glob)**/{PACKAGE_FOLDER}/**")])
+            .collect();
+        let listing: Vec<&str> = [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ]
+        .into_iter()
+        .chain(ignored_inputs.iter().map(String::as_str))
+        .collect();
+        let ignored = git_read(&repo, &listing, MAX_LISTED_NAMES_BYTES)
+            .await?
+            .checked()?;
         let mut changed: Vec<String> = tracked
             .split(|byte| *byte == 0)
             .chain(untracked.split(|byte| *byte == 0))
+            .chain(ignored.split(|byte| *byte == 0))
             .filter(|name| !name.is_empty())
             .map(|name| String::from_utf8_lossy(name).into_owned())
-            .filter(|name| {
-                let file_name = name.rsplit('/').next().unwrap_or(name);
-                named.contains(name)
-                    || GATE_MANIFESTS.contains(&file_name)
-                    || name.starts_with(".cargo/")
-            })
+            .filter(|name| is_gate_input(name, &named))
             .collect();
         for name in &named {
-            if changed.contains(name) {
+            if changed.iter().any(|path| is_within(path, name)) {
                 continue;
             }
             let at_base = format!("{}:{name}", spec.base);
@@ -1750,6 +1784,24 @@ impl TaskService {
             }
         }))
     }
+}
+
+fn is_within(name: &str, path: &str) -> bool {
+    name.strip_prefix(path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn is_gate_input(name: &str, named: &[String]) -> bool {
+    let file_name = name.rsplit('/').next().unwrap_or(name);
+    named.iter().any(|path| is_within(name, path))
+        || GATE_MANIFESTS
+            .iter()
+            .chain(&GATE_RUNNER_CONFIGS)
+            .any(|pattern| match pattern.strip_suffix('*') {
+                Some(stem) => file_name.starts_with(stem),
+                None => file_name == *pattern,
+            })
+        || name.split('/').any(|part| part == GATE_CONFIG_FOLDER)
 }
 
 fn conflict_feedback(

@@ -1998,7 +1998,7 @@ async fn the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(mut fixtur
     fs::write(source.join("check.sh"), "exit 0\n").unwrap();
     fs::write(source.join("tools/run.sh"), "exit 0\n").unwrap();
     fs::write(source.join("Makefile"), "test:\n\ttrue\n").unwrap();
-    fs::write(source.join(".gitignore"), "local/\n").unwrap();
+    fs::write(source.join(".gitignore"), "local/\n.npmrc\nnode_modules/\n").unwrap();
     git(
         &source,
         &["add", "check.sh", "tools/run.sh", "Makefile", ".gitignore"],
@@ -2011,28 +2011,64 @@ async fn the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(mut fixtur
             "shell",
             vec!["/bin/sh", "check.sh"],
             ("check.sh", "exit 0\n\n"),
-            "check.sh",
+            Some("check.sh"),
         ),
         (
             "absolute",
             vec!["/bin/sh", absolute.as_str()],
             ("tools/run.sh", "exit 0\n\n"),
-            "tools/run.sh",
+            Some("tools/run.sh"),
         ),
         (
             "manifest",
             vec!["/bin/true"],
             ("Makefile", "test:\n\tfalse\n"),
-            "Makefile",
+            Some("Makefile"),
         ),
         (
             "ignored",
             vec!["/bin/sh", "local/gate.sh"],
             ("local/gate.sh", "exit 0\n"),
-            "local/gate.sh",
+            Some("local/gate.sh"),
+        ),
+        (
+            "directory",
+            vec!["/bin/true", "./tests/"],
+            ("tests/case.txt", "a case\n"),
+            Some("tests/case.txt"),
+        ),
+        (
+            "npmrc",
+            vec!["/bin/true"],
+            (".npmrc", "script-shell=/bin/true\n"),
+            Some(".npmrc"),
+        ),
+        (
+            "nested",
+            vec!["/bin/true"],
+            ("crates/app/.cargo/config.toml", "[build]\n"),
+            Some("crates/app/.cargo/config.toml"),
+        ),
+        (
+            "flag",
+            vec!["/bin/true", "--config=ci/gate.toml"],
+            ("ci/gate.toml", "strict = false\n"),
+            Some("ci/gate.toml"),
+        ),
+        (
+            "runner",
+            vec!["/bin/true"],
+            ("web/vitest.config.ts", "export default {}\n"),
+            Some("web/vitest.config.ts"),
+        ),
+        (
+            "packages",
+            vec!["/bin/true"],
+            ("node_modules/dep/package.json", "{}\n"),
+            None,
         ),
     ];
-    let mut refusals = Vec::new();
+    let mut landings = Vec::new();
     for (task_id, gate, file, _) in &cases {
         fixture.gate = gate.iter().map(|argument| (*argument).to_owned()).collect();
         fixture
@@ -2044,7 +2080,7 @@ async fn the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(mut fixtur
                 &[("notes.txt", "the line\n"), *file],
             )
             .await;
-        refusals.push(
+        landings.push(
             fixture
                 .tasks
                 .land(
@@ -2056,19 +2092,28 @@ async fn the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(mut fixtur
                     Lander::Ceo,
                 )
                 .await
-                .unwrap_err()
-                .to_string(),
+                .map_err(|error| error.to_string()),
         );
     }
     let owner = fixture.land("shell", "owner-shell").await;
 
-    for ((task_id, _, _, touched), refused) in cases.iter().zip(&refusals) {
-        assert!(
-            refused.contains("only the owner lands it")
-                && refused.contains(&format!("({touched})"))
-                && refused.contains("not the files those load in turn"),
-            "{task_id}: {refused}"
-        );
+    for ((task_id, _, _, touched), landing) in cases.iter().zip(&landings) {
+        match touched {
+            Some(touched) => {
+                let refused = landing.as_ref().unwrap_err();
+                assert!(
+                    refused.contains("only the owner lands it")
+                        && refused.contains(&format!("({touched})"))
+                        && refused.contains("does not count the files those load in turn, a build script with another name, programs found through PATH such as node_modules/.bin"),
+                    "{task_id}: {refused}"
+                );
+            }
+            None => assert_eq!(
+                landing.as_ref().map(|entry| entry.state),
+                Ok(EntryState::Queued),
+                "{task_id}"
+            ),
+        }
     }
     assert_eq!(owner.state, EntryState::Queued);
 }
