@@ -980,6 +980,18 @@ impl TaskService {
                 .await?,
             "resolve this task's pending tool approvals before resuming"
         );
+        let unstarted = task
+            .record
+            .steps
+            .last()
+            .filter(|step| matches!(step.state, TaskStepState::Pending | TaskStepState::Queued))
+            .map(|step| (step.id.clone(), step.kind));
+        if let Some((step_id, _)) = &unstarted {
+            ensure!(
+                request.instruction.is_none(),
+                "stage {step_id} has not run yet; resume without an instruction and it starts again"
+            );
+        }
         if request.reset_repair_budget {
             task.record.repair_epoch = task
                 .record
@@ -997,7 +1009,9 @@ impl TaskService {
         task.record.verified_fingerprint = None;
         task.record.review = None;
         task.record.last_error = None;
-        if let Some(instruction) = request.instruction {
+        if let Some((_, kind)) = unstarted {
+            task.record.state = kind.state();
+        } else if let Some(instruction) = request.instruction {
             ensure!(
                 task.record.repairs_used < repair_limits(&task).total,
                 "repair budget is exhausted; explicitly renew it before requesting another repair"

@@ -3,8 +3,10 @@
 mod authorship;
 mod cost;
 mod fixture;
+mod keyrings;
 mod notes;
 mod pack;
+mod pack_failures;
 mod rendering;
 mod repository_notes;
 mod retrieval;
