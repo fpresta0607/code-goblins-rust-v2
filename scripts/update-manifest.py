@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 from typing import NamedTuple
@@ -27,6 +28,7 @@ PLATFORMS = (LINUX, WINDOWS, MAC)
 MAC_INCLUDED = "included"
 MAC_ABSENT = "absent"
 CHECKSUMS = "SHA256SUMS"
+MANIFEST_KEYS = {"version", "notes", "pub_date", "platforms"}
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)")
 VERSION =re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -189,7 +191,10 @@ def check_release(folder, version, tag, repository, mac):
     for platform in platforms:
         name = versioned(version, platform.bundle)
         listed |= {versioned(version, platform.installer), name, f"{name}.sig"}
-    present = {path.name for path in folder.iterdir()}
+    paths = list(folder.iterdir())
+    irregular = sorted(path.name for path in paths if not stat.S_ISREG(path.lstat().st_mode))
+    require(not irregular, f"the release holds {', '.join(irregular)}, which must each be a regular file and not a link")
+    present = {path.name for path in paths}
     missing = sorted((listed | {CHECKSUMS}) - present)
     require(not missing, f"the release lacks {', '.join(missing)}")
     surplus = sorted(present - listed - {CHECKSUMS})
@@ -210,7 +215,10 @@ def check_release(folder, version, tag, repository, mac):
     for copy, original in copies.items():
         require(sums[copy] == sums[original], f"{CHECKSUMS} does not list {copy} with the SHA-256 of {original}")
     offer = json.loads((folder / manifest).read_text(encoding="utf-8"))
-    require(isinstance(offer, dict) and offer.get("version") == version and isinstance(offer.get("platforms"), dict),
+    require(isinstance(offer, dict), f"{manifest} is not a JSON object")
+    require(offer.keys() == MANIFEST_KEYS,
+            f"{manifest} has the top-level keys {', '.join(sorted(offer))}, not {', '.join(sorted(MANIFEST_KEYS))}")
+    require(offer["version"] == version and isinstance(offer["platforms"], dict),
             f"{manifest} is not an update manifest for version {version}")
     entries = {}
     for platform in platforms:
