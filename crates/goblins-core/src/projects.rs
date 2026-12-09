@@ -535,21 +535,39 @@ impl ProjectService {
         let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
         let summary = git_read(
             &repo,
-            &["status", "--short", "--untracked-files=normal"],
+            &[
+                "status",
+                "--short",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
             MAX_OUTPUT,
         )
         .await?
         .checked()?;
         let diff = git_read(
             &repo,
-            &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "HEAD",
+                "--",
+            ],
             MAX_OUTPUT,
         )
         .await?;
         let diff = if diff.status != 0 && info.head.is_none() {
             git_read(
                 &repo,
-                &["diff", "--no-ext-diff", "--no-textconv", "--"],
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=all",
+                    "--",
+                ],
                 MAX_OUTPUT,
             )
             .await?
