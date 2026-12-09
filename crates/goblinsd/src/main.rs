@@ -117,8 +117,6 @@ enum Command {
         about = "Ask an installed agent to read a picture a tool returns, and record whether it can"
     )]
     AcpQualifyPictures {
-        #[arg(long)]
-        cwd: PathBuf,
         #[arg(long, default_value_t = 120)]
         timeout_seconds: u64,
         #[arg(long)]
@@ -131,7 +129,10 @@ enum Command {
         argv: Vec<String>,
     },
     #[command(hide = true)]
-    InternalPictureTool { digits: String },
+    InternalPictureTool {
+        #[arg(long)]
+        digits_file: PathBuf,
+    },
     #[command(about = "Serve a goblin screen inside its sandbox")]
     Screen {
         #[arg(long)]
@@ -365,7 +366,6 @@ async fn main() -> Result<()> {
             );
         }
         Command::AcpQualifyPictures {
-            cwd,
             timeout_seconds,
             allow_provider_call,
             agent,
@@ -377,8 +377,7 @@ async fn main() -> Result<()> {
                 "qualification requires --allow-provider-call; the adapter may use a provider allowance"
             );
             let report =
-                goblinsd::acp_qualification::qualify_tool_pictures(argv, cwd, *timeout_seconds)
-                    .await?;
+                goblinsd::acp_qualification::qualify_tool_pictures(argv, *timeout_seconds).await?;
             if let (Some(agent), Some(version)) = (agent, agent_version) {
                 let state_dir = args
                     .state_dir
@@ -397,8 +396,8 @@ async fn main() -> Result<()> {
             }
             return show(report);
         }
-        Command::InternalPictureTool { digits } => {
-            return goblins_core::qualification_picture::serve(digits).await;
+        Command::InternalPictureTool { digits_file } => {
+            return goblins_core::qualification_picture::serve(digits_file).await;
         }
         Command::Screen {
             display,

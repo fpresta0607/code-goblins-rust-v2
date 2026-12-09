@@ -20,8 +20,12 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     io::Read,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -114,7 +118,8 @@ pub async fn qualify(
         !prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'),
         "invalid or oversized prompt"
     );
-    let (stop_reason, events, _) = exchange(argv, cwd, prompt, Vec::new(), timeout_seconds).await?;
+    let (stop_reason, events, _) =
+        exchange(argv, cwd, prompt, Vec::new(), None, timeout_seconds).await?;
     Ok(serde_json::json!({
         "protocol": "acp-v1",
         "stop_reason": stop_reason,
@@ -124,36 +129,65 @@ pub async fn qualify(
     }))
 }
 
-pub async fn qualify_tool_pictures(
-    argv: &[String],
-    cwd: &Path,
-    timeout_seconds: u64,
-) -> Result<Value> {
-    let cwd = checked_directory(cwd, timeout_seconds)?;
+pub async fn qualify_tool_pictures(argv: &[String], timeout_seconds: u64) -> Result<Value> {
+    ensure!(
+        (1..=600).contains(&timeout_seconds),
+        "timeout must be 1-600 seconds"
+    );
+    let scratch = std::env::temp_dir().join(format!(
+        "goblins-picture-qualification-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&scratch)?;
+    let qualified = qualify_in(argv, &scratch, timeout_seconds).await;
+    let cleared = std::fs::remove_dir_all(&scratch);
+    let report = qualified?;
+    cleared.context("clear the qualification's scratch folder")?;
+    Ok(report)
+}
+
+async fn qualify_in(argv: &[String], scratch: &Path, timeout_seconds: u64) -> Result<Value> {
+    let work = scratch.join("work");
+    std::fs::DirBuilder::new().mode(0o700).create(&work)?;
     let digits = uuid::Uuid::new_v4()
         .as_bytes()
         .iter()
         .take(PICTURE_DIGITS)
         .map(|byte| char::from(b'0' + byte % 10))
         .collect::<String>();
+    let digits_file = scratch.join("digits");
+    goblins_core::controller::write_private(&digits_file, digits.as_bytes())?;
+    let server_name = format!(
+        "{PICTURE_SERVER}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    let identity = format!("mcp__{server_name}__{PICTURE_TOOL}");
     let server = McpServer::Stdio(
-        McpServerStdio::new(PICTURE_SERVER, std::env::current_exe()?)
-            .args(vec!["internal-picture-tool".into(), digits.clone()]),
+        McpServerStdio::new(server_name, std::env::current_exe()?).args(vec![
+            "internal-picture-tool".into(),
+            "--digits-file".into(),
+            digits_file.to_string_lossy().into_owned(),
+        ]),
     );
     let (stop_reason, events, assistant_text) = exchange(
         argv,
-        cwd,
+        work.canonicalize()?,
         PICTURE_PROMPT.into(),
         vec![server],
+        Some(identity),
         timeout_seconds,
     )
     .await?;
+    let is_picture_served = !digits_file.exists();
     Ok(serde_json::json!({
         "protocol": "acp-v1",
         "stop_reason": stop_reason,
         "events": events,
-        "tool_pictures": {"passes": assistant_text.contains(&digits)},
-        "permission_policy": "allow_only_the_picture_tool",
+        "tool_pictures": {
+            "passes": is_picture_served && assistant_text.contains(&digits),
+            "picture_served": is_picture_served,
+        },
+        "permission_policy": "allow_the_picture_tool_once",
         "scope": "whether this agent passes a picture a tool returned to its model; not a sandbox or provider certification"
     }))
 }
@@ -163,9 +197,10 @@ async fn exchange(
     cwd: PathBuf,
     prompt: String,
     servers: Vec<McpServer>,
+    allowed_tool: Option<String>,
     timeout_seconds: u64,
 ) -> Result<(Value, Value, String)> {
-    let is_picture_check = !servers.is_empty();
+    let granted = Arc::new(AtomicBool::new(false));
     let agent = AcpAgent::from_args(argv)?;
     let projection = Arc::new(Mutex::new(Projection::default()));
     let messages = projection.clone();
@@ -188,14 +223,17 @@ async fn exchange(
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _cx| {
-                let asks_for_the_picture = is_picture_check
-                    && serde_json::to_string(&request.tool_call)
-                        .is_ok_and(|call| call.contains(PICTURE_TOOL));
+                let title = serde_json::to_value(&request.tool_call)
+                    .ok()
+                    .and_then(|call| call["title"].as_str().map(str::to_owned));
+                let is_the_picture_tool = allowed_tool
+                    .as_deref()
+                    .is_some_and(|tool| title.as_deref() == Some(tool));
                 let allowed = request
                     .options
                     .iter()
                     .find(|option| option.kind == PermissionOptionKind::AllowOnce)
-                    .filter(|_| asks_for_the_picture);
+                    .filter(|_| is_the_picture_tool && !granted.swap(true, Ordering::SeqCst));
                 if let Some(option) = allowed {
                     return responder.respond(RequestPermissionResponse::new(
                         RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(

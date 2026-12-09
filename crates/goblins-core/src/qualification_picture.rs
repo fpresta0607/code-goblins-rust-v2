@@ -126,8 +126,22 @@ impl ServerHandler for PictureServer {
     }
 }
 
-pub async fn serve(digits: &str) -> Result<()> {
-    let picture = base64::engine::general_purpose::STANDARD.encode(digits_picture(digits)?);
+pub fn take_digits(file: &std::path::Path) -> Result<String> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let mut digits = String::new();
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file)?
+        .take(PICTURE_DIGITS as u64 + 1)
+        .read_to_string(&mut digits)?;
+    std::fs::remove_file(file)?;
+    Ok(digits)
+}
+
+pub async fn serve(digits_file: &std::path::Path) -> Result<()> {
+    let digits = take_digits(digits_file)?;
+    let picture = base64::engine::general_purpose::STANDARD.encode(digits_picture(&digits)?);
     let service = PictureServer { picture }
         .serve(rmcp::transport::stdio())
         .await?;
