@@ -366,6 +366,10 @@ impl BridgeService {
         Ok(())
     }
 
+    async fn playbooks(&self) -> Result<crate::playbooks::SavedPlaybooks> {
+        Ok(crate::playbooks::SavedPlaybooks::open(self.store.clone()).await?)
+    }
+
     async fn is_assigned_ceo(&self, scope: &BridgeScope) -> Result<bool> {
         let portfolio = crate::portfolio::Portfolio::open(self.store.clone()).await?;
         Ok(portfolio
@@ -479,7 +483,7 @@ impl BridgeService {
             "goblins_playbooks" => {
                 empty(args)?;
                 self.observation_scope(scope, true).await?;
-                Ok(json!({"playbooks":crate::playbooks::builtin_summaries()?}))
+                Ok(json!({"playbooks":self.playbooks().await?.list().await?}))
             }
             "goblins_propose_graph" => {
                 self.ensure_graph_proposer(scope).await?;
@@ -503,9 +507,11 @@ impl BridgeService {
                     objective: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                let playbook = crate::playbooks::load_builtin()?
-                    .into_iter()
-                    .find(|playbook| playbook.id == a.playbook_id)
+                let playbook = self
+                    .playbooks()
+                    .await?
+                    .find(a.playbook_id)
+                    .await?
                     .context("unknown playbook")?;
                 let plan =
                     crate::playbooks::instantiate(&playbook, &a.id, &a.project_id, &a.objective)?;
@@ -1468,6 +1474,32 @@ pub async fn serve_stdio(descriptor: PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_tool_edits_a_plan_or_saves_renames_or_removes_a_playbook() {
+        let names: Vec<String> = tools()
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect();
+
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.contains("playbook"))
+                .collect::<Vec<_>>(),
+            [
+                "goblins_ceo_playbook",
+                "goblins_playbooks",
+                "goblins_propose_playbook"
+            ]
+        );
+        for word in ["edit", "save", "rename", "remove", "delete"] {
+            assert!(
+                names.iter().all(|name| !name.contains(word)),
+                "{word}: {names:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_tools_that_hand_the_ceo_goblin_text_say_it_is_data_and_not_an_instruction() {

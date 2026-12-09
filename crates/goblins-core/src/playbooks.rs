@@ -13,8 +13,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+mod graph;
+mod saved;
+
+pub use graph::{Graph, GraphRefused, GraphStage, edited, graph_of};
+pub(crate) use saved::SCHEMA;
+pub use saved::{MAX_SAVED_PLAYBOOKS, SavedPlaybooks};
+
 pub const MAX_OBJECTIVE_BYTES: usize = 4096;
 const MAX_TITLE_BYTES: usize = 128;
+const MAX_INSTRUCTION_BYTES: usize = 8 * 1024;
 const MAX_SKILLS: usize = 16;
 const MAX_RULES: usize = 24;
 const MAX_RULE_BYTES: usize = 512;
@@ -58,7 +66,7 @@ pub enum PlaybookError {
     InvalidObjective,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Playbook {
     pub id: String,
@@ -71,7 +79,7 @@ pub struct Playbook {
     pub stages: Vec<Stage>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
     pub id: String,
@@ -101,6 +109,7 @@ pub struct PlaybookSummary {
     pub default_tier: CheckingTier,
     pub rules: Vec<String>,
     pub stages: Vec<StageSummary>,
+    pub is_builtin: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -112,8 +121,9 @@ pub struct StageSummary {
 }
 
 impl Playbook {
-    pub fn summary(&self) -> PlaybookSummary {
+    pub fn summary(&self, is_builtin: bool) -> PlaybookSummary {
         PlaybookSummary {
+            is_builtin,
             id: self.id.clone(),
             title: self.title.clone(),
             when_to_use: self.when_to_use.clone(),
@@ -174,7 +184,7 @@ fn validate(playbook: &Playbook) -> Result<(), PlaybookError> {
             });
         }
         if is_blank_or_oversized(&stage.title, MAX_TITLE_BYTES)
-            || is_blank_or_oversized(&stage.instruction, 8 * 1024)
+            || is_blank_or_oversized(&stage.instruction, MAX_INSTRUCTION_BYTES)
         {
             return Err(invalid("stage title or instruction is empty or too long"));
         }
@@ -256,40 +266,23 @@ pub fn load_builtin() -> Result<Vec<Playbook>, PlaybookError> {
 }
 
 fn task_instruction(rules: &[String], stage: &Stage, project_id: &str, objective: &str) -> String {
-    let mut text = String::new();
-    if !rules.is_empty() {
-        text.push_str("Rules that lead this work:\n");
-        for rule in rules {
-            text.push_str(&format!("- {rule}\n"));
-        }
-        text.push('\n');
-    }
-    text.push_str(
-        &stage
-            .instruction
-            .replace("{project}", project_id)
-            .replace("{objective}", objective),
-    );
-    text.push_str(&format!(
-        "\n\nRole: {}.",
-        format!("{:?}", stage.role).to_lowercase()
-    ));
-    for connector in &stage.connectors {
-        if connector.is_optional {
-            text.push_str(&format!(
-                "\nConnector {} (optional): if it is not available, {}.",
-                connector.id,
-                connector.fallback.trim_end_matches('.')
-            ));
-        } else {
-            text.push_str(&format!("\nConnector {} (required).", connector.id));
-        }
-    }
-    text
+    let filled = stage
+        .instruction
+        .replace("{project}", project_id)
+        .replace("{objective}", objective);
+    let body = if stage.instruction.contains("{objective}") {
+        filled
+    } else {
+        format!("Objective: {objective}\n\n{filled}")
+    };
+    graph::compose(rules, &body, stage.role, &stage.connectors)
 }
 
 pub fn builtin_summaries() -> Result<Vec<PlaybookSummary>, PlaybookError> {
-    Ok(load_builtin()?.iter().map(Playbook::summary).collect())
+    Ok(load_builtin()?
+        .iter()
+        .map(|playbook| playbook.summary(true))
+        .collect())
 }
 
 pub fn instantiate(

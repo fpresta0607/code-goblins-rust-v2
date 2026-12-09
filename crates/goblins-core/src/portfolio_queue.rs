@@ -3,6 +3,7 @@
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
     overlap::{Admission, Assignment, AssignmentChoice, Claim, MAX_CLAIMS, parse_claims},
+    playbooks::Graph,
     projects::validate_id,
     state::{Result, Schema, StateError, StateStore},
     tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
@@ -32,6 +33,7 @@ const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const MAX_DECLINE_NOTE_BYTES: usize = 512;
 pub(crate) const MAX_NODES: usize = 32;
 const MAX_RUNS: u32 = 16;
+pub(crate) const CHANGED_SINCE_SHOWN: &str = "the plan changed since it was shown; read it again";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -159,8 +161,13 @@ pub struct PlanProposal {
     pub chat_id: String,
     pub created_at_ms: i64,
     pub spec: PlanSpec,
+    pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
+}
+
+fn first_revision() -> u32 {
+    1
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,6 +176,8 @@ struct StoredProposal {
     chat_id: String,
     created_at_ms: i64,
     spec: PlanSpec,
+    #[serde(default = "first_revision")]
+    revision: u32,
 }
 
 /// The owner's one recorded answer to a proposal. It never changes afterwards.
@@ -208,6 +217,7 @@ pub struct ProposalSummary {
     pub title: String,
     pub node_count: usize,
     pub project_ids: BTreeSet<String>,
+    pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
 }
@@ -563,6 +573,7 @@ fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
         chat_id: stored.chat_id,
         created_at_ms: stored.created_at_ms,
         spec: stored.spec,
+        revision: stored.revision,
         status,
     })
 }
@@ -577,10 +588,14 @@ pub(crate) fn resolve_in(
     db: &Connection,
     id: &str,
     decision: &ProposalDecision,
+    shown_revision: Option<u32>,
     now: i64,
 ) -> Result<ProposalOutcome> {
     let mut proposal =
         load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+    if shown_revision.is_some_and(|revision| revision != proposal.revision) {
+        return Err(StateError::Conflict(CHANGED_SINCE_SHOWN.into()));
+    }
     match (&proposal.status, decision) {
         (ProposalStatus::Pending, ProposalDecision::Approve) => {
             db.execute(
@@ -623,6 +638,31 @@ pub(crate) fn resolve_in(
     Ok(ProposalOutcome { proposal, plan })
 }
 
+fn edited_proposal(
+    db: &Connection,
+    id: &str,
+    shown_revision: u32,
+    graph: &Graph,
+) -> Result<PlanProposal> {
+    crate::away::require_readable(db)?;
+    if crate::away::read_switch(db)?.away_stretch().is_some() {
+        return Err(invalid("a plan cannot be edited while Away is on"));
+    }
+    let mut proposal =
+        load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+    if proposal.status != ProposalStatus::Pending || proposal.revision != shown_revision {
+        return Err(StateError::Conflict(CHANGED_SINCE_SHOWN.into()));
+    }
+    let spec =
+        crate::playbooks::edited(&proposal.spec, graph).map_err(|refused| invalid(&refused.0))?;
+    if spec != proposal.spec {
+        validate(&spec)?;
+        proposal.spec = spec;
+        proposal.revision += 1;
+    }
+    Ok(proposal)
+}
+
 impl PortfolioQueue {
     pub async fn open(store: StateStore) -> Result<Self> {
         Ok(Self(store))
@@ -643,6 +683,7 @@ impl PortfolioQueue {
         if serde_json::to_vec(&spec)?.len() > MAX_PROPOSAL_BYTES {
             return Err(invalid("portfolio proposal exceeds 64 KiB"));
         }
+        let spec = self.as_the_owner_edited(id.clone(), spec).await?;
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
@@ -667,6 +708,7 @@ impl PortfolioQueue {
                     chat_id,
                     created_at_ms: clock.now_ms(),
                     spec,
+                    revision: first_revision(),
                 };
                 tx.execute(
                     "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
@@ -685,8 +727,81 @@ impl PortfolioQueue {
                     chat_id: stored.chat_id,
                     created_at_ms: stored.created_at_ms,
                     spec: stored.spec,
+                    revision: stored.revision,
                     status: ProposalStatus::Pending,
                 })
+            })
+            .await
+    }
+
+    async fn as_the_owner_edited(&self, id: String, spec: PlanSpec) -> Result<PlanSpec> {
+        self.0
+            .call(move |db, _| {
+                let proposed: Option<String> = db
+                    .query_row(
+                        "SELECT proposed FROM portfolio_proposal_edits_v1 WHERE proposal_id=?1",
+                        [&id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let is_repeat = match proposed {
+                    Some(proposed) => serde_json::from_str::<PlanSpec>(&proposed)? == spec,
+                    None => false,
+                };
+                Ok(match load_proposal(db, &id)? {
+                    Some(stored) if is_repeat => stored.spec,
+                    _ => spec,
+                })
+            })
+            .await
+    }
+
+    pub async fn edited(
+        &self,
+        id: String,
+        shown_revision: u32,
+        graph: Graph,
+    ) -> Result<PlanProposal> {
+        self.0
+            .call(move |db, _| edited_proposal(db, &id, shown_revision, &graph))
+            .await
+    }
+
+    pub async fn edit(
+        &self,
+        id: String,
+        shown_revision: u32,
+        graph: Graph,
+    ) -> Result<PlanProposal> {
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let stored =
+                    load_proposal(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+                let edited = edited_proposal(&tx, &id, shown_revision, &graph)?;
+                if edited.revision == stored.revision {
+                    return Ok(edited);
+                }
+                let body = serde_json::to_string(&StoredProposal {
+                    id: edited.id.clone(),
+                    chat_id: edited.chat_id.clone(),
+                    created_at_ms: edited.created_at_ms,
+                    spec: edited.spec.clone(),
+                    revision: edited.revision,
+                })?;
+                if body.len() > MAX_PROPOSAL_BYTES {
+                    return Err(invalid("the edited plan exceeds 64 KiB"));
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO portfolio_proposal_edits_v1(proposal_id,proposed,edited_at_ms) VALUES(?1,?2,?3)",
+                    params![id, serde_json::to_string(&stored.spec)?, clock.now_ms()],
+                )?;
+                tx.execute(
+                    "UPDATE portfolio_proposals_v1 SET body=?2 WHERE id=?1",
+                    params![id, body],
+                )?;
+                tx.commit()?;
+                Ok(edited)
             })
             .await
     }
@@ -694,7 +809,12 @@ impl PortfolioQueue {
     /// The owner's answer to a stored proposal. Approval admits exactly the
     /// stored plan in the transaction that records the answer; a decline admits
     /// nothing. An identical repeat returns the recorded outcome.
-    pub async fn resolve(&self, id: String, decision: ProposalDecision) -> Result<ProposalOutcome> {
+    pub async fn resolve(
+        &self,
+        id: String,
+        decision: ProposalDecision,
+        shown_revision: Option<u32>,
+    ) -> Result<ProposalOutcome> {
         if let ProposalDecision::Decline { note: Some(note) } = &decision
             && (note.trim().is_empty()
                 || note.len() > MAX_DECLINE_NOTE_BYTES
@@ -710,7 +830,7 @@ impl PortfolioQueue {
                 crate::away::require_readable(&tx)?;
                 let was_pending = load_proposal(&tx, &id)?
                     .is_some_and(|proposal| proposal.status == ProposalStatus::Pending);
-                let outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
+                let outcome = resolve_in(&tx, &id, &decision, shown_revision, clock.now_ms())?;
                 if was_pending {
                     crate::away::record_act(
                         &tx,
@@ -765,6 +885,7 @@ impl PortfolioQueue {
                             .iter()
                             .filter_map(|node| node.task["project_id"].as_str().map(str::to_owned))
                             .collect(),
+                        revision: proposal.revision,
                         status: proposal.status,
                     });
                 }

@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 30] = [
+const SCHEMAS: [&Schema; 31] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -88,6 +88,7 @@ const SCHEMAS: [&Schema; 30] = [
     &crate::questions::SCHEMA,
     &crate::mobile::SCHEMA,
     &crate::portfolio_queue::SCHEMA,
+    &crate::playbooks::SCHEMA,
     &crate::decision_model::SCHEMA,
     &crate::tasks::SCHEMA,
     &crate::tasks::LANDING_SCHEMA,
@@ -116,6 +117,8 @@ pub enum StateError {
     Closed,
     #[error("invalid state: {0}")]
     InvalidInput(String),
+    #[error("{0}")]
+    Conflict(String),
     #[error("worker authentication denied")]
     WorkerAuthentication,
     #[error("refusing an unrelated database")]
