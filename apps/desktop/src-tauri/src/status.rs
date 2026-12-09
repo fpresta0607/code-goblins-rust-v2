@@ -67,6 +67,13 @@ impl Problem {
     pub fn start_unconfirmed() -> Self {
         Self::new("start-unconfirmed", "The engine did not answer in time")
     }
+
+    pub fn launch_refused() -> Self {
+        Self::new(
+            "launch-refused",
+            "The engine did not give this window a launch code",
+        )
+    }
 }
 
 /// The packaged page must hold a block for every anchor the shell can show,
@@ -126,6 +133,7 @@ pub mod page {
                 Problem::start_failed(),
                 Problem::engine_exited(),
                 Problem::start_unconfirmed(),
+                Problem::launch_refused(),
             ] {
                 assert_offers_the_owner_a_way_on(page, &problem);
             }
