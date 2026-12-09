@@ -142,6 +142,8 @@ test("the tier names how the quest is checked, and is absent until the engine re
   assert.equal(detail(ready(QUEST_CHECKS)).tier, "Standard checking");
   assert.equal(detail(ready({ ...QUEST_CHECKS, tier: "critical" })).tier, "Critical checking");
   assert.equal(detail(UNAVAILABLE).tier, null);
+  assert.equal(detail(ready({ ...QUEST_CHECKS, tier: null, tier_note: "No checking tier was recorded" })).tier, "No checking tier was recorded");
+  assert.equal(detail(ready({ ...QUEST_CHECKS, tier: null })).tier, null);
 });
 
 test("while the engine does not report checks, a stage says so and a gate it ran is still its check", () => {

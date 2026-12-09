@@ -262,6 +262,12 @@ test("a rule with no count before it is read", () => {
   assert.equal(projectRuleSchema.parse({ ...questFixtures.RULES[0], previous_count: null }).previous_count, null);
 });
 
+test("a quest stored before tiers existed is read with no tier and the engine's note", () => {
+  const report = questChecksSchema.parse({ ...questFixtures.QUEST_CHECKS, tier: null, tier_note: "No checking tier was recorded" });
+  assert.equal(report.tier, null);
+  assert.equal(report.tier_note, "No checking tier was recorded");
+});
+
 test("a check run on work that is not committed yet is read without a commit", () => {
   const [check] = questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: undefined }] }])).stages[0].checks;
   assert.equal(check.result === "passed" ? check.commit : "not passed", undefined);

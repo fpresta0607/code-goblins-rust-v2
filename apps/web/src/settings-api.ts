@@ -306,7 +306,8 @@ export type QuestCheck = z.infer<typeof questCheckSchema>;
 
 export const questChecksSchema = z
   .object({
-    tier: checkingTierSchema,
+    tier: checkingTierSchema.nullable(),
+    tier_note: z.string().min(1).optional(),
     stages: z.array(
       z.object({
         step_id: id,
