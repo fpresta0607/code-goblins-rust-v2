@@ -125,6 +125,12 @@ pub struct ShipRecord {
     pub created_at_ms: i64,
     pub fence: u64,
 }
+pub(crate) fn gh_command(cwd: &Path) -> Command {
+    let mut command = Command::new("gh");
+    command.current_dir(cwd);
+    command
+}
+
 pub struct GateService {
     store: StateStore,
     sessions: Arc<SessionService>,
@@ -616,13 +622,7 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let existing = run_read(
-            Command::new("gh").current_dir(cwd).args([
-                "pr",
-                "view",
-                branch,
-                "--json",
-                "url,headRefOid",
-            ]),
+            gh_command(cwd).args(["pr", "view", branch, "--json", "url,headRefOid"]),
             64 * 1024,
             Duration::from_secs(30),
         )
