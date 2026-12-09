@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{
         Arc,
@@ -15,9 +16,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
-const APPLICATION_ID: i64 = 0x47424832;
+pub(crate) const APPLICATION_ID: i64 = 0x47424832;
 
 pub(crate) struct Schema {
     pub(crate) module: &'static str,
@@ -151,6 +152,7 @@ pub struct StateStore {
     sender: mpsc::Sender<Job>,
     steps: Arc<AtomicU64>,
     rows_written: Arc<AtomicU64>,
+    closed: watch::Receiver<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +177,7 @@ impl StateStore {
         let counted = steps.clone();
         let rows_written = Arc::new(AtomicU64::new(0));
         let written = rows_written.clone();
+        let (close, closed) = watch::channel(false);
         std::thread::Builder::new()
             .name("goblins-state-writer".into())
             .spawn(move || {
@@ -204,13 +207,23 @@ impl StateStore {
                     job(&mut connection, clock.as_ref());
                     written.store(connection.total_changes(), Ordering::Relaxed);
                 }
+                drop(connection);
+                let _ = close.send(true);
             })?;
         receive_ready.recv().map_err(|_| StateError::Closed)??;
         Ok(Self {
             sender,
             steps,
             rows_written,
+            closed,
         })
+    }
+
+    pub fn when_closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut closed = self.closed.clone();
+        async move {
+            let _ = closed.wait_for(|closed| *closed).await;
+        }
     }
 
     pub fn steps(&self) -> u64 {
@@ -253,6 +266,55 @@ impl StateStore {
             }).collect()
         }).await
     }
+}
+
+fn every_schema() -> impl Iterator<Item = &'static Schema> {
+    std::iter::once(&SESSIONS).chain(SCHEMAS)
+}
+
+pub(crate) fn known_version(module: &str) -> Option<usize> {
+    every_schema()
+        .find(|schema| schema.module == module)
+        .map(|schema| schema.migrations.len())
+}
+
+pub(crate) fn recorded_versions(connection: &Connection) -> Result<BTreeMap<String, i64>> {
+    every_schema()
+        .map(|schema| Ok((schema.module.to_owned(), recorded(connection, schema)?)))
+        .collect()
+}
+
+fn recorded(connection: &Connection, schema: &Schema) -> Result<i64> {
+    if schema.module == SESSIONS.module {
+        return Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?);
+    }
+    let table = format!("{}_schema", schema.module);
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [&table],
+        |row| row.get(0),
+    )?;
+    if !present {
+        return Ok(0);
+    }
+    Ok(connection
+        .query_row(
+            &format!("SELECT version FROM {table} WHERE singleton=1"),
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+pub(crate) fn is_engine_database(connection: &Connection) -> Result<bool> {
+    let application_id: i64 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    Ok(application_id == APPLICATION_ID)
+}
+
+pub(crate) fn migrate_at(path: &Path) -> Result<()> {
+    initialize(path).map(drop)
 }
 
 fn pending(schema: &Schema, recorded: i64) -> Result<&'static [&'static str]> {
@@ -367,7 +429,6 @@ fn initialize(path: &Path) -> Result<Connection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     const FIXTURE: Schema = Schema {
         module: "fixture",
@@ -390,10 +451,6 @@ mod tests {
         "task_checks",
     ];
     const TABLES_MIGRATE_CREATES_FOR_VERSIONS: usize = 1;
-
-    fn every_schema() -> impl Iterator<Item = &'static Schema> {
-        std::iter::once(&SESSIONS).chain(SCHEMAS)
-    }
 
     fn recorded_version(connection: &Connection, schema: &Schema) -> i64 {
         if schema.module == SESSIONS.module {

@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod away;
+pub mod backup;
 mod ceo_playbook;
 pub mod ceo_wake;
 pub mod child_process;
