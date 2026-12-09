@@ -846,6 +846,9 @@ async fn run_case(name: &str, root: PathBuf) {
             )
             .await
         }
+        "test_the_update_waits_while_the_task_is_not_ready" => {
+            Box::pin(the_update_waits_while_the_task_is_not_ready(fixture)).await
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
@@ -2236,6 +2239,38 @@ async fn a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files(
     );
 }
 
+async fn the_update_waits_while_the_task_is_not_ready(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    let source = fixture.source.clone();
+    fs::write(source.join("README.md"), "upstream\n").unwrap();
+    git(&source, &["commit", "--quiet", "-am", "Upstream change"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-notes").await;
+    let updating = fixture
+        .ticked_until("land-notes", EntryState::Updating)
+        .await;
+    fixture
+        .database()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','repairing') WHERE id='task'",
+            [],
+        )
+        .unwrap();
+
+    fixture.tick().await;
+    let waiting = fixture.tasks.landing("land-notes").await.unwrap();
+
+    assert_eq!(waiting.state, EntryState::Updating);
+    assert_eq!(waiting.head, updating.head);
+    assert!(
+        waiting
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("no longer ready")),
+        "{waiting:?}"
+    );
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2387,6 +2422,11 @@ fn test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update() {
 #[test]
 fn test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files() {
     isolated_case("test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files");
+}
+
+#[test]
+fn test_the_update_waits_while_the_task_is_not_ready() {
+    isolated_case("test_the_update_waits_while_the_task_is_not_ready");
 }
 
 #[test]

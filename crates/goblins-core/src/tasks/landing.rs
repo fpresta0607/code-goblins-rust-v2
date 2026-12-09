@@ -1549,6 +1549,12 @@ impl TaskService {
                 }
             }
             Due::Update => {
+                let _guard = self.operations.lock().await;
+                let task = self.load(&entry.task_id).await?;
+                ensure!(
+                    task.record.state == TaskState::Ready,
+                    "the task is no longer ready, so its worktree is not merged while a stage may run there"
+                );
                 let request = UpdateRequest {
                     operation_id: entry.operation("update"),
                     expected_head: entry
