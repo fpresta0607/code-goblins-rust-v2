@@ -10,7 +10,8 @@ const cases: [string, string, boolean, boolean, SendKeyKind][] = [
   ["typed text with no turn running sends", "hello", false, false, "send"],
   ["typed text goes into the running turn when the engine offers it", "also cover the expired case", true, true, "now"],
   ["a command is run, never sent into the turn", "!cargo test", true, true, "run"],
-  ["a command with no turn running is run", " !ls", false, false, "run"],
+  ["a command with no turn running is run", "!ls", false, false, "run"],
+  ["a mark after a space is sent as a message", " !ls", false, false, "send"],
   ["the mark alone already shows the run key", "!", true, false, "run"],
 ];
 

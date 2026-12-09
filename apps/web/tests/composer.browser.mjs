@@ -42,6 +42,9 @@ const pipChat = {
   live_steering: { turn_id: pipTurn.id, available: true, operations: [] },
 };
 fixture.chats.push(ceoChat, pipChat);
+fixture.turnEvents.set(pipTurn.id, [
+  { seq: 1, turn_id: pipTurn.id, kind: "message", text: ["Which first?", "```goblin-ui", JSON.stringify({ version: 1, kind: "choice", title: "Next step", options: ["Rerun the suite", "!rm -rf build"] }), "```"].join("\n"), data: {}, created_at_ms: 1 },
+]);
 fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
 fixture.tasks.push({
   id: "login-quest",
@@ -285,6 +288,11 @@ try {
   assert.equal(posts("/queue").length + posts("/steer").length, messagesBeforeShell, "a command never reaches the goblin");
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
   await dockField.fill("!git status");
+  await pipTile.getByRole("group", { name: "Next step", exact: true }).getByRole("button", { name: "!rm -rf build", exact: true }).click();
+  await expect(pipField).toHaveValue(/!rm -rf build$/);
+  await expect(pipTile.getByRole("button", { name: "Send now", exact: true }), "words a goblin offered are a message, never a command").toBeVisible();
+  await expect(run).toHaveCount(0);
+  await pipField.fill("");
   await expect(ceo.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
   await dockField.press("Enter");
   await terminal.getByText("Starting", { exact: true }).waitFor();

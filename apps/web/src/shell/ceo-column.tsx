@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { draftWith } from "../shell-command";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { joinClasses } from "../ui/join-classes";
 import { stepTextZoom } from "../text-zoom";
@@ -64,10 +65,10 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
         pointsToCards={false}
         shows={shown}
         onAskAboutShow={(text) => {
-          session.setDraft(session.draft ? `${session.draft}\n${text}` : text);
+          session.setDraft(draftWith(session.draft, text));
           dockRef.current?.querySelector("textarea")?.focus();
         }}
-        onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
+        onPickChoice={(option) => session.setDraft(draftWith(session.draft, option))}
         trailing={
           <>
             {session.queued.map((message) => (
