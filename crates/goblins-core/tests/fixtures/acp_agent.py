@@ -16,6 +16,26 @@ def update(session_id, text):
     send(method='session/update', params={'sessionId': session_id, 'update': {
         'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}})
 
+def show_work(session_id):
+    import base64
+    def emit(tag, **fields):
+        send(method='session/update', params={'sessionId': session_id, 'update': dict(sessionUpdate=tag, **fields)})
+    def image(mime, data):
+        return {'type': 'image', 'mimeType': mime, 'data': base64.b64encode(data).decode()}
+    png = b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR' + (64).to_bytes(4, 'big') + (32).to_bytes(4, 'big') + bytes([8, 2, 0, 0, 0, 0, 0, 0, 0])
+    jpeg = bytes([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]) + (48).to_bytes(2, 'big') + (96).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
+    emit('plan', entries=[{'content': 'Read the notes', 'priority': 'high', 'status': 'completed'},
+                          {'content': 'Draw the\nsign-in page', 'priority': 'high', 'status': 'in_progress'},
+                          {'content': 'Check it', 'priority': 'low', 'status': 'pending'}])
+    emit('plan', entries=[{'content': 'A second plan', 'priority': 'low', 'status': 'pending'}])
+    emit('tool_call', toolCallId='draw', title='Draw the\tsign-in page', kind='other', status='in_progress')
+    emit('tool_call_update', toolCallId='draw', status='completed',
+         content=[{'type': 'content', 'content': image('image/png', png)}])
+    emit('agent_message_chunk', content=image('image/jpeg', jpeg))
+    emit('agent_message_chunk', content=image('image/gif', b'GIF89a\x01\x00\x01\x00'))
+    emit('agent_message_chunk', content=image('image/png', b'<svg xmlns="http://www.w3.org/2000/svg"/>'))
+    emit('tool_call', toolCallId='check', title='Check the page', kind='read', status='in_progress')
+
 mode = sys.argv[1]
 configured = mode.startswith('config-')
 model = 'preset'
@@ -194,6 +214,8 @@ if mode == 'task':
             pointer = ' The .git pointer was kept.'
     answers = {'plan': 'Plan: follow the instruction.', 'implement': 'Done.' + pointer, 'repair': 'Repaired.',
                'review': json.dumps({'verdict': 'approved', 'summary': 'The change does what was asked.', 'findings': []})}
+    if re.search('^' + stage + r' shows its work$', text, re.M):
+        show_work('task-session')
     update('task-session', answers[stage])
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
@@ -201,6 +223,14 @@ if mode == 'task':
 reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''
+    sys.exit(0)
+
+if mode == 'shows':
+    reply(read('session/new'), sessionId='saved-acp')
+    prompt = read('session/prompt')
+    show_work('saved-acp')
+    update('saved-acp', 'Drew the page.')
+    reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
 if mode == 'attack':

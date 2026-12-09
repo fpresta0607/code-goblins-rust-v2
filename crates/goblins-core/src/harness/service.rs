@@ -83,6 +83,12 @@ struct StoredTurn {
     #[serde(default)]
     usage: Option<ChatUsage>,
     #[serde(default)]
+    activity: Option<ChatActivity>,
+    #[serde(default)]
+    has_shown_plan: bool,
+    #[serde(default)]
+    pictures_shown: usize,
+    #[serde(default)]
     program: Option<PathBuf>,
 }
 
@@ -698,6 +704,9 @@ impl ChatService {
             },
             cancel_operation: None,
             usage: None,
+            activity: None,
+            has_shown_plan: false,
+            pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
         };
         chat.updated_at_ms = now;
@@ -855,6 +864,9 @@ impl ChatService {
             },
             cancel_operation: None,
             usage: None,
+            activity: None,
+            has_shown_plan: false,
+            pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
         };
         chat.updated_at_ms = now;
@@ -1449,6 +1461,40 @@ impl ChatService {
             }
             turn.usage = Some(usage);
         }
+        let activity_path = turn.directory.join(super::ACTIVITY_FILE);
+        if activity_path.exists() {
+            let activity: ChatActivity = wrapper::read_private(&activity_path, 4096)?;
+            if activity.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "activity report belongs to another turn".into(),
+                ));
+            }
+            turn.activity = Some(activity);
+        }
+        let plan_path = turn.directory.join(super::PLAN_FILE);
+        if !turn.has_shown_plan && plan_path.exists() {
+            let plan: PlanReport = wrapper::read_private(&plan_path, 4096)?;
+            if plan.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "plan report belongs to another turn".into(),
+                ));
+            }
+            crate::shows::show_plan(&self.store, chat_id, plan).await?;
+            turn.has_shown_plan = true;
+        }
+        while turn.pictures_shown < crate::shows::POLICY.turn_pictures {
+            let number = turn.pictures_shown + 1;
+            let path = turn
+                .directory
+                .join(format!("{}{number}", super::PICTURE_FILE));
+            if !path.exists() {
+                break;
+            }
+            let bytes = wrapper::read_private_bytes(&path, crate::shows::POLICY.picture_bytes)?;
+            crate::shows::show_picture(&self.store, chat_id, &turn.record.id, number, bytes)
+                .await?;
+            turn.pictures_shown = number;
+        }
         let failure_path = turn.directory.join(super::FAILURE_FILE);
         if turn.record.failure.is_none() && failure_path.exists() {
             let report: crate::agents::TurnFailureReport =
@@ -1658,6 +1704,10 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         None
     };
     let usage = executions.iter().rev().find_map(|turn| turn.usage.clone());
+    let activity = executions
+        .iter()
+        .rev()
+        .find_map(|turn| turn.activity.clone());
     let turns = executions.into_iter().map(|turn| turn.record).collect();
     let takeovers = load_takeovers(store, &chat.spec.id)
         .await?
@@ -1677,6 +1727,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         cwd: chat.spec.cwd,
         model: chat.spec.model,
         usage,
+        activity,
         turns,
         takeovers,
         message_queue,

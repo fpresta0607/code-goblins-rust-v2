@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 27] = [
+const SCHEMAS: [&Schema; 28] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -95,6 +95,7 @@ const SCHEMAS: [&Schema; 27] = [
     &crate::task_messages::SCHEMA,
     &crate::orchestration::SCHEMA,
     &crate::ceo_wake::SCHEMA,
+    &crate::shows::SCHEMA,
     &crate::speech::SCHEMA,
     &crate::workflow::SCHEMA,
 ];
@@ -562,7 +563,6 @@ mod tests {
             )
             .unwrap();
         let made = row_counts(&made_the_old_way);
-
         let kept = |counts: BTreeMap<String, i64>| -> BTreeMap<String, i64> {
             counts
                 .into_iter()
