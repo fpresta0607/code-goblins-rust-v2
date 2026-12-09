@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
+import { BrowserSection } from "./browser-section";
 import { CardsSection } from "./cards-section";
 import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
 import { ConnectionsSection } from "./connections-section";
 import { ControlsSection } from "./controls-section";
+import { FilesSection } from "./files-section";
 import { FramesSection } from "./frames-section";
+import { GitSection } from "./git-section";
 import { GoblinsSection } from "./goblins-section";
 import { FirstLaunchScene } from "./first-launch-scene";
 import { HomeScene } from "./home-scene";
@@ -83,7 +86,10 @@ export function Gallery() {
       </GallerySection>
       <SettingsSection />
       <TerminalSection />
+      <BrowserSection />
       <ConnectionsSection />
+      <FilesSection />
+      <GitSection />
     </div>
   );
 }

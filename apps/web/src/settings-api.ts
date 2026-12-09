@@ -297,8 +297,14 @@ const questCheckSchema = z.discriminatedUnion("result", [
   z.object({
     ...checkFields,
     result: z.enum(["passed", "failed"]),
-    commit,
-    evidence: z.object({ receipt_id: id, command: z.array(z.string()).min(1).optional(), output: z.string().optional(), findings: z.array(z.string().min(1)) }),
+    commit: commit.optional(),
+    evidence: z.object({
+      receipt_id: id,
+      command: z.array(z.string()).min(1).optional(),
+      output: z.string().optional(),
+      findings: z.array(z.string().min(1)),
+      decisions_needed: z.array(z.object({ kind: z.enum(["rules_file", "fixed_file"]), path: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) })).optional(),
+    }),
   }),
   z.object({ ...checkFields, result: z.literal("not_run") }),
 ]);
@@ -306,7 +312,8 @@ export type QuestCheck = z.infer<typeof questCheckSchema>;
 
 export const questChecksSchema = z
   .object({
-    tier: checkingTierSchema,
+    tier: checkingTierSchema.nullable(),
+    tier_note: z.string().min(1).optional(),
     stages: z.array(
       z.object({
         step_id: id,
@@ -329,7 +336,7 @@ export const projectRuleSchema = z.object({
   id,
   name: z.string().min(1),
   count: z.number().int().min(0),
-  previous_count: z.number().int().min(0),
+  previous_count: z.number().int().min(0).nullable(),
 });
 export type ProjectRule = z.infer<typeof projectRuleSchema>;
 
@@ -364,6 +371,7 @@ export const projectSchema = z.object({ id, name: z.string().min(1) });
 export type ProjectRef = z.infer<typeof projectSchema>;
 
 export const projectFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kind: z.literal("file") })), truncated: z.boolean() });
+export type ProjectFileList = { paths: readonly string[]; isTruncated: boolean };
 
 export const gateReceiptSchema = z.object({
   id,
@@ -395,6 +403,72 @@ export const questPlanSchema = z.object({
 });
 export type QuestPlan = z.infer<typeof questPlanSchema>;
 
+export const awaySwitchSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("off") }),
+  z.object({ state: z.literal("on") }),
+  z.object({ state: z.literal("turning_off") }),
+  z.object({ state: z.literal("unreadable") }),
+]);
+export type AwaySwitch = z.infer<typeof awaySwitchSchema>;
+
+export const awayStatusSchema = z.object({ switch: awaySwitchSchema, last_report: id.nullable() });
+export type AwayStatus = z.infer<typeof awayStatusSchema>;
+
+const awayTaskSchema = z.object({ task_id: id, title: z.string(), project_id: id, state: z.string().min(1) });
+export type AwayTask = z.infer<typeof awayTaskSchema>;
+
+const awayDecisionSchema = z.object({
+  seq: z.number().int().positive(),
+  changed_to: z.string().min(1).nullable().optional(),
+  record: z.object({
+    outcome: z.literal("decided"),
+    question: z.string().min(1),
+    options: z.array(z.string()),
+    decided: z.string().min(1),
+    evidence: z.string(),
+    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal"]) }),
+    task_id: id.nullable(),
+  }),
+});
+export type AwayDecision = z.infer<typeof awayDecisionSchema>;
+
+const awayActSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("answered_question"), project_id: id }),
+  z.object({ kind: z.literal("resolved_proposal"), decision: z.enum(["approved", "declined"]) }),
+  z.object({ kind: z.literal("delivery"), operation: z.string().min(1), project_id: id }),
+]);
+export type AwayAct = z.infer<typeof awayActSchema>;
+
+const ownersReasonSchema = z.enum(["credentials", "sign_in", "spend_refused", "updating_goblins", "tool_refused", "deletes_data_without_verified_backup"]);
+export type OwnersReason = z.infer<typeof ownersReasonSchema>;
+
+const awayNeedSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("question"), project_id: id, question_id: id, prompt: z.string().min(1) }),
+  z.object({ kind: z.literal("proposal"), proposal_id: id, title: z.string().min(1) }),
+  z.object({ kind: z.literal("step"), seq: z.number().int().positive(), what: z.string().min(1), why: ownersReasonSchema }),
+  z.object({ kind: z.literal("landing"), task_id: id, title: z.string(), project_id: id }),
+  z.object({ kind: z.literal("permission"), chat_id: id, request_id: id, title: z.string().min(1) }),
+  z.object({ kind: z.literal("connector_approval"), project_id: id, server_id: id, operation_id: id, tool: z.string().min(1) }),
+]);
+export type AwayNeed = z.infer<typeof awayNeedSchema>;
+
+export const awayReportSchema = z.object({
+  stretch: z.object({ id, since_ms: timestamp }),
+  ending: z.object({ ended_at_ms: timestamp }),
+  is_reset: z.boolean(),
+  finished: z.array(awayTaskSchema),
+  decided_for_owner: z.array(awayDecisionSchema),
+  decided_for_goblins: z.array(awayDecisionSchema),
+  done_through_owner_api: z.array(awayActSchema),
+  needs_owner: z.array(awayNeedSchema),
+  under_way: z.array(awayTaskSchema),
+  notes: z.array(z.string().min(1)),
+});
+export type AwayReport = z.infer<typeof awayReportSchema>;
+
+export const awayChangeSchema = z.object({ decision_seq: z.number().int().positive(), text: z.string().min(1) });
+export type AwayChange = z.infer<typeof awayChangeSchema>;
+
 function parse<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
   const result = schema.safeParse(value);
   // The payload is left out of the message: it is not known to be free of secrets.
@@ -413,6 +487,10 @@ export function createSettingsClient(token: string) {
   const read = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, signal?: AbortSignal) =>
     parse(schema, await request(path, undefined, signal));
   const write = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, body: unknown) => parse(schema, await request(path, body));
+  const projectFileList = async (projectId: string, signal?: AbortSignal): Promise<ProjectFileList> => {
+    const list = await read(projectFilesSchema, `/projects/${segment(projectId)}/files`, signal);
+    return { paths: list.files.map((file) => file.path), isTruncated: list.truncated };
+  };
 
   return {
     /** Proposed. GET /v2/updates */
@@ -501,8 +579,15 @@ export function createSettingsClient(token: string) {
       (await read(z.object({ document: z.object({ mcp_servers: z.array(connectorSchema) }) }), "/catalog", signal)).document.mcp_servers,
     /** Exists. GET /v2/projects */
     projects: async (signal?: AbortSignal) => (await read(z.object({ projects: z.array(projectSchema) }), "/projects", signal)).projects,
-    projectFiles: async (projectId: string, signal?: AbortSignal) =>
-      (await read(projectFilesSchema, `/projects/${segment(projectId)}/files`, signal)).files.map((file) => file.path),
+    projectFiles: async (projectId: string, signal?: AbortSignal) => (await projectFileList(projectId, signal)).paths,
+    projectFileList,
+
+    away: (signal?: AbortSignal) => read(awayStatusSchema, "/away", signal),
+    turnAwayOn: async () => (await write(z.object({ away: awaySwitchSchema }), "/away/on", {})).away,
+    turnAwayOff: async () => (await write(z.object({ away: awaySwitchSchema }), "/away/off", {})).away,
+    awayReport: async (stretchId: string, signal?: AbortSignal) =>
+      (await read(z.object({ report: awayReportSchema }), `/away/report?stretch_id=${segment(stretchId)}`, signal)).report,
+    changeAwayDecision: async (seq: number, text: string) => (await write(z.object({ change: awayChangeSchema }), `/away/decisions/${seq}/change`, { text })).change,
   };
 }
 export type SettingsClient = ReturnType<typeof createSettingsClient>;

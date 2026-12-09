@@ -59,7 +59,7 @@ close_shell() {
   pid=""
 }
 launch_shell
-capture_window '^Code Goblins.*[Dd]isconnected' "$SCREENSHOT"
+capture_window '^Code Goblins \| Herdr Core [0-9.]+ is not installed$' "$SCREENSHOT"
 test ! -e "$GOBLINS_STATE_DIR/connection.json"
 printf '%s\n' 'Visible offline native window and nonblank capture verified.'
 close_shell

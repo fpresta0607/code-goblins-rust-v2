@@ -23,11 +23,12 @@ type StreamBlockViewProps = {
   block: StreamBlock;
   pointsToCards: boolean;
   onPickChoice?: (option: string) => void;
+  onOpenFile?: (path: string) => void;
 };
 
 /** One block of the stream, for the CEO and every goblin alike. */
-export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBlockViewProps) {
-  const { decisions, openCommandCenter } = useShell();
+export function StreamBlockView({ block, pointsToCards, onPickChoice, onOpenFile }: StreamBlockViewProps) {
+  const { waitingCount, openCommandCenter } = useShell();
   switch (block.kind) {
     case "user":
       return <UserMessage>{block.text}</UserMessage>;
@@ -38,7 +39,7 @@ export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBl
     case "attachment":
       return <StreamNote icon={block.attachment.icon} text={block.attachment.label} detail={block.attachment.detail || undefined} />;
     case "artifact":
-      return <Artifact widget={block.widget} onPickChoice={onPickChoice} />;
+      return <Artifact widget={block.widget} onPickChoice={onPickChoice} onOpenFile={onOpenFile} />;
     case "tools":
       return (
         <div className="grid grid-cols-1 gap-1">
@@ -74,7 +75,7 @@ export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBl
       if (!pointsToCards) return null;
       return (
         <div>
-          <Keycap icon="inbox" count={decisions.queue.length || undefined} onClick={openCommandCenter}>
+          <Keycap icon="inbox" count={waitingCount || undefined} onClick={openCommandCenter}>
             Command Center
           </Keycap>
         </div>

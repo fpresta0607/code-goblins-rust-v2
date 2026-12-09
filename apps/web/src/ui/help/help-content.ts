@@ -42,8 +42,8 @@ export const IDEAS = [
     id: "away",
     icon: "moon",
     name: "Away",
-    detail: "the mode for when you step out",
-    text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.",
+    detail: "the CEO decides while you are out",
+    text: "Turn on Away when you step out, and the CEO decides what it may without asking you. When you turn it off, its report lists each decision, and you can change any of them.",
     press: "Turn on",
   },
 ] as const satisfies readonly Idea[];
@@ -73,10 +73,12 @@ export const HELP_STARTS: readonly HelpStart[] = [
 /** The keys worth knowing. */
 export const HELP_KEYS: readonly HelpKey[] = [
   { keys: ["Ctrl", "K"], label: "Open anything" },
+  { keys: ["Alt", "Shift", "Arrows"], label: "Swap tiles" },
   { keys: ["Shift", "Tab"], label: "Ask first or Away" },
   { keys: ["Enter"], label: "Send" },
   { keys: ["Ctrl", "Enter"], label: "Send now" },
   { keys: ["Esc"], label: "Stop a goblin" },
   { keys: ["Up"], label: "Earlier messages" },
-  { keys: ["@"], label: "Mention files" },
+  { keys: ["@"], label: "Mention goblins or files" },
+  { keys: ["F8"], label: "Leave a page you drive" },
 ];

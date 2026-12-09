@@ -3,6 +3,7 @@
 // provider, engine or Herdr daemon is involved.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -22,7 +23,105 @@ const UNSERVED_ROUTES = [
   /^\/v2\/chats\/[^/]+\/compact$/,
   /^\/v2\/tasks\/[^/]+\/checks$/,
   /^\/v2\/projects\/[^/]+\/rules$/,
+  /^\/v2\/projects\/[^/]+\/history(\/|$)/,
+  /^\/v2\/projects\/[^/]+\/permissions$/,
+  /^\/v2\/projects\/[^/]+\/notes$/,
+  /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
+  /^\/v2\/browsers(\/|$)/,
 ];
+const README = "# Atlas\n\nA local project connected to Goblins.\n";
+const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
+const PAGE_SIZE = { width: 800, height: 500 };
+const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=";
+const digestOf = (content) => createHash("sha256").update(content).digest("hex");
+
+const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
+const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
+const awayUnreadable = (reason) => `Away's switch cannot be read (${reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal`;
+
+export function awayStretch(id, sinceMs = Date.now()) {
+  return { id, since_ms: sinceMs, turned_on_by: { by: "owner_api" } };
+}
+
+export function sampleAwayReport() {
+  const decision = (seq, question, decided, options, evidence, subject, taskId) => ({
+    seq,
+    stretch_id: "away-sample",
+    request_id: `decision-${seq}`,
+    recorded_at_ms: Date.now(),
+    record: { outcome: "decided", question, options, decided, evidence, subject, task_id: taskId },
+    change: `/v2/away/decisions/${seq}/change`,
+  });
+  return {
+    finished: [{ task_id: "login-quest", title: "Login tests", project_id: "atlas", state: "ready" }],
+    decided_for_owner: [decision(4, "Which schema?", "v2", ["v1", "v2"], "v2 keeps the old readers working.", { kind: "choice" }, null)],
+    decided_for_goblins: [
+      decision(5, "Retry the flaky checkout test?", "retry twice", ["retry twice", "quarantine"], "It failed 1 run in 12.", { kind: "goblin_question", project_id: "atlas", question_id: "retry" }, "login-quest"),
+    ],
+    done_through_owner_api: [{ kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" }],
+    needs_owner: [
+      { kind: "step", seq: 6, what: "Sign in to the registry", why: "sign_in", card: { project_id: "atlas", question_id: "away-6" } },
+      { kind: "landing", task_id: "login-quest", title: "Login tests", project_id: "atlas" },
+    ],
+    under_way: [{ task_id: "docs-update", title: "Docs update", project_id: "studio", state: "implementing" }],
+  };
+}
+
+function createAway() {
+  const away = {
+    switch: { state: "off" },
+    staleSwitch: null,
+    openStretch: null,
+    lastReport: null,
+    reports: new Map(),
+    changes: new Map(),
+    nextReport: {},
+    awayForMs: null,
+    stretches: 0,
+    save(stretch, isReset) {
+      const endedAt = away.awayForMs === null ? Date.now() : stretch.since_ms + away.awayForMs;
+      const report = {
+        stretch,
+        ending: { ended_at_ms: endedAt, turned_off_by: { by: "owner_api" } },
+        is_reset: isReset,
+        finished: [],
+        decided_for_owner: [],
+        decided_for_goblins: [],
+        done_through_owner_api: [],
+        spent: AWAY_SPENT,
+        needs_owner: [],
+        under_way: [],
+        notes: [],
+        saved_at_ms: endedAt,
+        ...away.nextReport,
+      };
+      away.reports.set(stretch.id, report);
+      away.lastReport = stretch.id;
+    },
+    turnOn() {
+      const current = away.switch;
+      if (current.state === "turning_off") return AWAY_REFUSED_WHILE_SAVING;
+      if (current.state === "unreadable") return awayUnreadable(current.reason);
+      if (current.state === "off") {
+        away.stretches += 1;
+        away.openStretch = awayStretch(`away-${away.stretches}`);
+        away.switch = { state: "on", stretch: away.openStretch };
+      }
+      return null;
+    },
+    turnOff() {
+      const current = away.switch;
+      if (current.state === "on" || current.state === "turning_off") away.save(current.stretch, false);
+      else if (current.state === "unreadable" && away.openStretch) away.save(away.openStretch, true);
+      away.switch = { state: "off" };
+      away.openStretch = null;
+    },
+    decision(seq) {
+      return [...away.reports.values()].flatMap((report) => [...report.decided_for_owner, ...report.decided_for_goblins]).find((decided) => decided.seq === seq);
+    },
+  };
+  return away;
+}
 
 export function isUnservedRoute(address) {
   if (!URL.canParse(address)) return false;
@@ -316,6 +415,7 @@ export function createFixtureController() {
     isScriptingTurns: false,
     proposals: [],
     proposalSpecs: new Map(),
+    isServingRevisions: false,
     plans: [],
     wake: { pending_id: null, is_enqueued: false, last_error: null },
     registry: [],
@@ -326,8 +426,34 @@ export function createFixtureController() {
     questChecks: new Map(),
     rules: new Map(),
     isServingFiles: true,
+    away: createAway(),
+    projectFiles: new Map(),
+    fileContents: new Map(),
+    fileRefusals: new Map(),
+    pictures: new Map(),
+    changes: new Map(),
+    history: new Map(),
+    commitDiffs: new Map(),
+    editing: new Map(),
+    notes: new Map(),
+    browsers: null,
+    browserSockets: [],
+    browserMessages: [],
+    sendBrowserFrame,
+    grantBrowser,
     install,
   };
+  function sendBrowserFrame(socket, frame = SAMPLE_PAGE) {
+    if (socket.isAwaitingAck) return false;
+    socket.isAwaitingAck = true;
+    socket.framesSent += 1;
+    socket.ws.send(frame);
+    return true;
+  }
+  function grantBrowser(socket, change = {}) {
+    socket.isOwner = true;
+    socket.ws.send(JSON.stringify({ type: "driver", ...socket.browser.driver, who: "owner", tool: null, ...change }));
+  }
   async function install(page) {
     await page.routeWebSocket(
       /ws:\/\/127\.0\.0\.1:49000\/v2\/sessions\/[^/]+\/terminal\/ws/,
@@ -347,6 +473,36 @@ export function createFixtureController() {
         );
       },
     );
+    await page.routeWebSocket(/ws:\/\/127\.0\.0\.1:49000\/v2\/browsers\/[^/]+\/ws/, (ws) => {
+      const id = decodeURIComponent(new URL(ws.url()).pathname.split("/")[3]);
+      const browser = fixture.browsers.get(id);
+      const socket = { id, ws, browser, url: ws.url(), isAwaitingAck: false, isOwner: false, isClosed: false, framesSent: 0 };
+      fixture.browserSockets.push(socket);
+      ws.onMessage((data) => {
+        const message = JSON.parse(String(data));
+        fixture.browserMessages.push({ id, isOwner: socket.isOwner, isAwaitingAck: socket.isAwaitingAck, ...message });
+        if (message.type === "ack") socket.isAwaitingAck = false;
+        if (message.type === "take" && browser.grantsControl) grantBrowser(socket);
+        if (message.type === "release") {
+          socket.isOwner = false;
+          ws.send(JSON.stringify({ type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }));
+        }
+        if (message.type === "open" && new URL(message.address).origin === origin) {
+          ws.send(JSON.stringify({ type: "refused", address: message.address, reason: "The engine's own address does not open here" }));
+        } else if (message.type === "open") {
+          ws.send(JSON.stringify({ type: "page", address: message.address }));
+          sendBrowserFrame(socket);
+        }
+      });
+      ws.onClose(() => {
+        socket.isClosed = true;
+      });
+      ws.send(JSON.stringify({ type: "ready", ...PAGE_SIZE }));
+      ws.send(JSON.stringify({ type: "page", address: browser.address }));
+      ws.send(JSON.stringify({ type: "driver", ...browser.driver }));
+      sendBrowserFrame(socket);
+      if (browser.closeReason) ws.send(JSON.stringify({ type: "closed", reason: browser.closeReason }));
+    });
     await page.route("http://localhost:3000/**", (route) =>
       route.fulfill({
         contentType: "text/html",
@@ -416,7 +572,20 @@ export function createFixtureController() {
           fixture.permissionChoice = body;
           value = {decision: body, provider_execution_confirmed: false};
         }
-        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST") {
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts[5] === "revise" && method === "POST" && fixture.isServingRevisions) {
+          const summary = fixture.proposals.find(p => p.id === parts[4]);
+          assert.ok(summary, "only a listed proposal can be sent back");
+          assert.deepEqual(Object.keys(body).sort(), ["notes", "operation_id", "revision"], "notes travel with the revision they were made on");
+          if (summary.state !== "pending" || body.revision !== summary.revision) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "the proposal changed since it was shown" } });
+            return;
+          }
+          summary.state = "revising";
+          summary.resolved_at_ms = Date.now();
+          value = { proposal: { id: summary.id, state: summary.state, revision: summary.revision } };
+        }
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST" && !isUnservedRoute(url.href)) {
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "only a listed proposal can be answered");
           assert.ok(["approve", "decline"].includes(parts[5]));
@@ -715,6 +884,13 @@ export function createFixtureController() {
             path: `/v2/sessions/${parts[3]}/terminal/ws`,
             observe: body.observe,
           };
+        } else if (parts[2] === "browsers" && parts[4] === "ticket" && method === "POST" && fixture.browsers) {
+          if (!fixture.browsers.has(decodeURIComponent(parts[3]))) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "no browser is running for this project" } });
+            return;
+          }
+          value = { ticket: `fixture-ticket-${requests.length}`, path: `/v2/browsers/${parts[3]}/ws` };
         } else if (url.pathname.endsWith("/read"))
           value = {
             text: `Snapshot of ${parts[3]}`,
@@ -735,37 +911,60 @@ export function createFixtureController() {
             await route.fulfill({ status: 404, json: { error: "not found" } });
             return;
           }
-          value = {
-            files: [
-              { path: "README.md", kind: "file" },
-              { path: "diagram.png", kind: "file" },
-              { path: "src/main.rs", kind: "file" },
-              { path: "Cargo.toml", kind: "file" },
-            ],
-            truncated: false,
-          };
+          const listed = fixture.projectFiles.get(parts[3]) ?? ["README.md", "diagram.png", "src/main.rs", "Cargo.toml"];
+          value = { files: listed.map((file) => ({ path: file, kind: "file" })), truncated: false };
+        } else if (parts[2] === "projects" && ["file", "image"].includes(parts[4]) && method === "GET" && fixture.fileRefusals.has(url.searchParams.get("path"))) {
+          fixture.failedOnPurpose.add(url.href);
+          await route.fulfill({ status: 400, json: { error: fixture.fileRefusals.get(url.searchParams.get("path")) } });
+          return;
         } else if (parts[2] === "projects" && parts[4] === "image") {
-          const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64");
+          const bytes = fixture.pictures.get(url.searchParams.get("path")) ?? Buffer.from(PIXEL_PNG, "base64");
           await route.fulfill({ status:200, body:bytes, headers: {
-            "content-type":"image/png", "x-goblins-sha256":createHash("sha256").update(bytes).digest("hex"),
-            "x-goblins-image-width":"1","x-goblins-image-height":"1",
+            "content-type":"image/png", "x-goblins-sha256":digestOf(bytes),
+            "x-goblins-image-width":String(bytes.readUInt32BE(16)),"x-goblins-image-height":String(bytes.readUInt32BE(20)),
           }});
           return;
         }
-        else if (parts[2] === "projects" && parts[4] === "file")
-          value = {
-            path: url.searchParams.get("path"),
-            content: "# Atlas\n\nA local project connected to Goblins.\n",
-            sha256: "fixture-sha",
-          };
+        else if (parts[2] === "projects" && parts[4] === "file" && method === "GET") {
+          const content = fixture.fileContents.get(url.searchParams.get("path")) ?? README;
+          value = { path: url.searchParams.get("path"), content, sha256: digestOf(content) };
+        } else if (parts[2] === "projects" && parts[4] === "file" && method === "POST") {
+          if (!fixture.editing.get(parts[3])) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 405, body: "" });
+            return;
+          }
+          const current = fixture.fileContents.get(body.path) ?? README;
+          if (digestOf(current) !== body.expected_sha256) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "file changed since it was read" } });
+            return;
+          }
+          fixture.fileContents.set(body.path, body.content);
+          gates.forEach((gate) => {
+            if (gate.project_id === parts[3]) gate.status = "stale";
+          });
+          value = { file: { path: body.path, content: body.content, sha256: digestOf(body.content) } };
+        }
         else if (parts[2] === "projects" && parts[4] === "changes")
-          value = {
+          value = fixture.changes.get(parts[3]) ?? {
             head: fixture.head,
             branch: "feature/workspace",
             summary: " M src/main.rs",
             diff: "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn workspace() {}",
             truncated: false,
           };
+        else if (parts[2] === "projects" && parts[4] === "history" && method === "GET" && fixture.history.has(parts[3])) {
+          const commits = fixture.history.get(parts[3]);
+          const commit = commits.find((candidate) => candidate.id === parts[5]);
+          value = parts.length === 5 ? { commits, truncated: false } : { commit, diff: fixture.commitDiffs.get(parts[5]) ?? "", truncated: false };
+        } else if (parts[2] === "projects" && parts[4] === "permissions" && fixture.editing.has(parts[3])) value = { can_edit_files: fixture.editing.get(parts[3]) };
+        else if (parts[2] === "projects" && parts[4] === "notes" && method === "GET" && fixture.notes.has(parts[3])) value = { notes: fixture.notes.get(parts[3]) };
+        else if (parts[2] === "projects" && parts[4] === "notes" && method === "POST" && fixture.notes.has(parts[3])) {
+          const note = { id: body.operation_id, path: body.path, line: body.line, text: body.text, head: body.head, created_at_ms: Date.now() };
+          fixture.notes.get(parts[3]).push(note);
+          value = { note };
+        }
         else if (
           parts[2] === "projects" &&
           parts[4] === "context" &&
@@ -791,7 +990,7 @@ export function createFixtureController() {
           parts[4] === "gates" &&
           method === "GET"
         )
-          value = { gates };
+          value = { gates: gates.filter((gate) => gate.project_id === parts[3]) };
         else if (
           parts[2] === "projects" &&
           parts[4] === "gates" &&
@@ -831,7 +1030,7 @@ export function createFixtureController() {
           } else {
             let record;
             if (kind === "commit") {
-              fixture.head = "committed456789";
+              fixture.head = "c0ffee4567890";
               gates.forEach((gate) => {
                 gate.status = "stale";
               });
@@ -1011,6 +1210,48 @@ export function createFixtureController() {
               created_at_ms: Date.now(),
             });
           value = result;
+        } else if (url.pathname === "/v2/away" && method === "GET") {
+          value = { switch: fixture.away.staleSwitch ?? fixture.away.switch, records: [], raised_to_ceo: [], last_report: fixture.away.lastReport };
+        } else if ((url.pathname === "/v2/away/on" || url.pathname === "/v2/away/off") && method === "POST") {
+          fixture.away.staleSwitch = null;
+          const refusal = url.pathname.endsWith("/on") ? fixture.away.turnOn() : fixture.away.turnOff();
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: refusal } });
+            return;
+          }
+          value = { away: fixture.away.switch };
+        } else if (url.pathname === "/v2/away/report" && method === "GET") {
+          const report = fixture.away.reports.get(url.searchParams.get("stretch_id") ?? fixture.away.lastReport);
+          if (!report) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 404, json: { error: "no return report is saved" } });
+            return;
+          }
+          const withChange = (decided) => ({ ...decided, changed_to: fixture.away.changes.get(decided.seq)?.text ?? null });
+          value = { report: { ...report, decided_for_owner: report.decided_for_owner.map(withChange), decided_for_goblins: report.decided_for_goblins.map(withChange) } };
+        } else if (parts[2] === "away" && parts[3] === "decisions" && parts[5] === "change" && parts.length === 6 && method === "POST") {
+          assert.deepEqual(Object.keys(body), ["text"], "a change carries its text alone");
+          const seq = Number(parts[4]);
+          const existing = fixture.away.changes.get(seq);
+          const refusal =
+            fixture.away.switch.state === "unreadable"
+              ? [409, awayUnreadable(fixture.away.switch.reason)]
+              : !fixture.away.decision(seq)
+                ? [404, "no Away decision has that number"]
+                : !body.text.trim()
+                  ? [400, "a change is 1 to 2000 bytes of text"]
+                  : existing && existing.text !== body.text
+                    ? [400, "this decision was already changed with other words"]
+                    : null;
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: refusal[0], json: { error: refusal[1] } });
+            return;
+          }
+          const change = existing ?? { seq: fixture.away.changes.size + 1, decision_seq: seq, text: body.text, changed_at_ms: Date.now() };
+          fixture.away.changes.set(seq, change);
+          value = { change };
         } else if (isUnservedRoute(url.href)) {
           await route.fulfill({ status: 404, body: "" });
           return;
@@ -1041,11 +1282,13 @@ export function createFixtureController() {
                 ? "image/webp"
                 : relative.endsWith(".png")
                   ? "image/png"
-                  : relative.endsWith(".svg")
-                    ? "image/svg+xml"
-                    : relative.endsWith(".woff2")
-                      ? "font/woff2"
-                      : "text/plain",
+                  : relative.endsWith(".jpg")
+                    ? "image/jpeg"
+                    : relative.endsWith(".svg")
+                      ? "image/svg+xml"
+                      : relative.endsWith(".woff2")
+                        ? "font/woff2"
+                        : "text/plain",
       });
     });
   }

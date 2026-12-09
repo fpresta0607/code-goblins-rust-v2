@@ -2,6 +2,7 @@
 //! process: `engine_windows` runs the commands and hands their output in, so
 //! every decision can be tested with recorded output.
 use crate::{
+    connection,
     setup::{self, Ended, Names, Subsystem, Wait},
     status::{Problem, Step},
 };
@@ -10,6 +11,7 @@ use std::{
     iter,
     net::SocketAddr,
 };
+use tauri::Url;
 
 /// Runs inside the distribution, see the file for the lines it answers with.
 const HOST_SCRIPT: &str = include_str!("wsl-host.sh");
@@ -706,6 +708,10 @@ pub fn engine_state(answers: &Answers) -> Option<EngineState> {
     }
 }
 
+pub fn launched(home: Url, answers: &Answers) -> Option<Url> {
+    connection::launched(home, answers.get("code")?)
+}
+
 /// The shell stops only an engine it installed, and only when that engine
 /// reports no running and no queued job.
 pub fn should_stop(state: &EngineState) -> bool {
@@ -992,6 +998,7 @@ mod tests {
     const PROBE: &[u8] = include_bytes!("../tests/fixtures/host-probe.txt");
     const STATUS_STOPPED: &[u8] = include_bytes!("../tests/fixtures/host-status-stopped.txt");
     const STATUS_RUNNING: &[u8] = include_bytes!("../tests/fixtures/host-status-running.txt");
+    const OPEN: &[u8] = include_bytes!("../tests/fixtures/host-open.txt");
 
     // The texts below are Microsoft's published wording, not recordings: this
     // machine has WSL 2 and Ubuntu, so those states cannot be produced on it.
@@ -1664,6 +1671,52 @@ mod tests {
         ] {
             assert_eq!(engine_state(&told(lines)), expected, "{lines}");
         }
+    }
+
+    #[test]
+    fn the_host_script_answers_open_with_a_launch_code_and_never_the_token() {
+        let home = Url::parse("http://127.0.0.1:42837/").unwrap();
+        let recorded = std::str::from_utf8(OPEN).unwrap();
+        let token_shaped = |piece: &str| piece.split('-').map(str::len).eq([8, 4, 4, 4, 12]);
+
+        let answered = answers(OPEN).expect("recorded answers");
+
+        assert_eq!(answered.keys().collect::<Vec<_>>(), ["code"]);
+        assert!(launched(home, &answered).is_some());
+        assert!(
+            !recorded
+                .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+                .any(token_shaped)
+        );
+    }
+
+    #[test]
+    fn a_malformed_code_line_is_refused() {
+        let home = Url::parse("http://127.0.0.1:42837/").unwrap();
+        let code = "0123456789abcdef".repeat(4);
+        let token_shaped = [
+            &code[..8],
+            &code[8..12],
+            &code[12..16],
+            &code[16..20],
+            &code[20..32],
+        ]
+        .join("-");
+        for lines in [
+            String::new(),
+            "code=\n".to_string(),
+            format!("code={}\n", &code[1..]),
+            format!("code={code}0\n"),
+            format!("code={}\n", code.to_uppercase()),
+            format!("code={}\n", code.replace('a', "g")),
+            format!("code={code} \n"),
+            format!("code= {code}\n"),
+            format!("code={token_shaped}\n"),
+            format!("selected={code}\n"),
+        ] {
+            assert_eq!(launched(home.clone(), &told(&lines)), None, "{lines}");
+        }
+        assert!(launched(home, &told(&format!("code={code}\n"))).is_some());
     }
 
     #[test]

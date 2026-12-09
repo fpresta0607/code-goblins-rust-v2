@@ -6,10 +6,13 @@ type NavRowProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "class
   icon: IconName;
   label: string;
   hint?: string;
+  tone?: "muted" | "waiting" | "danger";
   isCollapsed?: boolean;
 };
 
-export function NavRow({ icon, label, hint, isCollapsed = false, ...buttonProps }: NavRowProps) {
+const ICON_TONES = { muted: "text-muted", waiting: "text-waiting", danger: "text-danger" } as const;
+
+export function NavRow({ icon, label, hint, tone = "muted", isCollapsed = false, ...buttonProps }: NavRowProps) {
   return (
     <button
       type="button"
@@ -17,11 +20,12 @@ export function NavRow({ icon, label, hint, isCollapsed = false, ...buttonProps 
       aria-label={label}
       title={isCollapsed ? label : undefined}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent motion-reduce:transition-none",
+        tone === "danger" && "text-danger",
         isCollapsed && "justify-center px-0 py-1",
       )}
     >
-      <Icon name={icon} className="mx-1 text-muted" />
+      <Icon name={icon} className={joinClasses("mx-1", ICON_TONES[tone])} />
       {!isCollapsed && label}
       {!isCollapsed && hint && <span className="ml-auto text-xs text-muted">{hint}</span>}
     </button>

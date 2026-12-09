@@ -2,13 +2,18 @@
 //! declarations, determine which integration capabilities can be routed.
 
 use anyhow::Result;
+use aws_lc_rs::{
+    constant_time::verify_slices_are_equal,
+    digest::{Digest, SHA256, digest},
+};
 use goblins_core::{
     agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
+    checking::{CheckingTier, TierRequest},
     decision_model::DecisionService,
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify,
-        freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, available_skills,
+        classify, freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -23,16 +28,21 @@ use goblins_core::{
     resources::ResourceRequest,
     secrets::{SecretStore, StoreChoice},
     session::SessionService,
+    state::{Clock, SystemClock},
     tasks::{CreateTask, FollowUp, RepairBudget, TaskService, TaskStepKind},
 };
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::Instant,
 };
 use tokio::sync::Mutex;
+use uuid::Uuid;
+
+const LAUNCH_CODE_LIFETIME_MS: i64 = 60_000;
+const OUTSTANDING_LAUNCH_CODES: usize = 8;
 
 pub struct Application {
     pub projects: Arc<ProjectService>,
@@ -56,6 +66,7 @@ pub struct Application {
     pub tasks: Arc<TaskService>,
     pub speech: goblins_core::speech::SpeechService,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
+    pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
     decision_model: DecisionService,
@@ -67,6 +78,43 @@ pub(crate) struct TerminalTicket {
     pub observe: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+pub(crate) struct LaunchCodes {
+    clock: Arc<dyn Clock>,
+    outstanding: Mutex<VecDeque<(Digest, i64)>>,
+}
+
+impl LaunchCodes {
+    pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            outstanding: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub(crate) async fn mint(&self) -> String {
+        let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let expires_at_ms = self.clock.now_ms() + LAUNCH_CODE_LIFETIME_MS;
+        let mut outstanding = self.outstanding.lock().await;
+        if outstanding.len() == OUTSTANDING_LAUNCH_CODES {
+            outstanding.pop_front();
+        }
+        outstanding.push_back((digest(&SHA256, code.as_bytes()), expires_at_ms));
+        code
+    }
+
+    pub(crate) async fn redeem(&self, code: &str) -> bool {
+        let presented = digest(&SHA256, code.as_bytes());
+        let now = self.clock.now_ms();
+        let mut outstanding = self.outstanding.lock().await;
+        let found = outstanding.iter().position(|(kept, _)| {
+            verify_slices_are_equal(kept.as_ref(), presented.as_ref()).is_ok()
+        });
+        found
+            .and_then(|index| outstanding.remove(index))
+            .is_some_and(|(_, expires_at_ms)| now < expires_at_ms)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,6 +203,12 @@ pub struct TaskRequest {
     pub repair_budget: RepairBudget,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub touches: Vec<String>,
+    #[serde(default)]
+    pub class: Option<TaskClass>,
+    #[serde(default)]
+    pub tier_floor: Option<CheckingTier>,
 }
 impl TaskAgent {
     fn automatic(&self) -> bool {
@@ -358,6 +412,7 @@ impl Application {
             dispatch_policy_path,
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
+            launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
     }
 
@@ -709,6 +764,15 @@ impl Application {
             priority: request.gate.priority,
             environment_digest: request.gate.environment_digest,
         };
+        let tiering = TierRequest {
+            classes: request.class.into_iter().chain([class]).collect(),
+            touches: request.touches,
+            floor: request.tier_floor,
+            risk_paths: policy
+                .as_ref()
+                .map(|policy| policy.risk_paths.clone())
+                .unwrap_or_default(),
+        };
         self.tasks
             .create(CreateTask {
                 id: request.id,
@@ -724,7 +788,80 @@ impl Application {
                 routing,
                 gate,
                 repair_budget: request.repair_budget,
+                tiering,
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct TestClock(AtomicI64);
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    const MINTED_AT_MS: i64 = 1_000;
+
+    fn launch_codes() -> (Arc<TestClock>, LaunchCodes) {
+        let clock = Arc::new(TestClock(AtomicI64::new(MINTED_AT_MS)));
+        (clock.clone(), LaunchCodes::new(clock))
+    }
+
+    #[tokio::test]
+    async fn a_launch_code_expires_sixty_seconds_after_it_is_minted() {
+        let (clock, codes) = launch_codes();
+        let early = codes.mint().await;
+        let late = codes.mint().await;
+
+        clock.0.store(MINTED_AT_MS + 59_999, Ordering::SeqCst);
+        let just_before = codes.redeem(&early).await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let at_expiry = codes.redeem(&late).await;
+
+        assert!(just_before);
+        assert!(!at_expiry);
+    }
+
+    #[tokio::test]
+    async fn the_ninth_outstanding_launch_code_drops_the_first() {
+        let (_, codes) = launch_codes();
+        let mut minted = Vec::new();
+        for _ in 0..9 {
+            minted.push(codes.mint().await);
+        }
+
+        let mut redeemed = Vec::new();
+        for code in &minted {
+            redeemed.push(codes.redeem(code).await);
+        }
+
+        assert_eq!(
+            redeemed,
+            [false, true, true, true, true, true, true, true, true]
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_used_and_expired_launch_codes_are_refused_alike() {
+        let (clock, codes) = launch_codes();
+        let used = codes.mint().await;
+        assert!(codes.redeem(&used).await);
+        let expired = codes.mint().await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let wrong = "0123456789abcdef".repeat(4);
+
+        let refusals = [
+            codes.redeem(&wrong).await,
+            codes.redeem(&used).await,
+            codes.redeem(&expired).await,
+        ];
+
+        assert_eq!(refusals, [false; 3]);
     }
 }

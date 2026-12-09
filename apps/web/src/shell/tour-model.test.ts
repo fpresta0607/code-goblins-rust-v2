@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { persistMode, readMode } from "../ui/composer-mode.ts";
 import { IDEAS } from "../ui/help/help-content.ts";
 import { listTiles, readTileLayout, serializeTileLayout } from "./tile-layout.ts";
 import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, TOUR_STORAGE_KEY, type IdeaTarget, type TourEvent, type TourState } from "./tour-model.ts";
@@ -31,12 +30,7 @@ function take(state: TourState, stored: string | null, event: Event): { state: T
 }
 
 function targetExists(target: IdeaTarget): boolean {
-  if (target.kind === "ceo") return true;
-  if (target.kind === "mode") {
-    const stored = new Map<string, string>();
-    persistMode(target.mode, { setItem: (key, value) => void stored.set(key, value) });
-    return readMode({ getItem: (key) => stored.get(key) ?? null }) === target.mode;
-  }
+  if (target.kind === "ceo" || target.kind === "away") return true;
   const layout = readTileLayout(serializeTileLayout({ root: { type: "tile", tile: { id: "press", content: target.content } }, maximizedId: null }));
   return JSON.stringify(listTiles(layout).map((tile) => tile.content)) === JSON.stringify([target.content]);
 }

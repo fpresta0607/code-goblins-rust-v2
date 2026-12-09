@@ -1,6 +1,5 @@
 import type { Decision } from "./decision-queue";
 import type { FirstRunStep } from "./shell/first-run-cards";
-import type { UNAVAILABLE_TOOLS } from "./shell/launcher-tile";
 import type { TileContent } from "./shell/tile-layout";
 import type { Theme } from "./theme";
 import type { IdeaId } from "./ui/help/help-content";
@@ -18,19 +17,30 @@ export type FixtureState =
   | "waiting-permission"
   | "waiting-approval"
   | "waiting-plan"
+  | "reviewing-plan"
   | "quests"
   | "terminals"
-  | "connectors";
-
-type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
+  | "connectors"
+  | "files"
+  | "git"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report"
+  | "browsers";
 
 export type FeatureId =
   | "home"
   | "composer"
   | "away"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report"
+  | "away-report-again"
+  | "away-change"
   | "ceo"
   | "slash-menu"
   | "mention-menu"
+  | "goblin-mentions"
   | "send-now"
   | "command-center-button"
   | "alert"
@@ -46,6 +56,7 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | TileContent["kind"]
+  | "tile-swap"
   | "quest-project"
   | "quest-stage-map"
   | "quest-stage"
@@ -54,8 +65,25 @@ export type FeatureId =
   | "quest-rules"
   | "terminal-screen"
   | "connection-detail"
-  | `launcher-${OfferedTool}`
+  | "file-view"
+  | "file-picture"
+  | "file-search"
+  | "launcher-file"
+  | "stream-picture"
+  | "git-diff"
+  | "git-new-file"
+  | "git-history"
+  | "git-delivery"
+  | "browser-page"
+  | "browser-control"
+  | "browser-refused"
+  | "browser-closed"
+  | "browser-stopped"
+  | "browser-unserved"
+  | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
+  | "plan-notes"
+  | "plan-picture"
   | "first-run"
   | `first-run-${FirstRunStep}`
   | "tour-offer"
@@ -67,7 +95,7 @@ export type FeatureId =
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
-export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string };
+export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string } | { kind: "drag"; tile: string; over: string };
 
 export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
 
@@ -87,7 +115,10 @@ const CONTINUE = press("Continue");
 const searchFor = (text: string, result: Press): readonly Step[] => [NEW_TILE, { kind: "type", field: "Search", text }, result];
 const ON_HOME = everywhere([]);
 const ON_DESKTOP: Reach = { desktop: [] };
-const WAITING_CARD: Reach = { desktop: [press("Command Center, 1 waiting", { within: "crew-sidebar" })], phone: [press("Command Center, 1 waiting")] };
+const OPEN_CARD_ON_DESKTOP = press("Command Center, 1 waiting", { within: "crew-sidebar" });
+const OPEN_CARD_ON_PHONE = press("Command Center, 1 waiting");
+const WAITING_CARD: Reach = { desktop: [OPEN_CARD_ON_DESKTOP], phone: [OPEN_CARD_ON_PHONE] };
+const inWaitingCard = (step: Step): Reach => ({ desktop: [OPEN_CARD_ON_DESKTOP, step], phone: [OPEN_CARD_ON_PHONE, step] });
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -96,6 +127,14 @@ const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cove
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
+const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launcher" })];
+const IN_ATLAS_FILES: readonly Step[] = [...OPEN_FILES, press("Atlas", { isNamePrefix: true, within: "files" })];
+const OPEN_GIT: readonly Step[] = [NEW_TILE, press("Git", { within: "launcher" })];
+const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", { isNamePrefix: true, within: "git" })];
+const OPEN_BROWSER: readonly Step[] = [NEW_TILE, press("Browser", { within: "launcher" })];
+const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(project, { isNamePrefix: true, within: "browser" })];
+const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
+const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -103,9 +142,20 @@ export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
+  "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
+  "away-unreadable": { name: "Away unreadable", mark: "home", state: "away-unreadable", reach: ON_HOME },
+  "away-report": { name: "Return report", mark: "away-report", state: "away-report", reach: ON_HOME },
+  "away-change": { name: "Decision change", mark: "away-report", state: "away-report", reach: everywhere([press("Change: Which schema?", { within: "away-report" })]) },
+  "away-report-again": {
+    name: "Return report again",
+    mark: "away-report",
+    state: "away-report",
+    reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
+  },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
+  "goblin-mentions": { name: "Goblin mentions", mark: "goblin-mentions", state: "crew", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Ask @" }]) },
   "send-now": {
     name: "Send now",
     mark: "send-now",
@@ -133,6 +183,14 @@ export const FEATURES = {
     mark: "goblin",
     state: "crew",
     reach: { desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" })] },
+  },
+  "tile-swap": {
+    name: "Tile swap",
+    mark: "tile-swap",
+    state: "crew",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), NEW_TILE, press("Command Center", { within: "launcher" }), { kind: "drag", tile: "Command Center", over: "Login tests" }],
+    },
   },
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
   settings: {
@@ -164,6 +222,34 @@ export const FEATURES = {
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
   connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
   "connection-detail": { name: "Connector detail", mark: "connection-detail", state: "connectors", reach: everywhere([...OPEN_CONNECTIONS, press("GitHub", { isNamePrefix: true, within: "connections" })]) },
+  files: { name: "Files", mark: "files", state: "files", reach: everywhere(IN_ATLAS_FILES) },
+  "file-view": { name: "Open file", mark: "file-view", state: "files", reach: everywhere([...IN_ATLAS_FILES, press("README.md", { within: "files" })]) },
+  "file-picture": {
+    name: "Open picture",
+    mark: "file-view",
+    state: "files",
+    reach: everywhere([...IN_ATLAS_FILES, press("docs", { isNamePrefix: true, within: "files" }), press("diagram.png", { within: "files" })]),
+  },
+  "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
+  "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
+  "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  git: { name: "Git", mark: "git", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  "git-diff": { name: "Diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("session.rs", { isNamePrefix: true, within: "git" })]) },
+  "git-new-file": { name: "New file diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("refresh.rs", { isNamePrefix: true, within: "git" })]) },
+  "git-history": { name: "History", mark: "git-history", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  "git-delivery": { name: "Commit", mark: "git-delivery", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  browser: { name: "Browser", mark: "browser", state: "browsers", reach: everywhere(OPEN_BROWSER) },
+  "browser-page": { name: "Live page", mark: "browser-page", state: "browsers", reach: everywhere(browserOf("Atlas")) },
+  "browser-control": { name: "Browser control", mark: "browser-control", state: "browsers", reach: { desktop: IN_CONTROL } },
+  "browser-refused": {
+    name: "Refused address",
+    mark: "browser-control",
+    state: "browsers",
+    reach: { desktop: [...IN_CONTROL, { kind: "type", field: "Address", text: "file:///etc/hosts" }, press("Open", { within: "browser" })] },
+  },
+  "browser-closed": { name: "Closed browser", mark: "browser", state: "browsers", reach: everywhere(browserOf("Shop")) },
+  "browser-stopped": { name: "No browser running", mark: "browser", state: "browsers", reach: everywhere(browserOf("Studio")) },
+  "browser-unserved": { name: "Browser not served", mark: "browser", state: "ready", reach: everywhere(browserOf("Atlas")) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
@@ -171,10 +257,15 @@ export const FEATURES = {
   "launcher-quests": { name: "Quests tool", mark: "quests", state: "quests", reach: everywhere(OPEN_QUESTS) },
   "launcher-terminal": { name: "Terminal tool", mark: "terminal", state: "ready", reach: everywhere(OPEN_TERMINAL) },
   "launcher-connections": { name: "Connections tool", mark: "connections", state: "ready", reach: everywhere(OPEN_CONNECTIONS) },
+  "launcher-files": { name: "Files tool", mark: "files", state: "ready", reach: everywhere(OPEN_FILES) },
+  "launcher-git": { name: "Git tool", mark: "git", state: "ready", reach: everywhere(OPEN_GIT) },
+  "launcher-browser": { name: "Browser tool", mark: "browser", state: "ready", reach: everywhere(OPEN_BROWSER) },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
+  "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
+  "plan-picture": { name: "Point on a picture", mark: "plan-picture", state: "reviewing-plan", reach: inWaitingCard(press("Point on App icon", { within: "plan-card" })) },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },

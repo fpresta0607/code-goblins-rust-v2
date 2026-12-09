@@ -4,6 +4,7 @@ import {
   EMPTY_LAYOUT,
   findTile,
   insertTile,
+  isSameSelection,
   listTiles,
   MAX_TILES,
   moveTile,
@@ -12,7 +13,9 @@ import {
   removeTile,
   replaceTileContent,
   serializeTileLayout,
+  swapTiles,
   toggleMaximized,
+  type GitSelection,
   type LayoutNode,
   type Tile,
   type TileLayout,
@@ -97,6 +100,54 @@ test("a tile moves below its anchor and back to its right", () => {
   assert.equal(sketch(moveTile(below, goblin("b"), "a", "right", ids()).root), "(a b)");
 });
 
+function splitIds(node: LayoutNode | null): string[] {
+  if (!node || node.type === "tile") return [];
+  return [node.id, ...node.children.flatMap(splitIds)];
+}
+
+const exchanged = (text: string, first: string, second: string) => [...text].map((letter) => (letter === first ? second : letter === second ? first : letter)).join("");
+
+const SWAP_LAYOUTS: readonly { name: string; steps: readonly (readonly [string, string | null, "right" | "down"])[]; expected: string }[] = [
+  { name: "two", steps: [["a", null, "right"], ["b", "a", "right"]], expected: "(a b)" },
+  { name: "three", steps: [["a", null, "right"], ["b", "a", "right"], ["c", "b", "down"]], expected: "(a [b c])" },
+  { name: "four", steps: [["a", null, "right"], ["b", "a", "right"], ["c", "a", "down"], ["d", "b", "down"]], expected: "([a c] [b d])" },
+];
+
+for (const { name, steps, expected } of SWAP_LAYOUTS) {
+  const layout = build(steps);
+  const tileIds = listTiles(layout).map((tile) => tile.id);
+  for (const dragged of tileIds) {
+    for (const target of tileIds.filter((id) => id !== dragged)) {
+      test(`in the ${name} tile layout ${expected}, dropping ${dragged} on ${target} swaps their places and nothing else`, () => {
+        const swapped = swapTiles(layout, dragged, target);
+        assert.equal(sketch(swapped.root), exchanged(expected, dragged, target));
+        assert.deepEqual(splitIds(swapped.root), splitIds(layout.root));
+        assert.deepEqual(findTile(swapped, (tile) => tile.id === dragged), goblin(dragged));
+        assert.deepEqual(findTile(swapped, (tile) => tile.id === target), goblin(target));
+        assert.equal(sketch(swapTiles(swapped, dragged, target).root), expected);
+      });
+    }
+  }
+}
+
+test("a tile dropped on itself, or on a tile that is gone, leaves the layout as it was", () => {
+  const layout = build([["a", null, "right"], ["b", "a", "right"]]);
+  assert.equal(swapTiles(layout, "a", "a"), layout);
+  assert.equal(swapTiles(layout, "a", "missing"), layout);
+  assert.equal(swapTiles(EMPTY_LAYOUT, "a", "b"), EMPTY_LAYOUT);
+});
+
+test("while a tile is maximized nothing beside it is shown, so a swap leaves the layout as it was", () => {
+  const maximized = toggleMaximized(build([["a", null, "right"], ["b", "a", "right"], ["c", "b", "down"]]), "b");
+  assert.equal(swapTiles(maximized, "b", "c"), maximized);
+  assert.equal(swapTiles(maximized, "a", "c"), maximized);
+});
+
+test("a swapped layout survives a round trip through storage", () => {
+  const swapped = swapTiles(build([["a", null, "right"], ["b", "a", "right"], ["c", "b", "down"]]), "a", "c");
+  assert.deepEqual(readTileLayout(serializeTileLayout(swapped)), swapped);
+});
+
 test("past the tile budget a new tile takes the launcher's place, or the last tile's", () => {
   const createId = ids();
   let layout = EMPTY_LAYOUT;
@@ -139,13 +190,62 @@ test("Terminal and Connections tiles survive storage, with the terminal or conne
   assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
 });
 
+test("Browser tiles survive storage, with the project each was opened on", () => {
+  const createId = ids();
+  let layout = EMPTY_LAYOUT;
+  const contents = [{ kind: "browser", projectId: null }, { kind: "browser", projectId: "atlas" }] as const;
+  contents.forEach((content, index) => {
+    layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
+  });
+  assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
+});
+
+test("Files and Git tiles survive storage, with the project, file, change or commit each was opened on", () => {
+  const createId = ids();
+  let layout = EMPTY_LAYOUT;
+  const contents = [
+    { kind: "files", projectId: null, path: null },
+    { kind: "files", projectId: "atlas", path: "src/main.rs" },
+    { kind: "git", projectId: null, selection: null },
+    { kind: "git", projectId: "task-login-fix", selection: { kind: "change", path: "src/auth/session.rs" } },
+    { kind: "git", projectId: "atlas", selection: { kind: "commit", id: "4f2a91c" } },
+    { kind: "git", projectId: "studio", selection: null },
+  ] as const;
+  contents.forEach((content, index) => {
+    layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
+  });
+  assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
+});
+
+const SELECTION_CASES: readonly (readonly [GitSelection | null, GitSelection | null, boolean])[] = [
+  [null, null, true],
+  [null, { kind: "change", path: "a.rs" }, false],
+  [{ kind: "change", path: "a.rs" }, { kind: "change", path: "a.rs" }, true],
+  [{ kind: "change", path: "a.rs" }, { kind: "change", path: "b.rs" }, false],
+  [{ kind: "commit", id: "4f2a91c" }, { kind: "commit", id: "4f2a91c" }, true],
+  [{ kind: "commit", id: "4f2a91c" }, { kind: "change", path: "4f2a91c" }, false],
+];
+
+for (const [a, b, expected] of SELECTION_CASES) {
+  test(`${JSON.stringify(a)} and ${JSON.stringify(b)} ${expected ? "show" : "do not show"} the same thing`, () => {
+    assert.equal(isSameSelection(a, b), expected);
+  });
+}
+
 const UNREADABLE: readonly { name: string; stored: string | null }[] = [
+  { name: "a files tile opened on a file with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "files", projectId: null, path: "README.md" } } }, maximizedId: null }) },
+  { name: "a files tile opened on something that is not a path", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "files", projectId: "atlas", path: 3 } } }, maximizedId: null }) },
+  { name: "a git tile with no project field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", selection: null } } }, maximizedId: null }) },
+  { name: "a git tile opened on something that is neither a change nor a commit", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: "atlas", selection: { kind: "branch", name: "main" } } } }, maximizedId: null }) },
+  { name: "a git tile showing a change with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: null, selection: { kind: "change", path: "a.rs" } } } }, maximizedId: null }) },
   { name: "a usage tile opened on something that is not a chat", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "usage", chatId: 7 } } }, maximizedId: null }) },
   { name: "a quests tile opened on something that is not a quest", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "quests", questId: ["login"] } } }, maximizedId: null }) },
   { name: "nothing stored", stored: null },
   { name: "text that is not JSON", stored: "{" },
   { name: "a value that is not a layout", stored: "[1,2]" },
-  { name: "an unknown tile kind", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "browser" } } }, maximizedId: null }) },
+  { name: "an unknown tile kind", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "radio" } } }, maximizedId: null }) },
+  { name: "a browser tile with no project field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "browser" } } }, maximizedId: null }) },
+  { name: "a browser tile opened on something that is not a project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "browser", projectId: 4 } } }, maximizedId: null }) },
   { name: "a terminal tile opened on something that is not a session", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "terminal", sessionId: 7 } } }, maximizedId: null }) },
   { name: "a connections tile opened on something that is not a connector", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "connections", connectorId: false } } }, maximizedId: null }) },
   { name: "a terminal tile with no session field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "terminal" } } }, maximizedId: null }) },

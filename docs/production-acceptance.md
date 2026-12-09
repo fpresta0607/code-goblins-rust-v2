@@ -140,10 +140,12 @@ Exercise child cap, independent routing, cancellation, priority and resource sta
 Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction.
 Away is V1's AFK mode carried forward, taken from V1's own contract and tests and not redesigned.
 Only the owner switches it, from the app or his own terminal; the CEO can switch it only when it quotes the owner's own words asking for it, and never on its own judgment.
+The engine holds the CEO to that: it turns Away on only by quoting the whole of the owner's newest message in their conversation, and only when that message names the mode with the word away or afk; it turns Away off by quoting his newest message; and each message switches once.
 While Away the CEO answers every question a goblin or it would have asked and decides everything that has choices, including landing verified work, and records each decision with what it decided, the evidence and the options it weighed.
 What stays the owner's is only what a tool refuses or needs his own sign-in: credentials, sign-ins, spend his account refuses and updating Goblins itself; anything that deletes data runs only after a backup that can be restored.
 Nothing is asked of the owner and nothing is announced to him while Away; items already waiting are held, not expired.
 Turning Away off saves the return report before the switch flips: what finished, what was decided for him and for the goblins, what was spent, what still needs him and what is still under way, each decision listed with a way to change it that reaches the CEO or goblin once.
+A change arrives at the CEO as a request through the owner's API, which it confirms with the owner in their conversation before acting, and the report also lists everything done through the owner's API while Away was on.
 A switch state that cannot be read is an error, never off: nothing is decided or landed until the owner resets it.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
 A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
@@ -206,6 +208,8 @@ A stage's card shows what the stage needs against the model it was routed to.
 - [x] C02 A2UI component catalog using Goblins styling.
 - [ ] C03 Interactive charts, architecture diagrams and drawings.
   Charts, graphs of stages, architecture diagrams and drawings render in the stream and in Command Center cards, follow the theme, and take notes on any part.
+  Pieces of goblin work reach the CEO's chat as shows, between its messages and as they happen: a picture, a before and after, a diagram, a chart, a change or a route, each with the CEO's line, the goblin's name and a way to open the goblin or the file.
+  The owner asked for this on December 8: the CEO's chat is the one live window, kept up to date as the goblins work, and the same for every agent because it rides on ACP and the engine's own tools.
 - [ ] C04 Tool-call lines, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
 - [ ] C06 File mentions, slash commands and skill commands.
@@ -226,6 +230,8 @@ Preserve composer state on refresh and across two clients; conflicts must not lo
 Execute shell only from explicit controls under scoped resources and permissions.
 AG-UI carries text, tool calls, sub-agent activity, state and permission interrupts with stable identities, and a reconnect replays nothing twice.
 Validate A2UI schemas and keep partial or invalid output inert.
+With twenty stand-in goblins, two clients show the same shows in the same order, a reload repeats none, no show starts a CEO turn or reads as an owner message, at most eight reach the chat in ten minutes, and none appears while Away.
+In a show, HTML, SVG, a remote address, an oversize picture and an invalid widget are refused or drawn inert.
 V1 composer parity: a slash-command and skill list, `@` file mentions with search, `!` shell mode, attachments by paste, drop and picker with a long paste kept as a file, drafts that survive a reload, Up and Down history recall, Escape to stop, and an interrupt key.
 V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking folded to one line, a plan card, a picture viewer, copy and a timestamp on each message, and text zoom.
 
@@ -247,6 +253,7 @@ Test single-machine operation without Redis.
 
 - [ ] E01 Tauri native shell and system tray.
 - [ ] E02 Tiles that split, resize, maximize and swap by dragging.
+  One Crew tile shows every goblin as a square, so twenty at once can be watched together, and a square opens that goblin's tile.
 - [ ] E03 Mobbin-informed component and layout review.
 - [ ] E05 Editable Git diffs and inline review.
 - [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
@@ -283,6 +290,7 @@ Test keyboard, touch, focus, overflow, loading, error and stale states, contrast
 The UI passes the design checks defined in `DESIGN.md`, in both themes.
 Edits must be revision-bound, invalidate verification and respect project permissions.
 Use genuine captured application screens, not generated mockups.
+The Crew tile shows every goblin from one poll and passes the design checks by keyboard, at phone width and with reduced motion.
 Controls for unavailable backends must be disabled or explain the boundary.
 V1 Command Center parity: one card at a time with a count on its button and on the window title, a pager, number keys, and advance after each answer.
 It carries V1's card types: question, review, run request, credential, browser sign-in, update, shipped and CEO stopped.

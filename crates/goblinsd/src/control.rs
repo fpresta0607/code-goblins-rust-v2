@@ -152,9 +152,10 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     if terminal_upgrade && origin != Some(expected_origin.as_str()) {
         return Some(refused("terminal attachment requires the local Origin"));
     }
-    // These handlers consume a narrower capability: a scoped bridge token or
-    // a single-use terminal attachment ticket. Neither accepts the UI token.
-    let capability_route = path == "/v2/agent/tools/call" || terminal_upgrade;
+    // These handlers consume a narrower capability: a scoped bridge token, a
+    // single-use terminal ticket or launch code. None accepts the UI token.
+    let capability_route =
+        path == "/v2/agent/tools/call" || path == "/v2/launch" || terminal_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
     if protected && header("x-goblins-token") != Some(control.connection.instance.as_str()) {
         return Some(refused("missing or stale instance token"));

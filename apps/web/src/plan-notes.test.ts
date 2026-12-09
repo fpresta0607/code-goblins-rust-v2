@@ -1,0 +1,196 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ApiError } from "./client.ts";
+import {
+  MAX_PLAN_NOTES,
+  NOTE_MAX_BYTES,
+  QUOTE_MAX_BYTES,
+  movedPoint,
+  notesBoundary,
+  notesRefusal,
+  phraseAnchor,
+  planComponents,
+  pointAt,
+  pointWords,
+  reviseInput,
+  reviseInputSchema,
+  reviseReplySchema,
+  type NoteAnchor,
+  type PlanNote,
+} from "./plan-notes.ts";
+
+const TEXT = "Retry a failed charge twice, then hand the order to support.";
+const PHRASE: NoteAnchor = { kind: "phrase", component_id: "charge:0", start: 22, end: 27, quote: "twice" };
+const PART: NoteAnchor = { kind: "part", component_id: "stages", part_id: "charge" };
+const POINT: NoteAnchor = { kind: "point", component_id: "banner:1", x: 0.25, y: 0.75 };
+const note = (id: number, anchor: NoteAnchor, text: string): PlanNote => ({ id, anchor, target: "shown words", text });
+
+test("a selection becomes a phrase that quotes exactly the words it covers", () => {
+  assert.deepEqual(phraseAnchor("charge:0", TEXT, 22, 27), PHRASE);
+  assert.equal(TEXT.slice(PHRASE.start, PHRASE.end), "twice");
+});
+
+test("a selection drops the spaces at its edges", () => {
+  assert.deepEqual(phraseAnchor("charge:0", TEXT, 21, 29), { ...PHRASE, end: 28, quote: "twice," });
+});
+
+for (const [name, start, end] of [
+  ["an empty selection", 5, 5],
+  ["a selection of spaces", 21, 22],
+] as const) {
+  test(`${name} is no phrase`, () => {
+    assert.equal(phraseAnchor("charge:0", TEXT, start, end), null);
+  });
+}
+
+test("a phrase counts offsets in the code units the text is sent in", () => {
+  const text = "Ship 🚀 then retry";
+  const anchor = phraseAnchor("charge:0", text, 8, 18);
+  assert.deepEqual(anchor, { kind: "phrase", component_id: "charge:0", start: 8, end: 18, quote: "then retry" });
+  assert.ok(reviseInputSchema.safeParse({ operation_id: "op", revision: 1, notes: [{ anchor, text: "Why?" }] }).success);
+});
+
+test("a point is placed in fractions of the picture, kept inside it", () => {
+  assert.deepEqual(pointAt("banner:1", 0.25, 0.75), POINT);
+  assert.deepEqual(pointAt("banner:1", -0.2, 1.4), { kind: "point", component_id: "banner:1", x: 0, y: 1 });
+  assert.deepEqual(pointAt("banner:1", 0.33333, 0.66666), { kind: "point", component_id: "banner:1", x: 0.333, y: 0.667 });
+});
+
+const MOVES: readonly (readonly [string, { x: number; y: number } | null, { x: number; y: number } | null])[] = [
+  ["ArrowRight", { x: 0.5, y: 0.5 }, { x: 0.55, y: 0.5 }],
+  ["ArrowLeft", { x: 0.5, y: 0.5 }, { x: 0.45, y: 0.5 }],
+  ["ArrowUp", { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.45 }],
+  ["ArrowDown", { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.55 }],
+  ["ArrowRight", { x: 0.98, y: 0.1 }, { x: 1, y: 0.1 }],
+  ["ArrowUp", { x: 0.2, y: 0.02 }, { x: 0.2, y: 0 }],
+  ["ArrowDown", null, { x: 0.5, y: 0.5 }],
+  ["Enter", { x: 0.5, y: 0.5 }, null],
+];
+
+for (const [key, from, expected] of MOVES) {
+  test(`${key} moves a point from ${JSON.stringify(from)} to ${JSON.stringify(expected)}`, () => {
+    assert.deepEqual(movedPoint(from, key), expected);
+  });
+}
+
+const WORDS: readonly (readonly [number, number, string])[] = [
+  [0.1, 0.1, "top left"],
+  [0.5, 0.1, "top"],
+  [0.9, 0.1, "top right"],
+  [0.1, 0.5, "left"],
+  [0.5, 0.5, "middle"],
+  [0.9, 0.5, "right"],
+  [0.1, 0.9, "bottom left"],
+  [0.5, 0.9, "bottom"],
+  [1, 1, "bottom right"],
+];
+
+for (const [x, y, words] of WORDS) {
+  test(`a point at ${x}, ${y} reads as ${words}`, () => {
+    assert.equal(pointWords(x, y), words);
+  });
+}
+
+test("a stage's instruction is split into its text and its pictures, each with an ID inside the plan", () => {
+  const picture = { version: 1, kind: "image", title: "Receipt", path: "docs/receipt.png", sha256: "a".repeat(64) };
+  const instruction = `Show the banner here.\n\n\`\`\`goblin-ui\n${JSON.stringify(picture)}\n\`\`\`\nAbove the totals.`;
+  assert.deepEqual(planComponents("banner", instruction), [
+    { kind: "text", id: "banner:0", text: "Show the banner here.\n" },
+    { kind: "picture", id: "banner:1", picture: { ...picture, kind: "image" } },
+    { kind: "text", id: "banner:2", text: "Above the totals." },
+  ]);
+});
+
+test("blank text is left out and other widgets are shown as they were sent", () => {
+  const chart = { version: 1, kind: "bar", title: "Retries", unit: "orders", items: [{ label: "Monday", value: 3 }] };
+  assert.deepEqual(planComponents("charge", `\`\`\`goblin-ui\n${JSON.stringify(chart)}\n\`\`\`\n   `), [{ kind: "widget", id: "charge:0", widget: { ...chart, kind: "bar" } }]);
+});
+
+test("a fence the renderer cannot draw keeps its words as text", () => {
+  assert.deepEqual(planComponents("charge", "```goblin-ui\nnot a widget\n```"), [{ kind: "text", id: "charge:0", text: "not a widget" }]);
+});
+
+test("the submission carries the operation, the revision shown and each note's anchor and words in order", () => {
+  const notes = [note(1, PHRASE, "Two is enough."), note(2, PART, "Run this one last."), note(3, POINT, "Put it here.")];
+  const input = reviseInput("op-1", 3, notes);
+  assert.deepEqual(input, {
+    operation_id: "op-1",
+    revision: 3,
+    notes: [
+      { anchor: PHRASE, text: "Two is enough." },
+      { anchor: PART, text: "Run this one last." },
+      { anchor: POINT, text: "Put it here." },
+    ],
+  });
+  assert.deepEqual(reviseInputSchema.parse(input), input);
+});
+
+const at = (anchor: unknown, text = "A note") => ({ operation_id: "op", revision: 1, notes: [{ anchor, text }] });
+const REFUSED: readonly (readonly [string, unknown])[] = [
+  ["no notes", { operation_id: "op", revision: 1, notes: [] }],
+  [`${MAX_PLAN_NOTES + 1} notes`, { operation_id: "op", revision: 1, notes: Array.from({ length: MAX_PLAN_NOTES + 1 }, () => ({ anchor: PART, text: "A note" })) }],
+  ["a revision of zero", { ...at(PART), revision: 0 }],
+  ["a fractional revision", { ...at(PART), revision: 1.5 }],
+  ["no operation", { ...at(PART), operation_id: "" }],
+  ["a blank note", at(PART, "   ")],
+  ["a note over its byte limit", at(PART, "é".repeat(NOTE_MAX_BYTES / 2 + 1))],
+  ["a point left of the picture", at({ ...POINT, x: -0.01 })],
+  ["a point below the picture", at({ ...POINT, y: 1.01 })],
+  ["a point that is not a number", at({ ...POINT, x: Number.NaN })],
+  ["a phrase that ends before it starts", at({ ...PHRASE, start: 27, end: 22 })],
+  ["an empty phrase", at({ ...PHRASE, end: 22, quote: "" })],
+  ["a negative start", at({ ...PHRASE, start: -1, end: 4 })],
+  ["a quote longer than its range", at({ ...PHRASE, quote: "twice, then" })],
+  ["a quote over its byte limit", at({ ...PHRASE, start: 0, end: QUOTE_MAX_BYTES + 1, quote: "a".repeat(QUOTE_MAX_BYTES + 1) })],
+  ["a component outside the plan's ID shape", at({ ...PART, component_id: "../secrets" })],
+  ["a part with a separator in its ID", at({ ...PART, part_id: "charge:0" })],
+  ["an unknown kind", at({ kind: "region", component_id: "stages" })],
+  ["an anchor with a label", at({ ...PART, label: "Build" })],
+  ["an extra field", { ...at(PART), approved: true }],
+];
+
+for (const [name, body] of REFUSED) {
+  test(`the submission refuses ${name}`, () => {
+    assert.equal(reviseInputSchema.safeParse(body).success, false);
+  });
+}
+
+test("the submission takes exactly the most notes and the longest quote it allows", () => {
+  const notes = Array.from({ length: MAX_PLAN_NOTES }, () => ({ anchor: { ...PHRASE, start: 0, end: QUOTE_MAX_BYTES, quote: "a".repeat(QUOTE_MAX_BYTES) }, text: "é".repeat(NOTE_MAX_BYTES / 2) }));
+  assert.ok(reviseInputSchema.safeParse({ operation_id: "op", revision: 1, notes }).success);
+});
+
+test("the reply names the proposal, its revision and that it waits on a new plan", () => {
+  assert.ok(reviseReplySchema.safeParse({ proposal: { id: "retry", state: "revising", revision: 2 } }).success);
+  assert.equal(reviseReplySchema.safeParse({ proposal: { id: "retry", state: "approved", revision: 2 } }).success, false);
+});
+
+const BOUNDARIES: readonly (readonly [string, number | undefined, number | undefined, "unserved" | "changed" | null, "unserved" | "changed" | null])[] = [
+  ["notes open on the revision shown", 2, 2, null, null],
+  ["an engine that reports no revision serves no notes", undefined, undefined, null, "unserved"],
+  ["an engine that refused the route serves no notes", 2, 2, "unserved", "unserved"],
+  ["a newer revision reported since the card opened", 2, 3, null, "changed"],
+  ["an engine that refused a revision it no longer has", 2, 2, "changed", "changed"],
+  ["a proposal whose revision is no longer reported", 2, undefined, null, "changed"],
+];
+
+for (const [name, shown, reported, refusal, expected] of BOUNDARIES) {
+  test(`the boundary for ${name} is ${expected}`, () => {
+    assert.equal(notesBoundary(shown, reported, refusal), expected);
+  });
+}
+
+const REFUSALS: readonly (readonly [string, unknown, "unserved" | "changed" | null])[] = [
+  ["a route the engine does not have", new ApiError("not found", 404), "unserved"],
+  ["a method the engine does not allow", new ApiError("", 405), "unserved"],
+  ["a route the engine has not built", new ApiError("", 501), "unserved"],
+  ["a revision that is no longer current", new ApiError("proposal changed", 409), "changed"],
+  ["a refused body", new ApiError("invalid note", 400), null],
+  ["a lost connection", new TypeError("Failed to fetch"), null],
+];
+
+for (const [name, error, expected] of REFUSALS) {
+  test(`${name} refuses notes as ${expected}`, () => {
+    assert.equal(notesRefusal(error), expected);
+  });
+}

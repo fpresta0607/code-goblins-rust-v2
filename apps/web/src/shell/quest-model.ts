@@ -54,7 +54,7 @@ function goblinWithRole(name: string | undefined, kind: string): string | undefi
   return `${name} the ${ROLE_LABEL[role].toLowerCase()}`;
 }
 
-function byline(ranBy: string, commit: string | null): string {
+function byline(ranBy: string, commit: string | null | undefined): string {
   return commit ? `Run by ${ranBy} on commit ${commit.slice(0, COMMIT_LENGTH)}` : `Run by ${ranBy}`;
 }
 
@@ -149,7 +149,8 @@ export function questDetail(
       isReached: false,
       checks: ready(runOrder(stage.checks).map((check) => reportedCheck(check, kinds, goblins))),
     }));
-  return { title: task.title, tier: report ? `${TIER_NAMES[report.tier]} checking` : null, rows: stageLayers([...started, ...planned]) };
+  const tier = report?.tier ? `${TIER_NAMES[report.tier]} checking` : (report?.tier_note ?? null);
+  return { title: task.title, tier, rows: stageLayers([...started, ...planned]) };
 }
 
 export type QuestRow = { id: string; projectId: string; task: TaskRecord | null; member: CrewMember; waitingReason: string | null };

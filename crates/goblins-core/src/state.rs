@@ -56,7 +56,7 @@ pub enum StateError {
 pub trait Clock: Send + Sync + 'static {
     fn now_ms(&self) -> i64;
 }
-struct SystemClock;
+pub struct SystemClock;
 impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
         now_ms()
@@ -166,6 +166,38 @@ impl StateStore {
     }
 }
 
+pub(crate) fn migrate(
+    tx: &rusqlite::Transaction<'_>,
+    schema_table: &str,
+    migrations: &[&str],
+) -> Result<()> {
+    tx.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {schema_table}(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL)"
+    ))?;
+    let version: i64 = tx
+        .query_row(
+            &format!("SELECT version FROM {schema_table} WHERE singleton=1"),
+            [],
+            |row| row.get(0),
+        )
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(0),
+            error => Err(error),
+        })?;
+    let applied = usize::try_from(version)
+        .ok()
+        .filter(|applied| *applied <= migrations.len())
+        .ok_or(StateError::UnsupportedSchema(version))?;
+    for migration in &migrations[applied..] {
+        tx.execute_batch(migration)?;
+    }
+    tx.execute(
+        &format!("INSERT INTO {schema_table}(singleton,version) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET version=excluded.version"),
+        [migrations.len() as i64],
+    )?;
+    Ok(())
+}
+
 fn initialize(path: &Path) -> Result<Connection> {
     if path.exists() && std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(StateError::InvalidInput(
@@ -269,4 +301,46 @@ fn initialize(path: &Path) -> Result<Connection> {
         }
     }
     Ok(connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIGRATIONS: [&str; 2] = [
+        "CREATE TABLE first_v1(id INTEGER PRIMARY KEY)",
+        "CREATE TABLE second_v1(id INTEGER PRIMARY KEY)",
+    ];
+
+    fn version(connection: &Connection) -> i64 {
+        connection
+            .query_row("SELECT version FROM fixture_schema", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn migrations_apply_in_order_once_and_a_newer_schema_is_refused() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let tx = connection.transaction().unwrap();
+        migrate(&tx, "fixture_schema", &MIGRATIONS[..1]).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(version(&connection), 1);
+
+        for _ in 0..2 {
+            let tx = connection.transaction().unwrap();
+            migrate(&tx, "fixture_schema", &MIGRATIONS).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(version(&connection), 2);
+        connection
+            .execute("INSERT INTO second_v1(id) VALUES(1)", [])
+            .unwrap();
+
+        let tx = connection.transaction().unwrap();
+        let refused = migrate(&tx, "fixture_schema", &MIGRATIONS[..1]).unwrap_err();
+        assert!(
+            matches!(refused, StateError::UnsupportedSchema(2)),
+            "{refused}"
+        );
+    }
 }
