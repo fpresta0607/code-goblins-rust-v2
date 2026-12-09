@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { isAnsweredOnly, type NoteAnchor, type PlanNote } from "../plan-notes";
+import { isAnsweredOnly, planMarks, type NoteAnchor, type PlanNote } from "../plan-notes";
 import type { PlanAnswer } from "../ui/cards/plan-answer-line";
 import { PlanReview } from "../ui/cards/plan-review";
 import { PLAN_QUESTION } from "./card-fixtures";
@@ -11,8 +11,8 @@ type PlanReviewStateProps = {
   detail: string;
   isServed?: boolean;
   notes?: readonly PlanNote[];
-  marked?: NoteAnchor;
-  target?: string;
+  focusedId?: number;
+  writing?: { anchor: NoteAnchor; target: string };
   boundary?: string;
   answer?: PlanAnswer;
   isDeclining?: boolean;
@@ -20,7 +20,7 @@ type PlanReviewStateProps = {
 
 const answerOf = (notes: readonly PlanNote[]) => notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.option_id] : [])).at(0);
 
-export function PlanReviewState({ detail, isServed = true, notes = [], marked, target, boundary, answer, isDeclining = false }: PlanReviewStateProps) {
+export function PlanReviewState({ detail, isServed = true, notes = [], focusedId, writing, boundary, answer, isDeclining = false }: PlanReviewStateProps) {
   const [declineNote, setDeclineNote] = useState<string | null>(isDeclining ? "Two retries are enough" : null);
   return (
     <StateTile isBare icon="inbox" name="Command Center" detail={detail}>
@@ -29,11 +29,11 @@ export function PlanReviewState({ detail, isServed = true, notes = [], marked, t
         asker="The CEO proposes this plan"
         title="Checkout retry"
         proposer="CEO"
-        document={<PlanDocumentFixture marked={marked ?? null} answerId={answerOf(notes) ?? null} />}
+        document={<PlanDocumentFixture marks={planMarks(notes, writing?.anchor ?? null, focusedId ?? null)} answerId={answerOf(notes) ?? null} onGoToNote={noop} />}
         notes={{
           isServed,
           items: notes,
-          target: target ?? null,
+          target: writing?.target ?? null,
           draft: "",
           hasPictures: true,
           isAnsweredOnly: isAnsweredOnly([PLAN_QUESTION], notes),

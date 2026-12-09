@@ -103,7 +103,7 @@ impl AgentService {
             SandboxStatus::Unavailable { reason, .. } => {
                 Some(AgentFailure::new(FailureCategory::NoSandbox, reason))
             }
-            SandboxStatus::Ready | SandboxStatus::NotSandboxedYet { .. } => None,
+            SandboxStatus::Ready => None,
         };
         let position = |id: &str| registry.agents.iter().position(|agent| agent.id == id);
         let mut agents = Vec::new();

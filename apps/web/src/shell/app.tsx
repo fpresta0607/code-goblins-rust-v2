@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
+import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
+import { applyTextZoom, readTextZoom } from "../text-zoom";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
 import { UpdateNotice } from "../ui/settings/update-notice";
+import { Wall, type Scene } from "../ui/wall";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
@@ -36,10 +39,6 @@ import { WhatsNewPanel } from "./whats-new-panel";
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
 
-function readInstanceToken(): string {
-  return document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')?.content ?? "";
-}
-
 function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | null {
   if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", isFirstRun: false } : { text: "Opening the workshop", tone: "muted", isFirstRun: false };
   if (data.ceo && !ceoChat) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
@@ -49,7 +48,7 @@ function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | 
 
 /** The application shell: the crew, the CEO, and the tiles opened beside it. */
 export function ShellApp() {
-  const [token] = useState(readInstanceToken);
+  const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
@@ -77,6 +76,10 @@ export function ShellApp() {
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
+  useLayoutEffect(() => {
+    applyTextZoom(readTextZoom(localStorage), document.documentElement);
+    return () => applyTextZoom(0, document.documentElement);
+  }, []);
   useEffect(() => persistTour(tour, PREFERENCES), [tour]);
 
   const { openLauncher, focus } = tiles;
@@ -136,6 +139,7 @@ export function ShellApp() {
     projects,
     isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat),
     refresh: data.refresh,
+    openTerminal: (sessionId) => tiles.open({ kind: "terminal", sessionId }),
     onFinish: () => setTour((current) => offerTour(current, PREFERENCES)),
   });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
@@ -229,10 +233,14 @@ export function ShellApp() {
     />
   );
 
+  const wallScene = (isHome: boolean): Scene => (away.mode === "away" ? "afk" : isHome ? "regular" : "working");
+
   if (isPhone) {
+    const isPhoneHome = view === "home" || (view === "tile" && !focusedTile);
     return (
       <ShellContext.Provider value={shell}>
-        <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
+        <div className={joinClasses(ROOT_CLASSES, "touch-targets relative isolate flex flex-col")}>
+          <Wall scene={wallScene(isPhoneHome)} isVeiled />
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
           <AwayReturn />
@@ -242,6 +250,7 @@ export function ShellApp() {
     );
   }
 
+  const isDesktopHome = view === "home" && tiles.tiles.length === 0;
   return (
     <ShellContext.Provider value={shell}>
       <div className={joinClasses(ROOT_CLASSES, "grid", isSidebarCollapsed ? "grid-app-collapsed" : "grid-app")}>
@@ -255,7 +264,10 @@ export function ShellApp() {
           onNewQuest={newQuest}
           onOpenCeo={() => showCeoColumn("ceo")}
         />
-        <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
+        <main className="relative isolate min-h-0 min-w-0">
+          <Wall scene={wallScene(isDesktopHome)} isVeiled={!isDesktopHome} />
+          {ceoArea(isDesktopHome ? "home" : "chat")}
+        </main>
         {copiedNote}
         <AwayReturn />
         <WhatsNewPanel />

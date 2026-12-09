@@ -10,6 +10,7 @@ import {
 } from "react";
 import { ApiError, type Overview, type Session, type Workflow } from "./client";
 import { createOperationIntents } from "./operation-intents";
+import { ownerToken } from "./owner-session";
 import {
   createWorkspaceClient,
   type Catalog,
@@ -68,9 +69,7 @@ export function WorkspaceProvider({
   onOpen: (kind: PaneKind, reference?: string, placement?: "context" | "right") => void;
   onProject: (project: string, kind: PaneKind, reference?: string) => void;
 }) {
-  const token =
-    document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')
-      ?.content || "";
+  const token = ownerToken();
   const api = useMemo(() => createWorkspaceClient(token), [token]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);

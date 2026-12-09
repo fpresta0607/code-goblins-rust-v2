@@ -16,7 +16,7 @@ type AwayReportFixtureProps = {
 export function AwayReportFixture({ label, needsYou, problems = [], failure, heldShows }: AwayReportFixtureProps) {
   const [changed, setChanged] = useState<ReadonlyMap<number, string>>(() => new Map());
   return (
-    <div role="group" aria-label={label} className="wall-tile flex h-scene flex-col overflow-hidden rounded-surface ring-1 ring-divider">
+    <div role="group" aria-label={label} className="flex h-scene bg-surface flex-col overflow-hidden rounded-surface ring-1 ring-divider">
       <AwayReport
         duration="3h 12m"
         problems={problems}

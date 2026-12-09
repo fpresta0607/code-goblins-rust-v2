@@ -49,7 +49,9 @@ These flags require provider versions that implement them. An unsupported flag f
 ## Environment and Linux containment
 
 `inherit_core` preserves the existing Herdr account environment only for a native Claude, Codex or Pi child that runs with full access.
-Every sandboxed launch, and every agent, login, probe and package-manager child, starts Bubblewrap from an empty environment plus the fixed base list in `child_process.rs` and the owner's saved secrets.
+Every sandboxed launch starts Bubblewrap with an empty environment and hands it its options, the owner's saved secrets included, through `--args` on an in-memory file, so neither the environment nor the arguments of the Bubblewrap process show a value.
+Inside, `--clearenv` starts the program from the fixed base list in `child_process.rs` and the values set for it.
+A gate, which Herdr starts directly, gets the same `--clearenv` with its options in its arguments and no secrets.
 Every other variable meant for the program, including a registry distribution's and a sign-in method's, goes into the sandbox with `--setenv` and never reaches the Bubblewrap process itself.
 A variable that steers the loader or the resolver (`LD_*`, `DYLD_*`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RESOLV_HOST_CONF`) is refused everywhere, and no caller sets `PATH`.
 A key that a provider reads from your shell's environment must therefore be saved as a secret before a sandboxed session can see it.
@@ -68,7 +70,7 @@ Pi gets only its dedicated session storage directory.
 The owner's tool stores, listed in `catalog/tool-stores.json` and changed on the owner's routes, are mounted read-only at their own paths, with their `bin` folders first on `PATH` and their home variables pointing at them; `docs/operations.md` lists them.
 A verification gate is launched as Bubblewrap itself, with `--clearenv`, the base variables, the worktree writable, its `.git` and Git common folder read-only, the tool stores and a home under `gates/<project>/home`.
 
-The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS sessions are not sandboxed yet, and the engine's status says so.
+The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS the sandbox is unavailable until its own back end exists, so only a chat under the owner's full-access grant runs there.
 
 A subscription login made outside the sandbox is not visible inside it, and no request can mount a login folder or a runtime folder into it.
 

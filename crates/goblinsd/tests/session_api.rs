@@ -495,6 +495,11 @@ async fn tool_stores_change_only_on_the_owners_route_and_never_hold_the_home_or_
         .unwrap();
     let state = f.root.path().join("state").canonicalize().unwrap();
     let home = std::env::var("HOME").unwrap();
+    let tools = tempfile::Builder::new()
+        .prefix(".goblins-test-tools-")
+        .tempdir_in(&home)
+        .unwrap();
+    let tools = tools.path().canonicalize().unwrap();
 
     let by_bridge = f.app.clone().oneshot(by_capability).await.unwrap();
     let mut refused = Vec::new();
@@ -503,6 +508,8 @@ async fn tool_stores_change_only_on_the_owners_route_and_never_hold_the_home_or_
         json!(state),
         json!(home),
         json!("/"),
+        json!("/proc"),
+        json!(f.project),
     ] {
         refused.push(
             f.call("POST", "/v2/tool-stores", Some(json!({"path": folder})))
@@ -510,13 +517,13 @@ async fn tool_stores_change_only_on_the_owners_route_and_never_hold_the_home_or_
         );
     }
     let (added_status, added) = f
-        .call("POST", "/v2/tool-stores", Some(json!({"path": f.project})))
+        .call("POST", "/v2/tool-stores", Some(json!({"path": tools})))
         .await;
     let (removed_status, removed) = f
         .call(
             "POST",
             "/v2/tool-stores/remove",
-            Some(json!({"path": f.project})),
+            Some(json!({"path": tools})),
         )
         .await;
 
@@ -534,7 +541,7 @@ async fn tool_stores_change_only_on_the_owners_route_and_never_hold_the_home_or_
             .map(|store| store["path"].clone())
             .collect()
     };
-    assert_eq!(owner_stores(&added), [json!(f.project)]);
+    assert_eq!(owner_stores(&added), [json!(tools)]);
     assert_eq!(removed_status, StatusCode::OK, "{removed}");
     assert!(owner_stores(&removed).is_empty());
 }
@@ -840,7 +847,7 @@ async fn authentication_covers_bootstrap_mutations_and_read_only_data() {
             .to_vec(),
     )
     .unwrap();
-    assert!(html.contains("name=\"goblins-instance\" content=\"test-instance-token\""));
+    assert!(!html.contains("test-instance-token"));
     assert_eq!(
         f.call("GET", "/escape.txt", None).await.0,
         StatusCode::NOT_FOUND

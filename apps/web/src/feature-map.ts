@@ -9,10 +9,12 @@ export type Width = "desktop" | "phone";
 
 export type FixtureState =
   | "first-run"
+  | "signing-in"
   | "ready"
   | "crew"
   | "steering"
   | "streaming"
+  | "ceo-working"
   | "waiting-question"
   | "waiting-permission"
   | "waiting-approval"
@@ -32,6 +34,8 @@ export type FixtureState =
 
 export type FeatureId =
   | "home"
+  | "wall"
+  | "wall-veiled"
   | "composer"
   | "away"
   | "away-saving"
@@ -40,6 +44,8 @@ export type FeatureId =
   | "away-report-again"
   | "away-change"
   | "ceo"
+  | "working-line"
+  | "message-foot"
   | "slash-menu"
   | "mention-menu"
   | "goblin-mentions"
@@ -91,10 +97,15 @@ export type FeatureId =
   | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
   | "plan-notes"
+  | "plan-numbers"
   | "plan-picture"
   | "plan-questions"
   | "first-run"
   | `first-run-${FirstRunStep}`
+  | "sign-in-terminal"
+  | "sign-in-link"
+  | "sign-in-methods"
+  | "sign-in-refused"
   | "tour-offer"
   | "tour"
   | `tour-${IdeaId}`
@@ -128,12 +139,19 @@ const OPEN_CARD_ON_DESKTOP = press("Command Center, 1 waiting", { within: "crew-
 const OPEN_CARD_ON_PHONE = press("Command Center, 1 waiting");
 const WAITING_CARD: Reach = { desktop: [OPEN_CARD_ON_DESKTOP], phone: [OPEN_CARD_ON_PHONE] };
 const inWaitingCard = (step: Step): Reach => ({ desktop: [OPEN_CARD_ON_DESKTOP, step], phone: [OPEN_CARD_ON_PHONE, step] });
+const NOTE_ON_A_STAGE: readonly Step[] = [
+  press("Retry failed charges", { isNamePrefix: true, within: "plan-card" }),
+  { kind: "type", field: "Add a note", text: "Run this stage first." },
+  press("Add note", { within: "plan-card" }),
+];
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
 const inSettings = (...steps: readonly Step[]): Reach => ({
   desktop: [press("Settings", { within: "crew-sidebar" }), ...steps],
   phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
 });
 const IN_HELP = everywhere(OPEN_HELP);
+const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
+const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
 const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cover the expired case" };
@@ -154,6 +172,8 @@ const tourCard = (...shown: readonly FeatureId[]): Reach =>
 
 export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
+  wall: { name: "Wall", mark: "wall", state: "ready", reach: ON_HOME },
+  "wall-veiled": { name: "Wall behind the work", mark: "wall", state: "ready", reach: OPEN_CEO },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
   "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
@@ -167,6 +187,8 @@ export const FEATURES = {
     reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
   },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
+  "working-line": { name: "CEO at work", mark: "working-line", state: "ceo-working", reach: OPEN_CEO },
+  "message-foot": { name: "Message foot", mark: "message-foot", state: "ready", reach: OPEN_CEO },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
   copied: {
@@ -197,7 +219,7 @@ export const FEATURES = {
       phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), TYPE_TO_PIP],
     },
   },
-  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: ON_HOME },
+  "command-center-button": { name: "Command Center button", mark: "command-center-button", state: "waiting-question", reach: { phone: [] } },
   alert: { name: "Alert", mark: "alert", state: "waiting-question", reach: ON_DESKTOP },
   "crew-faces": { name: "Crew faces", mark: "crew-faces", state: "crew", reach: { phone: [] } },
   "crew-sidebar": { name: "Crew sidebar", mark: "crew-sidebar", state: "crew", reach: ON_DESKTOP },
@@ -302,6 +324,7 @@ export const FEATURES = {
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
+  "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },
   "plan-picture": { name: "Point on a picture", mark: "plan-picture", state: "reviewing-plan", reach: inWaitingCard(press("Point on App icon", { within: "plan-card" })) },
   "plan-questions": {
     name: "Long plan with questions",
@@ -318,6 +341,10 @@ export const FEATURES = {
     state: "first-run",
     reach: everywhere([CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE]),
   },
+  "sign-in-terminal": { name: "Sign-in in a terminal", mark: "sign-in-terminal", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },
+  "sign-in-link": { name: "Sign-in link", mark: "sign-in-link", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },
+  "sign-in-methods": { name: "Sign-in methods", mark: "sign-in-methods", state: "signing-in", reach: everywhere([signInPress("Gemini CLI")]) },
+  "sign-in-refused": { name: "Sign-in refused", mark: "sign-in-refused", state: "signing-in", reach: everywhere([signInPress("Pi")]) },
   "tour-offer": { name: "Tour offer", mark: "tour-offer", state: "first-run", reach: everywhere(FINISH_FIRST_RUN) },
   tour: { name: "Tour", mark: "tour-ceo", state: "first-run", reach: everywhere([...FINISH_FIRST_RUN, press("Start tour", { within: "tour-offer" })]) },
   "tour-ceo": { name: "The CEO card", mark: "tour-ceo", state: "ready", reach: tourCard() },

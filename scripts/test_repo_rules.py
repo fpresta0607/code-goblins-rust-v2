@@ -31,8 +31,8 @@ PRODUCT_VERSION_FIELDS = (
     ("apps/web/package-lock.json", ("packages", "", "version")),
 )
 INSTALLER_OBJECT = re.compile(r"\$(\w+) = (?:Invoke-ComMethod|Get-ComProperty) \$\w+ '(?:OpenView|Fetch|ColumnInfo)'")
-DESKTOP_SMOKE_SCRIPT = "scripts/native-desktop-smoke.sh"
-LINUX_SHELL_REASON_SOURCES = ("apps/desktop/src-tauri/src/status.rs", "apps/desktop/src-tauri/src/engine_unix.rs")
+DESKTOP_SMOKE_SCRIPTS = ("scripts/native-desktop-smoke.sh", "scripts/native-desktop-smoke-macos.sh")
+UNIX_SHELL_REASON_SOURCES = ("apps/desktop/src-tauri/src/status.rs", "apps/desktop/src-tauri/src/engine_unix.rs")
 WAITED_WINDOW_TITLE = re.compile(r"capture_window '([^']+)'")
 SHELL_PROBLEM_REASON = re.compile(r'(?:Self|Problem)::new\(\s*"[a-z-]+",\s*"([^"]+)"')
 CREDENTIAL_SHAPE = re.compile("|".join([
@@ -344,6 +344,21 @@ def title_waits_the_shell_never_meets(script: str, titles: list[str]) -> list[st
             if not any(re.search(pattern, title) for title in titles)]
 
 
+def desktop_smoke_title_problems(texts: dict[str, str]) -> list[str]:
+    titles = shell_window_titles([texts[path] for path in UNIX_SHELL_REASON_SOURCES])
+    problems = []
+    for script in DESKTOP_SMOKE_SCRIPTS:
+        if not WAITED_WINDOW_TITLE.search(texts[script]):
+            problems.append(f"{script}: waits for no window title through capture_window '<pattern>', "
+                            "so nothing ties the launch check to the titles the shell can show. Wait through capture_window.")
+        problems += [
+            f"{script}: waits for a window title matching {pattern}, which the shell on Linux and macOS never shows, "
+            "so the launch check would time out. Match a title that apps/desktop/src-tauri/src/main.rs builds from the reasons in "
+            + " and ".join(UNIX_SHELL_REASON_SOURCES) + "."
+            for pattern in title_waits_the_shell_never_meets(texts[script], titles)]
+    return problems
+
+
 def ratchet_problems(rule, recorded, found, advice):
     problems = []
     for path in sorted(recorded.keys() | found.keys()):
@@ -598,14 +613,23 @@ class RepositoryRuleTests(unittest.TestCase):
         self.assertEqual(title_waits_the_shell_never_meets(script, titles), ["^Code Goblins.*[Dd]isconnected"])
         self.assertEqual(title_waits_the_shell_never_meets("", titles), [])
 
-    def test_the_desktop_smoke_waits_only_for_titles_the_shell_shows(self):
-        texts = tracked_text()
-        titles = shell_window_titles([texts[path] for path in LINUX_SHELL_REASON_SOURCES])
-        self.assert_no_problems([
-            f"{DESKTOP_SMOKE_SCRIPT}: waits for a window title matching {pattern}, which the Linux shell never shows, "
-            "so the smoke would time out. Match a title that apps/desktop/src-tauri/src/main.rs builds from the reasons in "
-            + " and ".join(LINUX_SHELL_REASON_SOURCES) + "."
-            for pattern in title_waits_the_shell_never_meets(texts[DESKTOP_SMOKE_SCRIPT], titles)])
+    def test_title_rule_reads_every_desktop_launch_check(self):
+        sources = {UNIX_SHELL_REASON_SOURCES[0]: 'Self::new("engine-exited", "The engine stopped while it was starting")',
+                   UNIX_SHELL_REASON_SOURCES[1]: 'Problem::new("herdr-missing", "Herdr Core 0.1.23 is not installed")'}
+        shown = "capture_window '^Code Goblins \\| Herdr Core [0-9.]+ is not installed$' \"$SCREENSHOT\"\n"
+        unshown = "capture_window '^Code Goblins \\| Herdr is missing$' \"$SCREENSHOT\"\n"
+        for script in DESKTOP_SMOKE_SCRIPTS:
+            with self.subTest(script=script):
+                texts = {**sources, **{path: shown for path in DESKTOP_SMOKE_SCRIPTS}}
+                self.assertEqual(desktop_smoke_title_problems(texts), [])
+                texts[script] = unshown
+                self.assertEqual([problem.partition(" which ")[0] for problem in desktop_smoke_title_problems(texts)],
+                                 [f"{script}: waits for a window title matching ^Code Goblins \\| Herdr is missing$,"])
+                texts[script] = "launch_shell\n"
+                self.assertEqual([problem.partition(":")[0] for problem in desktop_smoke_title_problems(texts)], [script])
+
+    def test_the_desktop_launch_checks_wait_only_for_titles_the_shell_shows(self):
+        self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}

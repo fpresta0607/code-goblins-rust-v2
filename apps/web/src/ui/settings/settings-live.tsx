@@ -5,12 +5,13 @@ import { useSettings } from "./use-settings";
 
 type SettingsLiveProps = {
   token: string;
+  onOpenTerminal: (sessionId: string) => void;
   children?: ReactNode;
 };
 
 /** The Settings tile's body on the running engine. */
-export function SettingsLive({ token, children }: SettingsLiveProps) {
+export function SettingsLive({ token, onOpenTerminal, children }: SettingsLiveProps) {
   const client = useMemo(() => createSettingsClient(token), [token]);
-  const settings = useSettings(client);
+  const settings = useSettings(client, onOpenTerminal);
   return <SettingsPanel {...settings}>{children}</SettingsPanel>;
 }

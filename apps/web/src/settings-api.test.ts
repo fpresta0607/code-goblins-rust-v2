@@ -24,6 +24,7 @@ import {
   questChecksSchema,
   questPlanSchema,
   registryAgentSchema,
+  signInLinkSchema,
   storageReportSchema,
   updatesReportSchema,
   usageReportSchema,
@@ -50,7 +51,8 @@ const each = <Item>(schema: z.ZodType<Item, z.ZodTypeDef, unknown>, items: reado
 
 const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknown>, unknown])[] = [
   ...each(updatesReportSchema, [fixtures.UPDATES_NONE, fixtures.UPDATES_ONE, fixtures.UPDATES_TWO, fixtures.UPDATES_SEVERAL, fixtures.UPDATES_IN_FLIGHT]),
-  ...each(installedAgentSchema, fixtures.AGENTS_EVERY_STATE),
+  ...each(installedAgentSchema, [...fixtures.AGENTS_EVERY_STATE, fixtures.AGENT_SIGNING_IN]),
+  ...each(signInLinkSchema, [{ link: { url: fixtures.SIGN_IN_LINK } }]),
   ...each(agentOverviewSchema, [fixtures.AGENT_OVERVIEW]),
   ...each(registryAgentSchema, fixtures.REGISTRY),
   ...each(accountSchema, fixtures.ACCOUNTS),
@@ -131,12 +133,15 @@ test("an update is applied by kind and id with its operation", async () => {
   });
 });
 
+const PENDING_SIGN_IN = { session_id: "agent-sign-in-7c1e", method_id: "device-login", started_at_ms: 1_765_000_000_000 };
+
 test("the agent overview reads the engine's shape and keeps only what the screens use", async () => {
   const failure = { category: "no_answer", message: "no reply to its probe", retry_at_ms: null, at_ms: 5 };
   const engine = {
     agents: [
       { id: "claude-acp", name: "Claude Code", description: "ACP adapter", icon_url: "https://cdn.example/claude.svg", state: "ready", version: "0.115.1", offered_version: "0.116.0", update_available: true, reason: null, sign_in: null, report: { protocol_version: 1 }, probed_at_ms: 4 },
       { id: "pi-acp", name: "Pi", state: "failed", version: "0.0.35", offered_version: null, update_available: false, reason: failure, sign_in: null, report: null, probed_at_ms: null },
+      { id: "codex-acp", name: "Codex", state: "needs_sign_in", version: "0.147.0", offered_version: null, update_available: false, reason: null, sign_in: PENDING_SIGN_IN, report: null, probed_at_ms: 6 },
     ],
     available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", description: "", distributions: ["npx"], state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
     registry: { source: "starter" },
@@ -146,8 +151,9 @@ test("the agent overview reads the engine's shape and keeps only what the screen
     assert.equal(calls[0].path, "/v2/agents");
     assert.deepEqual(overview, {
       agents: [
-        { id: "claude-acp", name: "Claude Code", state: "ready", version: "0.115.1", reason: null },
-        { id: "pi-acp", name: "Pi", state: "failed", version: "0.0.35", reason: { message: "no reply to its probe" } },
+        { id: "claude-acp", name: "Claude Code", state: "ready", version: "0.115.1", reason: null, sign_in: null },
+        { id: "pi-acp", name: "Pi", state: "failed", version: "0.0.35", reason: { message: "no reply to its probe" }, sign_in: null },
+        { id: "codex-acp", name: "Codex", state: "needs_sign_in", version: "0.147.0", reason: null, sign_in: PENDING_SIGN_IN },
       ],
       available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
     });
@@ -180,6 +186,111 @@ test("installing an agent sends its operation once and reads nothing back", asyn
     assert.equal(await createSettingsClient("token").installAgent("opencode", "operation-1"), undefined);
     assert.equal(calls[0].path, "/v2/agents/opencode/install");
     assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1" });
+  });
+});
+
+function engineAgent(state: string, reason: { message: string } | null, signIn: typeof PENDING_SIGN_IN | null = null) {
+  const failure = reason && { category: "needs_sign_in", message: reason.message, retry_at_ms: null, at_ms: 5 };
+  return { id: "codex-acp", name: "Codex", state, version: "0.147.0", reason: failure, sign_in: signIn, unproven: false, previous_version: null, candidate: null, update: null, updated_at_ms: 5 };
+}
+
+const ENGINE_METHODS = [
+  { id: "device-login", name: "Device code", description: "Opens a login page", kind: "terminal", arguments: ["login", "--device"], environment_names: [] },
+  { id: "api-key", name: "API key", description: null, kind: "agent", arguments: [], environment_names: ["PROVIDER_API_KEY"] },
+];
+const METHODS = [
+  { id: "device-login", name: "Device code", description: "Opens a login page", kind: "terminal" },
+  { id: "api-key", name: "API key", description: null, kind: "agent" },
+];
+
+const SIGN_IN_REPLIES = [
+  {
+    outcome: "signed_in",
+    engine: { agent: engineAgent("ready", null), sign_in: { outcome: "signed_in", method_id: "api-key", session_id: null }, methods: ENGINE_METHODS },
+    read: { agent: { reason: null }, sign_in: { outcome: "signed_in" }, methods: METHODS },
+  },
+  {
+    outcome: "terminal_started",
+    engine: { agent: engineAgent("needs_sign_in", null, PENDING_SIGN_IN), sign_in: { outcome: "terminal_started", method_id: "device-login", session_id: PENDING_SIGN_IN.session_id }, methods: ENGINE_METHODS },
+    read: { agent: { reason: null }, sign_in: { outcome: "terminal_started", session_id: PENDING_SIGN_IN.session_id }, methods: METHODS },
+  },
+  {
+    outcome: "choose_method",
+    engine: { agent: engineAgent("needs_sign_in", null), sign_in: { outcome: "choose_method", method_id: null, session_id: null }, methods: ENGINE_METHODS },
+    read: { agent: { reason: null }, sign_in: { outcome: "choose_method" }, methods: METHODS },
+  },
+  {
+    outcome: "not_signed_in",
+    engine: { agent: engineAgent("needs_sign_in", { message: "the code expired" }), sign_in: { outcome: "not_signed_in", method_id: "api-key", session_id: null }, methods: ENGINE_METHODS },
+    read: { agent: { reason: { message: "the code expired" } }, sign_in: { outcome: "not_signed_in" }, methods: METHODS },
+  },
+];
+
+for (const { outcome, engine, read } of SIGN_IN_REPLIES) {
+  test(`a ${outcome} reply is read as the engine sends it, keeping only what the next step uses`, async () => {
+    await withResponses([{ body: engine }], async () => {
+      assert.deepEqual(await createSettingsClient("token").signInAgent("codex-acp", "operation-1"), read);
+    });
+  });
+}
+
+const [, TERMINAL_REPLY, CHOOSE_REPLY] = SIGN_IN_REPLIES.map((reply) => reply.engine);
+const REFUSED_SIGN_IN_REPLIES: readonly { name: string; reply: unknown }[] = [
+  { name: "no outcome", reply: { ...TERMINAL_REPLY, sign_in: { method_id: "device-login", session_id: PENDING_SIGN_IN.session_id } } },
+  { name: "an outcome the screen does not know", reply: { ...TERMINAL_REPLY, sign_in: { outcome: "pending", method_id: null, session_id: null } } },
+  { name: "a started terminal without its session", reply: { ...TERMINAL_REPLY, sign_in: { outcome: "terminal_started", method_id: "device-login", session_id: null } } },
+  { name: "a choice of no methods", reply: { ...CHOOSE_REPLY, methods: [] } },
+  { name: "no agent", reply: { sign_in: TERMINAL_REPLY.sign_in, methods: ENGINE_METHODS } },
+  { name: "the card the screen once expected", reply: { card_id: "sign-in-codex" } },
+];
+
+for (const { name, reply } of REFUSED_SIGN_IN_REPLIES) {
+  test(`test_sign_in_refuses_reply_without_outcome: a sign-in reply with ${name} is refused`, async () => {
+    await withResponses([{ body: reply }], async () => {
+      await assert.rejects(createSettingsClient("token").signInAgent("codex-acp", "operation-1"), /does not understand/);
+    });
+  });
+}
+
+const SIGN_IN_REQUESTS: readonly { name: string; methodId?: string; body: Record<string, string> }[] = [
+  { name: "a first press sends its operation and nothing else", body: { operation_id: "operation-1" } },
+  { name: "a chosen method is sent beside its operation", methodId: "device-login", body: { operation_id: "operation-1", method_id: "device-login" } },
+];
+
+for (const { name, methodId, body } of SIGN_IN_REQUESTS) {
+  test(`signing in: ${name}, never an account`, async () => {
+    await withResponses([{ body: TERMINAL_REPLY }], async (calls) => {
+      await createSettingsClient("token").signInAgent("codex acp", "operation-1", methodId);
+      assert.equal(calls[0].path, "/v2/agents/codex%20acp/sign-in");
+      assert.equal(calls[0].options.method, "POST");
+      assert.deepEqual(JSON.parse(String(calls[0].options.body)), body);
+    });
+  });
+}
+
+test("a sign-in link is read from its own path, and no link reads as none", async () => {
+  await withResponses([{ body: { link: { url: "https://login.example.test/device?code=WXYZ", at_ms: 9 } } }, { body: { link: null } }], async (calls) => {
+    const client = createSettingsClient("token");
+    assert.deepEqual(await client.signInLink("codex-acp"), { url: "https://login.example.test/device?code=WXYZ" });
+    assert.equal(await client.signInLink("codex-acp"), null);
+    assert.equal(calls[0].path, "/v2/agents/codex-acp/sign-in-link");
+  });
+});
+
+const WITH_CREDENTIALS = Object.assign(new URL("https://login.example.test/"), { username: "owner", password: "example-value" }).href;
+
+for (const url of ["http://login.example.test/device", "javascript:alert(1)", "file:///etc/passwd", WITH_CREDENTIALS, "login.example.test/device", ""]) {
+  test(`a sign-in link to ${JSON.stringify(url)} is refused, never offered`, async () => {
+    await withResponses([{ body: { link: { url, at_ms: 9 } } }], async () => {
+      await assert.rejects(createSettingsClient("token").signInLink("codex-acp"), (error: unknown) => error instanceof Error && !error.message.includes("example-value"));
+    });
+  });
+}
+
+test("an agent's own status is read for its state and its open login terminal", async () => {
+  await withResponses([{ body: { agent: engineAgent("needs_sign_in", null, PENDING_SIGN_IN), installs: [], events: [] } }], async (calls) => {
+    assert.deepEqual(await createSettingsClient("token").agentSignInStatus("codex-acp"), { state: "needs_sign_in", sign_in: PENDING_SIGN_IN });
+    assert.equal(calls[0].path, "/v2/agents/codex-acp");
   });
 });
 

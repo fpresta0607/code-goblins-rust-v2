@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { joinClasses } from "../ui/join-classes";
 import { readToken, toMilliseconds } from "./read-token";
 import type { CopiedNotice } from "./use-copy-on-select";
 
@@ -20,12 +21,12 @@ export function CopiedNote({ notice, onGone }: { notice: CopiedNotice; onGone: (
   return (
     <p
       ref={noteRef}
-      role="status"
+      role={notice.isCopied ? "status" : "alert"}
       data-feature="copied"
       style={{ left: notice.x, top: notice.y }}
-      className="copied-note pointer-events-none fixed z-20 rounded-control bg-surface px-2 py-1 text-xs text-muted"
+      className={joinClasses("copied-note pointer-events-none fixed z-20 rounded-control bg-surface px-2 py-1 text-xs", notice.isCopied ? "text-muted" : "text-danger")}
     >
-      Copied
+      {notice.isCopied ? "Copied" : "Not copied"}
     </p>
   );
 }

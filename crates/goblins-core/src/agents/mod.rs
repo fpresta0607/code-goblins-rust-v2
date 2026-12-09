@@ -271,6 +271,7 @@ pub struct AgentService {
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
+    agents_signing_in: Mutex<BTreeSet<String>>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
@@ -366,6 +367,7 @@ impl AgentService {
             directory,
             config,
             mutations: Mutex::new(()),
+            agents_signing_in: Mutex::new(BTreeSet::new()),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
         };
@@ -588,9 +590,7 @@ impl AgentService {
             .await?;
         let mut negotiation = probe::negotiate(
             &probe::Launch {
-                program: &launch.executable,
-                arguments: &launch.args,
-                environment: &launch.environment,
+                sandboxed: &launch,
                 owner: &owner,
                 cwd: &cwd,
             },

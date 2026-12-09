@@ -65,6 +65,8 @@ const billingSchema = z.enum(["plan", "per_use"]);
 
 const agentFailureSchema = z.object({ message: z.string() });
 
+const pendingSignInSchema = z.object({ session_id: id, method_id: id, started_at_ms: timestamp });
+
 export const installedAgentSchema = z.object({
   id,
   name: z.string().min(1),
@@ -72,6 +74,7 @@ export const installedAgentSchema = z.object({
   billing: billingSchema.optional(),
   state: z.enum(["installed", "needs_sign_in", "ready", "failed"]),
   reason: agentFailureSchema.nullable(),
+  sign_in: pendingSignInSchema.nullable(),
 });
 export type InstalledAgent = z.infer<typeof installedAgentSchema>;
 
@@ -99,8 +102,38 @@ export const registryAgentSchema = z.object({
 });
 export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 
-/** The Command Center card that carries a sign-in step. */
-const signInSchema = z.object({ card_id: id });
+const signInMethodSchema = z.object({ id, name: z.string().min(1), description: z.string().nullable(), kind: z.enum(["agent", "terminal"]) });
+export type SignInMethod = z.infer<typeof signInMethodSchema>;
+
+export const signInReplySchema = z
+  .object({
+    agent: z.object({ reason: agentFailureSchema.nullable() }),
+    sign_in: z.discriminatedUnion("outcome", [
+      z.object({ outcome: z.literal("signed_in") }),
+      z.object({ outcome: z.literal("terminal_started"), session_id: id }),
+      z.object({ outcome: z.literal("choose_method") }),
+      z.object({ outcome: z.literal("not_signed_in") }),
+    ]),
+    methods: z.array(signInMethodSchema),
+  })
+  .refine((reply) => reply.sign_in.outcome !== "choose_method" || reply.methods.length > 0);
+export type SignInReply = z.infer<typeof signInReplySchema>;
+
+function isHttpsAddress(text: string): boolean {
+  try {
+    const url = new URL(text);
+    return url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === "";
+  } catch {
+    return false;
+  }
+}
+
+export const signInLinkSchema = z.object({ link: z.object({ url: z.string().refine(isHttpsAddress) }).nullable() });
+
+const agentSignInStatusSchema = z.object({
+  agent: z.object({ state: z.enum(["not_installed", "installed", "needs_sign_in", "ready", "failed"]), sign_in: pendingSignInSchema.nullable() }),
+});
+export type AgentSignInStatus = z.infer<typeof agentSignInStatusSchema>["agent"];
 
 /* Accounts. Proposed. More than one account of a provider can be signed in. */
 
@@ -530,8 +563,10 @@ export function createSettingsClient(token: string) {
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },
-    signInAgent: (agentId: string, operation_id: string, account_id?: string) =>
-      write(signInSchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(account_id ? { account_id } : {}) }),
+    signInAgent: (agentId: string, operation_id: string, method_id?: string) =>
+      write(signInReplySchema, `/agents/${segment(agentId)}/sign-in`, { operation_id, ...(method_id === undefined ? {} : { method_id }) }),
+    signInLink: async (agentId: string, signal?: AbortSignal) => (await read(signInLinkSchema, `/agents/${segment(agentId)}/sign-in-link`, signal)).link,
+    agentSignInStatus: async (agentId: string, signal?: AbortSignal) => (await read(agentSignInStatusSchema, `/agents/${segment(agentId)}`, signal)).agent,
 
     /** Proposed. GET /v2/accounts */
     accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,

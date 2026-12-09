@@ -3,6 +3,7 @@ import { toWords } from "../stream-items.ts";
 import { memberForChat, type CrewSources } from "./crew-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
+export type WaitingLine = { text: string; note?: string };
 
 export function askedLine(decision: Decision): string {
   switch (decision.kind) {
@@ -15,6 +16,13 @@ export function askedLine(decision: Decision): string {
     case "plan":
       return `Plan: ${decision.proposal.title}`;
   }
+}
+
+export function waitingLine(queue: readonly Decision[]): WaitingLine | null {
+  const [first] = queue;
+  if (!first) return null;
+  if (queue.length === 1) return { text: askedLine(first), note: "Waits in the Command Center" };
+  return { text: `${queue.length} cards wait in the Command Center` };
 }
 
 /** Who a card is from and what it wants, from what the controller reports.

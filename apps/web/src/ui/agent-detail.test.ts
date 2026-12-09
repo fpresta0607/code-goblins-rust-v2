@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGENTS_EVERY_STATE, REGISTRY } from "../gallery/settings-fixtures.ts";
+import { AGENT_SIGNING_IN, AGENTS_EVERY_STATE, REGISTRY } from "../gallery/settings-fixtures.ts";
 import type { InstalledAgent } from "../settings-api.ts";
 import { agentAction, agentDetail, agentStateWord, availableAgents } from "./agent-detail.ts";
 
@@ -20,7 +20,12 @@ for (const [id, detail] of DETAILS) {
 }
 
 test("a failure with no words adds nothing after failed", () => {
-  assert.equal(agentDetail({ id: "a", name: "A", version: "1", state: "failed", reason: { message: " " } }), "1, failed");
+  assert.equal(agentDetail({ id: "a", name: "A", version: "1", state: "failed", reason: { message: " " }, sign_in: null }), "1, failed");
+});
+
+test("an agent whose login terminal is open says it is signing in and offers no second sign-in", () => {
+  assert.equal(agentDetail(AGENT_SIGNING_IN), "0.9.1, signing in");
+  assert.equal(agentAction(AGENT_SIGNING_IN, true), null);
 });
 
 test("every agent state is named in one word", () => {
@@ -38,7 +43,7 @@ const ACTIONS: readonly { state: InstalledAgent["state"]; hasUpdate: boolean; ac
 ];
 for (const { state, hasUpdate, action } of ACTIONS) {
   test(`a ${state} agent ${hasUpdate ? "with" : "without"} an update offers ${action ?? "no action"}`, () => {
-    assert.equal(agentAction({ id: "a", name: "A", version: "1", state, reason: null }, hasUpdate), action);
+    assert.equal(agentAction({ id: "a", name: "A", version: "1", state, reason: null, sign_in: null }, hasUpdate), action);
   });
 }
 

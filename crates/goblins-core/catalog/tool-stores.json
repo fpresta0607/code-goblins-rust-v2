@@ -18,10 +18,7 @@
     "~/.azure",
     "~/.kube",
     "~/.docker",
-    "~/.config/gcloud",
-    "~/.config/gh",
-    "~/.config/git",
-    "~/.config/goblins",
+    "~/.config",
     "~/.npmrc",
     "~/.yarnrc",
     "~/.yarnrc.yml",
@@ -35,6 +32,20 @@
     "~/.password-store",
     "~/.claude",
     "~/.codex",
-    "~/.pi"
+    "~/.pi",
+    "~/.mozilla",
+    "~/.thunderbird",
+    "~/snap",
+    "~/.var",
+    "~/.vault-token",
+    "~/.terraform.d",
+    "~/.oci",
+    "~/.gem",
+    "~/.m2",
+    "~/.gradle",
+    "~/Documents",
+    "~/Desktop",
+    "~/Downloads",
+    "~/Library"
   ]
 }

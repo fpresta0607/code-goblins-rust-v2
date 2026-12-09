@@ -1,11 +1,10 @@
 use super::Result;
-use crate::{environment::Delivery, harness::read_private_bytes};
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    process::Command,
+use crate::{
+    environment::Delivery,
+    harness::{SandboxedCommand, read_private_bytes},
 };
+use serde::{Deserialize, Serialize};
+use std::{path::Path, process::Command};
 
 const MAX_LOGIN_DESCRIPTOR: usize = 512 * 1024;
 pub const LOGIN_COMMAND: &str = "internal-agent-login";
@@ -13,10 +12,7 @@ pub const LOGIN_COMMAND: &str = "internal-agent-login";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LoginLaunch {
-    pub is_contained: bool,
-    pub program: PathBuf,
-    pub arguments: Vec<String>,
-    pub environment: BTreeMap<String, String>,
+    pub sandboxed: SandboxedCommand,
     pub delivered: Delivery,
 }
 
@@ -25,11 +21,12 @@ pub async fn login_command(descriptor: &Path) -> Result<Command> {
     std::fs::remove_file(descriptor)?;
     let launch: LoginLaunch = serde_json::from_slice(&bytes)?;
     let owner = launch.delivered.resolve().await?;
-    let mut command = super::agent_process(&launch.program);
-    if launch.is_contained {
-        crate::harness::leave_interrupts_to_the_program(&mut command);
+    let sandboxed = launch.sandboxed;
+    if sandboxed.is_contained {
+        return Ok(sandboxed.launcher(&owner.variables())?);
     }
-    command.args(&launch.arguments).envs(&launch.environment);
+    let mut command = super::agent_process(&sandboxed.executable);
+    command.args(&sandboxed.args).envs(&sandboxed.environment);
     owner.apply(&mut command);
     Ok(command)
 }

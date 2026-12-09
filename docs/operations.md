@@ -336,7 +336,8 @@ Whole-root and whole-home mounts are refused.
 The project's `.git` is read-only inside the sandbox, so a goblin cannot commit in a registered project directly; the engine commits for it in a managed worktree.
 Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
 An interactive takeover and a sign-in terminal run the sandboxed program in the terminal's own session, so Ctrl+C, Ctrl+\ and a window resize reach it as they would outside: Bubblewrap and its launcher ignore Ctrl+C and Ctrl+\, and the program gets them back through `/usr/bin/env --default-signal`, which needs GNU coreutils 8.31 or later.
-Because these two kinds of launch keep the terminal, a program in them could push input into that same terminal where the kernel still allows `TIOCSTI`; every other launch runs in a session of its own.
+Because these two kinds of launch keep the terminal, Bubblewrap loads a seccomp filter for them that refuses the `TIOCSTI` and `TIOCLINUX` ioctls, so the program cannot type into your terminal even where the kernel still allows it.
+On a processor other than x86_64 and aarch64 such a session is refused, and every other launch runs in a session of its own.
 A verification gate runs in the same profile with the same tool stores: its worktree writable, the worktree's `.git` and the Git common folder read-only, and a home of its own under `gates/<project>/home` in the state folder for build caches.
 A gate starts from an empty environment plus the base list, without proxy settings, because its command is stored with the session.
 
@@ -344,14 +345,16 @@ At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
 The engine looks for such a bus in its own `DBUS_SESSION_BUS_ADDRESS` and among the abstract sockets in `/proc/net/unix` whose name contains `dbus`; a bus under another name is not found.
 The Bubblewrap it found at start is used for every launch only because it and every folder above it belong to root and nobody else can write them.
-On macOS the same field says that sessions there are not sandboxed yet: every session there runs with the owner's account, as if it had full access, and the status says so instead of claiming a sandbox.
+On macOS the same field says the sandbox is unavailable because the sandbox for macOS is not built yet, with the step to grant a chat full access or run Goblins on Linux or in WSL: every agent shows as not ready, routing refuses them, no probe, sign-in, install, gate, takeover or sandboxed chat starts, and only a chat under your recorded full-access grant runs, with your account's access.
 
 Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
 An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.
 npm must therefore live under `/usr`, `/usr/local` or a tool store such as `~/.nvm/versions`.
 An agent that opens a sign-in page calls `xdg-open` or `$BROWSER`, which inside the sandbox is `goblinsd internal-open-link`.
 It accepts only an https address to a public host and leaves it for your browser; any other address, such as `file:`, `http:`, `javascript:` or a loopback host, is refused and the agent sees the open fail.
-`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started, and Home does not show it yet.
+`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started.
+While that agent's login terminal is open, the first run and Settings show the address's host in plain text beside Open and Copy; Open opens it in a new browser tab only when pressed, and only an https address is offered.
+The desktop app refuses new windows, so there Open does nothing today and Copy puts the address on the clipboard for your browser.
 
 ### Provider logins
 
@@ -370,7 +373,9 @@ Writable caches stay in the agent's own home, because `HOME` is that home: `~/.c
 `GET /v2/tool-stores` lists the effective stores with their source and whether they exist.
 `POST /v2/tool-stores` with `{"path": "<folder>"}` adds a folder of your own, or brings back a catalog store you removed, and `POST /v2/tool-stores/remove` with the same body removes one.
 Both need the instance token, no agent bridge tool can call them, and while Away mode is on they are refused as steps only you take.
-A folder is refused when it is your home or holds it, holds or lies inside the state folder, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`; a folder of your own named `bin` also goes on `PATH`.
+A tool store must lie inside your home, `/opt` or `/usr/local`, and is refused when it or the folder a link leads to is your home or holds it, lies in `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/var` or `/mnt`, is `/home`, holds or lies inside the state folder or a registered project, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`.
+There are at most 32 stores, each path at most 1024 bytes, and a folder of your own named `bin` also goes on `PATH`.
+At each launch a store's path is resolved once and the folder it then leads to is mounted at its own path, so a link changed afterwards cannot move the mount.
 A catalog store that a link has turned into such a folder makes every launch fail with that reason until you remove it.
 nvm, pyenv and fnm choose a version per shell: the sandbox keeps the engine's own `PATH` after the stores, so the Node or Python version the engine was started with is the one a goblin gets, and the uv binary itself, usually in `~/.local/bin`, is not a store.
 Toolchains under `/usr` and `/usr/local` work as before, and `/etc/alternatives` is mounted so that `cc` resolves.

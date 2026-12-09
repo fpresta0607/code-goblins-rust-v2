@@ -1,16 +1,25 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { SettingsClient } from "../../settings-api";
 import { mergeEnvironment } from "../environment-rules";
 import { useOperationPress } from "../../use-operation-press";
 import { mapLoadable, type Loadable } from "../loadable";
+import { useAgentSignIn } from "../use-agent-sign-in";
 import { useLoadable } from "../use-loadable";
 import type { EnvironmentView, SettingsActions, SettingsData, SettingsFailures, SettingsSection, SettingsView } from "./settings-types";
 
-type LiveSettings = { data: SettingsData; view: SettingsView; failures: SettingsFailures; isBusy: boolean; actions: SettingsActions; now: number };
+type LiveSettings = {
+  data: SettingsData;
+  view: SettingsView;
+  failures: SettingsFailures;
+  isBusy: boolean;
+  signInSteps: Readonly<Record<string, ReactNode>>;
+  actions: SettingsActions;
+  now: number;
+};
 
 /** Settings from the running engine. Data the engine does not serve yet stays "unavailable",
     and a press is sent once under its own operation: a failure is shown, never retried by itself. */
-export function useSettings(client: SettingsClient): LiveSettings {
+export function useSettings(client: SettingsClient, openTerminal: (sessionId: string) => void): LiveSettings {
   const [view, setView] = useState<SettingsView>({ openAccountId: null, isRegistryOpen: false, scope: { kind: "all_projects" } });
   const operation = useOperationPress<SettingsSection>();
   const [now, setNow] = useState(() => Date.now());
@@ -68,6 +77,15 @@ export function useSettings(client: SettingsClient): LiveSettings {
     setNow(Date.now());
     void operation.press({ key: `${section}:${key}`, scope: section }, send);
   };
+  const isBusy = operation.busy !== null;
+  const signIn = useAgentSignIn({
+    client,
+    agents: agents.state.status === "ready" ? agents.state.data.agents : [],
+    isBusy,
+    press: (key, send) => press("agents", key, send),
+    reloadAgents: agents.reload,
+    openTerminal,
+  });
 
   const actions: SettingsActions = {
     onRetry: (section) => {
@@ -82,14 +100,7 @@ export function useSettings(client: SettingsClient): LiveSettings {
     onApplyAllUpdates: () => press("updates", "apply-all", async (operationId) => updates.replace(await client.applyAllUpdates(operationId))),
     onSetAutoUpdate: (isAutomatic) => press("updates", `automatic:${isAutomatic}`, async () => preference.replace(await client.setUpdatePreference(isAutomatic))),
     onOpenAccount: (openAccountId) => setView((current) => ({ ...current, openAccountId })),
-    onSignInAgent: (agentId) =>
-      press("agents", `sign-in:${agentId}`, async (operationId) => {
-        await client.signInAgent(agentId, operationId);
-      }),
-    onSignInAccount: (agentId, accountId) =>
-      press("accounts", `sign-in:${agentId}:${accountId ?? ""}`, async (operationId) => {
-        await client.signInAgent(agentId, operationId, accountId);
-      }),
+    onSignInAgent: (agentId) => signIn.signIn(agentId),
     onInstallAgent: (agentId) =>
       press("agents", `install:${agentId}`, async (operationId) => {
         await client.installAgent(agentId, operationId);
@@ -142,5 +153,5 @@ export function useSettings(client: SettingsClient): LiveSettings {
   };
 
   const failures: SettingsFailures = operation.failure ? { [operation.failure.scope]: operation.failure.message } : {};
-  return { data, view, failures, isBusy: operation.busy !== null, actions, now };
+  return { data, view, failures, isBusy, signInSteps: signIn.steps, actions, now };
 }

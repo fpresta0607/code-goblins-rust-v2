@@ -152,12 +152,20 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     if terminal_upgrade && origin != Some(expected_origin.as_str()) {
         return Some(refused("terminal attachment requires the local Origin"));
     }
-    // These handlers consume a narrower capability: a scoped bridge token, a
-    // single-use terminal ticket or launch code. None accepts the UI token.
-    let capability_route =
-        path == "/v2/agent/tools/call" || path == "/v2/launch" || terminal_upgrade;
+    // These handlers take a scoped bridge token, a single-use terminal ticket or
+    // launch code, or a nonce the engine signs. None accepts the UI token.
+    let capability_route = path == "/v2/agent/tools/call"
+        || path == "/v2/launch"
+        || path == "/v2/engine-proof"
+        || terminal_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
-    if protected && header("x-goblins-token") != Some(control.connection.instance.as_str()) {
+    let presented = header("x-goblins-token").unwrap_or_default();
+    let is_instance = aws_lc_rs::constant_time::verify_slices_are_equal(
+        presented.as_bytes(),
+        control.connection.instance.as_bytes(),
+    )
+    .is_ok();
+    if protected && !is_instance {
         return Some(refused("missing or stale instance token"));
     }
     None
@@ -459,18 +467,6 @@ async fn static_file(
         "woff" => "font/woff",
         _ => "application/octet-stream",
     };
-    if relative == "index.html" {
-        let Ok(html) = String::from_utf8(bytes) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        let bootstrap = format!(
-            "<meta name=\"goblins-instance\" content=\"{}\"><meta name=\"goblins-runtime\" content=\"herdr\">",
-            control.connection.instance
-        );
-        bytes = html
-            .replacen("</head>", &format!("{bootstrap}</head>"), 1)
-            .into_bytes();
-    }
     let mut response = Response::new(if method == Method::HEAD {
         Body::empty()
     } else {

@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { turnStep } from "../chat-activity";
 import { TURN_WINDOW, windowTurns } from "../chat-session";
 import type { Show } from "../shows-api";
 import { IconButton } from "../ui/icon-button";
@@ -9,13 +10,14 @@ import type { Chat } from "../workspace-api";
 import { ShowView } from "./show-view";
 import { placeShows } from "./shows-model";
 import { StatusLine } from "./status-line";
-import { TurnStream } from "./turn-stream";
+import { TurnStream, type Speaker } from "./turn-stream";
 import { useFollowScroll } from "./use-follow-scroll";
 
 const NO_SHOWS: readonly Show[] = [];
 
 type SessionStreamProps = {
   chat: Chat;
+  speaker: Speaker;
   emptyText: string;
   isDense?: boolean;
   isCentered?: boolean;
@@ -27,7 +29,7 @@ type SessionStreamProps = {
 };
 
 /** The one stream renderer: the CEO's conversation and every goblin's session. */
-export function SessionStream({ chat, emptyText, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, onAskAboutShow, trailing, onPickChoice }: SessionStreamProps) {
+export function SessionStream({ chat, speaker, emptyText, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, onAskAboutShow, trailing, onPickChoice }: SessionStreamProps) {
   const [windowSize, setWindowSize] = useState(TURN_WINDOW);
   const { visible, earlierCount } = windowTurns(chat.turns, windowSize);
   const placement = useMemo(() => placeShows(chat.turns, shows), [chat.turns, shows]);
@@ -44,7 +46,7 @@ export function SessionStream({ chat, emptyText, isDense = false, isCentered = f
               const after = placement.afterTurn.get(turn.id);
               return (
                 <Fragment key={turn.id}>
-                  <TurnStream chatId={chat.id} turn={turn} pointsToCards={pointsToCards} onPickChoice={onPickChoice} />
+                  <TurnStream chatId={chat.id} turn={turn} step={turnStep(chat, turn.id)} speaker={speaker} pointsToCards={pointsToCards} onPickChoice={onPickChoice} />
                   {after?.map((show) => <ShowView key={show.seq} show={show} onAsk={onAskAboutShow} />)}
                 </Fragment>
               );

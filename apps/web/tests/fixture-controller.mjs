@@ -2,13 +2,14 @@
 // from dist and answers the controller API from explicit fixtures: no live
 // provider, engine or Herdr daemon is involved.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
+export const OWNER_TOKEN = "browser-test-token";
 const gib = 1024 ** 3;
 const UNSERVED_ROUTES = [
   /^\/v2\/updates(\/|$)/,
@@ -493,10 +494,19 @@ export function createFixtureController() {
     browsers: null,
     browserSockets: [],
     browserMessages: [],
+    launchCodes: new Set(),
+    launchAddress,
     sendBrowserFrame,
     grantBrowser,
     install,
   };
+  function launchAddress(address) {
+    const url = new URL(address);
+    const code = randomBytes(32).toString("hex");
+    fixture.launchCodes.add(code);
+    url.hash = [url.hash.slice(1), `launch=${code}`].filter(Boolean).join("&");
+    return url.href;
+  }
   function sendBrowserFrame(socket, frame = SAMPLE_PAGE) {
     if (socket.isAwaitingAck) return false;
     socket.isAwaitingAck = true;
@@ -509,6 +519,12 @@ export function createFixtureController() {
     socket.ws.send(JSON.stringify({ type: "driver", ...socket.browser.driver, who: "owner", tool: null, ...change }));
   }
   async function install(page) {
+    const goto = page.goto.bind(page);
+    page.goto = async (address, options) => {
+      if (new URL(address).origin !== origin) return goto(address, options);
+      if (new URL(page.url()).origin === origin) await goto("about:blank");
+      return goto(launchAddress(address), options);
+    };
     await page.routeWebSocket(
       /ws:\/\/127\.0\.0\.1:49000\/v2\/sessions\/[^/]+\/terminal\/ws/,
       (ws) => {
@@ -572,8 +588,17 @@ export function createFixtureController() {
         await route.abort("connectionrefused");
         return;
       }
+      if (url.pathname === "/v2/launch") {
+        assert.equal(method, "POST");
+        assert.equal(request.headers().origin, origin);
+        assert.equal(request.headers()["x-goblins-token"], undefined);
+        const isRedeemed = fixture.launchCodes.delete(request.postDataJSON().code);
+        if (!isRedeemed) fixture.failedOnPurpose.add(url.href);
+        await route.fulfill(isRedeemed ? { json: { token: OWNER_TOKEN } } : { status: 403, json: { error: "launch code refused" } });
+        return;
+      }
       if (url.pathname.startsWith("/v2/")) {
-        assert.equal(request.headers()["x-goblins-token"], "browser-test-token");
+        assert.equal(request.headers()["x-goblins-token"], OWNER_TOKEN);
         assert.ok(!url.search.includes("token"));
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
         const body = (method === "POST" && !isSpeechUpload) || method === "PUT" ? request.postDataJSON() : undefined;
@@ -1193,20 +1218,28 @@ export function createFixtureController() {
           update.state = "applying";
           value = { update };
         } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
-        else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
+        else if (parts[2] === "agents" && parts.length === 4 && method === "GET" && fixture.agents) {
+          const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);
+          assert.ok(agent, "only an installed agent is read");
+          value = { agent, installs: [], events: [] };
+        } else if (parts[2] === "agents" && parts[4] === "sign-in-link" && parts.length === 5 && method === "GET" && fixture.agents) {
+          value = { link: fixture.signInLinks?.get(parts[3]) ?? null };
+        } else if (parts[2] === "agents" && parts.length === 5 && method === "POST" && fixture.agents) {
           assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
           if (parts[4] === "install") {
             const offered = fixture.agents.available.find((agent) => agent.id === parts[3]);
             assert.ok(offered?.installable, "only an installable agent on offer is installed");
             fixture.agents.available = fixture.agents.available.filter((agent) => agent !== offered);
-            const agent = { id: offered.id, name: offered.name, version: offered.version, state: "installed", reason: null };
+            const agent = { id: offered.id, name: offered.name, version: offered.version, state: "installed", reason: null, sign_in: null };
             fixture.agents.agents.push(agent);
             value = { agent };
           } else {
             assert.equal(parts[4], "sign-in");
+            assert.deepEqual(Object.keys(body).filter((key) => key !== "method_id"), ["operation_id"], "a sign-in names its operation and at most a method, never an account");
             const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);
             assert.equal(agent?.state, "needs_sign_in", "only an agent that needs a sign-in is signed in");
-            value = { card_id: `sign-in-${agent.id}` };
+            const { sign_in, methods = [] } = fixture.answerSignIn(agent, body);
+            value = { agent, sign_in, methods };
           }
         }
         else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
@@ -1333,16 +1366,10 @@ export function createFixtureController() {
         return;
       }
       const relative = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-      let content = await readFile(path.join(root, relative));
-      if (relative === "index.html")
-        content = Buffer.from(
-          content
-            .toString()
-            .replace(
-              "</head>",
-              '<meta name="goblins-instance" content="browser-test-token"></head>',
-            ),
-        );
+      const content = await readFile(path.join(root, relative)).catch(() => {
+        const request = route.request();
+        throw new Error(`The page asked for ${url.pathname}, which the build does not hold: a ${request.resourceType()} request from ${request.frame().url()}`);
+      });
       await route.fulfill({
         body: content,
         contentType: relative.endsWith(".html")

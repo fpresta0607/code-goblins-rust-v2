@@ -457,7 +457,7 @@ async fn a_projects_own_value_wins_over_the_value_for_all_projects() {
 #[tokio::test]
 async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() {
     let keyring = Arc::new(MemoryKeyring::default());
-    let fixture = Fixture::build(|_| {}, Some(keyring.clone())).await;
+    let fixture = Fixture::build(|_| {}, Some(keyring.clone()), None).await;
     fixture.registry(json!([fixture.agent(
         "fixture-agent",
         "1.0.0",

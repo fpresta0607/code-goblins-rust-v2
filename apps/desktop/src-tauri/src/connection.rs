@@ -39,6 +39,8 @@ pub fn health(client: &reqwest::blocking::Client, origin: &str) -> Result<()> {
     Ok(())
 }
 
+const LAUNCH_AGAIN_PATH: &str = "/launch-again";
+
 // On Windows the shell serves its page itself, from the http origin WebView2
 // gives a custom scheme, so the page can list what the setup will change.
 #[cfg(not(windows))]
@@ -97,8 +99,12 @@ pub fn launched(mut home: Url, code: &str) -> Option<Url> {
     if code.len() != 64 || !code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
-    home.set_fragment(Some(&format!("launch={code}")));
+    home.set_fragment(Some(&format!("launch={code}&shell")));
     Some(home)
+}
+
+pub fn is_launch_again(url: &Url, connected: Option<&Url>) -> bool {
+    url.path() == LAUNCH_AGAIN_PATH && connected.is_some_and(|base| url.origin() == base.origin())
 }
 
 pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
@@ -167,7 +173,7 @@ mod tests {
 
         assert_eq!(
             address.as_str(),
-            format!("http://127.0.0.1:4729/#launch={}", code())
+            format!("http://127.0.0.1:4729/#launch={}&shell", code())
         );
         assert_eq!(address.origin(), home.origin());
         assert_eq!(address.query(), None);
@@ -200,6 +206,25 @@ mod tests {
         }
         assert!(allowed_navigation(&address, Some(&home)));
         assert!(!allowed_navigation(&address, None));
+    }
+
+    #[test]
+    fn only_the_verified_engine_page_asks_for_a_new_launch_code() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        for (url, expected) in [
+            ("http://127.0.0.1:4729/launch-again", true),
+            ("http://127.0.0.1:4730/launch-again", false),
+            ("http://localhost:4729/launch-again", false),
+            ("http://127.0.0.1:4729/launch-again/more", false),
+            ("http://127.0.0.1:4729/", false),
+        ] {
+            assert_eq!(
+                is_launch_again(&Url::parse(url).unwrap(), Some(&home)),
+                expected,
+                "{url}"
+            );
+        }
+        assert!(!is_launch_again(&home.join("launch-again").unwrap(), None));
     }
 
     #[test]
