@@ -30,7 +30,7 @@ fn first_version(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn version_of(program: &Path) -> Option<String> {
+pub(crate) async fn version_of(program: &Path) -> Option<String> {
     let output = Command::new(program)
         .arg("--version")
         .stdin(Stdio::null())

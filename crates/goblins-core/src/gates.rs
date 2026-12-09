@@ -5,7 +5,7 @@ mod delivery;
 mod train;
 pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
 pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
-pub use train::{UpdateRecord, UpdateRequest, require_train_git, train_git_version};
+pub use train::{UpdateRecord, UpdateRequest, train_git_version};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "gates",

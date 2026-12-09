@@ -82,13 +82,9 @@ enum Merged {
     },
 }
 
-pub fn train_git_version(version: &str) -> Result<()> {
-    let found = version.trim();
-    let mut numbers = found
-        .strip_prefix("git version ")
-        .unwrap_or_default()
-        .split(|character: char| !character.is_ascii_digit())
-        .map(str::parse::<u32>);
+pub fn train_git_version(version: Option<&str>) -> Result<()> {
+    let found = version.unwrap_or_default();
+    let mut numbers = found.split('.').map(str::parse::<u32>);
     let is_new_enough = match (numbers.next(), numbers.next()) {
         (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= MINIMUM_GIT,
         _ => false,
@@ -96,18 +92,12 @@ pub fn train_git_version(version: &str) -> Result<()> {
     ensure!(
         is_new_enough,
         "the merge train needs Git 2.40 or newer to read a merge's attributes from the default branch, and this machine runs {}: install Git 2.40 or newer and start Goblins again",
-        crate::shows::visible(found)
+        match version {
+            Some(version) => format!("Git {}", crate::shows::visible(version)),
+            None => "no Git that answers --version".into(),
+        }
     );
     Ok(())
-}
-
-pub async fn require_train_git() -> Result<()> {
-    let mut command = Command::new("git");
-    command.arg("--version").env("LC_ALL", "C");
-    let output = run_read(&mut command, 4096, Duration::from_secs(30))
-        .await?
-        .checked()?;
-    train_git_version(&String::from_utf8_lossy(&output))
 }
 
 fn train_git(repo: &Repo, tip: &str) -> Command {
@@ -486,13 +476,13 @@ mod tests {
     #[test]
     fn the_train_runs_only_on_git_two_forty_or_newer() {
         let cases = [
-            ("git version 2.39.5 (Apple Git-154)", false),
-            ("git version 2.40.0", true),
-            ("git version 2.43.0\n", true),
-            ("git version 3.0.1", true),
-            ("git version 1.99.0", false),
-            ("not git at all", false),
-            ("", false),
+            (Some("2.39.5"), false),
+            (Some("2.40.0"), true),
+            (Some("2.43.0"), true),
+            (Some("3.0.1"), true),
+            (Some("1.99.0"), false),
+            (Some("two"), false),
+            (None, false),
         ];
         for (version, is_accepted) in cases {
             let checked = train_git_version(version);
