@@ -117,8 +117,9 @@ try {
   await expect(chat.getByText("Wake report", { exact: true })).toHaveCount(3);
   assert.equal(await shows.filter({ hasText: /^>/ }).count(), 0, "no show reads as the owner's words");
   await expect(chat.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
-  await expect(chat.getByText("Waits in the Command Center", { exact: true })).toHaveCount(WAITING_CREW.length);
-  await expect(chat.getByText(/^Run cargo test /)).toHaveCount(WAITING_CREW.length);
+  await expect(chat.getByText(`${WAITING_CREW.length} cards wait in the Command Center`, { exact: true }), "the waiting cards are one quiet line with their count").toHaveCount(1);
+  await expect(chat.getByText("Waits in the Command Center", { exact: true })).toHaveCount(0);
+  await expect(chat.getByText(/^Run cargo test /)).toHaveCount(0);
 
   assert.equal(inChat.length, 5, "of many shows from twenty goblins, the engine lets five into the chat");
   assert.deepEqual(
