@@ -64,6 +64,11 @@ ENTITLEMENTS_READ_BACK = (
     "codesign --display --entitlements - --xml \"$1\" 2>/dev/null | python3 -I -c 'import json, plistlib, sys; "
     "data = sys.stdin.buffer.read(); signed = plistlib.loads(data) if data.strip() else {}; "
     "sys.exit(plistlib.dumps(signed) != plistlib.dumps(json.loads(sys.argv[1])))' \"$2\"")
+RELEASE_WORKFLOWS = (RELEASE_WORKFLOW, ".github/workflows/sign-windows-file.yml",
+                     ".github/workflows/check-windows-installer-content.yml")
+JOB_PRIVILEGE = re.compile(r"^    environment:|^    permissions: write-all$|^      [\w-]+: write$", re.M)
+REPOSITORY_CODE = re.compile(r"actions/checkout@|uses: \./|\bscripts/|[\w.-]+\.(?:py|sh|ps1|mjs|js)\b")
+PRIVILEGED_REPOSITORY_CODE_ALLOWED = {(MAC_SIGNING_JOB, "signing-identity.py")}
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -340,6 +345,21 @@ def jobs_missing_test_packages(workflow: str) -> list[str]:
     return [name for name, body in jobs
             if any(script in body for script in SOURCE_CHECK_SCRIPTS)
             and not all(need in body for need in SOURCE_CHECK_NEEDS)]
+
+
+def without_comments(text: str) -> str:
+    return "".join(line for line in text.splitlines(keepends=True) if not line.lstrip().startswith("#"))
+
+
+def privileged_repository_code(workflow: str) -> list[str]:
+    problems = []
+    for job, body in WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n"):
+        head, _, steps = body.partition("    steps:\n")
+        if JOB_PRIVILEGE.search(head) or "secrets." in body:
+            found = dict.fromkeys(match.group() for match in REPOSITORY_CODE.finditer(without_comments(steps)))
+            problems += [f"{job}: holds a write permission or a secret and runs repository code: {code}"
+                         for code in found if (job, code) not in PRIVILEGED_REPOSITORY_CODE_ALLOWED]
+    return problems
 
 
 def step_field(step: str, field: str) -> str | None:
@@ -783,6 +803,39 @@ class RepositoryRuleTests(unittest.TestCase):
 
     def test_the_desktop_launch_checks_wait_only_for_titles_the_shell_shows(self):
         self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
+
+    def test_privileged_repository_code_matching(self):
+        workflow = (
+            "on: push\njobs:\n"
+            "  publisher:\n    permissions:\n      contents: write\n    steps:\n"
+            "      - uses: actions/checkout@pinned\n      - run: gh release create v1\n"
+            "  signer:\n    steps:\n      - env:\n          KEY: ${{ secrets.KEY }}\n        run: python3 -I scripts/sign.py\n"
+            "  approver:\n    environment: release\n    steps:\n      - uses: ./tools/approve\n"
+            "  admin:\n    permissions: write-all\n    steps:\n      - run: bash tool.sh\n"
+            "  commented:\n    permissions:\n      contents: write\n    steps:\n"
+            "      - run: |\n          # python3 scripts/check.py\n          gh release create v1\n"
+            "  reader:\n    permissions:\n      contents: read\n    steps:\n"
+            "      - uses: actions/checkout@pinned\n      - run: python3 scripts/check.py\n"
+            "  caller:\n    permissions:\n      id-token: write\n    uses: ./.github/workflows/sign.yml\n"
+            f"  {MAC_SIGNING_JOB}:\n    environment: release\n    steps:\n"
+            '      - run: python3 -I "$RUNNER_TEMP/signing-identity/signing-identity.py"\n'
+            "      - run: sh other.sh\n")
+
+        self.assertEqual(privileged_repository_code(workflow), [
+            "publisher: holds a write permission or a secret and runs repository code: actions/checkout@",
+            "signer: holds a write permission or a secret and runs repository code: scripts/",
+            "signer: holds a write permission or a secret and runs repository code: sign.py",
+            "approver: holds a write permission or a secret and runs repository code: uses: ./",
+            "admin: holds a write permission or a secret and runs repository code: tool.sh",
+            f"{MAC_SIGNING_JOB}: holds a write permission or a secret and runs repository code: other.sh",
+        ])
+
+    def test_no_job_with_a_write_permission_or_a_secret_runs_repository_code(self):
+        self.assert_no_problems([
+            f"{path}: {problem}. A job that can publish, sign or read a secret runs only workflow text and pinned tools; "
+            "run repository scripts in a job with read access alone and hand its result over with a SHA-256. The one "
+            f"recorded exception is the Mac identity check that {MAC_SIGNING_JOB} receives from the gate with its SHA-256."
+            for path in RELEASE_WORKFLOWS for problem in privileged_repository_code(tracked_text()[path])])
 
     def test_mac_microphone_matching(self):
         pinned = plistlib.dumps(PINNED_MAC_ENTITLEMENTS).decode()
