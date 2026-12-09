@@ -20,7 +20,9 @@ export type FixtureState =
   | "waiting-plan"
   | "quests"
   | "terminals"
-  | "connectors";
+  | "connectors"
+  | "files"
+  | "git";
 
 type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
 
@@ -54,6 +56,15 @@ export type FeatureId =
   | "quest-rules"
   | "terminal-screen"
   | "connection-detail"
+  | "file-view"
+  | "file-picture"
+  | "file-search"
+  | "launcher-file"
+  | "stream-picture"
+  | "git-diff"
+  | "git-new-file"
+  | "git-history"
+  | "git-delivery"
   | `launcher-${OfferedTool}`
   | `${Decision["kind"]}-card`
   | "first-run"
@@ -96,6 +107,11 @@ const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cove
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
+const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launcher" })];
+const IN_ATLAS_FILES: readonly Step[] = [...OPEN_FILES, press("Atlas", { isNamePrefix: true, within: "files" })];
+const OPEN_GIT: readonly Step[] = [NEW_TILE, press("Git", { within: "launcher" })];
+const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", { isNamePrefix: true, within: "git" })];
+const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -164,6 +180,22 @@ export const FEATURES = {
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
   connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
   "connection-detail": { name: "Connector detail", mark: "connection-detail", state: "connectors", reach: everywhere([...OPEN_CONNECTIONS, press("GitHub", { isNamePrefix: true, within: "connections" })]) },
+  files: { name: "Files", mark: "files", state: "files", reach: everywhere(IN_ATLAS_FILES) },
+  "file-view": { name: "Open file", mark: "file-view", state: "files", reach: everywhere([...IN_ATLAS_FILES, press("README.md", { within: "files" })]) },
+  "file-picture": {
+    name: "Open picture",
+    mark: "file-view",
+    state: "files",
+    reach: everywhere([...IN_ATLAS_FILES, press("docs", { isNamePrefix: true, within: "files" }), press("diagram.png", { within: "files" })]),
+  },
+  "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
+  "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
+  "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  git: { name: "Git", mark: "git", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  "git-diff": { name: "Diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("session.rs", { isNamePrefix: true, within: "git" })]) },
+  "git-new-file": { name: "New file diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("refresh.rs", { isNamePrefix: true, within: "git" })]) },
+  "git-history": { name: "History", mark: "git-history", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  "git-delivery": { name: "Commit", mark: "git-delivery", state: "git", reach: everywhere(IN_QUEST_GIT) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
@@ -171,6 +203,8 @@ export const FEATURES = {
   "launcher-quests": { name: "Quests tool", mark: "quests", state: "quests", reach: everywhere(OPEN_QUESTS) },
   "launcher-terminal": { name: "Terminal tool", mark: "terminal", state: "ready", reach: everywhere(OPEN_TERMINAL) },
   "launcher-connections": { name: "Connections tool", mark: "connections", state: "ready", reach: everywhere(OPEN_CONNECTIONS) },
+  "launcher-files": { name: "Files tool", mark: "files", state: "ready", reach: everywhere(OPEN_FILES) },
+  "launcher-git": { name: "Git tool", mark: "git", state: "ready", reach: everywhere(OPEN_GIT) },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },

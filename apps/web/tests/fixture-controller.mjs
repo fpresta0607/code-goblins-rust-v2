@@ -22,7 +22,13 @@ const UNSERVED_ROUTES = [
   /^\/v2\/chats\/[^/]+\/compact$/,
   /^\/v2\/tasks\/[^/]+\/checks$/,
   /^\/v2\/projects\/[^/]+\/rules$/,
+  /^\/v2\/projects\/[^/]+\/history(\/|$)/,
+  /^\/v2\/projects\/[^/]+\/permissions$/,
+  /^\/v2\/projects\/[^/]+\/notes$/,
 ];
+const README = "# Atlas\n\nA local project connected to Goblins.\n";
+const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=";
+const digestOf = (content) => createHash("sha256").update(content).digest("hex");
 
 export function isUnservedRoute(address) {
   if (!URL.canParse(address)) return false;
@@ -326,6 +332,15 @@ export function createFixtureController() {
     questChecks: new Map(),
     rules: new Map(),
     isServingFiles: true,
+    projectFiles: new Map(),
+    fileContents: new Map(),
+    fileRefusals: new Map(),
+    pictures: new Map(),
+    changes: new Map(),
+    history: new Map(),
+    commitDiffs: new Map(),
+    editing: new Map(),
+    notes: new Map(),
     install,
   };
   async function install(page) {
@@ -735,37 +750,60 @@ export function createFixtureController() {
             await route.fulfill({ status: 404, json: { error: "not found" } });
             return;
           }
-          value = {
-            files: [
-              { path: "README.md", kind: "file" },
-              { path: "diagram.png", kind: "file" },
-              { path: "src/main.rs", kind: "file" },
-              { path: "Cargo.toml", kind: "file" },
-            ],
-            truncated: false,
-          };
+          const listed = fixture.projectFiles.get(parts[3]) ?? ["README.md", "diagram.png", "src/main.rs", "Cargo.toml"];
+          value = { files: listed.map((file) => ({ path: file, kind: "file" })), truncated: false };
+        } else if (parts[2] === "projects" && ["file", "image"].includes(parts[4]) && method === "GET" && fixture.fileRefusals.has(url.searchParams.get("path"))) {
+          fixture.failedOnPurpose.add(url.href);
+          await route.fulfill({ status: 400, json: { error: fixture.fileRefusals.get(url.searchParams.get("path")) } });
+          return;
         } else if (parts[2] === "projects" && parts[4] === "image") {
-          const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64");
+          const bytes = fixture.pictures.get(url.searchParams.get("path")) ?? Buffer.from(PIXEL_PNG, "base64");
           await route.fulfill({ status:200, body:bytes, headers: {
-            "content-type":"image/png", "x-goblins-sha256":createHash("sha256").update(bytes).digest("hex"),
-            "x-goblins-image-width":"1","x-goblins-image-height":"1",
+            "content-type":"image/png", "x-goblins-sha256":digestOf(bytes),
+            "x-goblins-image-width":String(bytes.readUInt32BE(16)),"x-goblins-image-height":String(bytes.readUInt32BE(20)),
           }});
           return;
         }
-        else if (parts[2] === "projects" && parts[4] === "file")
-          value = {
-            path: url.searchParams.get("path"),
-            content: "# Atlas\n\nA local project connected to Goblins.\n",
-            sha256: "fixture-sha",
-          };
+        else if (parts[2] === "projects" && parts[4] === "file" && method === "GET") {
+          const content = fixture.fileContents.get(url.searchParams.get("path")) ?? README;
+          value = { path: url.searchParams.get("path"), content, sha256: digestOf(content) };
+        } else if (parts[2] === "projects" && parts[4] === "file" && method === "POST") {
+          if (!fixture.editing.get(parts[3])) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 405, body: "" });
+            return;
+          }
+          const current = fixture.fileContents.get(body.path) ?? README;
+          if (digestOf(current) !== body.expected_sha256) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "file changed since it was read" } });
+            return;
+          }
+          fixture.fileContents.set(body.path, body.content);
+          gates.forEach((gate) => {
+            if (gate.project_id === parts[3]) gate.status = "stale";
+          });
+          value = { file: { path: body.path, content: body.content, sha256: digestOf(body.content) } };
+        }
         else if (parts[2] === "projects" && parts[4] === "changes")
-          value = {
+          value = fixture.changes.get(parts[3]) ?? {
             head: fixture.head,
             branch: "feature/workspace",
             summary: " M src/main.rs",
             diff: "diff --git a/src/main.rs b/src/main.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn workspace() {}",
             truncated: false,
           };
+        else if (parts[2] === "projects" && parts[4] === "history" && method === "GET" && fixture.history.has(parts[3])) {
+          const commits = fixture.history.get(parts[3]);
+          const commit = commits.find((candidate) => candidate.id === parts[5]);
+          value = parts.length === 5 ? { commits, truncated: false } : { commit, diff: fixture.commitDiffs.get(parts[5]) ?? "", truncated: false };
+        } else if (parts[2] === "projects" && parts[4] === "permissions" && fixture.editing.has(parts[3])) value = { can_edit_files: fixture.editing.get(parts[3]) };
+        else if (parts[2] === "projects" && parts[4] === "notes" && method === "GET" && fixture.notes.has(parts[3])) value = { notes: fixture.notes.get(parts[3]) };
+        else if (parts[2] === "projects" && parts[4] === "notes" && method === "POST" && fixture.notes.has(parts[3])) {
+          const note = { id: body.operation_id, path: body.path, line: body.line, text: body.text, head: body.head, created_at_ms: Date.now() };
+          fixture.notes.get(parts[3]).push(note);
+          value = { note };
+        }
         else if (
           parts[2] === "projects" &&
           parts[4] === "context" &&
@@ -791,7 +829,7 @@ export function createFixtureController() {
           parts[4] === "gates" &&
           method === "GET"
         )
-          value = { gates };
+          value = { gates: gates.filter((gate) => gate.project_id === parts[3]) };
         else if (
           parts[2] === "projects" &&
           parts[4] === "gates" &&
@@ -831,7 +869,7 @@ export function createFixtureController() {
           } else {
             let record;
             if (kind === "commit") {
-              fixture.head = "committed456789";
+              fixture.head = "c0ffee4567890";
               gates.forEach((gate) => {
                 gate.status = "stale";
               });

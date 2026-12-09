@@ -494,6 +494,10 @@
   grid-template-columns: minmax(0, 1fr) var(--route-width);
 }
 
+@utility grid-two-pane {
+  grid-template-columns: var(--pane-list-width) minmax(0, 1fr);
+}
+
 @utility grid-chat {
   grid-template-rows: minmax(0, 1fr) auto;
 }

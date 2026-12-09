@@ -1,25 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "../Icon";
+import { createSettingsClient } from "../settings-api";
 import { CrewRow } from "../ui/crew-row";
 import { IconButton } from "../ui/icon-button";
 import { Launcher, type LauncherToolId } from "../ui/launcher";
 import { ResultRow } from "../ui/result-row";
+import { StateLine } from "../ui/state-line";
+import { useLoadable } from "../ui/use-loadable";
 import { CrewDetail } from "./crew-detail";
 import { crewLabel, memberForChat, type CrewMember } from "./crew-model";
-import { launcherResults, type LauncherTool } from "./launcher-search";
+import { baseName, fileIcon, folderOf } from "./files-model";
+import { fileResults, isFileSearch, launcherResults, type LauncherTool } from "./launcher-search";
+import { projectChoices } from "./project-choices";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 // Tools that still live in the classic workspace.
-export const UNAVAILABLE_TOOLS = ["browser", "files", "git"] as const satisfies readonly LauncherToolId[];
+export const UNAVAILABLE_TOOLS = ["browser"] as const satisfies readonly LauncherToolId[];
 
 const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
   settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
   usage: { icon: "gauge", title: "Usage", detail: "This month, context", content: { kind: "usage", chatId: null } },
   help: { icon: "spark", title: "Help", detail: "Ways to start, keys", content: { kind: "help" } },
   quests: { icon: "task", title: "Quests", detail: "Stages, checks, rules", content: { kind: "quests", questId: null } },
+  files: { icon: "folder", title: "Files", detail: "Folders, pictures", content: { kind: "files", projectId: null, path: null } },
+  git: { icon: "repo", title: "Git", detail: "Changes, history", content: { kind: "git", projectId: null, selection: null } },
 };
 
 type LauncherTileProps = {
@@ -29,8 +36,17 @@ type LauncherTileProps = {
 
 /** The empty tile: one search field, the tools, and goblins from active work. It becomes what is chosen in it. */
 export function LauncherTile({ tile, content }: LauncherTileProps) {
-  const { chats, crew, crewSources, tiles } = useShell();
+  const { token, chats, crew, crewSources, projects, tiles } = useShell();
+  const settings = useMemo(() => createSettingsClient(token), [token]);
   const [query, setQuery] = useState("");
+  const ownProjects = projectChoices(projects, crewSources.tasks).projects;
+  const fileLists = useLoadable(
+    isFileSearch(query)
+      ? (signal) => Promise.all(ownProjects.map(async (project) => ({ projectId: project.id, projectName: project.title, paths: (await settings.projectFileList(project.id, signal)).paths })))
+      : null,
+    ownProjects.map((project) => project.id).join(),
+  );
+  const files = isFileSearch(query) && fileLists.state.status === "ready" ? fileResults(query, fileLists.state.data) : [];
   const [isListingAll, setIsListingAll] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -46,7 +62,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     }
     return [...members.values()];
   }, [chats, crewSources]);
-  const results = launcherResults(query, crew, everyone, isListingAll);
+  const results = launcherResults(query, crew, everyone, isListingAll, files);
 
   const openTool = (toolId: LauncherToolId) => {
     if (toolId === "goblin") setIsListingAll(true);
@@ -55,6 +71,8 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     if (toolId === "quests") tiles.choose(tile.id, TOOL_RESULTS.quests.content);
     if (toolId === "terminal") tiles.choose(tile.id, { kind: "terminal", sessionId: null });
     if (toolId === "connections") tiles.choose(tile.id, { kind: "connections", connectorId: null });
+    if (toolId === "files") tiles.choose(tile.id, TOOL_RESULTS.files.content);
+    if (toolId === "git") tiles.choose(tile.id, TOOL_RESULTS.git.content);
   };
   const isBelow = content.placement === "down";
 
@@ -83,6 +101,23 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
             <>
               {results.length === 0 && <StatusLine text={query.trim() ? "Nothing matches" : "No goblins at work"} className="px-2" />}
               {results.map((result) => {
+                if (result.kind === "file") {
+                  const { file } = result;
+                  return (
+                    <ResultRow
+                      key={`${file.projectId}:${file.path}`}
+                      icon={fileIcon(file.path)}
+                      title={baseName(file.path)}
+                      detail={
+                        <>
+                          <span>{file.projectName}</span>
+                          {folderOf(file.path) && <span className="wrap-anywhere">{folderOf(file.path)}</span>}
+                        </>
+                      }
+                      onClick={() => tiles.choose(tile.id, { kind: "files", projectId: file.projectId, path: file.path })}
+                    />
+                  );
+                }
                 if (result.kind !== "goblin") {
                   const tool = TOOL_RESULTS[result.kind];
                   return <ResultRow key={result.kind} icon={tool.icon} title={tool.title} detail={tool.detail} onClick={() => tiles.choose(tile.id, tool.content)} />;
@@ -99,6 +134,7 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                   />
                 );
               })}
+              {isFileSearch(query) && fileLists.state.status === "error" && <StateLine kind="error" text={fileLists.state.message} onRetry={fileLists.reload} />}
             </>
           }
         />

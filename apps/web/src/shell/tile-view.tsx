@@ -1,5 +1,7 @@
 import { CommandCenterTile } from "./command-center-tile";
 import { ConnectionsTile } from "./connections-tile";
+import { FilesTile } from "./files-tile";
+import { GitTile } from "./git-tile";
 import { GoblinTile } from "./goblin-tile";
 import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
@@ -29,6 +31,10 @@ export function TileView({ tile }: { tile: Tile }) {
       return <TerminalTile key={content.sessionId} tileId={tile.id} sessionId={content.sessionId} />;
     case "connections":
       return <ConnectionsTile tileId={tile.id} connectorId={content.connectorId} />;
+    case "files":
+      return <FilesTile key={content.projectId} tileId={tile.id} projectId={content.projectId} path={content.path} />;
+    case "git":
+      return <GitTile key={content.projectId} tileId={tile.id} projectId={content.projectId} selection={content.selection} />;
     case "launcher":
       return <LauncherTile tile={tile} content={content} />;
   }

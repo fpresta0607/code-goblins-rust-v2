@@ -1,4 +1,5 @@
 export type SplitDirection = "right" | "down";
+export type GitSelection = { kind: "change"; path: string } | { kind: "commit"; id: string };
 
 export type TileContent =
   | { kind: "goblin"; chatId: string }
@@ -9,6 +10,10 @@ export type TileContent =
   | { kind: "quests"; questId: string | null }
   | { kind: "terminal"; sessionId: string | null }
   | { kind: "connections"; connectorId: string | null }
+  | { kind: "files"; projectId: null; path: null }
+  | { kind: "files"; projectId: string; path: string | null }
+  | { kind: "git"; projectId: null; selection: null }
+  | { kind: "git"; projectId: string; selection: GitSelection | null }
   | { kind: "launcher"; anchorId: string | null; placement: SplitDirection };
 
 export type Tile = { id: string; content: TileContent };
@@ -109,6 +114,19 @@ function isDirection(value: unknown): value is SplitDirection {
   return value === "right" || value === "down";
 }
 
+function readSelection(value: unknown): GitSelection | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  if (value.kind === "change" && typeof value.path === "string") return { kind: "change", path: value.path };
+  if (value.kind === "commit" && typeof value.id === "string") return { kind: "commit", id: value.id };
+  return undefined;
+}
+
+export function isSameSelection(a: GitSelection | null, b: GitSelection | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.kind === "change" && b.kind === "change" ? a.path === b.path : a.kind === "commit" && b.kind === "commit" && a.id === b.id;
+}
+
 function readContent(value: unknown): TileContent | null {
   if (!isRecord(value)) return null;
   if (value.kind === "goblin" && typeof value.chatId === "string") return { kind: "goblin", chatId: value.chatId };
@@ -117,6 +135,11 @@ function readContent(value: unknown): TileContent | null {
   if (value.kind === "quests" && (value.questId === null || typeof value.questId === "string")) return { kind: "quests", questId: value.questId };
   if (value.kind === "terminal" && (value.sessionId === null || typeof value.sessionId === "string")) return { kind: "terminal", sessionId: value.sessionId };
   if (value.kind === "connections" && (value.connectorId === null || typeof value.connectorId === "string")) return { kind: "connections", connectorId: value.connectorId };
+  if (value.kind === "files" && value.projectId === null && value.path === null) return { kind: "files", projectId: null, path: null };
+  if (value.kind === "files" && typeof value.projectId === "string" && (value.path === null || typeof value.path === "string")) return { kind: "files", projectId: value.projectId, path: value.path };
+  if (value.kind === "git" && value.projectId === null && value.selection === null) return { kind: "git", projectId: null, selection: null };
+  const selection = readSelection(value.selection);
+  if (value.kind === "git" && typeof value.projectId === "string" && selection !== undefined) return { kind: "git", projectId: value.projectId, selection };
   if (value.kind === "launcher" && isDirection(value.placement) && (value.anchorId === null || typeof value.anchorId === "string")) {
     return { kind: "launcher", anchorId: value.anchorId, placement: value.placement };
   }

@@ -4,6 +4,7 @@ import {
   EMPTY_LAYOUT,
   findTile,
   insertTile,
+  isSameSelection,
   listTiles,
   MAX_TILES,
   moveTile,
@@ -13,6 +14,7 @@ import {
   replaceTileContent,
   serializeTileLayout,
   toggleMaximized,
+  type GitSelection,
   type LayoutNode,
   type Tile,
   type TileLayout,
@@ -139,7 +141,44 @@ test("Terminal and Connections tiles survive storage, with the terminal or conne
   assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
 });
 
+test("Files and Git tiles survive storage, with the project, file, change or commit each was opened on", () => {
+  const createId = ids();
+  let layout = EMPTY_LAYOUT;
+  const contents = [
+    { kind: "files", projectId: null, path: null },
+    { kind: "files", projectId: "atlas", path: "src/main.rs" },
+    { kind: "git", projectId: null, selection: null },
+    { kind: "git", projectId: "task-login-fix", selection: { kind: "change", path: "src/auth/session.rs" } },
+    { kind: "git", projectId: "atlas", selection: { kind: "commit", id: "4f2a91c" } },
+    { kind: "git", projectId: "studio", selection: null },
+  ] as const;
+  contents.forEach((content, index) => {
+    layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
+  });
+  assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
+});
+
+const SELECTION_CASES: readonly (readonly [GitSelection | null, GitSelection | null, boolean])[] = [
+  [null, null, true],
+  [null, { kind: "change", path: "a.rs" }, false],
+  [{ kind: "change", path: "a.rs" }, { kind: "change", path: "a.rs" }, true],
+  [{ kind: "change", path: "a.rs" }, { kind: "change", path: "b.rs" }, false],
+  [{ kind: "commit", id: "4f2a91c" }, { kind: "commit", id: "4f2a91c" }, true],
+  [{ kind: "commit", id: "4f2a91c" }, { kind: "change", path: "4f2a91c" }, false],
+];
+
+for (const [a, b, expected] of SELECTION_CASES) {
+  test(`${JSON.stringify(a)} and ${JSON.stringify(b)} ${expected ? "show" : "do not show"} the same thing`, () => {
+    assert.equal(isSameSelection(a, b), expected);
+  });
+}
+
 const UNREADABLE: readonly { name: string; stored: string | null }[] = [
+  { name: "a files tile opened on a file with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "files", projectId: null, path: "README.md" } } }, maximizedId: null }) },
+  { name: "a files tile opened on something that is not a path", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "files", projectId: "atlas", path: 3 } } }, maximizedId: null }) },
+  { name: "a git tile with no project field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", selection: null } } }, maximizedId: null }) },
+  { name: "a git tile opened on something that is neither a change nor a commit", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: "atlas", selection: { kind: "branch", name: "main" } } } }, maximizedId: null }) },
+  { name: "a git tile showing a change with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: null, selection: { kind: "change", path: "a.rs" } } } }, maximizedId: null }) },
   { name: "a usage tile opened on something that is not a chat", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "usage", chatId: 7 } } }, maximizedId: null }) },
   { name: "a quests tile opened on something that is not a quest", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "quests", questId: ["login"] } } }, maximizedId: null }) },
   { name: "nothing stored", stored: null },
