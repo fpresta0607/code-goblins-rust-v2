@@ -16,8 +16,8 @@ use std::{
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 use tempfile::TempDir;
-use tower::ServiceExt;
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
 
 // An isolated protocol peer, not a coding agent. It records requested mutations
 // so the API tests can distinguish enqueueing from actually starting a terminal.

@@ -1835,7 +1835,13 @@ async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
 
     let failed = f
         .chats
-        .decide_permission("acp-goblin", &turn_id, &request.id, allow.clone(), phone.clone())
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &request.id,
+            allow.clone(),
+            phone.clone(),
+        )
         .await;
     std::fs::set_permissions(&permissions, std::fs::Permissions::from_mode(0o700)).unwrap();
     let recorded_after_the_failure = goblins_core::decided_by::recorded(

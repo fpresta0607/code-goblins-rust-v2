@@ -175,7 +175,12 @@ mod tests {
                     })
                 }),
             );
-        tokio::spawn(serve(listener, router, connections, CancellationToken::new()));
+        tokio::spawn(serve(
+            listener,
+            router,
+            connections,
+            CancellationToken::new(),
+        ));
         port
     }
 

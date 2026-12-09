@@ -1686,13 +1686,7 @@ async fn terminal_ws(
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
         .on_upgrade(move |socket| {
-            terminal_socket(
-                socket,
-                reader,
-                writer,
-                [ended, listener_stopped],
-                activity,
-            )
+            terminal_socket(socket, reader, writer, [ended, listener_stopped], activity)
         }))
 }
 

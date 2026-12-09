@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "decided_by",
-    migrations: &["CREATE TABLE IF NOT EXISTS decided_by_v1(
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS decided_by_v1(
             kind TEXT NOT NULL CHECK(kind IN ('question','permission','approval','proposal')),
             subject TEXT NOT NULL,
             client TEXT NOT NULL CHECK(json_valid(client)),
@@ -13,7 +14,8 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS started_by_v1(
             session_id TEXT PRIMARY KEY,
             client TEXT NOT NULL CHECK(json_valid(client)),
-            started_at_ms INTEGER NOT NULL);"],
+            started_at_ms INTEGER NOT NULL);",
+    ],
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

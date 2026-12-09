@@ -409,8 +409,5 @@ async fn a_state_written_before_the_selector_gains_it_when_opened() {
         Err(_) => None,
     };
 
-    assert!(
-        matches!(paired, Some(Ok(Pairing::Paired(_)))),
-        "{paired:?}"
-    );
+    assert!(matches!(paired, Some(Ok(Pairing::Paired(_)))), "{paired:?}");
 }

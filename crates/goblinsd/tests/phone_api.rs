@@ -1509,7 +1509,11 @@ async fn junk_elsewhere_cannot_refuse_a_pairing_attempt_and_pairing_has_its_own_
         .await;
     let code = issued["pairing"]["code"].as_str().unwrap().to_owned();
     let listener = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
-    let junk_code = format!("{}{}", if code.starts_with('Z') { 'Y' } else { 'Z' }, &code[1..]);
+    let junk_code = format!(
+        "{}{}",
+        if code.starts_with('Z') { 'Y' } else { 'Z' },
+        &code[1..]
+    );
 
     for _ in 0..60 {
         through(&listener, "GET", "/v2/health", &[], None).await;
@@ -1552,9 +1556,16 @@ async fn junk_elsewhere_cannot_refuse_a_pairing_attempt_and_pairing_has_its_own_
     assert!(elsewhere_headers.contains_key("retry-after"));
     assert!(json_of(&elsewhere_body)["retry_after_seconds"].is_u64());
     assert_eq!(paired, StatusCode::OK);
-    assert!(junk.iter().all(|status| *status == StatusCode::UNAUTHORIZED));
+    assert!(
+        junk.iter()
+            .all(|status| *status == StatusCode::UNAUTHORIZED)
+    );
     assert_eq!(over_budget, StatusCode::TOO_MANY_REQUESTS);
-    let wait: u64 = budget_headers["retry-after"].to_str().unwrap().parse().unwrap();
+    let wait: u64 = budget_headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!((1..=60).contains(&wait), "{wait}");
     assert_eq!(json_of(&budget_body)["retry_after_seconds"], wait);
     f.application.phone.stop().await;
@@ -1641,8 +1652,16 @@ async fn the_unpaired_limit_runs_before_any_store_lookup() {
     let before = f.service.store.steps();
     let mut refused = Vec::new();
     for _ in 0..50 {
-        refused.push(through(&listener, "GET", "/v2/health", &malformed, None).await.0);
-        refused.push(through(&listener, "GET", "/v2/questions", &[], None).await.0);
+        refused.push(
+            through(&listener, "GET", "/v2/health", &malformed, None)
+                .await
+                .0,
+        );
+        refused.push(
+            through(&listener, "GET", "/v2/questions", &[], None)
+                .await
+                .0,
+        );
     }
     let after = f.service.store.steps();
 
@@ -1662,11 +1681,21 @@ async fn a_pairing_attempt_is_held_to_its_budget_before_any_device_lookup() {
     let listener = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     let junk = json!({"code": "0".repeat(12)});
     for _ in 0..10 {
-        through(&listener, "POST", "/v2/device/pair", &[], Some(junk.clone())).await;
+        through(
+            &listener,
+            "POST",
+            "/v2/device/pair",
+            &[],
+            Some(junk.clone()),
+        )
+        .await;
     }
     let cookie = format!("__Host-goblins-device={}", "a".repeat(64));
     let key = "b".repeat(64);
-    let stale = [("Cookie", cookie.as_str()), ("X-Goblins-Device", key.as_str())];
+    let stale = [
+        ("Cookie", cookie.as_str()),
+        ("X-Goblins-Device", key.as_str()),
+    ];
 
     let before = f.service.store.steps();
     let (status, _, _) = through(&listener, "POST", "/v2/device/pair", &stale, Some(junk)).await;
@@ -1684,7 +1713,11 @@ async fn the_pairing_routes_take_at_most_one_kibibyte() {
     let long = "x".repeat(1100);
 
     let (owner_long, _) = f
-        .owner("POST", "/v2/phone/pairing", Some(json!({"label": long.clone()})))
+        .owner(
+            "POST",
+            "/v2/phone/pairing",
+            Some(json!({"label": long.clone()})),
+        )
         .await;
     let (phone_long, _, _) = f
         .phone("POST", "/v2/device/pair", &[], Some(json!({"code": long})))
@@ -1734,7 +1767,10 @@ impl Fixture {
                 Some(json!({"cols": 80, "rows": 24})),
             )
             .await;
-        let ticket = json_of(&body)["ticket"].as_str().unwrap_or_default().to_owned();
+        let ticket = json_of(&body)["ticket"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         (status, ticket)
     }
 }
