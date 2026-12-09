@@ -30,6 +30,7 @@ PRODUCT_VERSION_FIELDS = (
     ("apps/web/package-lock.json", ("version",)),
     ("apps/web/package-lock.json", ("packages", "", "version")),
 )
+INSTALLER_OBJECT = re.compile(r"\$(\w+) = (?:Invoke-ComMethod|Get-ComProperty) \$\w+ '(?:OpenView|Fetch|ColumnInfo)'")
 DESKTOP_SMOKE_SCRIPT = "scripts/native-desktop-smoke.sh"
 LINUX_SHELL_REASON_SOURCES = ("apps/desktop/src-tauri/src/status.rs", "apps/desktop/src-tauri/src/engine_unix.rs")
 WAITED_WINDOW_TITLE = re.compile(r"capture_window '([^']+)'")
@@ -322,6 +323,11 @@ def version_disagreements(versions: dict[str, str | None]) -> list[str]:
     return [f"{field} = {json.dumps(value)}" for field, value in versions.items()]
 
 
+def unreleased_installer_objects(script: str) -> list[str]:
+    return sorted({name for name in INSTALLER_OBJECT.findall(script)
+                   if f"FinalReleaseComObject(${name})" not in script})
+
+
 def shell_window_titles(sources: list[str]) -> list[str]:
     return ["Code Goblins"] + [f"Code Goblins | {reason}"
                                for source in sources for reason in SHELL_PROBLEM_REASON.findall(source)]
@@ -546,6 +552,22 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{field}, and every product version field must hold the same release version. "
             "Set them together, and regenerate the lock files with cargo and npm."
             for field in version_disagreements(product_versions(tracked_text()))])
+
+    def test_installer_object_release_matching(self):
+        script = ("$view = Invoke-ComMethod $database 'OpenView' @('SELECT 1')\n"
+                  "$names = Get-ComProperty $view 'ColumnInfo' @(0)\n"
+                  "while ($null -ne ($record = Invoke-ComMethod $view 'Fetch' @())) { }\n"
+                  "[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)\n")
+        self.assertEqual(unreleased_installer_objects(script), ["names", "record"])
+        self.assertEqual(unreleased_installer_objects("$summary = Get-ComProperty $database 'SummaryInformation' @(0)"), [])
+
+    def test_workflows_release_every_installer_object_they_fetch(self):
+        self.assert_no_problems([
+            f"{path}: ${name} is fetched from the installer database and never released. An unreleased record keeps its row's "
+            "stream open, so a later export of that table writes no stream file, depending on when garbage is collected. "
+            "Release it with FinalReleaseComObject as soon as it has been read."
+            for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
+            for name in unreleased_installer_objects(text)])
 
     def test_window_title_wait_matching(self):
         status = 'Self::new(\n            "engine-exited",\n            "The engine stopped while it was starting",\n        )'

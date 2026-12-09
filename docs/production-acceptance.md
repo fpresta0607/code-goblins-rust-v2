@@ -208,7 +208,7 @@ A stage's card shows what the stage needs against the model it was routed to.
 - [x] C02 A2UI component catalog using Goblins styling.
 - [ ] C03 Interactive charts, architecture diagrams and drawings.
   Charts, graphs of stages, architecture diagrams and drawings render in the stream and in Command Center cards, follow the theme, and take notes on any part.
-  Pieces of goblin work reach the CEO's chat as shows, between its messages and as they happen: a picture, a before and after, a diagram, a chart, a change or a route, each with the CEO's line, the goblin's name and a way to open the goblin or the file.
+  Pieces of goblin work reach the CEO's chat as shows, between its messages and as they happen: a picture, a before and after, a diagram, a chart, a change, a route, an explanation of how something works or why it was done that way, or a progress update, each with the CEO's line, the goblin's name and a way to open the goblin or the file.
   The owner asked for this on December 8: the CEO's chat is the one live window, kept up to date as the goblins work, and the same for every agent because it rides on ACP and the engine's own tools.
 - [ ] C04 Tool-call lines, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
