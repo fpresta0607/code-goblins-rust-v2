@@ -1,25 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createMergeTrainClient, type Removal } from "../merge-train-api";
-import { loadableFromError, ready } from "../ui/loadable";
+import { createMergeTrainClient, type MergeTrainClient, type Removal } from "../merge-train-api";
+import { failureMessage, loadableFromError, ready } from "../ui/loadable";
 import type { RemovalState } from "../ui/train/train-types";
 import { useOperationPress } from "../use-operation-press";
 import { usePolled } from "../use-polled";
-import { withRemoval, type ProjectTrain } from "./merge-train-model";
+import { nextTrainBook, NO_TRAIN_BOOK, withRemoval, type ProjectTrain, type TrainRead } from "./merge-train-model";
 import { POLL_INTERVAL_MS } from "./use-shell-data";
 
-const NOT_SERVED: readonly ProjectTrain[] = [];
+const NO_TRAINS: readonly ProjectTrain[] = [];
+
+async function readTrainOf(client: MergeTrainClient, projectId: string, signal: AbortSignal): Promise<TrainRead> {
+  try {
+    return { projectId, outcome: { kind: "read", train: await client.train(projectId, signal) } };
+  } catch (error) {
+    return { projectId, outcome: { kind: loadableFromError(error).status === "unavailable" ? "unserved" : "failed", message: failureMessage(error) } };
+  }
+}
 
 export function useMergeTrains(token: string, projectIds: readonly string[]) {
   const client = useMemo(() => createMergeTrainClient(token), [token]);
-  const isServed = useRef(true);
+  const book = useRef(NO_TRAIN_BOOK);
   const polled = usePolled(async (signal): Promise<readonly ProjectTrain[]> => {
-    if (!isServed.current) return NOT_SERVED;
-    const trains = await Promise.all(projectIds.map(async (projectId): Promise<ProjectTrain> => ({ projectId, state: await client.train(projectId, signal).then(ready, loadableFromError) })));
-    if (trains.some((train) => train.state.status === "unavailable")) {
-      isServed.current = false;
-      return NOT_SERVED;
-    }
-    return trains;
+    const reads = await Promise.all(projectIds.map((projectId) => readTrainOf(client, projectId, signal)));
+    const next = nextTrainBook(book.current, reads);
+    if (!signal.aborted) book.current = next;
+    return next.trains;
   }, POLL_INTERVAL_MS);
   const { refresh } = polled;
   const operation = useOperationPress<string>();
@@ -35,7 +40,7 @@ export function useMergeTrains(token: string, projectIds: readonly string[]) {
 
   const trains = useMemo(
     () =>
-      (polled.value ?? NOT_SERVED).map((train): ProjectTrain => {
+      (polled.value ?? NO_TRAINS).map((train): ProjectTrain => {
         const { state } = train;
         if (state.status !== "ready") return train;
         const data = [...removals.values()].reduce(withRemoval, state.data);

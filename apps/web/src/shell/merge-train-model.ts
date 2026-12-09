@@ -9,6 +9,10 @@ import { isQuestInPlay } from "./crew-model.ts";
 export type OwnerNeed = "uncertain" | "awaiting_owner" | "failed" | "possible_merge";
 export type LandingNeed = { projectId: string; entry: TrainEntry; need: OwnerNeed };
 export type ProjectTrain = { projectId: string; state: Loadable<Train> };
+export type TrainRead = { projectId: string; outcome: { kind: "read"; train: Train } | { kind: "unserved" | "failed"; message: string } };
+export type TrainBook = { hasReadTrain: boolean; trains: readonly ProjectTrain[] };
+
+export const NO_TRAIN_BOOK: TrainBook = { hasReadTrain: false, trains: [] };
 type QuestStates = readonly Pick<TaskRecord, "id" | "state" | "cleanup">[];
 
 export const PLAIN_REMOVAL = "the owner removed it from the merge train";
@@ -98,6 +102,15 @@ function byOwnerOrder(first: LandingNeed, second: LandingNeed): number {
   if (isFirstFailed !== isSecondFailed) return isFirstFailed ? 1 : -1;
   if (isFirstFailed && first.entry.position !== second.entry.position) return second.entry.position - first.entry.position;
   return first.projectId.localeCompare(second.projectId) || first.entry.position - second.entry.position;
+}
+
+export function nextTrainBook(previous: TrainBook, reads: readonly TrainRead[]): TrainBook {
+  const hasReadTrain = previous.hasReadTrain || reads.some((read) => read.outcome.kind === "read");
+  if (!hasReadTrain && reads.every((read) => read.outcome.kind === "unserved")) return { hasReadTrain, trains: [] };
+  return {
+    hasReadTrain,
+    trains: reads.map(({ projectId, outcome }) => ({ projectId, state: outcome.kind === "read" ? { status: "ready", data: outcome.train } : { status: "error", message: outcome.message } })),
+  };
 }
 
 export function readyTrains(trains: readonly ProjectTrain[]): Train[] {

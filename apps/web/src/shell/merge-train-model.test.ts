@@ -9,6 +9,8 @@ import {
   isPossiblyMerged,
   landingCardView,
   landingNeeds,
+  nextTrainBook,
+  NO_TRAIN_BOOK,
   ownerNeed,
   PLAIN_REMOVAL,
   readyTrains,
@@ -19,6 +21,8 @@ import {
   trainOrder,
   withRemoval,
   type ProjectTrain,
+  type TrainBook,
+  type TrainRead,
 } from "./merge-train-model.ts";
 
 const NOW = Date.UTC(2026, 11, 9, 12, 0);
@@ -376,4 +380,43 @@ test("a failed landing card offers no removal, since the engine has none for it"
   assert.equal(view.need, "Did not land");
   assert.equal(view.canRemove, false);
   assert.equal(view.reason?.isPossibleMerge, false);
+});
+
+const read = (projectId: string, shown: Train): TrainRead => ({ projectId, outcome: { kind: "read", train: shown } });
+const unserved = (projectId: string): TrainRead => ({ projectId, outcome: { kind: "unserved", message: "Request failed (404)." } });
+const failed = (projectId: string): TrainRead => ({ projectId, outcome: { kind: "failed", message: "The controller did not answer" } });
+const ATLAS = train("atlas", [entry("a", 1, "queued")]);
+const STUDIO = train("studio", [entry("b", 1, "queued")]);
+const states = (book: TrainBook) => book.trains.map((shown) => [shown.projectId, shown.state.status === "error" ? shown.state.message : shown.state.status]);
+
+test("an engine whose every project answers that it has no train shows no train and no error", () => {
+  const book = nextTrainBook(NO_TRAIN_BOOK, [unserved("atlas"), unserved("studio")]);
+  assert.deepEqual(book, { hasReadTrain: false, trains: [] });
+});
+
+test("an engine is asked again after it answered that it has no train, and is seen once it answers", () => {
+  const empty = nextTrainBook(NO_TRAIN_BOOK, [unserved("atlas"), unserved("studio")]);
+  const back = nextTrainBook(empty, [read("atlas", ATLAS), read("studio", STUDIO)]);
+  assert.equal(back.hasReadTrain, true);
+  assert.deepEqual(states(back), [["atlas", "ready"], ["studio", "ready"]]);
+});
+
+test("one project's good read is kept when another project's read fails", () => {
+  assert.deepEqual(states(nextTrainBook(NO_TRAIN_BOOK, [read("atlas", ATLAS), failed("studio")])), [["atlas", "ready"], ["studio", "The controller did not answer"]]);
+  assert.deepEqual(states(nextTrainBook(NO_TRAIN_BOOK, [read("atlas", ATLAS), unserved("studio")])), [["atlas", "ready"], ["studio", "Request failed (404)."]]);
+});
+
+test("once a train has been read, a later answer that there is none is an error in that project's group", () => {
+  const seen = nextTrainBook(NO_TRAIN_BOOK, [read("atlas", ATLAS), read("studio", STUDIO)]);
+  const gone = nextTrainBook(seen, [unserved("atlas"), unserved("studio")]);
+  assert.equal(gone.hasReadTrain, true);
+  assert.deepEqual(states(gone), [["atlas", "Request failed (404)."], ["studio", "Request failed (404)."]]);
+});
+
+test("an engine that answers no train for one project and fails for another is not taken for one without trains", () => {
+  assert.deepEqual(states(nextTrainBook(NO_TRAIN_BOOK, [unserved("atlas"), failed("studio")])), [["atlas", "Request failed (404)."], ["studio", "The controller did not answer"]]);
+});
+
+test("no project means no train", () => {
+  assert.deepEqual(nextTrainBook(NO_TRAIN_BOOK, []), { hasReadTrain: false, trains: [] });
 });

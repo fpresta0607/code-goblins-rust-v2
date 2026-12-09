@@ -321,21 +321,31 @@ try {
   entryOf(atlas(), "land-sign-in").reason = "task sign-in is Critical";
   await expect(row("Sign-in session expiry")).toContainText("task sign-in is Critical");
 
+  const isAtlasRead = (url) => url.pathname === "/v2/merge-train" && url.searchParams.get("project") === "atlas";
+  const answerAtlasUnserved = (route) => {
+    fixture.failedOnPurpose.add(route.request().url());
+    return route.fulfill({ status: 404, body: "" });
+  };
+  await page.route(isAtlasRead, answerAtlasUnserved);
+  await expect(project("Atlas").getByRole("alert"), "once a train has been read, a later 404 is an error in its group, not silence").toContainText("Request failed (404).");
+  await expect(row("Theme switch"), "and another project's good read is kept").toBeVisible();
+  await page.unroute(isAtlasRead, answerAtlasUnserved);
+  await expect(project("Atlas").getByRole("alert"), "the train is seen again once it answers").toHaveCount(0);
+  await expect(row("Sign-in session expiry")).toBeVisible();
+
   for (const status of [404, 405, 501]) {
     const older = fixtureFor("merge-train");
+    const servedTrains = older.trains;
     older.trains = null;
     const olderPage = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block", timezoneId: "UTC" });
     listen(olderPage, older);
     await older.install(olderPage);
-    if (status !== 404) {
-      await olderPage.route(
-        (url) => url.pathname === "/v2/merge-train",
-        (route) => {
-          older.failedOnPurpose.add(route.request().url());
-          return route.fulfill({ status, body: "" });
-        },
-      );
-    }
+    const isTrainPath = (url) => url.pathname === "/v2/merge-train";
+    const answerUnserved = (route) => {
+      older.failedOnPurpose.add(route.request().url());
+      return route.fulfill({ status, body: "" });
+    };
+    if (status !== 404) await olderPage.route(isTrainPath, answerUnserved);
     const asked = [];
     olderPage.on("requestfinished", (request) => {
       if (isTrainRead(request.url())) asked.push(request.url());
@@ -353,7 +363,11 @@ try {
     await expect(olderPage).toHaveTitle("Goblins");
     const askedBefore = asked.length;
     for (let poll = 0; poll < 2; poll += 1) await olderPage.waitForRequest((request) => new URL(request.url()).pathname === "/v2/tasks");
-    assert.equal(asked.length, askedBefore, `an engine that answers ${status} is not asked again`);
+    assert.ok(asked.length > askedBefore, `an engine that answers ${status} is asked again on the normal poll`);
+    older.trains = servedTrains;
+    if (status !== 404) await olderPage.unroute(isTrainPath, answerUnserved);
+    await expect(olderCrew.getByRole("button", { name: "Command Center, 4 waiting", exact: true }), `an engine that answered ${status} and comes back is seen`).toBeVisible();
+    await expect(olderTile.locator('[data-feature="merge-train"]')).toBeVisible();
     await olderPage.close();
   }
 
@@ -363,7 +377,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Merge train browser check passed against the fixture controller: every entry state in plain words with its mark, deadline, position, reason and retry note, open entries head first and ended ones newest first, uncertain, parked, the latest failed and a possibly merged removal raising the count, title, one alert and one notification each as other cards do, each as a card that opens its quest, a removal asked to confirm, sent once to the exact route with an empty body and shown on its way, a plain removal and one that may have merged shown in the engine's sentence, the engine's refusal while Away is on and for a step it will not interrupt, no removal offered where the engine has none, an older engine answering 404, 405 or 501 leaving the Command Center unchanged with no error and not asked again, markup, a 256-byte title and a 1024-byte reason drawn as text, a control character or a direction override refusing a project's train whole while another project's train still reads, both themes at desktop and phone width.",
+    "Merge train browser check passed against the fixture controller: every entry state in plain words with its mark, deadline, position, reason and retry note, open entries head first and ended ones newest first, uncertain, parked, the latest failed and a possibly merged removal raising the count, title, one alert and one notification each as other cards do, each as a card that opens its quest, a removal asked to confirm, sent once to the exact route with an empty body and shown on its way, a plain removal and one that may have merged shown in the engine's sentence, the engine's refusal while Away is on and for a step it will not interrupt, no removal offered where the engine has none, an older engine answering 404, 405 or 501 leaving the Command Center unchanged with no error, asked again on the normal poll and seen when it comes back, a 404 after a train was read shown as an error in its group while another project's train is kept, markup, a 256-byte title and a 1024-byte reason drawn as text, a control character or a direction override refusing a project's train whole while another project's train still reads, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {
