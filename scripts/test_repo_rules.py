@@ -23,6 +23,22 @@ SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
 SOURCE_CHECK_NEEDS = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin", "bubblewrap",
                       "kernel.apparmor_restrict_unprivileged_userns=0")
 WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
+WORKFLOW_STEP = re.compile(r"^      - ", re.M)
+MAC_SIGNING_JOB = "macos-sign"
+MAC_DECISION_STEP_ID = "keychain"
+MAC_ARTIFACTS = ("macos-update", "macos-disk-image")
+MAC_SIGNING_COMMANDS = ("codesign", "notarytool", "stapler", "hdiutil", "actions/upload-artifact@")
+MAC_SIGNED = "steps.keychain.outputs.mac == 'included'"
+MAC_INCLUDED = "needs.macos-sign.outputs.mac == 'included'"
+MAC_DECISIONS = ("true/company/included", "true/individual/included", "false/company/included", "false/individual/absent")
+MAC_DECISION_PRERELEASE = "PRERELEASE: ${{ needs.gate.outputs.prerelease }}"
+MAC_DECISION_CHECK = (
+    "SIGNER: ${{ needs.macos-sign.outputs.signer }}",
+    "MAC: ${{ needs.macos-sign.outputs.mac }}",
+    'case "$PRERELEASE/$SIGNER/$MAC" in',
+    " | ".join(MAC_DECISIONS) + ") ;;",
+    'echo "MAC=$MAC" >> "$GITHUB_ENV"',
+)
 PRODUCT_VERSION_FIELDS = (
     ("Cargo.toml", ("workspace", "package", "version")),
     ("apps/desktop/src-tauri/Cargo.toml", ("package", "version")),
@@ -320,6 +336,46 @@ def jobs_missing_test_packages(workflow: str) -> list[str]:
             and not all(need in body for need in SOURCE_CHECK_NEEDS)]
 
 
+def step_field(step: str, field: str) -> str | None:
+    match = re.search(rf"^(?:      - |        ){field}: (.+)$", step, re.M)
+    return match.group(1) if match else None
+
+
+def mac_release_problems(workflow: str) -> list[str]:
+    problems = []
+    for job, body in WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n"):
+        head, _, step_text = body.partition("    steps:\n")
+        steps = ["      - " + step for step in WORKFLOW_STEP.split(step_text)[1:]]
+        is_decided = job != MAC_SIGNING_JOB
+        for step in steps:
+            label = step_field(step, "name") or step.partition("\n")[0].removeprefix("      - ")
+            condition = step_field(step, "if")
+            artifact = re.search(r"^          name: (\S+)$", step, re.M)
+            if job == MAC_SIGNING_JOB and step_field(step, "id") == MAC_DECISION_STEP_ID:
+                is_decided = True
+            elif job == MAC_SIGNING_JOB and any(command in step for command in MAC_SIGNING_COMMANDS):
+                if not is_decided:
+                    problems.append(f"{job}: '{label}' signs or keeps a Mac file before the Mac decision")
+                elif condition != MAC_SIGNED:
+                    problems.append(f"{job}: '{label}' signs or keeps a Mac file without if: {MAC_SIGNED}")
+            if (artifact and artifact.group(1) in MAC_ARTIFACTS and "actions/download-artifact@" in step
+                    and condition != MAC_INCLUDED):
+                problems.append(f"{job}: downloads {artifact.group(1)} without if: {MAC_INCLUDED}")
+            if "continue-on-error" in step:
+                problems.append(f"{job}: '{label}' continues on error")
+            if "actions/upload-artifact@" in step and "if-no-files-found: error" not in step:
+                problems.append(f"{job}: '{label}' keeps an artifact without if-no-files-found: error")
+        needs = re.search(r"^    needs: \[?([^\]\n]*)\]?$", head, re.M)
+        if needs and MAC_SIGNING_JOB in [need.strip() for need in needs.group(1).split(",")]:
+            if f"needs.{MAC_SIGNING_JOB}.outputs." in head:
+                problems.append(f"{job}: reads the outputs of {MAC_SIGNING_JOB} outside its steps")
+            first = steps[0] if steps else ""
+            if not (all(text in first for text in MAC_DECISION_CHECK)
+                    and (MAC_DECISION_PRERELEASE in first or MAC_DECISION_PRERELEASE in head)):
+                problems.append(f"{job}: needs {MAC_SIGNING_JOB} and does not check the Mac decision in its first step")
+    return problems
+
+
 def product_versions(texts: dict[str, str]) -> dict[str, str | None]:
     versions = {}
     for path, keys in PRODUCT_VERSION_FIELDS:
@@ -590,6 +646,52 @@ class RepositoryRuleTests(unittest.TestCase):
             "which the keyring and sandbox tests need. Add the install step and the namespace setting before the checks."
             for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
             for job in jobs_missing_test_packages(text)])
+
+    def test_mac_release_rule_matching(self):
+        def artifact(action, name, condition=None, extra=""):
+            return (f"      - uses: actions/{action}-artifact@pinned\n"
+                    + (f"        if: {condition}\n" if condition else "")
+                    + f"        with:\n          name: {name}\n" + extra)
+
+        check = ("      - name: Check the Mac decision\n        env:\n"
+                 + "".join(f"          {binding}\n" for binding in MAC_DECISION_CHECK[:2])
+                 + "        run: |\n"
+                 + "".join(f"          {line}\n" for line in MAC_DECISION_CHECK[2:3])
+                 + f"            {MAC_DECISION_CHECK[3]}\n            *) exit 1 ;;\n          esac\n"
+                 + f"          {MAC_DECISION_CHECK[4]}\n")
+        workflow = (
+            "on: push\njobs:\n"
+            "  macos-sign:\n    steps:\n"
+            "      - name: Too early\n        run: codesign --sign x app\n"
+            "      - name: Decide\n        id: keychain\n        run: security import c -T /usr/bin/codesign\n"
+            f"      - name: Sign\n        if: {MAC_SIGNED}\n        run: codesign --sign x app\n"
+            "      - name: Notarise\n        run: xcrun notarytool submit app\n"
+            + artifact("upload", "macos-update", MAC_SIGNED, "          if-no-files-found: error\n")
+            + f"  checked:\n    needs: [gate, macos-sign]\n    env:\n      {MAC_DECISION_PRERELEASE}\n    steps:\n" + check
+            + artifact("download", "macos-update", MAC_INCLUDED)
+            + "  unchecked:\n    needs: macos-sign\n    env:\n      MAC: ${{ needs.macos-sign.outputs.mac }}\n    steps:\n"
+            + artifact("download", "macos-disk-image", "needs.gate.outputs.prerelease == 'true'", "        continue-on-error: true\n")
+            + artifact("upload", "release", None, "          if-no-files-found: warn\n")
+            + "  other:\n    needs: gate\n    steps:\n" + artifact("download", "macos-update"))
+
+        self.assertEqual(mac_release_problems(workflow), [
+            "macos-sign: 'Too early' signs or keeps a Mac file before the Mac decision",
+            f"macos-sign: 'Notarise' signs or keeps a Mac file without if: {MAC_SIGNED}",
+            f"unchecked: downloads macos-disk-image without if: {MAC_INCLUDED}",
+            "unchecked: 'uses: actions/download-artifact@pinned' continues on error",
+            "unchecked: 'uses: actions/upload-artifact@pinned' keeps an artifact without if-no-files-found: error",
+            "unchecked: reads the outputs of macos-sign outside its steps",
+            "unchecked: needs macos-sign and does not check the Mac decision in its first step",
+            f"other: downloads macos-update without if: {MAC_INCLUDED}",
+        ])
+
+    def test_the_release_takes_mac_files_only_by_the_checked_mac_decision(self):
+        self.assert_no_problems([
+            f"{RELEASE_WORKFLOW}: {problem}. The keychain step of {MAC_SIGNING_JOB} decides once whether the Mac is in "
+            "the release: nothing is signed before it or without its 'included', every job that needs it checks the "
+            "decision in its first step, Mac artifacts are fetched only when it says 'included', and no step may "
+            "pass over a missing file."
+            for problem in mac_release_problems(tracked_text()[RELEASE_WORKFLOW])])
 
     def test_product_version_matching(self):
         texts = {
