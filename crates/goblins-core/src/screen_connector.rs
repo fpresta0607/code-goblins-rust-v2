@@ -414,12 +414,12 @@ impl ServerHandler for ScreenConnector {
     }
 }
 
-pub async fn serve(width: u16, height: u16) -> Result<()> {
+pub async fn serve(number: u16, width: u16, height: u16) -> Result<()> {
     let server = crate::controller::executable_path(Path::new("Xvfb"), Path::new("/"))
         .context("the screen needs Xvfb, the virtual display")?;
     let mut display_server = crate::agents::async_agent_process(&server)
         .args([
-            ":0",
+            &crate::screens::display_variable(number),
             "-nolisten",
             "tcp",
             "-nolisten",
@@ -448,10 +448,10 @@ pub async fn serve(width: u16, height: u16) -> Result<()> {
     .await
     .context("the virtual display did not start in time")??;
     ensure!(
-        ready.trim() == "0",
+        ready.trim() == number.to_string(),
         "the virtual display did not start on its own socket"
     );
-    let socket = Path::new(SCREEN_SOCKETS).join("X0");
+    let socket = Path::new(SCREEN_SOCKETS).join(format!("X{number}"));
     let display =
         tokio::task::spawn_blocking(move || Display::connect(&socket, width, height)).await??;
     let service = ScreenConnector {

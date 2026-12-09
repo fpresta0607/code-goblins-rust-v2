@@ -393,6 +393,7 @@ impl Application {
             &sessions.state_dir,
             sandbox,
             vec![executable.to_string_lossy().into_owned(), "screen".into()],
+            goblins_core::screens::DisplayName::hold(goblins_core::screens::GOBLIN_DISPLAY),
         )?;
         let computer = goblins_core::computer::ComputerService::open(
             sessions.store.clone(),

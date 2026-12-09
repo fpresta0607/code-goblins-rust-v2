@@ -227,7 +227,7 @@ async fn test_agent_without_tool_images_gets_no_computer_tools() {
     assert!(
         !f.root
             .path()
-            .join("state/screens/main/quest-1/x11/X0")
+            .join("state/screens/main/quest-1/x11/X47")
             .exists()
     );
 }

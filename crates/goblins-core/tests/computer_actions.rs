@@ -4,7 +4,7 @@ use goblins_core::{
     computer::{ComputerService, MouseButton, ScreenAction},
     harness::{Sandbox, SandboxStatus},
     projects::{ProjectService, RegisterProject},
-    screens::ScreenService,
+    screens::{DisplayName, ScreenService},
     state::{Clock, StateStore},
 };
 use serde_json::{Map, Value, json};
@@ -44,6 +44,7 @@ for line in sys.stdin:
 "#;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const STAND_IN_DISPLAY: u16 = 4501;
 
 struct SetClock(AtomicI64);
 
@@ -92,6 +93,7 @@ impl Fixture {
             &state,
             sandbox,
             vec![script.to_string_lossy().into()],
+            DisplayName::hold(STAND_IN_DISPLAY),
         )
         .unwrap();
         let computer = ComputerService::open(store.clone(), projects.clone(), screens.clone())

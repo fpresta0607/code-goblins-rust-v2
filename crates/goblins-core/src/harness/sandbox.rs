@@ -525,6 +525,7 @@ impl Sandbox {
         &self,
         sockets: &Path,
         connector: &[String],
+        display: u16,
         width: u16,
         height: u16,
     ) -> Result<Vec<String>> {
@@ -552,6 +553,8 @@ impl Sandbox {
         args.extend(["--chdir".into(), "/tmp".into(), "--".into(), first.clone()]);
         args.extend(rest.iter().cloned());
         args.extend([
+            "--display".into(),
+            display.to_string(),
             "--width".into(),
             width.to_string(),
             "--height".into(),
@@ -703,7 +706,11 @@ pub(super) async fn contain(
     for path in readable.iter().chain(&home) {
         admit_mount(&state, path, launching)?;
     }
-    let screen = crate::screens::screen_sockets(&state, &cwd.canonicalize()?)?;
+    let screen = if crate::screens::display_is_held(crate::screens::GOBLIN_DISPLAY) {
+        crate::screens::screen_sockets(&state, &cwd.canonicalize()?)?
+    } else {
+        None
+    };
     Ok(Containment::Bubblewrap {
         program,
         readable,
@@ -787,7 +794,7 @@ pub(super) fn prepare(
     git_arguments(&mut args, &d.cwd)?;
     tool_arguments(&mut args, tools, &[]);
     if let Some(sockets) = screen {
-        screen_arguments(&mut args, sockets);
+        screen_arguments(&mut args, sockets, crate::screens::GOBLIN_DISPLAY);
     }
     // Binary/config files are individual mounts; never bind the descriptor's
     // parent or the controller state just to make a program accessible.
@@ -871,7 +878,7 @@ fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> 
     args
 }
 
-fn screen_arguments(args: &mut Vec<String>, sockets: &Path) {
+fn screen_arguments(args: &mut Vec<String>, sockets: &Path, display: u16) {
     bind(
         args,
         sockets,
@@ -881,7 +888,7 @@ fn screen_arguments(args: &mut Vec<String>, sockets: &Path) {
     args.extend([
         "--setenv".into(),
         "DISPLAY".into(),
-        crate::screens::SCREEN_DISPLAY.into(),
+        crate::screens::display_variable(display),
     ]);
 }
 
@@ -1211,13 +1218,13 @@ mod tests {
                 "{elsewhere:?}"
             );
         }
-        let _live = std::os::unix::net::UnixListener::bind(first.join("X0")).unwrap();
-        let reach = "import os,socket\nassert os.environ['DISPLAY']==':0'\nsocket.socket(socket.AF_UNIX).connect('/tmp/.X11-unix/X0')";
+        let _live = std::os::unix::net::UnixListener::bind(first.join("X4400")).unwrap();
+        let reach = "import os,socket\nassert os.environ['DISPLAY']==':4400'\nsocket.socket(socket.AF_UNIX).connect('/tmp/.X11-unix/X4400')";
 
         for (sockets, reaches) in [(Some(&first), true), (Some(&second), false), (None, false)] {
             let mut arguments = base_arguments(SandboxNetwork::Shared, true);
             if let Some(sockets) = sockets {
-                screen_arguments(&mut arguments, sockets);
+                screen_arguments(&mut arguments, sockets, 4400);
             }
             arguments.extend([
                 "--".into(),
@@ -1240,6 +1247,124 @@ mod tests {
 
             assert_eq!(ran.status.success(), reaches, "{sockets:?}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn exit_in_sandbox(
+        network: SandboxNetwork,
+        screen: Option<(&Path, u16)>,
+        script: &str,
+    ) -> Option<i32> {
+        let mut arguments = base_arguments(network, true);
+        if let Some((sockets, display)) = screen {
+            screen_arguments(&mut arguments, sockets, display);
+        }
+        arguments.extend([
+            "--".into(),
+            "/usr/bin/python3".into(),
+            "-c".into(),
+            script.into(),
+        ]);
+        tokio::time::timeout(
+            START_CHECK_TIMEOUT,
+            crate::agents::async_agent_process("bwrap")
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+        .code()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_goblin_cannot_take_the_name_of_the_goblin_display() {
+        use tokio::io::AsyncBufReadExt;
+        let (display, free) = (4401, 4402);
+        let held = crate::screens::DisplayName::hold(display);
+        assert_eq!(held.refusal(), None);
+        let root = tempfile::tempdir().unwrap();
+        let sockets = root.path().join("x11");
+        std::fs::create_dir(&sockets).unwrap();
+        let mut server = base_arguments(SandboxNetwork::Disabled, true);
+        bind(
+            &mut server,
+            &sockets,
+            Path::new(crate::screens::SCREEN_SOCKETS),
+            true,
+        );
+        server.extend(
+            [
+                "--",
+                "/usr/bin/Xvfb",
+                &format!(":{display}"),
+                "-nolisten",
+                "tcp",
+                "-nolisten",
+                "local",
+                "-displayfd",
+                "1",
+            ]
+            .map(str::to_owned),
+        );
+        let mut server = crate::agents::async_agent_process("bwrap")
+            .args(server)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        tokio::time::timeout(
+            START_CHECK_TIMEOUT,
+            tokio::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut ready),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(ready.trim(), display.to_string());
+        let take = |number: u16| {
+            format!(
+                "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n    s.bind('\\0/tmp/.X11-unix/X{number}')\nexcept OSError:\n    sys.exit(0)\nsys.exit(1)"
+            )
+        };
+        let connect = format!(
+            "import ctypes,sys\nx=ctypes.CDLL('libxcb.so.1')\nx.xcb_connect.restype=ctypes.c_void_p\nx.xcb_connection_has_error.argtypes=[ctypes.c_void_p]\nsys.exit(x.xcb_connection_has_error(x.xcb_connect(b':{display}',None)))"
+        );
+
+        let taken_held = exit_in_sandbox(SandboxNetwork::Shared, None, &take(display)).await;
+        let taken_free = exit_in_sandbox(SandboxNetwork::Shared, None, &take(free)).await;
+        let reached =
+            exit_in_sandbox(SandboxNetwork::Shared, Some((&sockets, display)), &connect).await;
+        let reached_without_the_file =
+            exit_in_sandbox(SandboxNetwork::Shared, None, &connect).await;
+
+        assert_eq!(
+            taken_held,
+            Some(0),
+            "a goblin bound the name the engine holds"
+        );
+        assert_eq!(
+            taken_free,
+            Some(1),
+            "a name the engine does not hold should be free to bind"
+        );
+        assert_eq!(
+            reached,
+            Some(0),
+            "an X client did not reach the quest's socket file"
+        );
+        assert_ne!(
+            reached_without_the_file,
+            Some(0),
+            "an X client reached a display through the held name"
+        );
     }
 
     #[test]

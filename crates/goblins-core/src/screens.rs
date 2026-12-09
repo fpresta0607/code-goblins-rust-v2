@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
     path::{Component, Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -30,7 +33,7 @@ use tokio::sync::Mutex;
 pub const SCREEN_WIDTH: u16 = 1280;
 pub const SCREEN_HEIGHT: u16 = 800;
 pub const SCREEN_SOCKETS: &str = "/tmp/.X11-unix";
-pub const SCREEN_DISPLAY: &str = ":0";
+pub const GOBLIN_DISPLAY: u16 = 47;
 pub const SCREEN_MEDIA_TYPE: &str = "image/png";
 const SCREENS_FOLDER: &str = "screens";
 const SOCKETS_FOLDER: &str = "x11";
@@ -192,6 +195,87 @@ impl Screen {
     }
 }
 
+pub fn display_variable(number: u16) -> String {
+    format!(":{number}")
+}
+
+pub fn display_abstract_name(number: u16) -> String {
+    format!("{SCREEN_SOCKETS}/X{number}")
+}
+
+pub struct DisplayName {
+    pub number: u16,
+    held: std::result::Result<OwnedFd, String>,
+}
+
+static HELD_NAMES: std::sync::Mutex<BTreeMap<u16, Arc<DisplayName>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+impl DisplayName {
+    pub fn hold(number: u16) -> Arc<Self> {
+        let mut held = HELD_NAMES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.entry(number)
+            .or_insert_with(|| {
+                Arc::new(Self {
+                    number,
+                    held: bind_without_listening(&display_abstract_name(number)).map_err(
+                        |error| {
+                            format!(
+                                "the abstract socket name @{} of the goblin display is taken ({error}), so a program other than Goblins could stand in for a quest's screen; no goblin screen starts until that program has stopped and Goblins has restarted",
+                                display_abstract_name(number)
+                            )
+                        },
+                    ),
+                })
+            })
+            .clone()
+    }
+
+    pub fn refusal(&self) -> Option<&str> {
+        self.held.as_ref().err().map(String::as_str)
+    }
+}
+
+pub fn display_is_held(number: u16) -> bool {
+    HELD_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&number)
+        .is_some_and(|name| name.held.is_ok())
+}
+
+pub fn bind_without_listening(name: &str) -> std::io::Result<OwnedFd> {
+    let descriptor =
+        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if descriptor < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let name = name.as_bytes();
+    if name.len() + 1 > address.sun_path.len() {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    for (slot, byte) in address.sun_path[1..].iter_mut().zip(name) {
+        *slot = *byte as libc::c_char;
+    }
+    let length = std::mem::size_of::<libc::sa_family_t>() + 1 + name.len();
+    let bound = unsafe {
+        libc::bind(
+            descriptor,
+            std::ptr::from_ref(&address).cast::<libc::sockaddr>(),
+            libc::socklen_t::try_from(length).map_err(std::io::Error::other)?,
+        )
+    };
+    if bound != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(socket)
+}
+
 pub fn screen_folder(state: &Path, cwd: &Path) -> Option<PathBuf> {
     let inside = cwd.strip_prefix(state.join("worktrees")).ok()?;
     let parts = inside.components().collect::<Vec<_>>();
@@ -247,6 +331,7 @@ pub struct ScreenService {
     state_dir: PathBuf,
     sandbox: Arc<Sandbox>,
     connector: Vec<String>,
+    display: Arc<DisplayName>,
     screens: Mutex<BTreeMap<String, Arc<Screen>>>,
 }
 
@@ -256,6 +341,7 @@ impl ScreenService {
         state_dir: &Path,
         sandbox: Arc<Sandbox>,
         connector: Vec<String>,
+        display: Arc<DisplayName>,
     ) -> Result<Arc<Self>> {
         let screens = state_dir.join(SCREENS_FOLDER);
         remove_folder(&screens)?;
@@ -265,8 +351,13 @@ impl ScreenService {
             state_dir: state_dir.to_owned(),
             sandbox,
             connector,
+            display,
             screens: Mutex::new(BTreeMap::new()),
         }))
+    }
+
+    pub fn display(&self) -> &DisplayName {
+        &self.display
     }
 
     pub async fn running(&self, project_id: &str) -> Option<Arc<Screen>> {
@@ -279,6 +370,9 @@ impl ScreenService {
     }
 
     pub async fn open(&self, project_id: &str, cwd: &Path) -> Result<Arc<Screen>> {
+        if let Some(refusal) = self.display.refusal() {
+            return Err(anyhow!("{refusal}"));
+        }
         let mut screens = self.screens.lock().await;
         if let Some(screen) = screens.get(project_id).filter(|screen| screen.is_running()) {
             return Ok(screen.clone());
@@ -290,9 +384,13 @@ impl ScreenService {
         let sockets = screen_sockets(&state, &cwd.canonicalize()?)?
             .context("a goblin screen belongs to a quest's own worktree")?;
         empty_sockets(&sockets)?;
-        let argv =
-            self.sandbox
-                .screen_launch(&sockets, &self.connector, SCREEN_WIDTH, SCREEN_HEIGHT)?;
+        let argv = self.sandbox.screen_launch(
+            &sockets,
+            &self.connector,
+            self.display.number,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+        )?;
         let (program, arguments) = argv.split_first().context("the screen has no program")?;
         let mut command = crate::agents::async_agent_process(program);
         command.args(arguments);
@@ -369,5 +467,42 @@ fn remove_folder(folder: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_taken_display_name_refuses_screens() {
+        let number = 4403;
+        let _impostor = bind_without_listening(&display_abstract_name(number)).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let quest = state.join("worktrees/main/quest-1");
+        std::fs::create_dir_all(&quest).unwrap();
+        let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
+        let sandbox = Sandbox::start(Path::new("bwrap"), root.path().join("home")).await;
+
+        let name = DisplayName::hold(number);
+        let screens = ScreenService::new(
+            store,
+            &state,
+            sandbox.clone(),
+            vec!["/bin/false".into()],
+            name.clone(),
+        )
+        .unwrap();
+        let Err(refused) = screens.open("quest-1", &quest).await else {
+            panic!("a screen started while its display name was taken");
+        };
+
+        let reason = name.refusal().unwrap();
+        assert!(reason.contains("@/tmp/.X11-unix/X4403"), "{reason}");
+        assert!(refused.to_string().contains("is taken"), "{refused}");
+        assert!(!display_is_held(number));
+        assert_eq!(sandbox.status(), &crate::harness::SandboxStatus::Ready);
+        assert!(screens.running("quest-1").await.is_none());
     }
 }

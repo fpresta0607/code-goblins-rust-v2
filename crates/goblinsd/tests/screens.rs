@@ -3,7 +3,7 @@
 use goblins_core::{
     computer::{MouseButton, ScreenAction},
     harness::{Sandbox, SandboxStatus},
-    screens::{SCREEN_HEIGHT, SCREEN_WIDTH, ScreenService},
+    screens::{DisplayName, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenService},
     state::StateStore,
 };
 use std::{
@@ -23,6 +23,7 @@ use x11rb::{
 };
 
 const WAIT: Duration = Duration::from_secs(30);
+const TEST_DISPLAY: u16 = 4502;
 
 struct Fixture {
     root: TempDir,
@@ -45,6 +46,7 @@ impl Fixture {
             &state,
             sandbox,
             vec![env!("CARGO_BIN_EXE_goblinsd").into(), "screen".into()],
+            DisplayName::hold(TEST_DISPLAY),
         )
         .unwrap();
         Self {
@@ -66,7 +68,7 @@ impl Fixture {
             .unwrap()
             .join("screens/main")
             .join(name)
-            .join("x11/X0")
+            .join(format!("x11/X{TEST_DISPLAY}"))
     }
 
     fn set_quest_state(&self, name: &str, state: &str) {
@@ -259,7 +261,17 @@ async fn test_screen_has_no_network() {
     let unix = fs::read_to_string(format!("/proc/{inner}/net/unix")).unwrap();
     assert!(!unix.contains("@/tmp/.X11-unix"), "{unix}");
     let engine_unix = fs::read_to_string("/proc/self/net/unix").unwrap();
-    assert!(!engine_unix.contains("@/tmp/.X11-unix/X0"), "{engine_unix}");
+    let held = engine_unix
+        .lines()
+        .filter(|line| line.ends_with(&format!(" @/tmp/.X11-unix/X{TEST_DISPLAY}")))
+        .collect::<Vec<_>>();
+    assert_eq!(held.len(), 1, "{engine_unix}");
+    assert_eq!(
+        held[0].split_whitespace().nth(3),
+        Some("00000000"),
+        "the held name listens: {}",
+        held[0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

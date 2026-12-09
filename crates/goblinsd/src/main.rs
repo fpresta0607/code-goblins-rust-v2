@@ -135,6 +135,8 @@ enum Command {
     #[command(about = "Serve a goblin screen inside its sandbox")]
     Screen {
         #[arg(long)]
+        display: u16,
+        #[arg(long)]
         width: u16,
         #[arg(long)]
         height: u16,
@@ -398,8 +400,12 @@ async fn main() -> Result<()> {
         Command::InternalPictureTool { digits } => {
             return goblins_core::qualification_picture::serve(digits).await;
         }
-        Command::Screen { width, height } => {
-            return goblins_core::screen_connector::serve(*width, *height).await;
+        Command::Screen {
+            display,
+            width,
+            height,
+        } => {
+            return goblins_core::screen_connector::serve(*display, *width, *height).await;
         }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;
