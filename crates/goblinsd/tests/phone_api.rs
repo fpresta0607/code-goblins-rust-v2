@@ -137,12 +137,11 @@ fn peer_executable() -> PathBuf {
     directory.path().join("hc-fixture")
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+fn reserved_port() -> (u16, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    (socket.local_addr().unwrap().port(), socket)
 }
 
 fn owner_token() -> String {
@@ -156,6 +155,7 @@ struct Fixture {
     control: Control,
     owner: Router,
     token: String,
+    ports: std::sync::Mutex<Vec<tokio::net::TcpSocket>>,
 }
 
 impl Fixture {
@@ -163,10 +163,10 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
         fs::create_dir(root.path().join("project")).unwrap();
-        Self::open(root).await
+        Self::open(root, Vec::new()).await
     }
 
-    async fn open(root: TempDir) -> Self {
+    async fn open(root: TempDir, ports: Vec<tokio::net::TcpSocket>) -> Self {
         let service = SessionService::open(
             &root.path().join("state"),
             &peer_executable(),
@@ -212,7 +212,14 @@ impl Fixture {
             owner: router(control.clone()),
             control,
             token,
+            ports: std::sync::Mutex::new(ports),
         }
+    }
+
+    fn free_port(&self) -> u16 {
+        let (port, socket) = reserved_port();
+        self.ports.lock().unwrap().push(socket);
+        port
     }
 
     async fn restart(self) -> Self {
@@ -222,11 +229,12 @@ impl Fixture {
             application,
             control,
             owner,
+            ports,
             ..
         } = self;
         application.phone.stop().await;
         drop((owner, control, application, service));
-        Self::open(root).await
+        Self::open(root, ports.into_inner().unwrap()).await
     }
 
     async fn owner(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -249,7 +257,7 @@ impl Fixture {
     }
 
     async fn set_up_phone(&self) -> u16 {
-        let port = free_port();
+        let port = self.free_port();
         let (status, reply) = self
             .owner(
                 "POST",
@@ -448,7 +456,7 @@ async fn the_phone_listener_starts_from_saved_settings_after_a_restart() {
 #[tokio::test]
 async fn setup_refuses_a_non_https_origin_or_a_non_loopback_address() {
     let f = Fixture::new().await;
-    let port = free_port();
+    let port = f.free_port();
     let refused_origins = [
         "http://box.example.ts.net",
         "https://box.example.ts.net/phone",
@@ -485,7 +493,7 @@ async fn setup_refuses_a_non_https_origin_or_a_non_loopback_address() {
     let loopback = ["127.0.0.1:47100", "[::1]:47100"]
         .map(|address| PhoneSettings::at(address.parse().unwrap(), PHONE_ORIGIN).is_ok());
     let flagged = PhoneSettings::at(
-        format!("127.0.0.1:{}", free_port()).parse().unwrap(),
+        format!("127.0.0.1:{}", f.free_port()).parse().unwrap(),
         PHONE_ORIGIN,
     )
     .unwrap();
