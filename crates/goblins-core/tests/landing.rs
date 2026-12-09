@@ -840,6 +840,12 @@ async fn run_case(name: &str, root: PathBuf) {
             Box::pin(a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update(fixture))
                 .await
         }
+        "test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files" => {
+            Box::pin(
+                a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files(fixture),
+            )
+            .await
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
@@ -2154,6 +2160,82 @@ async fn a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update(fixtu
     );
 }
 
+async fn a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files(fixture: Fixture) {
+    let source = fixture.source.clone();
+    fixture
+        .ready_writing(
+            "first",
+            "source",
+            &source,
+            PLANNED,
+            &[("notes.txt", "first line\n")],
+        )
+        .await;
+    let second = fixture
+        .ready_writing(
+            "second",
+            "source",
+            &source,
+            PLANNED,
+            &[("notes.txt", "second line\n")],
+        )
+        .await;
+    fixture.land("first", "land-first").await;
+    fixture.land("second", "land-second").await;
+    fixture.settle("land-first").await;
+    assert_eq!(fixture.settle("land-second").await, EntryState::Failed);
+    fixture
+        .database()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','ready') WHERE id='second'",
+            [],
+        )
+        .unwrap();
+
+    let refused = fixture
+        .tasks
+        .land(
+            "second",
+            LandRequest {
+                id: "land-again".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    fs::write(
+        second.worktree.unwrap().path.join("notes.txt"),
+        "first line\nsecond line\n",
+    )
+    .unwrap();
+    let after_resolving = fixture
+        .tasks
+        .land(
+            "second",
+            LandRequest {
+                id: "land-resolved".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .map_err(|error| error.to_string());
+
+    assert!(
+        refused.contains("conflict marker lines remain") && refused.contains("notes.txt"),
+        "{refused}"
+    );
+    assert!(
+        after_resolving
+            .as_ref()
+            .err()
+            .is_none_or(|error| !error.contains("conflict marker")),
+        "{after_resolving:?}"
+    );
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2300,6 +2382,11 @@ fn test_a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_c
 #[test]
 fn test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update() {
     isolated_case("test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update");
+}
+
+#[test]
+fn test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files() {
+    isolated_case("test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files");
 }
 
 #[test]

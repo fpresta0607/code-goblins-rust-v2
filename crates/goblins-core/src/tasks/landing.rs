@@ -94,6 +94,7 @@ const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
 const MAX_GATE_INPUTS_SHOWN: usize = 8;
+const MAX_MARKER_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LISTED_NAMES_BYTES: usize = 16 * 1024 * 1024;
 const GATE_MANIFESTS: [&str; 18] = [
     "Cargo.toml",
@@ -915,6 +916,22 @@ impl TaskService {
             .worktree
             .as_ref()
             .ok_or_else(|| refuse(task_id, "its worktree is no longer retained"))?;
+        let marked = self.unresolved_markers(worktree).await?;
+        if !marked.is_empty() {
+            bail!(refuse(
+                task_id,
+                format!(
+                    "its merge of the default branch is not resolved: conflict marker lines remain in {} file(s), {}",
+                    marked.len(),
+                    marked
+                        .iter()
+                        .take(MAX_GATE_INPUTS_SHOWN)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            ));
+        }
         let (committed, receipt_head): (Option<(String, String)>, Option<String>) = match self
             .gates
             .assert_fresh(&record.worktree_project_id, &gate_id)
@@ -1043,6 +1060,62 @@ impl TaskService {
                 Ok(entry)
             })
             .await?
+    }
+
+    async fn unresolved_markers(&self, worktree: &ManagedWorktree) -> Result<Vec<String>> {
+        let repo = self.projects.worktree_repo(worktree).await?;
+        let merging = git_read(
+            &repo,
+            &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+            4096,
+        )
+        .await?
+        .status
+            == 0;
+        if !merging {
+            return Ok(Vec::new());
+        }
+        let changed = git_read(
+            &repo,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--name-only",
+                "-z",
+                "HEAD",
+                "--",
+            ],
+            MAX_LISTED_NAMES_BYTES,
+        )
+        .await?
+        .checked()?;
+        let mut marked = Vec::new();
+        for name in changed
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+        {
+            let path = worktree.path.join(crate::workspace::raw_path(name)?);
+            let is_readable = std::fs::symlink_metadata(&path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.len() <= MAX_MARKER_SCAN_BYTES
+            });
+            if !is_readable {
+                continue;
+            }
+            let content = std::fs::read(&path)?;
+            let has_line = |prefix: &[u8]| {
+                content
+                    .split(|byte| *byte == b'\n')
+                    .any(|line| line.starts_with(prefix))
+            };
+            if has_line(b"<<<<<<< ") && has_line(b">>>>>>> ") {
+                marked.push(clip(
+                    &visible(&String::from_utf8_lossy(name)),
+                    MAX_NOTE_BYTES / MAX_GATE_INPUTS_SHOWN,
+                ));
+            }
+        }
+        Ok(marked)
     }
 
     async fn changed_gate_inputs(
