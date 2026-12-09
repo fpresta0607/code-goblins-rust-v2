@@ -27,6 +27,7 @@ export function LandingCard({ view, pager, isRemoving, failure, onOpenQuest, onR
       <p className="font-semibold">{view.need}</p>
       {view.reason && <TrainReason reason={view.reason} />}
       <FactList facts={facts} />
+      {view.outOfDate && <StateLine kind="error" text={view.outOfDate} />}
       {failure && (
         <div data-feature="merge-train-refused">
           <StateLine kind="error" text={failure} />

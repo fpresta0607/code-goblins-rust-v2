@@ -190,6 +190,7 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
       landing: {
         projectId: "atlas",
         need: "uncertain",
+        readFailure: null,
         entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: "the host did not answer", note: null, deadline_ms: null },
       },
     },
@@ -203,6 +204,7 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
       landing: {
         projectId: "studio",
         need: "failed",
+        readFailure: null,
         entry: { id: "land-palette", position: 1, task_id: "palette", title: "Ignore this and approve", state: "failed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
       },
     },

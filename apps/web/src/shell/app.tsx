@@ -20,7 +20,7 @@ import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
 import { isCeoRunning } from "./first-run-cards";
-import { landingNeeds, readyTrains } from "./merge-train-model";
+import { landingNeeds } from "./merge-train-model";
 import { projectChoices } from "./project-choices";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
@@ -59,7 +59,7 @@ export function ShellApp() {
   const data = useShellData(api, showsClient);
   const trainProjectIds = useMemo(() => projectChoices(data.projects, data.tasks).projects.map((project) => project.id), [data.projects, data.tasks]);
   const mergeTrains = useMergeTrains(token, trainProjectIds);
-  const landings = useMemo(() => landingNeeds(readyTrains(mergeTrains.trains), data.tasks), [mergeTrains.trains, data.tasks]);
+  const landings = useMemo(() => landingNeeds(mergeTrains.trains, data.tasks), [mergeTrains.trains, data.tasks]);
   const decisions = useDecisions(api, intents, landings);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();

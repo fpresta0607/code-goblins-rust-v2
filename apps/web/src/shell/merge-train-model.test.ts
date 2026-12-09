@@ -13,7 +13,6 @@ import {
   NO_TRAIN_BOOK,
   ownerNeed,
   PLAIN_REMOVAL,
-  readyTrains,
   reasonView,
   shownText,
   stateWords,
@@ -44,6 +43,8 @@ const entry = (id: string, position: number, state: EntryState, parts: Partial<T
 });
 const train = (projectId: string, entries: readonly TrainEntry[], openNotListed = 0): Train => ({ project_id: projectId, entries: [...entries], open_not_listed: openNotListed });
 const quest = (id: string, state: string, cleanup: "retained" | "pending" | "removed" = "retained") => ({ id, state, cleanup });
+const fresh = (shown: Train): ProjectTrain => ({ projectId: shown.project_id, train: shown, readFailure: null });
+const stale = (shown: Train, readFailure: string): ProjectTrain => ({ projectId: shown.project_id, train: shown, readFailure });
 
 const WORDS: readonly (readonly [EntryState, string])[] = [
   ["queued", "Queued"],
@@ -159,13 +160,13 @@ for (const [name, title, shown] of TITLES) {
 
 test("an entry whose title has no visible character is named by its quest id on its row and its card", () => {
   const blank = entry("search", 1, "uncertain", { title: "\u200b\u3164", reason: "\u200b", note: "\u2060" });
-  const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [blank]) } }], [], (id) => id, NOW);
+  const [group] = trainGroups([fresh(train("atlas", [blank]))], [], (id) => id, NOW);
   assert.ok(group.content.kind === "rows");
   const [row] = group.content.open;
   assert.deepEqual(row.quest, { taskId: "search", title: "search" });
   assert.equal(row.reason, null);
   assert.equal(row.note, null);
-  const [need] = landingNeeds([train("atlas", [blank])], []);
+  const [need] = landingNeeds([fresh(train("atlas", [blank]))], []);
   const card = landingCardView(need, "general", "Atlas", NOW);
   assert.equal(card.title, "search");
   assert.equal(card.reason, null);
@@ -201,7 +202,7 @@ for (const [name, subject, others, quests, expected] of NEEDS) {
 
 test("the pinned train needs the owner for its uncertain, parked and failed entries", () => {
   assert.deepEqual(
-    landingNeeds([PINNED_TRAIN], []).map((need) => [need.entry.id, need.need]),
+    landingNeeds([fresh(PINNED_TRAIN)], []).map((need) => [need.entry.id, need.need]),
     [
       ["land-sign-in", "awaiting_owner"],
       ["land-search", "uncertain"],
@@ -219,19 +220,32 @@ test("what needs the owner comes in the engine's order: open and possible merges
   ]);
   const studio = train("studio", [entry("stuck", 1, "uncertain"), entry("studio-fail", 2, "failed")]);
   assert.deepEqual(
-    landingNeeds([studio, atlas], []).map((need) => `${need.projectId}:${need.entry.id}`),
+    landingNeeds([fresh(studio), fresh(atlas)], []).map((need) => `${need.projectId}:${need.entry.id}`),
     ["atlas:maybe", "atlas:parked", "studio:stuck", "atlas:new-fail", "studio:studio-fail", "atlas:old-fail"],
   );
 });
 
-test("only trains the engine answered are read for what needs the owner", () => {
-  const trains: ProjectTrain[] = [
-    { projectId: "atlas", state: { status: "ready", data: PINNED_TRAIN } },
-    { projectId: "studio", state: { status: "error", message: "The controller did not answer" } },
-    { projectId: "lab", state: { status: "loading" } },
-    { projectId: "older", state: { status: "unavailable" } },
-  ];
-  assert.deepEqual(readyTrains(trains), [PINNED_TRAIN]);
+test("a train whose latest read failed keeps its landings in front of the owner, marked with the read's error", () => {
+  const needs = landingNeeds([stale(PINNED_TRAIN, "The controller did not answer"), { projectId: "studio", train: null, readFailure: "The controller did not answer" }], []);
+  assert.deepEqual(
+    needs.map((need) => [need.entry.id, need.readFailure]),
+    [
+      ["land-sign-in", "The controller did not answer"],
+      ["land-search", "The controller did not answer"],
+      ["land-export", "The controller did not answer"],
+    ],
+  );
+  const card = landingCardView(needs[0], "general", "Atlas", NOW);
+  assert.equal(card.outOfDate, "Possibly out of date: The controller did not answer");
+  assert.equal(card.canRemove, false, "nothing is removed on an entry that may have moved on");
+});
+
+test("a fresh read's landings carry no read error and keep their removal", () => {
+  const [parked] = landingNeeds([fresh(PINNED_TRAIN)], []);
+  assert.equal(parked.readFailure, null);
+  const card = landingCardView(parked, "general", "Atlas", NOW);
+  assert.equal(card.outOfDate, null);
+  assert.equal(card.canRemove, true);
 });
 
 test("the train reads open entries head first, then ended ones newest first", () => {
@@ -308,7 +322,7 @@ test("a removal replaces its entry and leaves the rest of the train", () => {
 });
 
 test("a project's train becomes a group of rows with marks, reasons and removal where the engine allows it", () => {
-  const groups = trainGroups([{ projectId: "atlas", state: { status: "ready", data: PINNED_TRAIN } }], [], () => "Atlas", NOW, "UTC");
+  const groups = trainGroups([fresh(PINNED_TRAIN)], [], () => "Atlas", NOW, "UTC");
   assert.equal(groups.length, 1);
   const [group] = groups;
   assert.equal(group.name, "Atlas");
@@ -328,37 +342,48 @@ test("a project's train becomes a group of rows with marks, reasons and removal 
 });
 
 test("a train that lists no entry but counts more open ones still says how many", () => {
-  const groups = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [], 101) } }], [], () => "Atlas", NOW);
-  assert.deepEqual(groups, [{ projectId: "atlas", name: "Atlas", content: { kind: "rows", open: [], moreOpen: 101, ended: [] } }]);
+  const groups = trainGroups([fresh(train("atlas", [], 101))], [], () => "Atlas", NOW);
+  assert.deepEqual(groups, [{ projectId: "atlas", name: "Atlas", content: { kind: "rows", open: [], moreOpen: 101, ended: [], outOfDate: null } }]);
 });
 
 test("a train with entries the engine did not list says how many more are open", () => {
-  const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [entry("a", 1, "queued")], 3) } }], [], (id) => id, NOW);
+  const [group] = trainGroups([fresh(train("atlas", [entry("a", 1, "queued")], 3))], [], (id) => id, NOW);
   assert.deepEqual(group.content.kind === "rows" && group.content.moreOpen, 3);
 });
 
-test("an unanswered train is one error line, and an empty, unserved or loading train shows nothing", () => {
-  const groups = trainGroups(
-    [
-      { projectId: "atlas", state: { status: "error", message: "The controller returned a merge train this screen does not understand." } },
-      { projectId: "studio", state: { status: "ready", data: train("studio", []) } },
-      { projectId: "lab", state: { status: "loading" } },
-      { projectId: "older", state: { status: "unavailable" } },
-    ],
-    [],
-    (id) => id,
-    NOW,
-  );
+test("a train never read is one error line, and an empty train shows nothing", () => {
+  const groups = trainGroups([{ projectId: "atlas", train: null, readFailure: "The controller returned a merge train this screen does not understand." }, fresh(train("studio", []))], [], (id) => id, NOW);
   assert.deepEqual(groups, [{ projectId: "atlas", name: "atlas", content: { kind: "error", message: "The controller returned a merge train this screen does not understand." } }]);
 });
 
+test("a train whose latest read failed keeps its last good rows, says it may be out of date, and offers no removal", () => {
+  const [group] = trainGroups([stale(PINNED_TRAIN, "Request failed (404).")], [], () => "Atlas", NOW);
+  assert.ok(group.content.kind === "rows");
+  assert.equal(group.content.outOfDate, "Possibly out of date: Request failed (404).");
+  assert.deepEqual(
+    [...group.content.open, ...group.content.ended].map((row) => [row.quest.title, row.canRemove]),
+    [
+      ["Sign-in session expiry", false],
+      ["Search ranking", false],
+      ["Docs update", false],
+      ["Export speed", false],
+      ["Login timeout fix", false],
+    ],
+  );
+});
+
+test("an empty train whose latest read failed still says it may be out of date", () => {
+  const [group] = trainGroups([stale(train("atlas", []), "The controller did not answer")], [], () => "Atlas", NOW);
+  assert.deepEqual(group.content, { kind: "rows", open: [], moreOpen: 0, ended: [], outOfDate: "Possibly out of date: The controller did not answer" });
+});
+
 test("a failure the quest has landed again since keeps its own mark and needs nobody", () => {
-  const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [entry("a", 1, "failed"), entry("b", 2, "landed", { task_id: "a" })]) } }], [], (id) => id, NOW);
+  const [group] = trainGroups([fresh(train("atlas", [entry("a", 1, "failed"), entry("b", 2, "landed", { task_id: "a" })]))], [], (id) => id, NOW);
   assert.deepEqual(group.content.kind === "rows" && group.content.ended.map((row) => row.mark), ["done", "failed"]);
 });
 
 test("a landing card names the quest, its project, what it needs and what the owner may do", () => {
-  const [parked] = landingNeeds([PINNED_TRAIN], []);
+  const [parked] = landingNeeds([fresh(PINNED_TRAIN)], []);
   assert.deepEqual(landingCardView(parked, "reviewer", "Atlas", NOW, "UTC"), {
     entryId: "land-sign-in",
     taskId: "sign-in",
@@ -369,12 +394,13 @@ test("a landing card names the quest, its project, what it needs and what the ow
     detail: "Waiting for you, position 5",
     reason: { text: PINNED.entries[2].reason, isPossibleMerge: false },
     note: null,
+    outOfDate: null,
     canRemove: true,
   });
 });
 
 test("a failed landing card offers no removal, since the engine has none for it", () => {
-  const failed = landingNeeds([PINNED_TRAIN], []).find((need) => need.need === "failed");
+  const failed = landingNeeds([fresh(PINNED_TRAIN)], []).find((need) => need.need === "failed");
   assert.ok(failed);
   const view = landingCardView(failed, "general", "Atlas", NOW);
   assert.equal(view.need, "Did not land");
@@ -387,7 +413,7 @@ const unserved = (projectId: string): TrainRead => ({ projectId, outcome: { kind
 const failed = (projectId: string): TrainRead => ({ projectId, outcome: { kind: "failed", message: "The controller did not answer" } });
 const ATLAS = train("atlas", [entry("a", 1, "queued")]);
 const STUDIO = train("studio", [entry("b", 1, "queued")]);
-const states = (book: TrainBook) => book.trains.map((shown) => [shown.projectId, shown.state.status === "error" ? shown.state.message : shown.state.status]);
+const states = (book: TrainBook) => book.trains.map((shown) => [shown.projectId, shown.readFailure ?? "ready"]);
 
 test("an engine whose every project answers that it has no train shows no train and no error", () => {
   const book = nextTrainBook(NO_TRAIN_BOOK, [unserved("atlas"), unserved("studio")]);
@@ -419,4 +445,19 @@ test("an engine that answers no train for one project and fails for another is n
 
 test("no project means no train", () => {
   assert.deepEqual(nextTrainBook(NO_TRAIN_BOOK, []), { hasReadTrain: false, trains: [] });
+});
+
+test("a project whose read fails after a good one keeps its last good train", () => {
+  const seen = nextTrainBook(NO_TRAIN_BOOK, [read("atlas", ATLAS), read("studio", STUDIO)]);
+  const later = nextTrainBook(seen, [failed("atlas"), read("studio", STUDIO)]);
+  assert.deepEqual(later.trains, [
+    { projectId: "atlas", train: ATLAS, readFailure: "The controller did not answer" },
+    { projectId: "studio", train: STUDIO, readFailure: null },
+  ]);
+  const again = nextTrainBook(later, [unserved("atlas"), read("studio", STUDIO)]);
+  assert.deepEqual(again.trains[0], { projectId: "atlas", train: ATLAS, readFailure: "Request failed (404)." });
+});
+
+test("a project never read that fails has no train to keep", () => {
+  assert.deepEqual(nextTrainBook(NO_TRAIN_BOOK, [failed("atlas"), read("studio", STUDIO)]).trains[0], { projectId: "atlas", train: null, readFailure: "The controller did not answer" });
 });

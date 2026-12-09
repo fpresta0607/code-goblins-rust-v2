@@ -494,6 +494,9 @@ async function assertTrainContent(page, label) {
   assert.ok((await state("removal refused").getByRole("alert").textContent()).includes("the owner turns Away off first"), `${label}: a refusal is shown in the engine's words`);
   await assertShown(state("unreadable"), ["The controller returned a merge train this screen does not understand."], label);
   await assertNamed(state("unreadable"), "button", ["Retry"], label);
+  assert.ok((await state("out of date").getByRole("alert").textContent()).startsWith("Possibly out of date: The controller returned"), `${label}: a train whose read failed keeps its rows and says it may be out of date`);
+  await assertShown(state("out of date"), ["Waiting for you, position 5", "Landed, position 3"], label);
+  assert.equal(await state("out of date").getByRole("button", { name: /^Remove/ }).count(), 0, `${label}: and offers no removal until a fresh read`);
   for (const name of ["Waits for your approval: Sign-in session expiry", "Landing to inspect: Search ranking", "May have merged: Avatar upload", "Did not land: Export speed"]) {
     await assertNamed(card(name), "button", ["Open quest"], label);
   }
@@ -502,6 +505,8 @@ async function assertTrainContent(page, label) {
   assert.equal(await card("May have merged: Avatar upload").locator('[data-feature="merge-train-possible-merge"]').count(), 1, `${label}: the card sets the possible merge apart`);
   assert.ok(await card("Landing card: removing").getByRole("status").filter({ hasText: "Removing" }).isVisible(), `${label}: a card removing says so`);
   assert.ok((await card("Landing card: refused").getByRole("alert").textContent()).includes("the owner turns Away off first"), `${label}: a card shows the refusal`);
+  assert.ok((await card("Landing card: out of date").getByRole("alert").textContent()).startsWith("Possibly out of date: "), `${label}: a card from a train whose read failed says so`);
+  assert.equal(await card("Landing card: out of date").getByRole("button", { name: /^Remove/ }).count(), 0, `${label}: and offers no removal`);
 }
 
 const SERVED_TODAY = {

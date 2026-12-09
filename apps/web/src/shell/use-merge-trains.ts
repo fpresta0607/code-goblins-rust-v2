@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createMergeTrainClient, type MergeTrainClient, type Removal } from "../merge-train-api";
-import { failureMessage, loadableFromError, ready } from "../ui/loadable";
+import { failureMessage, loadableFromError } from "../ui/loadable";
 import type { RemovalState } from "../ui/train/train-types";
 import { useOperationPress } from "../use-operation-press";
 import { usePolled } from "../use-polled";
@@ -40,12 +40,7 @@ export function useMergeTrains(token: string, projectIds: readonly string[]) {
 
   const trains = useMemo(
     () =>
-      (polled.value ?? NO_TRAINS).map((train): ProjectTrain => {
-        const { state } = train;
-        if (state.status !== "ready") return train;
-        const data = [...removals.values()].reduce(withRemoval, state.data);
-        return { ...train, state: ready(data) };
-      }),
+      (polled.value ?? NO_TRAINS).map((shown): ProjectTrain => (shown.train === null ? shown : { ...shown, train: [...removals.values()].reduce(withRemoval, shown.train) })),
     [polled.value, removals],
   );
 

@@ -16,7 +16,7 @@ export type TrainRowView = {
 export type TrainGroupView = {
   projectId: string;
   name: string;
-  content: { kind: "rows"; open: readonly TrainRowView[]; moreOpen: number; ended: readonly TrainRowView[] } | { kind: "error"; message: string };
+  content: { kind: "rows"; open: readonly TrainRowView[]; moreOpen: number; ended: readonly TrainRowView[]; outOfDate: string | null } | { kind: "error"; message: string };
 };
 
 export type LandingCardView = {
@@ -29,6 +29,7 @@ export type LandingCardView = {
   detail: string;
   reason: TrainReasonView | null;
   note: string | null;
+  outOfDate: string | null;
   canRemove: boolean;
 };
 

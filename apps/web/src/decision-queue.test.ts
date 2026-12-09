@@ -74,6 +74,7 @@ test("permission requests come first, soonest deadline on top, then the rest old
 const landing = (id: string, need: LandingNeed["need"]): LandingNeed => ({
   projectId: "atlas",
   need,
+  readFailure: null,
   entry: { id, position: 1, task_id: id, title: id, state: need === "possible_merge" ? "removed" : need, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
 });
 

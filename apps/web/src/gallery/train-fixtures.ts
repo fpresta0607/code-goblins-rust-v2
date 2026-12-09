@@ -44,12 +44,14 @@ const EVERY_STATE: readonly Train[] = [
   train("summit", [landing("motion", 1, "Reduced motion", "requested", { head: "9c".repeat(20), deadline_ms: SHOWN_AT + 20 * 60 * 60_000 })]),
 ];
 
-const ready = (shown: Train): ProjectTrain => ({ projectId: shown.project_id, state: { status: "ready", data: shown } });
+const ready = (shown: Train): ProjectTrain => ({ projectId: shown.project_id, train: shown, readFailure: null });
+const OUT_OF_DATE: ProjectTrain = { projectId: "atlas", train: PINNED_TRAIN, readFailure: "The controller returned a merge train this screen does not understand." };
 const groups = (trains: readonly ProjectTrain[]): TrainGroupView[] => trainGroups(trains, [], projectName, SHOWN_AT, TIME_ZONE);
 
 export const PINNED_GROUPS = groups([ready(PINNED_TRAIN)]);
 export const EVERY_STATE_GROUPS = groups(EVERY_STATE.map(ready));
-export const UNREADABLE_GROUPS = groups([{ projectId: "atlas", state: { status: "error", message: "The controller returned a merge train this screen does not understand." } }]);
+export const UNREADABLE_GROUPS = groups([{ projectId: "atlas", train: null, readFailure: "The controller returned a merge train this screen does not understand." }]);
+export const OUT_OF_DATE_GROUPS = groups([OUT_OF_DATE]);
 export const IDLE_REMOVAL: RemovalState = { busyEntryId: null, failure: null };
 export const REMOVING: RemovalState = { busyEntryId: "land-docs", failure: null };
 export const REFUSED: RemovalState = {
@@ -57,6 +59,7 @@ export const REFUSED: RemovalState = {
   failure: { entryId: "land-docs", message: "Removing a merge train entry is the owner's alone, and while Away is on or its switch cannot be read Goblins does not do it; the owner turns Away off first" },
 };
 
-const NEEDS = landingNeeds([PINNED_TRAIN, ...EVERY_STATE], []);
+const NEEDS = landingNeeds([PINNED_TRAIN, ...EVERY_STATE].map(ready), []);
 export const LANDING_CARDS: readonly LandingCardView[] = NEEDS.map((need) => landingCardView(need, need.need === "failed" ? "builder" : "reviewer", projectName(need.projectId), SHOWN_AT, TIME_ZONE));
 export const REMOVABLE_CARD: LandingCardView = LANDING_CARDS[0];
+export const OUT_OF_DATE_CARD: LandingCardView = landingCardView(landingNeeds([OUT_OF_DATE], [])[0], "reviewer", projectName("atlas"), SHOWN_AT, TIME_ZONE);

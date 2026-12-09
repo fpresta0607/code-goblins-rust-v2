@@ -40,6 +40,7 @@ const landing = (need: "uncertain" | "awaiting_owner" | "failed" | "possible_mer
   landing: {
     projectId: "atlas",
     need,
+    readFailure: null,
     entry: { id: "land-search", position: 6, task_id: taskId, title, state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
   },
 });

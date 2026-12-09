@@ -35,6 +35,7 @@ export function MergeTrainList({ groups, removal, onOpenQuest, onRemove, onRetry
             <StateLine kind="error" text={group.content.message} onRetry={onRetry} />
           ) : (
             <>
+              {group.content.outOfDate && <StateLine kind="error" text={group.content.outOfDate} onRetry={onRetry} />}
               {group.content.open.map(trainRow)}
               {group.content.moreOpen > 0 && <StateLine kind="note" text={`${group.content.moreOpen} more on the train`} />}
               {group.content.ended.map(trainRow)}

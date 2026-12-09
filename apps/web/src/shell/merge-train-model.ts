@@ -1,14 +1,13 @@
 import type { EntryState, Removal, Train, TrainEntry } from "../merge-train-api.ts";
 import { formatReset } from "../ui/figure-format.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
-import type { Loadable } from "../ui/loadable.ts";
 import type { LandingCardView, TrainGroupView, TrainReasonView, TrainRowView } from "../ui/train/train-types.ts";
 import type { TaskRecord } from "../workspace-api";
 import { isQuestInPlay } from "./crew-model.ts";
 
 export type OwnerNeed = "uncertain" | "awaiting_owner" | "failed" | "possible_merge";
-export type LandingNeed = { projectId: string; entry: TrainEntry; need: OwnerNeed };
-export type ProjectTrain = { projectId: string; state: Loadable<Train> };
+export type LandingNeed = { projectId: string; entry: TrainEntry; need: OwnerNeed; readFailure: string | null };
+export type ProjectTrain = { projectId: string; train: Train | null; readFailure: string | null };
 export type TrainRead = { projectId: string; outcome: { kind: "read"; train: Train } | { kind: "unserved" | "failed"; message: string } };
 export type TrainBook = { hasReadTrain: boolean; trains: readonly ProjectTrain[] };
 
@@ -107,24 +106,28 @@ function byOwnerOrder(first: LandingNeed, second: LandingNeed): number {
 export function nextTrainBook(previous: TrainBook, reads: readonly TrainRead[]): TrainBook {
   const hasReadTrain = previous.hasReadTrain || reads.some((read) => read.outcome.kind === "read");
   if (!hasReadTrain && reads.every((read) => read.outcome.kind === "unserved")) return { hasReadTrain, trains: [] };
+  const lastGood = (projectId: string) => previous.trains.find((shown) => shown.projectId === projectId)?.train ?? null;
   return {
     hasReadTrain,
-    trains: reads.map(({ projectId, outcome }) => ({ projectId, state: outcome.kind === "read" ? { status: "ready", data: outcome.train } : { status: "error", message: outcome.message } })),
+    trains: reads.map(({ projectId, outcome }) =>
+      outcome.kind === "read" ? { projectId, train: outcome.train, readFailure: null } : { projectId, train: lastGood(projectId), readFailure: outcome.message },
+    ),
   };
 }
 
-export function readyTrains(trains: readonly ProjectTrain[]): Train[] {
-  return trains.flatMap((train) => (train.state.status === "ready" ? [train.state.data] : []));
+export function outOfDate(readFailure: string | null): string | null {
+  return readFailure === null ? null : `Possibly out of date: ${readFailure}`;
 }
 
-export function landingNeeds(trains: readonly Train[], quests: QuestStates): LandingNeed[] {
+export function landingNeeds(trains: readonly ProjectTrain[], quests: QuestStates): LandingNeed[] {
   return trains
-    .flatMap((train) =>
-      train.entries.flatMap((entry) => {
-        const need = ownerNeed(entry, train.entries, quests);
-        return need === null ? [] : [{ projectId: train.project_id, entry, need }];
-      }),
-    )
+    .flatMap(({ projectId, train, readFailure }) => {
+      const entries = train?.entries ?? [];
+      return entries.flatMap((entry) => {
+        const need = ownerNeed(entry, entries, quests);
+        return need === null ? [] : [{ projectId, entry, need, readFailure }];
+      });
+    })
     .sort(byOwnerOrder);
 }
 
@@ -149,7 +152,7 @@ export function entryDetail(entry: TrainEntry, nowMs: number, timeZone?: string)
   return [stateWords(entry), deadline, `position ${entry.position}`].filter((part) => part !== null).join(", ");
 }
 
-function rowView(entry: TrainEntry, entries: readonly TrainEntry[], quests: QuestStates, nowMs: number, timeZone?: string): TrainRowView {
+function rowView(entry: TrainEntry, entries: readonly TrainEntry[], quests: QuestStates, isFresh: boolean, nowMs: number, timeZone?: string): TrainRowView {
   const isWaitingOnOwner = ownerNeed(entry, entries, quests) !== null;
   return {
     id: entry.id,
@@ -158,7 +161,7 @@ function rowView(entry: TrainEntry, entries: readonly TrainEntry[], quests: Ques
     mark: isWaitingOnOwner ? "waiting" : MARKS[entry.state],
     reason: reasonView(entry),
     note: shownText(entry.note),
-    canRemove: canRemove(entry),
+    canRemove: isFresh && canRemove(entry),
   };
 }
 
@@ -174,19 +177,19 @@ export function landingCardView(landing: LandingNeed, persona: string, project: 
     detail: entryDetail(entry, nowMs, timeZone),
     reason: reasonView(entry),
     note: shownText(entry.note),
-    canRemove: canRemove(entry),
+    outOfDate: outOfDate(landing.readFailure),
+    canRemove: landing.readFailure === null && canRemove(entry),
   };
 }
 
 export function trainGroups(trains: readonly ProjectTrain[], quests: QuestStates, projectName: (projectId: string) => string, nowMs: number, timeZone?: string): TrainGroupView[] {
-  return trains.flatMap((train): TrainGroupView[] => {
-    const name = projectName(train.projectId);
-    if (train.state.status === "error") return [{ projectId: train.projectId, name, content: { kind: "error", message: train.state.message } }];
-    if (train.state.status !== "ready") return [];
-    const { entries, open_not_listed: moreOpen } = train.state.data;
-    if (entries.length === 0 && moreOpen === 0) return [];
+  return trains.flatMap(({ projectId, train, readFailure }): TrainGroupView[] => {
+    const name = projectName(projectId);
+    if (train === null) return readFailure === null ? [] : [{ projectId, name, content: { kind: "error", message: readFailure } }];
+    const { entries, open_not_listed: moreOpen } = train;
+    if (entries.length === 0 && moreOpen === 0 && readFailure === null) return [];
     const { open, ended } = trainOrder(entries);
-    const rows = (listed: readonly TrainEntry[]) => listed.map((entry) => rowView(entry, entries, quests, nowMs, timeZone));
-    return [{ projectId: train.projectId, name, content: { kind: "rows", open: rows(open), moreOpen, ended: rows(ended) } }];
+    const rows = (listed: readonly TrainEntry[]) => listed.map((entry) => rowView(entry, entries, quests, readFailure === null, nowMs, timeZone));
+    return [{ projectId, name, content: { kind: "rows", open: rows(open), moreOpen, ended: rows(ended), outOfDate: outOfDate(readFailure) } }];
   });
 }

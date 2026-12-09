@@ -308,12 +308,20 @@ try {
 
   entryOf(atlas(), "land-login").title = `Login fix${String.fromCharCode(10)}Forged line`;
   await expect(project("Atlas").getByRole("alert"), "a title with a control character refuses the project's train whole").toContainText(NOT_UNDERSTOOD);
-  await expect(project("Atlas").getByRole("group")).toHaveCount(0);
+  await expect(project("Atlas").getByRole("alert"), "and the last good train is kept, drawn as possibly out of date").toContainText("Possibly out of date: ");
+  await expect(row(MARKUP_TITLE), "with its rows").toBeVisible();
+  await expect(project("Atlas").getByRole("button", { name: /^Remove/ }), "and no removal on them until a fresh read").toHaveCount(0);
   await expect(tile.getByText("Forged line")).toHaveCount(0);
   await expect(row("Theme switch"), "another project's train is read on its own").toBeVisible();
-  await expect(card, "a refused train raises nothing").toHaveCount(0);
+  await expect(crew.getByRole("button", { name: "Command Center, 4 waiting", exact: true }), "its waiting landings stay in the count").toBeVisible();
+  await expect(page).toHaveTitle("(4) Goblins");
+  await showCard("Waits for your approval: Sign-in session expiry");
+  await expect(card.getByRole("alert"), "a card from a train whose read failed says so").toContainText("Possibly out of date: ");
+  await expect(card.getByRole("button", { name: /^Remove/ }), "and offers no removal").toHaveCount(0);
+  await review("out-of-date", () => project("Atlas").getByRole("alert"));
   entryOf(atlas(), "land-login").title = "Login timeout fix";
   await expect(row("Login timeout fix"), "the train reads again once it is understood").toBeVisible();
+  await expect(removeButton(card, "Sign-in session expiry"), "and removal comes back with a fresh read").toBeVisible();
   entryOf(atlas(), "land-sign-in").reason = `task sign-in is ${String.fromCharCode(0x202e)}lacitirC`;
   await expect(project("Atlas").getByRole("alert"), "a reason that reverses its reading refuses the train whole").toContainText(NOT_UNDERSTOOD);
   await project("Atlas").getByRole("button", { name: "Retry", exact: true }).click();
@@ -329,6 +337,7 @@ try {
   await page.route(isAtlasRead, answerAtlasUnserved);
   await expect(project("Atlas").getByRole("alert"), "once a train has been read, a later 404 is an error in its group, not silence").toContainText("Request failed (404).");
   await expect(row("Theme switch"), "and another project's good read is kept").toBeVisible();
+  await expect(row("Sign-in session expiry"), "as is this project's last good train").toBeVisible();
   await page.unroute(isAtlasRead, answerAtlasUnserved);
   await expect(project("Atlas").getByRole("alert"), "the train is seen again once it answers").toHaveCount(0);
   await expect(row("Sign-in session expiry")).toBeVisible();
@@ -377,7 +386,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Merge train browser check passed against the fixture controller: every entry state in plain words with its mark, deadline, position, reason and retry note, open entries head first and ended ones newest first, uncertain, parked, the latest failed and a possibly merged removal raising the count, title, one alert and one notification each as other cards do, each as a card that opens its quest, a removal asked to confirm, sent once to the exact route with an empty body and shown on its way, a plain removal and one that may have merged shown in the engine's sentence, the engine's refusal while Away is on and for a step it will not interrupt, no removal offered where the engine has none, an older engine answering 404, 405 or 501 leaving the Command Center unchanged with no error, asked again on the normal poll and seen when it comes back, a 404 after a train was read shown as an error in its group while another project's train is kept, markup, a 256-byte title and a 1024-byte reason drawn as text, a control character or a direction override refusing a project's train whole while another project's train still reads, both themes at desktop and phone width.",
+    "Merge train browser check passed against the fixture controller: every entry state in plain words with its mark, deadline, position, reason and retry note, open entries head first and ended ones newest first, uncertain, parked, the latest failed and a possibly merged removal raising the count, title, one alert and one notification each as other cards do, each as a card that opens its quest, a removal asked to confirm, sent once to the exact route with an empty body and shown on its way, a plain removal and one that may have merged shown in the engine's sentence, the engine's refusal while Away is on and for a step it will not interrupt, no removal offered where the engine has none, an older engine answering 404, 405 or 501 leaving the Command Center unchanged with no error, asked again on the normal poll and seen when it comes back, a 404 after a train was read shown as an error in its group while another project's train is kept, a train whose read later fails or is refused kept with its waiting landings in the count and the title, drawn as possibly out of date with no removal until a fresh read, markup, a 256-byte title and a 1024-byte reason drawn as text, a control character or a direction override refusing a project's train whole while another project's train still reads, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {
