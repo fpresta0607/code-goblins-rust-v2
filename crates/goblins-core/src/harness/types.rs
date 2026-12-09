@@ -379,6 +379,13 @@ pub struct ChatUsage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCompaction {
+    pub turn_id: String,
+    pub compacted_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatActivity {
     pub turn_id: String,
     pub label: String,
@@ -406,6 +413,8 @@ pub struct ChatRecord {
     pub usage: Option<ChatUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ChatActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<ChatCompaction>,
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,

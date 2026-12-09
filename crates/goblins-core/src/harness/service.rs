@@ -85,6 +85,8 @@ struct StoredTurn {
     #[serde(default)]
     activity: Option<ChatActivity>,
     #[serde(default)]
+    compaction: Option<ChatCompaction>,
+    #[serde(default)]
     has_shown_plan: bool,
     #[serde(default)]
     pictures_shown: usize,
@@ -707,6 +709,7 @@ impl ChatService {
             cancel_operation: None,
             usage: None,
             activity: None,
+            compaction: None,
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
@@ -868,6 +871,7 @@ impl ChatService {
             cancel_operation: None,
             usage: None,
             activity: None,
+            compaction: None,
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
@@ -1475,6 +1479,16 @@ impl ChatService {
             }
             turn.activity = Some(activity);
         }
+        let compaction_path = turn.directory.join(super::COMPACTION_FILE);
+        if compaction_path.exists() {
+            let compaction: ChatCompaction = wrapper::read_private(&compaction_path, 4096)?;
+            if compaction.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "compaction report belongs to another turn".into(),
+                ));
+            }
+            turn.compaction = Some(compaction);
+        }
         let plan_path = turn.directory.join(super::PLAN_FILE);
         if !turn.has_shown_plan && plan_path.exists() {
             let plan: PlanReport = wrapper::read_private(&plan_path, 4096)?;
@@ -1728,6 +1742,10 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         .iter()
         .rev()
         .find_map(|turn| turn.activity.clone());
+    let compaction = executions
+        .iter()
+        .rev()
+        .find_map(|turn| turn.compaction.clone());
     let turns = executions.into_iter().map(|turn| turn.record).collect();
     let takeovers = load_takeovers(store, &chat.spec.id)
         .await?
@@ -1748,6 +1766,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         model: chat.spec.model,
         usage,
         activity,
+        compaction,
         turns,
         takeovers,
         message_queue,

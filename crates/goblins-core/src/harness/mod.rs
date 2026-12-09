@@ -39,6 +39,7 @@ pub(crate) const USAGE_FILE: &str = "usage.json";
 /// Written by the ACP wrapper when a turn failed for a reason it can state.
 pub(crate) const FAILURE_FILE: &str = "failure.json";
 pub(crate) const ACTIVITY_FILE: &str = "activity.json";
+pub(crate) const COMPACTION_FILE: &str = "compaction.json";
 pub(crate) const PLAN_FILE: &str = "plan.json";
 pub(crate) const PICTURE_FILE: &str = "picture-";
 pub(crate) const MAX_ACTIVITY_LABEL: usize = 120;

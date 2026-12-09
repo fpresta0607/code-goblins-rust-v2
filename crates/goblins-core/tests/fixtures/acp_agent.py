@@ -276,6 +276,9 @@ if mode == 'usage':
         send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
             'sessionUpdate': 'usage_update', 'used': used, 'size': 200000,
             'cost': {'amount': count / 4, 'currency': 'USD'}}})
+    for status in {2: ['in_progress', 'completed'], 3: ['in_progress', 'failed']}.get(count, []):
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
+            'sessionUpdate': 'compaction_update', 'compactionId': 'c' + str(count), 'status': status}})
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
