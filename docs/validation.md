@@ -115,6 +115,9 @@ The delivery package records its source commit and checksums. Source and history
 
 ## Limits and practical meaning
 
+A gate that passed in the sandbox proves only what the project's own check scripts say: the sandbox protects the host and does not stop an agent from editing what the gate runs, so a project that wants a trustworthy gate lists its check scripts under a `fixed_files` rule.
+The sandbox shares the network, so loopback services and abstract sockets stay reachable from it; macOS runs agents unsandboxed for now and says so; and nested user namespaces, a home shared by all chats of one agent and the missing disk quota remain open.
+
 A successful process exit, a fresh deterministic gate, an accepted independent review, a PR, and an observed merge remain distinct states. The application implements all of those stages; the strength of a project's verification command and an independent review still determines the strength of its result.
 
 No real Claude Code, Codex, or Pi model request, live GitHub delivery, or installed Herdr daemon was used in this environment. Native macOS and Windows/WSL2 installations were not exercised here. Linux fixture success does not certify them. The supported local platform paths and unimplemented remote/ACP/native-wrapper features are listed in [capabilities](capabilities.md).
