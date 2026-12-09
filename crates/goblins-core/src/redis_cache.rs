@@ -84,6 +84,24 @@ pub(crate) fn parse_facts(info: &str) -> Result<RedisFacts> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedisAddress {
+    pub port: u16,
+    pub user: Option<String>,
+    pub password_file: Option<PathBuf>,
+}
+
+impl RedisAddress {
+    pub fn from_environment() -> Option<Self> {
+        let port = std::env::var("GOBLINS_REDIS_PORT").ok()?.parse().ok()?;
+        (port != 0).then(|| Self {
+            port,
+            user: std::env::var("GOBLINS_REDIS_USER").ok(),
+            password_file: std::env::var_os("GOBLINS_REDIS_PASSWORD_FILE").map(PathBuf::from),
+        })
+    }
+}
+
 pub(crate) struct Redis {
     port: u16,
     user: Option<String>,
@@ -93,13 +111,16 @@ pub(crate) struct Redis {
 
 impl Redis {
     pub(crate) fn configured() -> Option<Self> {
-        let port = std::env::var("GOBLINS_REDIS_PORT").ok()?.parse().ok()?;
-        (port != 0).then(|| Self {
-            port,
-            user: std::env::var("GOBLINS_REDIS_USER").ok(),
-            password_file: std::env::var_os("GOBLINS_REDIS_PASSWORD_FILE").map(PathBuf::from),
+        RedisAddress::from_environment().map(Self::at)
+    }
+
+    pub(crate) fn at(address: RedisAddress) -> Self {
+        Self {
+            port: address.port,
+            user: address.user,
+            password_file: address.password_file,
             connection: OnceCell::new(),
-        })
+        }
     }
 
     async fn connect(&self) -> Result<ConnectionManager> {

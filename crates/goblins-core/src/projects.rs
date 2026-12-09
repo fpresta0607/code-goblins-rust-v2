@@ -1169,8 +1169,9 @@ impl ProjectService {
             let path = record.path.to_string_lossy().into_owned();
             self.store.call(move |db, _| {
                 let tx = db.transaction()?;
-                tx.execute("DELETE FROM repository_search_v1 WHERE project_id IN (SELECT id FROM projects_v1 WHERE cwd=?1)", [&path])?;
+                tx.execute("DELETE FROM repository_chunks_v1 WHERE project_id IN (SELECT id FROM projects_v1 WHERE cwd=?1)", [&path])?;
                 tx.execute("DELETE FROM repository_snapshots_v1 WHERE project_id IN (SELECT id FROM projects_v1 WHERE cwd=?1)", [&path])?;
+                tx.execute("DELETE FROM repository_index_choice_v1 WHERE project_id IN (SELECT id FROM projects_v1 WHERE cwd=?1)", [&path])?;
                 tx.execute("INSERT OR IGNORE INTO project_archives_v1 SELECT id,'managed worktree removed' FROM projects_v1 WHERE cwd=?1", [&path])?;
                 tx.commit()?;
                 Ok(())
