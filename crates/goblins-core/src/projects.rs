@@ -1474,14 +1474,10 @@ fn over_cap(
             "you already keep {MAX_NOTES} notes in this project, the most it holds for you; remove one before writing another"
         )));
     }
-    let mut oldest = tx.prepare("SELECT id,title FROM context_entries_v1 WHERE project_id=?1 AND author IN ('agent','ceo') AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
+    let mut oldest = tx.prepare("SELECT id FROM context_entries_v1 WHERE project_id=?1 AND author IN ('agent','ceo') AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
     let named = oldest
         .query_map(params![project_id, NAMED_FOR_MERGING as i64], |r| {
-            Ok(format!(
-                "{} ({})",
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?
-            ))
+            Ok(crate::context::label(&r.get::<_, String>(0)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Some(if named.is_empty() {

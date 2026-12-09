@@ -128,7 +128,8 @@ async fn agent_notes_are_marked_capped_and_one_per_task() {
     assert_eq!(pinned.author, NoteAuthor::Agent);
     assert_eq!(pinned.task_id.as_deref(), Some("task-a"));
     let refusal = past_the_cap.unwrap_err().to_string();
-    assert!(refusal.contains("agent-000 (agent-000 title)"), "{refusal}");
+    assert!(refusal.contains("agent-000,"), "{refusal}");
+    assert!(!refusal.contains("title"), "{refusal}");
     assert!(refusal.contains("agent-004"), "{refusal}");
     assert!(!refusal.contains("agent-005"), "{refusal}");
     assert!(!refusal.contains("agent-first"), "{refusal}");

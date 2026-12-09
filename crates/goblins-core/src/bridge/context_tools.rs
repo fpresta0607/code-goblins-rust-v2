@@ -26,15 +26,18 @@ impl BridgeService {
         name: &str,
         args: Value,
     ) -> Result<Value> {
-        self.tasks()?.context().admit(&scope.chat_id)?;
+        let tasks = self.tasks()?;
+        let context = tasks.context();
+        context.admit(&scope.chat_id)?;
         let (project, _) = self.notes_project(scope).await?;
-        let mut reply = self.answer_context_tool(scope, name, args).await?;
-        self.tasks()?
-            .context()
-            .held_scrubber(&project)
-            .await?
-            .scrub_json(&mut reply);
-        Ok(reply)
+        let scrubber = context.held_scrubber(&project).await?;
+        match self.answer_context_tool(scope, name, args).await {
+            Ok(mut reply) => {
+                scrubber.scrub_json(&mut reply);
+                Ok(reply)
+            }
+            Err(error) => Err(anyhow::anyhow!(scrubber.scrub(&format!("{error:#}")))),
+        }
     }
 
     async fn answer_context_tool(

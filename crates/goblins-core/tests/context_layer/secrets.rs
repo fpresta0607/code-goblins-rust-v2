@@ -185,3 +185,31 @@ async fn a_secret_split_by_spaces_or_hidden_characters_is_refused_on_write() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].id, "agent-plain");
 }
+
+#[tokio::test]
+async fn a_context_tool_refusal_never_repeats_a_held_secret() {
+    let f = StageFixture::new(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
+    let key = f.hold_key().await;
+    let reader = f.session("reader", "source").await;
+
+    let mut refusals = Vec::new();
+    for (tool, arguments) in [
+        ("goblins_context_get", json!({"id":format!("note:{key}")})),
+        (
+            "goblins_context_get",
+            json!({"id":format!("code:{key}.rs:1-2")}),
+        ),
+        ("goblins_context_remove", json!({"id":key})),
+    ] {
+        refusals.push(
+            f.tool(&reader, tool, arguments)
+                .await
+                .unwrap_err()
+                .to_string(),
+        );
+    }
+
+    for refusal in &refusals {
+        assert!(!refusal.contains(&key), "{refusal}");
+    }
+}

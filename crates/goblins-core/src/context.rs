@@ -539,7 +539,7 @@ pub fn fuse(keyword: &[String], semantic: &[String], page: usize) -> Vec<(String
         .collect()
 }
 
-fn label(value: &str) -> String {
+pub(crate) fn label(value: &str) -> String {
     let shown: Vec<char> = value
         .chars()
         .map(|c| {
