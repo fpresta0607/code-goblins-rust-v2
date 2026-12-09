@@ -98,7 +98,7 @@ A CEO message does not wake a worker, and provider-supported delivery into a run
 ## CEO wakes
 
 The controller wakes the assigned CEO by queueing one message in its conversation, through the same durable queue Home and the phone use.
-A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, when the owner approves or declines a proposal, when a plan node could not be started, and when a goblin asks the owner a question.
+A wake is queued when a task becomes Ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers a question the CEO asked, when the owner approves or declines a proposal, when a plan node could not be started, when a goblin asks the owner a question, when Away is switched, and when a request to reconsider a decision the CEO made while Away was on arrives.
 The message says what changed and which tool holds the detail.
 It is a controller report, not an owner instruction, and it grants no permission.
 At most one wake is outstanding, so changes that happen while a wake is queued or its turn is running arrive together in the next one.
@@ -111,7 +111,10 @@ The owner can edit, cancel or send next a queued wake like any other queued mess
 A plan node is reported as not started, with its recorded reason, when its task or follow-up could not be created, when a claimed task or follow-up was not observed afterwards, and when its reserved identifier already exists.
 Such a node is never retried; the CEO proposes corrected work under a new request ID or asks the owner.
 A node stopped by the owner or by a plan deadline is not reported.
-A question a task's goblin asks the owner directly is reported once, while it is unanswered, so the CEO knows that the task waits for a person; the answer still goes to that goblin.
+A question a task's goblin asks the owner directly is reported once, while it is unanswered, and the answer goes to that goblin.
+While Away is off, the report says the task waits for the owner.
+While Away is on, the question is the CEO's to decide with `goblins_away_decide` and never waits in the owner's inbox.
+While Away's switch cannot be read, the question is held, shown to neither, until the owner resets the switch.
 Fixture tests cover these rules; no live agent has received a wake.
 
 ## Work that waits
