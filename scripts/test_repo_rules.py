@@ -73,6 +73,10 @@ RELEASE_WORKFLOWS =(RELEASE_WORKFLOW, ".github/workflows/sign-windows-file.yml",
 JOB_PRIVILEGE = re.compile(r"^    environment:|^    permissions:.*\bwrite|^      [\w-]+: write$", re.M)
 JOB_SECRETS = re.compile(r"\bsecrets(?:\.|\[|\s*\)|:\s*inherit)")
 LOCAL_WORKFLOW_CALL = re.compile(r"""^    uses:\s*["']?\s*\./(\.github/workflows/[\w.-]+\.ya?ml)""", re.M)
+READ_BY_CALLED = re.compile(r"\bsecrets\.([A-Z][A-Z0-9_]*)")
+DECLARED_BLOCK = re.compile(r"^  workflow_call:\n(?:(?: {4}.*)?\n)*?    secrets:\n((?: {6}.*\n)+)", re.M)
+DECLARED_NAME = re.compile(r"^      ([A-Z][A-Z0-9_]*):", re.M)
+PASSED_BY_NAME = re.compile(r"^      ([A-Z][A-Z0-9_]*): \$\{\{ secrets\.\1 \}\}$", re.M)
 REPOSITORY_CODE = re.compile("|".join([
     r"actions/checkout@",
     r"""uses:\s*["']?\s*\./""",
@@ -415,6 +419,27 @@ def runs_identity_check_as_vetted(path: str, job: str, steps: str) -> bool:
     return (path == RELEASE_WORKFLOW and job == MAC_SIGNING_JOB and guard is not None
             and holds_line(steps, IDENTITY_CHECK_BINDING) and bool(runs)
             and all(IDENTITY_CHECK_RUN in line for line in runs) and steps.find(IDENTITY_CHECK_RUN) > guard.end())
+
+
+def unpassed_called_secrets(texts: dict[str, str]) -> list[str]:
+    problems = []
+    for path, text in texts.items():
+        if not path.startswith(".github/workflows/"):
+            continue
+        for _, body in WORKFLOW_JOB.findall(text.partition("\njobs:\n")[2] + "\n"):
+            call = LOCAL_WORKFLOW_CALL.search(body)
+            if call is None:
+                continue
+            called = texts.get(call.group(1), "")
+            declared = DECLARED_BLOCK.search(called)
+            names = set(DECLARED_NAME.findall(declared.group(1))) if declared else set()
+            passed = set(PASSED_BY_NAME.findall(body))
+            for name in sorted(set(READ_BY_CALLED.findall(called)) - {"GITHUB_TOKEN"}):
+                if name not in names:
+                    problems.append(f"{call.group(1)}: reads secrets.{name} without declaring it under workflow_call")
+                elif name not in passed:
+                    problems.append(f"{path}: calls {call.group(1)} without passing secrets.{name} by name")
+    return list(dict.fromkeys(problems))
 
 
 def privileged_repository_code(texts: dict[str, str]) -> list[str]:
@@ -1016,6 +1041,42 @@ class RepositoryRuleTests(unittest.TestCase):
                     self.assertEqual(problems, [])
                 else:
                     self.assertTrue(any(refused in problem for problem in problems), problems)
+
+    def test_called_secret_matching(self):
+        def called(declared, read):
+            secrets = "".join(f"      {name}:\n        required: false\n" for name in declared)
+            head = "on:\n  workflow_call:\n    inputs:\n      file:\n        type: string\n"
+            return (head + ("    secrets:\n" + secrets if declared else "") + "jobs:\n  sign:\n    environment: release\n"
+                    "    steps:\n" + "".join(f"      - run: sign --id ${{{{ secrets.{name} }}}}\n" for name in read))
+
+        def caller(passed):
+            lines = "".join(f"      {name}: ${{{{ secrets.{name} }}}}\n" for name in passed)
+            return ("on: push\njobs:\n  sign:\n    uses: ./.github/workflows/called.yml\n"
+                    + ("    secrets:\n" + lines if passed else ""))
+
+        cases = {
+            "a secret read, declared and passed": (["KEY"], ["KEY"], ["KEY"], None),
+            "a secret read and declared but not passed": (["KEY"], ["KEY"], [], "without passing secrets.KEY"),
+            "a secret read but not declared": ([], ["KEY"], ["KEY"], "without declaring it"),
+            "one of two secrets not passed": (["KEY", "OTHER"], ["KEY", "OTHER"], ["KEY"], "without passing secrets.OTHER"),
+            "the run token needs no passing": ([], ["GITHUB_TOKEN"], [], None),
+            "a called workflow that reads no secret": ([], [], [], None),
+        }
+        for label, (declared, read, passed, refused) in cases.items():
+            with self.subTest(label):
+                problems = unpassed_called_secrets({".github/workflows/release.yml": caller(passed),
+                                                    ".github/workflows/called.yml": called(declared, read)})
+
+                if refused is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertTrue(any(refused in problem for problem in problems), problems)
+
+    def test_every_secret_a_called_workflow_reads_is_passed_by_name(self):
+        self.assert_no_problems([
+            f"{problem}. GitHub hands an environment secret to a called workflow only when its caller passes it by name, "
+            "and one that is not passed reads as empty with no error."
+            for problem in unpassed_called_secrets(tracked_text())])
 
     def test_no_job_with_a_write_permission_or_a_secret_runs_repository_code(self):
         self.assert_no_problems([
