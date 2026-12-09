@@ -603,10 +603,26 @@ mod tests {
             let key = format!("{}{}", shape.prefix, "a".repeat(shape.min_length));
             let short = format!("{}{}", shape.prefix, "a".repeat(shape.min_length - 1));
             let outside = format!("{}{}", shape.prefix, "~".repeat(shape.min_length));
-            assert!(holds_credential(&format!("use {key} here")), "{}", shape.prefix);
-            assert!(!holds_credential(&format!("use {short} here")), "{}", shape.prefix);
-            assert!(!holds_credential(&format!("use {outside} here")), "{}", shape.prefix);
-            assert!(!holds_credential(&format!("use x{key} here")), "{}", shape.prefix);
+            assert!(
+                holds_credential(&format!("use {key} here")),
+                "{}",
+                shape.prefix
+            );
+            assert!(
+                !holds_credential(&format!("use {short} here")),
+                "{}",
+                shape.prefix
+            );
+            assert!(
+                !holds_credential(&format!("use {outside} here")),
+                "{}",
+                shape.prefix
+            );
+            assert!(
+                !holds_credential(&format!("use x{key} here")),
+                "{}",
+                shape.prefix
+            );
         }
         for text in [
             "Use sk-learn and scikit for the model.",

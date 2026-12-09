@@ -127,8 +127,7 @@ impl DecisionService {
             "the decision model is off for {} questions, and it scores only while the owner has it on",
             use_.name()
         );
-        let projects: BTreeSet<String> =
-            items.iter().map(|item| item.project_id.clone()).collect();
+        let projects: BTreeSet<String> = items.iter().map(|item| item.project_id.clone()).collect();
         let (ceiling, ungranted, spent) = self
             .store
             .call(move |db, _| {

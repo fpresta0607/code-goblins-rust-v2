@@ -2470,9 +2470,7 @@ async fn score_goes_through_the_gate() {
         .score(Use::Kind, &kind_items(&["build"]), limits)
         .await;
 
-    assert!(
-        format!("{:#}", while_off.unwrap_err()).contains("decision model is off"),
-    );
+    assert!(format!("{:#}", while_off.unwrap_err()).contains("decision model is off"),);
     assert!(format!("{:#}", ungranted.unwrap_err()).contains("vault"));
     assert!(capped.is_stopped_at_limit);
     assert_eq!((capped.unasked, capped.answered), (1, 1));
@@ -2500,7 +2498,11 @@ async fn a_brief_holding_a_provider_key_shape_is_not_sent() {
         let task = format!("key-{index}");
         let answer = fixture
             .service
-            .ask_kind(&task, "atlas", &format!("Configure the client with {key} today."))
+            .ask_kind(
+                &task,
+                "atlas",
+                &format!("Configure the client with {key} today."),
+            )
             .await
             .unwrap();
         assert_eq!(answer.class, None, "{index}");
