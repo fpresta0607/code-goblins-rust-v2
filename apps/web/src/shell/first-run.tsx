@@ -10,6 +10,7 @@ export function FirstRun() {
       <SetupAgentsCard
         data-feature="first-run-agents"
         agents={firstRun.agents}
+        steps={firstRun.signInSteps}
         isBusy={firstRun.isBusy}
         failure={firstRun.failureOn("agents")}
         onAct={firstRun.act}

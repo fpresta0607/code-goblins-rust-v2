@@ -14,6 +14,7 @@ import type {
   ProjectRef,
   ProviderKey,
   RegistryAgent,
+  SignInMethod,
   StorageReport,
   UpdatesReport,
   UsageReport,
@@ -93,17 +94,29 @@ export const UPDATES_IN_FLIGHT: UpdatesReport = {
 };
 
 export const AGENTS: readonly InstalledAgent[] = [
-  { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready", reason: null },
-  { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready", reason: null },
-  { id: "gemini", name: "Gemini CLI", version: "0.9.1", state: "needs_sign_in", reason: null },
-  { id: "pi", name: "Pi", version: "1.4.0", billing: "per_use", state: "ready", reason: null },
+  { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready", reason: null, sign_in: null },
+  { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready", reason: null, sign_in: null },
+  { id: "gemini", name: "Gemini CLI", version: "0.9.1", state: "needs_sign_in", reason: null, sign_in: null },
+  { id: "pi", name: "Pi", version: "1.4.0", billing: "per_use", state: "ready", reason: null, sign_in: null },
 ];
 
 export const AGENTS_EVERY_STATE: readonly InstalledAgent[] = [
   ...AGENTS,
-  { id: "lantern", name: "Lantern", version: "0.4.1", state: "installed", reason: null },
-  { id: "quill", name: "Quill", version: "1.2.0", billing: "per_use", state: "failed", reason: { message: "no reply to its probe" } },
+  { id: "lantern", name: "Lantern", version: "0.4.1", state: "installed", reason: null, sign_in: null },
+  { id: "quill", name: "Quill", version: "1.2.0", billing: "per_use", state: "failed", reason: { message: "no reply to its probe" }, sign_in: null },
 ];
+
+export const AGENT_SIGNING_IN: InstalledAgent = {
+  ...AGENTS[2],
+  sign_in: { session_id: "agent-sign-in-gallery", method_id: "device-login", started_at_ms: Date.UTC(2026, 11, 8, 9, 30) },
+};
+
+export const SIGN_IN_METHODS: readonly SignInMethod[] = [
+  { id: "device-login", name: "Device code", description: "a login page and a code", kind: "terminal" },
+  { id: "api-key", name: "API key", description: null, kind: "agent" },
+];
+
+export const SIGN_IN_LINK = "https://login.example.test/device?code=WXYZ-1234";
 
 export const AVAILABLE_AGENTS: readonly AvailableAgent[] = [
   { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },

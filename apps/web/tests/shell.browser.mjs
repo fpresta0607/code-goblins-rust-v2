@@ -109,14 +109,15 @@ try {
   setup.projects.length = 0;
   setup.agents = {
     agents: [
-      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null },
-      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null },
+      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
     ],
     available: [
       { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
       { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },
     ],
   };
+  setup.answerSignIn = () => ({ sign_in: { outcome: "not_signed_in", method_id: null, session_id: null } });
   const setupPage = await openPage(setup);
   const setupPosts = (suffix) => setup.requests.filter((request) => request.path.endsWith(suffix));
   await setupPage.goto(origin);

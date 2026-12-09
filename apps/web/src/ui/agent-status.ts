@@ -1,8 +1,9 @@
-export type AgentStatus = "signed-in" | "found" | "missing" | "installed" | "failed" | "install-failed" | "unavailable";
+export type AgentStatus = "signed-in" | "found" | "signing-in" | "missing" | "installed" | "failed" | "install-failed" | "unavailable";
 
 const STATUS_TEXT: Readonly<Record<AgentStatus, string>> = {
   "signed-in": "found on this computer",
   found: "found, not signed in",
+  "signing-in": "found, signing in",
   missing: "not installed",
   installed: "installed, not checked yet",
   failed: "failed its check",
@@ -13,6 +14,7 @@ const STATUS_TEXT: Readonly<Record<AgentStatus, string>> = {
 const ACTION_LABEL: Readonly<Record<AgentStatus, string | null>> = {
   "signed-in": null,
   found: "Sign in",
+  "signing-in": null,
   missing: "Install",
   installed: null,
   failed: null,

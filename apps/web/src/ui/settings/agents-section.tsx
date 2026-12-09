@@ -1,3 +1,4 @@
+import { Fragment, type ReactNode } from "react";
 import { Icon } from "../../Icon";
 import type { InstalledAgent, PendingUpdate, RegistryAgent } from "../../settings-api";
 import { availableAgents } from "../agent-detail";
@@ -15,6 +16,7 @@ type AgentsSectionProps = {
   /** Pending updates, to offer an agent its own. */
   updates: readonly PendingUpdate[];
   isRegistryOpen: boolean;
+  steps?: Readonly<Record<string, ReactNode>>;
   failure?: string;
   isBusy?: boolean;
   onSignIn: (agentId: string) => void;
@@ -26,7 +28,7 @@ type AgentsSectionProps = {
 };
 
 /** Installed agents, then the registry they are added from. */
-export function AgentsSection({ agents, registry, updates, isRegistryOpen, failure, isBusy = false, onSignIn, onApplyUpdate, onInstall, onToggleRegistry, onRetry, onRetryRegistry }: AgentsSectionProps) {
+export function AgentsSection({ agents, registry, updates, isRegistryOpen, steps = {}, failure, isBusy = false, onSignIn, onApplyUpdate, onInstall, onToggleRegistry, onRetry, onRetryRegistry }: AgentsSectionProps) {
   const installed = agents.status === "ready" ? agents.data : null;
   return (
     <ListGroup label="Agents">
@@ -37,7 +39,12 @@ export function AgentsSection({ agents, registry, updates, isRegistryOpen, failu
           ) : (
             list.map((agent) => {
               const update = updates.find((candidate) => candidate.kind === "agent" && candidate.id === agent.id && candidate.state === "ready");
-              return <AgentLine key={agent.id} agent={agent} isBusy={isBusy} onSignIn={() => onSignIn(agent.id)} onUpdate={update ? () => onApplyUpdate(update) : undefined} />;
+              return (
+                <Fragment key={agent.id}>
+                  <AgentLine agent={agent} isBusy={isBusy} onSignIn={steps[agent.id] ? undefined : () => onSignIn(agent.id)} onUpdate={update ? () => onApplyUpdate(update) : undefined} />
+                  {steps[agent.id]}
+                </Fragment>
+              );
             })
           )
         }
