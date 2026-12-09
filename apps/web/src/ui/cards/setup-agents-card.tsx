@@ -1,4 +1,4 @@
-import type { HTMLAttributes } from "react";
+import { Fragment, type HTMLAttributes, type ReactNode } from "react";
 import { DialogueFrame } from "../dialogue-frame";
 import { Keycap } from "../keycap";
 import type { AgentStatus } from "../agent-status";
@@ -13,6 +13,7 @@ export type SetupAgent = { id: string; name: string; harness: string; status: Ag
 
 type SetupAgentsCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   agents: Loadable<readonly SetupAgent[]>;
+  steps?: Readonly<Record<string, ReactNode>>;
   isBusy?: boolean;
   failure?: string;
   onAct: (id: string) => void;
@@ -20,7 +21,7 @@ type SetupAgentsCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature">
   onContinue: () => void;
 };
 
-export function SetupAgentsCard({ agents, isBusy = false, failure, onAct, onRetry, onContinue, "data-feature": feature }: SetupAgentsCardProps) {
+export function SetupAgentsCard({ agents, steps = {}, isBusy = false, failure, onAct, onRetry, onContinue, "data-feature": feature }: SetupAgentsCardProps) {
   return (
     <DialogueFrame data-feature={feature} className="w-setup max-w-full">
       <CardHeader persona="ceo" title="First, your agents" meta="1 of 3" />
@@ -31,7 +32,17 @@ export function SetupAgentsCard({ agents, isBusy = false, failure, onAct, onRetr
               <StateLine kind="note" text="No agents found" />
             ) : (
               rows.map((agent) => (
-                <AgentRow key={agent.id} name={agent.name} harness={agent.harness} status={agent.status} reason={agent.reason} isBusy={isBusy} onAct={() => onAct(agent.id)} />
+                <Fragment key={agent.id}>
+                  <AgentRow
+                    name={agent.name}
+                    harness={agent.harness}
+                    status={agent.status}
+                    reason={agent.reason}
+                    isBusy={isBusy}
+                    onAct={steps[agent.id] ? undefined : () => onAct(agent.id)}
+                  />
+                  {steps[agent.id]}
+                </Fragment>
               ))
             )
           }

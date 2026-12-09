@@ -9,6 +9,7 @@ export type Width = "desktop" | "phone";
 
 export type FixtureState =
   | "first-run"
+  | "signing-in"
   | "ready"
   | "crew"
   | "steering"
@@ -101,6 +102,10 @@ export type FeatureId =
   | "plan-questions"
   | "first-run"
   | `first-run-${FirstRunStep}`
+  | "sign-in-terminal"
+  | "sign-in-link"
+  | "sign-in-methods"
+  | "sign-in-refused"
   | "tour-offer"
   | "tour"
   | `tour-${IdeaId}`
@@ -145,6 +150,8 @@ const inSettings = (...steps: readonly Step[]): Reach => ({
   phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
 });
 const IN_HELP = everywhere(OPEN_HELP);
+const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
+const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
 const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cover the expired case" };
@@ -334,6 +341,10 @@ export const FEATURES = {
     state: "first-run",
     reach: everywhere([CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE]),
   },
+  "sign-in-terminal": { name: "Sign-in in a terminal", mark: "sign-in-terminal", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },
+  "sign-in-link": { name: "Sign-in link", mark: "sign-in-link", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },
+  "sign-in-methods": { name: "Sign-in methods", mark: "sign-in-methods", state: "signing-in", reach: everywhere([signInPress("Gemini CLI")]) },
+  "sign-in-refused": { name: "Sign-in refused", mark: "sign-in-refused", state: "signing-in", reach: everywhere([signInPress("Pi")]) },
   "tour-offer": { name: "Tour offer", mark: "tour-offer", state: "first-run", reach: everywhere(FINISH_FIRST_RUN) },
   tour: { name: "Tour", mark: "tour-ceo", state: "first-run", reach: everywhere([...FINISH_FIRST_RUN, press("Start tour", { within: "tour-offer" })]) },
   "tour-ceo": { name: "The CEO card", mark: "tour-ceo", state: "ready", reach: tourCard() },

@@ -407,15 +407,28 @@ pub fn decision_digest(
         DecisionSubject::RulesFile => ("rules_file", RULES_PATH),
         DecisionSubject::FixedFile(path) => ("fixed_file", path),
     };
-    let mut digest = Sha256::new();
-    for field in [
-        b"goblins-owner-decision-v2".as_slice(),
+    owner_decision_digest([
         kind.as_bytes(),
         path.as_bytes(),
         base_blob.unwrap_or("absent-at-base").as_bytes(),
         file.map_or(b"deleted".as_slice(), |(mode, _)| mode.git().as_bytes()),
         file.map(|(_, content)| content).unwrap_or_default(),
-    ] {
+    ])
+}
+
+pub fn critical_merge_digest(project_id: &str, task_id: &str, gate_id: &str, head: &str) -> String {
+    owner_decision_digest([
+        b"critical_merge".as_slice(),
+        project_id.as_bytes(),
+        task_id.as_bytes(),
+        gate_id.as_bytes(),
+        head.as_bytes(),
+    ])
+}
+
+fn owner_decision_digest(fields: [&[u8]; 5]) -> String {
+    let mut digest = Sha256::new();
+    for field in std::iter::once(b"goblins-owner-decision-v2".as_slice()).chain(fields) {
         digest.update((field.len() as u64).to_le_bytes());
         digest.update(field);
     }

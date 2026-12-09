@@ -84,6 +84,9 @@ Six isolated delivery cases use real Git repositories and a temporary bare remot
 
 A stale PR head and persistent `auto:true` are rejected before merge effects. Lost create/merge replies remain uncertain across reopening and are never automatically repeated. A queued/requested merge with a subsequently changed head becomes `head_changed`. These checks exercise the actual delivery service; they do not authenticate to GitHub or validate a real repository's hosted protections.
 
+The checkout of a Critical task, or of a task with no recorded tier, merges only after the owner records a decision for that task, its gate and its exact head through `POST /v2/projects/{id}/rules/decisions`, and a new commit needs a new decision.
+Until the owner session lands, any holder of the instance token passes as the owner on that route, so these checks prove the stop and its exact-head binding, not who approved.
+
 ## Frontend checks
 
 These checks passed:
@@ -114,6 +117,9 @@ The source is a separate Git repository with no Go build/runtime dependency and 
 The delivery package records its source commit and checksums. Source and history archives exclude runtime credentials, databases, dependency installations, and build intermediates. The runtime package includes the built Home assets, operating documentation, a service template, and third-party license notices. It does not bundle Herdr or install provider logins.
 
 ## Limits and practical meaning
+
+A gate that passed in the sandbox proves only what the project's own check scripts say: the sandbox protects the host and does not stop an agent from editing what the gate runs, so a project that wants a trustworthy gate lists its check scripts under a `fixed_files` rule.
+The sandbox shares the network, so loopback services and abstract sockets stay reachable from it; on macOS, Goblins 2.0.0-1 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet, which `test_macos_without_a_sandbox_refuses_every_launch` checks on Linux through the platform answer for the target name `macos`; and nested user namespaces, a home shared by all chats of one agent and the missing disk quota remain open.
 
 A successful process exit, a fresh deterministic gate, an accepted independent review, a PR, and an observed merge remain distinct states. The application implements all of those stages; the strength of a project's verification command and an independent review still determines the strength of its result.
 

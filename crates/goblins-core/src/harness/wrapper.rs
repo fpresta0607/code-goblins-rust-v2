@@ -3,6 +3,7 @@ use super::{
 };
 use crate::{
     child_process, controller,
+    environment::ResolvedEnvironment,
     secrets::{HeldText, Scrubber, SecretValue},
     state::now_ms,
 };
@@ -127,18 +128,13 @@ async fn execute_interactive(d: &LaunchDescriptor, directory: &Path) -> Result<T
     // Herdr's Ctrl+C reaches this wrapper, Bubblewrap and the application in
     // one foreground group; only the application may act on it.
     let _interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let mut command = Command::new(&launch.executable);
-    if launch.is_contained {
-        super::sandbox::leave_interrupts_to_the_program(command.as_std_mut());
-    }
+    let (mut command, _secrets) = provider_command(&launch, &d.environment)?;
     command
-        .args(&launch.args)
         .current_dir(&d.cwd)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
-    let _secrets = environment(&mut command, &d.environment, &launch)?;
     let mut child = command.spawn()?;
     let (code, error) = match tokio::time::timeout(
         Duration::from_secs(d.options.timeout_seconds.unwrap_or(3600)),
@@ -461,36 +457,7 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     args
 }
 
-fn environment(
-    command: &mut Command,
-    plan: &ChildEnvironment,
-    launch: &SandboxedCommand,
-) -> Result<Vec<SecretValue>> {
-    match (plan.mode, launch.is_contained) {
-        (EnvironmentMode::Allowlist, _) => {
-            command.env_clear();
-            child_process::inherit(command.as_std_mut(), &plan.inherit);
-        }
-        (EnvironmentMode::InheritCore, true) => {
-            command.env_clear();
-            child_process::inherit(command.as_std_mut(), &child_process::BASE_ENVIRONMENT);
-        }
-        (EnvironmentMode::InheritCore, false) => {}
-    }
-    overlay(command, plan, launch)
-}
-
-fn overlay(
-    command: &mut Command,
-    plan: &ChildEnvironment,
-    launch: &SandboxedCommand,
-) -> Result<Vec<SecretValue>> {
-    if !launch.is_contained {
-        for key in &plan.unset {
-            command.env_remove(key);
-        }
-    }
-    command.envs(&launch.environment);
+fn plan_secrets(plan: &ChildEnvironment) -> Result<Vec<(String, SecretValue)>> {
     let mut secrets = Vec::new();
     for (key, path) in &plan.secret_files {
         let bytes = read_private_bytes(path, 32 * 1024)?;
@@ -498,8 +465,7 @@ fn overlay(
             .map_err(|_| HarnessError::Invalid("secret file must be UTF-8".into()))?;
         let value = SecretValue::new(value.trim_end_matches(['\r', '\n']).to_owned())
             .map_err(|_| HarnessError::Invalid("secret file is empty or contains NUL".into()))?;
-        value.set_in_environment(command.as_std_mut(), key);
-        secrets.push(value);
+        secrets.push((key.clone(), value));
     }
     for (key, source) in &plan.secret_environment {
         let value = std::env::var(source).map_err(|_| {
@@ -510,8 +476,41 @@ fn overlay(
         let value = SecretValue::new(value).map_err(|_| {
             HarnessError::Invalid("selected secret variable is empty or exceeds its bound".into())
         })?;
-        value.set_in_environment(command.as_std_mut(), key);
-        secrets.push(value);
+        secrets.push((key.clone(), value));
+    }
+    Ok(secrets)
+}
+
+pub(super) fn launch_command(
+    launch: &SandboxedCommand,
+    plan: &ChildEnvironment,
+    owner: Option<&ResolvedEnvironment>,
+    uncontained: impl FnOnce() -> Command,
+) -> Result<(Command, Vec<SecretValue>)> {
+    let secrets = plan_secrets(plan)?;
+    let values = secrets.iter().map(|(_, value)| value.clone()).collect();
+    if launch.is_contained {
+        let mut variables: Vec<(&str, &str)> = secrets
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_child_value()))
+            .collect();
+        variables.extend(
+            owner
+                .map(ResolvedEnvironment::variables)
+                .unwrap_or_default(),
+        );
+        return Ok((Command::from(launch.launcher(&variables)?), values));
+    }
+    let mut command = uncontained();
+    for key in &plan.unset {
+        command.env_remove(key);
+    }
+    command.envs(&launch.environment);
+    for (name, value) in &secrets {
+        value.set_in_environment(command.as_std_mut(), name);
+    }
+    if let Some(owner) = owner {
+        owner.apply(command.as_std_mut());
     }
     // The provider is not the Herdr terminal. It must not act on the parent's
     // hc identity via ambient hooks. Its stdout protocol is the status source.
@@ -520,7 +519,22 @@ fn overlay(
         .env_remove("HC_SOCKET")
         .env_remove("HC_SESSION")
         .env_remove("GOBLINS_TOKEN");
-    Ok(secrets)
+    Ok((command, values))
+}
+
+fn provider_command(
+    launch: &SandboxedCommand,
+    plan: &ChildEnvironment,
+) -> Result<(Command, Vec<SecretValue>)> {
+    launch_command(launch, plan, None, || {
+        let mut command = Command::new(&launch.executable);
+        command.args(&launch.args);
+        if plan.mode == EnvironmentMode::Allowlist {
+            command.env_clear();
+            child_process::inherit(command.as_std_mut(), &plan.inherit);
+        }
+        command
+    })
 }
 
 enum Input {
@@ -571,15 +585,14 @@ async fn execute(
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
     let launch = super::sandbox::prepare(d, args, &generated)?;
-    let mut command = Command::new(&launch.executable);
+    let (mut command, secrets) = provider_command(&launch, &d.environment)?;
     command
-        .args(&launch.args)
         .current_dir(&d.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    journal.scrubber = Scrubber::new(&environment(&mut command, &d.environment, &launch)?);
+    journal.scrubber = Scrubber::new(&secrets);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("provider stdin unavailable")?;
     let prompt = d.text.clone();

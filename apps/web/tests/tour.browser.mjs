@@ -28,7 +28,7 @@ function readyFixture() {
   const fixture = createFixtureController();
   fixture.permissions = [];
   fixture.question.answer = { kind: "skip" };
-  fixture.agents = { agents: [{ id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null }], available: [] };
+  fixture.agents = { agents: [{ id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null }], available: [] };
   return fixture;
 }
 

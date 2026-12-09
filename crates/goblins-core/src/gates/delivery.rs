@@ -2,6 +2,10 @@
 //! intent is recorded before effects; an ambiguous response is never replayed.
 
 use super::*;
+use crate::{
+    checking::{self, CheckingTier},
+    rules::{self, RuleDecisions},
+};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,13 +263,63 @@ impl GateService {
         }
         let project = self.projects.get(project_id).await?;
         let gate = self.assert_fresh(project_id, &request.gate_id).await?;
+        ensure!(
+            gate.head.as_deref() == Some(request.expected_head.as_str()),
+            "merge must reference a created PR and its freshly verified exact HEAD"
+        );
+        let merged = project_id.to_owned();
+        let owners = self
+            .store
+            .call(move |db, _| crate::tasks::checkout_owner(db, &merged))
+            .await?;
+        let decisions = RuleDecisions::open(self.store.clone()).await?;
+        for owner in owners {
+            let tier = owner
+                .checking
+                .as_ref()
+                .map_or(CheckingTier::Critical, |checking| checking.tier);
+            if !checking::requires_owner(tier) {
+                continue;
+            }
+            let sha256 = rules::critical_merge_digest(
+                &owner.project_id,
+                &owner.task_id,
+                &request.gate_id,
+                &request.expected_head,
+            );
+            if decisions
+                .approved(&owner.project_id)
+                .await?
+                .contains(&sha256)
+            {
+                continue;
+            }
+            let reason = match owner.checking {
+                None => "Critical because it has no recorded tier".to_owned(),
+                Some(checking) => format!(
+                    "Critical: {}",
+                    checking
+                        .reasons
+                        .into_iter()
+                        .chain(checking.raises.into_iter().flat_map(|raise| raise.reasons))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            };
+            return Err(CriticalMergeRefused {
+                task_id: owner.task_id,
+                project_id: owner.project_id,
+                reason,
+                head: request.expected_head,
+                sha256,
+            }
+            .into());
+        }
         let ship = self
             .ship_status(project_id, &request.ship_operation_id)
             .await?;
         ensure!(
-            ship.state == "created"
-                && ship.head == request.expected_head
-                && gate.head.as_deref() == Some(request.expected_head.as_str()),
+            ship.state == "created" && ship.head == request.expected_head,
             "merge must reference a created PR and its freshly verified exact HEAD"
         );
         let url = ship.url.context("created PR has no URL")?;

@@ -28,7 +28,7 @@ export function SettingsTile({ tileId }: { tileId: string }) {
   };
   return (
     <TileFrame tileId={tileId} data-feature="settings" lead={<Icon name="settings" />} name="Settings">
-      <SettingsLive token={token}>
+      <SettingsLive token={token} onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)}>
         <ListGroup label="Theme">
           <div role="radiogroup" aria-label="Theme" className="grid gap-1">
             {THEMES.map((option) => (

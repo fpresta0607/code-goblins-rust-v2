@@ -20,7 +20,7 @@ const MAX_RULES: usize = 24;
 const MAX_RULE_BYTES: usize = 512;
 /// Stages are scheduled one at a time; the project's own gate is chosen by the
 /// owner when reviewing the proposal.
-const DEFAULT_GATE_ARGV: [&str; 3] = ["git", "diff", "--check"];
+const DEFAULT_GATE_ARGV: [&str; 5] = ["git", "diff", "--check", "--no-ext-diff", "--no-textconv"];
 
 const BUILTIN_DOCUMENTS: [&str; 4] = [
     include_str!("../playbooks/design-work.json"),
