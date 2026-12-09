@@ -329,6 +329,22 @@ export const STORAGE: StorageReport = {
   measured_at_ms: FIXTURE_NOW,
 };
 
+export const STORAGE_FILLING: StorageReport = {
+  kinds: [
+    { kind: "worktrees", bytes: 8_100_000_000, is_regenerable: false, regenerable_bytes: 900_000_000 },
+    { kind: "build_caches", bytes: 6_400_000_000, is_regenerable: true, regenerable_bytes: 6_400_000_000 },
+    { kind: "package_stores", bytes: 3_900_000_000, is_regenerable: true, regenerable_bytes: 2_000_000_000 },
+    { kind: "agents", bytes: 1_200_000_000, is_regenerable: false, regenerable_bytes: 300_000_000 },
+    { kind: "logs", bytes: 310_000_000, is_regenerable: true, regenerable_bytes: 0 },
+    { kind: "history", bytes: 2_200_000_000, is_regenerable: false, regenerable_bytes: 0 },
+  ],
+  regenerable_limit_bytes: 20_000_000_000,
+  measured_at_ms: FIXTURE_NOW,
+  reclaimable_bytes: 9_600_000_000,
+  disk: { free_bytes: 3_000_000_000, floor_bytes: 1_073_741_824, level: "warn" },
+  held: [{ what: "worktrees/atlas/quest-7", why: "its work has not landed" }],
+};
+
 export const PROJECTS: readonly ProjectRef[] = [
   { id: "atlas", name: "atlas" },
   { id: "shop-api", name: "shop-api" },
