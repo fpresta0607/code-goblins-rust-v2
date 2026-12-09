@@ -148,6 +148,8 @@ for (const code of NAME_HIDING) {
     ["a model id", () => readDecisionModel(withChoice({ id: `${model.choices[0].id}${hidden}` }))],
     ["a card's model id", () => readCards(withCard({ changes: { ...CARD.changes, model_id: `lab/model${hidden}` } }))],
     ["a stage's model", () => readQuestRoute(withStage({ model: `lead${hidden}model` }), ROUTED_TASK)],
+    ["a decision's proposal", () => readDecisions(withDecision({ proposed: `deb${hidden}ug` }))],
+    ["a route decision's proposal", () => readQuestRoute(withRouteDecision({ proposed: `deb${hidden}ug` }), ROUTED_TASK)],
   ];
   for (const [place, read] of PLACES) {
     test(`${place} holding ${label}, which hides or reorders, is refused whole`, () => {

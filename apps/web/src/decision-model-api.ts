@@ -147,7 +147,7 @@ const decisionSchema = z
     at_ms: time,
     model: modelId.nullable(),
     outcome: z.enum(OUTCOMES),
-    proposed: plainLine(MAX_LANE_BYTES).optional(),
+    proposed: nameLine(MAX_LANE_BYTES).optional(),
     confidence: share.optional(),
     reason: reasonCode,
     rules_class: taskClass.optional(),

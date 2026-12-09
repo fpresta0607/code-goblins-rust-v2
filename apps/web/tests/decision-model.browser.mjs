@@ -266,6 +266,7 @@ try {
   await expect(project(ATLAS.name)).toHaveAttribute("aria-checked", "true");
   await expect(project(LEDGER.name)).toHaveAttribute("aria-checked", "true");
   for (const line of ASKED_LINES) await expect(section.getByText(line, { exact: true })).toBeVisible();
+  await expect(section.locator("bdi", { hasText: /^debug$/ }), "what the provider answered is isolated like a name").toHaveCount(1);
   await expect(section.getByRole("alert")).toHaveCount(0);
   await review("decision-model-on", '[data-feature="settings"]', section, openSettings);
 

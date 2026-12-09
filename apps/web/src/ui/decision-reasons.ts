@@ -1,4 +1,5 @@
 import type { Decision, DecisionModel, ReasonCode, TaskClass } from "../decision-model-api.ts";
+import type { Phrase } from "./phrase.ts";
 
 export const REASON_WORDS: Readonly<Record<ReasonCode, string>> = {
   answered: "answered",
@@ -76,12 +77,12 @@ export function outcomeWord(outcome: Decision["outcome"]): string {
   return OUTCOME_WORDS[outcome];
 }
 
-export function decisionLine(decision: Decision): string {
+export function decisionLine(decision: Decision): Phrase {
   const outcome = OUTCOME_WORDS[decision.outcome];
-  if (decision.outcome !== "answered") return `${outcome}, ${REASON_WORDS[decision.reason]}`;
-  const parts = [decision.proposed === undefined ? outcome : `${outcome} ${decision.proposed}`];
+  if (decision.outcome !== "answered") return [`${outcome}, ${REASON_WORDS[decision.reason]}`];
+  const answered: Phrase = decision.proposed === undefined ? [outcome] : [`${outcome} `, { name: decision.proposed }];
   const { rules_class: rulesClass, class: settled } = decision;
-  if (decision.effect === "kept_rules" && rulesClass) parts.push(`kept ${lowerClassWord(rulesClass)}`);
-  else if (rulesClass && settled && settled !== rulesClass) parts.push(`rules said ${lowerClassWord(rulesClass)}`);
-  return parts.join(", ");
+  if (decision.effect === "kept_rules" && rulesClass) return [...answered, `, kept ${lowerClassWord(rulesClass)}`];
+  if (rulesClass && settled && settled !== rulesClass) return [...answered, `, rules said ${lowerClassWord(rulesClass)}`];
+  return answered;
 }
