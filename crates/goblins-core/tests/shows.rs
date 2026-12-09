@@ -1,0 +1,755 @@
+#![cfg(unix)]
+
+use goblins_core::{
+    bridge::{AgentToolCall, BridgeScope, BridgeService},
+    integrations::IntegrationService,
+    mcp::McpService,
+    projects::{ProjectService, RegisterProject},
+    shows::ShowsService,
+    state::{Clock, StateStore},
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
+use tempfile::TempDir;
+
+const PROJECT: &str = "worktree";
+const PIP: &str = "pip-chat";
+const MOSS: &str = "moss-chat";
+const CEO: &str = "ceo-chat";
+
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}
+
+fn jpeg(width: u16, height: u16) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08];
+    bytes.extend(height.to_be_bytes());
+    bytes.extend(width.to_be_bytes());
+    bytes.extend([0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+    bytes
+}
+
+fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn git(directory: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct Fixture {
+    root: TempDir,
+    worktree: PathBuf,
+    clock: Arc<TestClock>,
+    store: StateStore,
+    bridge: Arc<BridgeService>,
+    shows: ShowsService,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let worktree = root.path().join(PROJECT);
+        fs::create_dir(&worktree).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "Fixture"],
+            &["config", "user.email", "fixture@example.invalid"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            git(&worktree, args);
+        }
+        fs::write(worktree.join("notes.txt"), "first line\nsecond line\n").unwrap();
+        git(&worktree, &["add", "notes.txt"]);
+        git(&worktree, &["commit", "-q", "-m", "base"]);
+        let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
+        let (store, bridge, shows) = Self::open(root.path(), clock.clone()).await;
+        let fixture = Self {
+            worktree: worktree.canonicalize().unwrap(),
+            root,
+            clock,
+            store,
+            bridge,
+            shows,
+        };
+        fixture
+            .add_chat(PIP, Some("Pip"))
+            .add_chat(MOSS, Some("Moss"))
+            .add_chat(CEO, None);
+        fixture
+    }
+
+    async fn open(
+        root: &Path,
+        clock: Arc<TestClock>,
+    ) -> (StateStore, Arc<BridgeService>, ShowsService) {
+        let store = StateStore::open_with_clock(root.join("state.sqlite3"), clock).unwrap();
+        let projects = ProjectService::open(store.clone(), root.join("state"))
+            .await
+            .unwrap();
+        projects
+            .register(RegisterProject {
+                id: PROJECT.into(),
+                name: "Worktree".into(),
+                cwd: root.join(PROJECT),
+            })
+            .await
+            .unwrap();
+        let catalog = IntegrationService::open(store.clone()).await.unwrap();
+        let mcp = McpService::open(store.clone(), catalog, projects.clone())
+            .await
+            .unwrap();
+        let bridge = BridgeService::open(
+            store.clone(),
+            projects.clone(),
+            mcp,
+            &root.join("state"),
+            "http://127.0.0.1:43221".into(),
+        )
+        .await
+        .unwrap();
+        (store.clone(), bridge, ShowsService::new(store, projects))
+    }
+
+    fn sql(&self) -> Connection {
+        Connection::open(self.root.path().join("state.sqlite3")).unwrap()
+    }
+
+    fn add_chat(&self, id: &str, name: Option<&str>) -> &Self {
+        self.sql()
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,json_object('name',?2,'spec',json_object('cwd',?3)))",
+                params![id, name, self.worktree.to_str().unwrap()],
+            )
+            .unwrap();
+        self
+    }
+
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let path = self.worktree.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    async fn show(&self, chat: &str, arguments: Value) -> anyhow::Result<Value> {
+        self.bridge
+            .call(
+                &BridgeScope {
+                    chat_id: chat.into(),
+                    project_id: PROJECT.into(),
+                    server_ids: Default::default(),
+                    browser_ids: Default::default(),
+                    read_only: false,
+                },
+                AgentToolCall {
+                    name: "goblins_show".into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await
+    }
+
+    async fn page(&self, after_seq: i64) -> Value {
+        serde_json::to_value(self.shows.page(after_seq).await.unwrap()).unwrap()
+    }
+
+    async fn shows(&self) -> Vec<Value> {
+        self.page(0).await["shows"].as_array().unwrap().clone()
+    }
+}
+
+fn picture_show(id: &str, path: &str) -> Value {
+    json!({"id": id, "kind": "picture", "caption": "The sign-in page after the fix", "pictures": [path]})
+}
+
+fn diagram() -> Value {
+    json!({"version": 1, "kind": "diagram", "title": "Login flow",
+        "nodes": [{"id": "web", "label": "Web", "x": 10, "y": 50}, {"id": "api", "label": "API", "x": 90, "y": 50}],
+        "edges": [{"from": "web", "to": "api"}]})
+}
+
+fn chart() -> Value {
+    json!({"version": 1, "kind": "bar", "title": "Suite time", "unit": "s",
+        "items": [{"label": "before", "value": 41}, {"label": "after", "value": 12}]})
+}
+
+fn explain() -> Value {
+    json!({"title": "Why the retry table must survive a restart",
+        "body": "A retry table is a list of payments to try again.\nIt now lives on disk, so a restart only pauses it."})
+}
+
+#[tokio::test]
+async fn a_goblin_picture_is_kept_by_digest_with_its_size_and_a_later_edit_changes_nothing() {
+    let fixture = Fixture::new().await;
+    let shot = png(640, 400);
+    fixture.write("shots/login.png", &shot);
+
+    let receipt = fixture
+        .show(PIP, picture_show("login", "shots/login.png"))
+        .await
+        .unwrap();
+    fixture.write("shots/login.png", &png(10, 10));
+
+    assert_eq!(receipt, json!({"show_id": 1, "placed": false}));
+    let shows = fixture.shows().await;
+    assert_eq!(shows.len(), 1);
+    assert_eq!(
+        shows[0],
+        json!({
+            "seq": 1, "chat_id": PIP, "quest_id": null, "stage": null, "goblin": "Pip",
+            "origin": "goblin", "kind": "picture", "line": "Look at this, Overlord.",
+            "caption": "The sign-in page after the fix",
+            "pictures": [{"sha256": digest(&shot), "width": 640, "height": 400}],
+            "widget": null, "change": null, "explain": null, "progress": null,
+            "in_chat": false, "created_at_ms": 1_000_000
+        })
+    );
+    let kept = fixture
+        .shows
+        .picture(&digest(&shot))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            kept.media_type.as_str(),
+            kept.width,
+            kept.height,
+            kept.bytes
+        ),
+        ("image/png", 640, 400, shot)
+    );
+}
+
+#[tokio::test]
+async fn a_jpeg_and_a_pair_keep_their_order_before_then_after() {
+    let fixture = Fixture::new().await;
+    let (before, after) = (png(800, 500), jpeg(800, 500));
+    fixture.write("before.png", &before);
+    fixture.write("after.jpg", &after);
+
+    fixture
+        .show(
+            PIP,
+            json!({"id": "checkout", "kind": "pair", "caption": "The retry banner replaces the error", "pictures": ["before.png", "after.jpg"]}),
+        )
+        .await
+        .unwrap();
+
+    let shows = fixture.shows().await;
+    assert_eq!(
+        shows[0]["pictures"],
+        json!([
+            {"sha256": digest(&before), "width": 800, "height": 500},
+            {"sha256": digest(&after), "width": 800, "height": 500}
+        ])
+    );
+    assert_eq!(
+        fixture
+            .shows
+            .picture(&digest(&after))
+            .await
+            .unwrap()
+            .unwrap()
+            .media_type,
+        "image/jpeg"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_from_outside_the_worktree_or_through_a_link_is_refused() {
+    let fixture = Fixture::new().await;
+    let outside = fixture.root.path().join("outside.png");
+    fs::write(&outside, png(10, 10)).unwrap();
+    fs::create_dir(fixture.root.path().join("elsewhere")).unwrap();
+    fs::write(fixture.root.path().join("elsewhere/shot.png"), png(10, 10)).unwrap();
+    symlink(&outside, fixture.worktree.join("linked.png")).unwrap();
+    symlink(
+        fixture.root.path().join("elsewhere"),
+        fixture.worktree.join("linked-folder"),
+    )
+    .unwrap();
+    fixture.write("inside.png", &png(10, 10));
+    symlink("inside.png", fixture.worktree.join("link-inside.png")).unwrap();
+
+    for (path, reason) in [
+        ("../outside.png", "cannot traverse parents"),
+        (outside.to_str().unwrap(), "must be relative"),
+        ("linked.png", "symbolic link"),
+        ("linked-folder/shot.png", "symbolic link"),
+        ("link-inside.png", "symbolic link"),
+        ("missing.png", "does not exist"),
+    ] {
+        let refused = fixture
+            .show(PIP, picture_show("outside", path))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            refused.starts_with(&format!("the picture {path} cannot be shown")),
+            "{refused}"
+        );
+        assert!(refused.contains(reason), "{path}: {refused}");
+    }
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_named_like_a_picture_that_is_not_a_png_or_jpeg_is_refused() {
+    let fixture = Fixture::new().await;
+    for (name, bytes) in [
+        (
+            "vector.png",
+            &br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#[..],
+        ),
+        (
+            "page.png",
+            &b"<!doctype html><html><body>hello</body></html>"[..],
+        ),
+        ("moving.jpg", &b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"[..]),
+    ] {
+        fixture.write(name, bytes);
+
+        let refused = fixture
+            .show(PIP, picture_show(name.replace('.', "-").as_str(), name))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(refused.contains("PNG and JPEG"), "{name}: {refused}");
+    }
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_picture_over_four_mebibytes_or_of_no_size_is_refused() {
+    let fixture = Fixture::new().await;
+    let mut large = png(100, 100);
+    large.resize(4 * 1024 * 1024 + 1, 0);
+    fixture.write("large.png", &large);
+    fixture.write("empty.png", &png(0, 10));
+    fixture.write("wide.png", &png(9000, 10));
+
+    for (path, reason) in [
+        ("large.png", "larger than 4194304 bytes"),
+        ("empty.png", "dimensions"),
+        ("wide.png", "dimensions"),
+    ] {
+        let refused = fixture
+            .show(PIP, picture_show(&path.replace('.', "-"), path))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(refused.contains(reason), "{path}: {refused}");
+    }
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_same_id_from_the_same_goblin_is_one_show_and_never_another() {
+    let fixture = Fixture::new().await;
+    fixture.write("login.png", &png(64, 64));
+
+    let first = fixture
+        .show(PIP, picture_show("login", "login.png"))
+        .await
+        .unwrap();
+    fs::remove_file(fixture.worktree.join("login.png")).unwrap();
+    let repeated = fixture
+        .show(PIP, picture_show("login", "login.png"))
+        .await
+        .unwrap();
+    let other = fixture
+        .show(
+            PIP,
+            json!({"id": "login", "kind": "route", "caption": "Kept one table"}),
+        )
+        .await
+        .unwrap_err();
+    let moss = fixture
+        .show(
+            MOSS,
+            json!({"id": "login", "kind": "route", "caption": "Kept one table"}),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(first, repeated);
+    assert!(other.to_string().contains("already names another show"));
+    assert_eq!(moss["show_id"], 2);
+    assert_eq!(fixture.shows().await.len(), 2);
+}
+
+#[tokio::test]
+async fn every_kind_is_kept_in_the_shape_the_screen_reads() {
+    let fixture = Fixture::new().await;
+    fixture.write("diagram.png", &png(300, 200));
+    fs::write(
+        fixture.worktree.join("notes.txt"),
+        "first line\nchanged line\n",
+    )
+    .unwrap();
+    let progress = json!({"steps_done": 2, "steps_total": 5, "happened": "Unit tests passed", "next": "Review by Moss"});
+
+    for (id, arguments, field, expected) in [
+        (
+            "diagram-picture",
+            json!({"kind": "diagram", "pictures": ["diagram.png"]}),
+            "pictures",
+            json!([{"sha256": digest(&png(300, 200)), "width": 300, "height": 200}]),
+        ),
+        (
+            "diagram-widget",
+            json!({"kind": "diagram", "widget": diagram()}),
+            "widget",
+            diagram(),
+        ),
+        (
+            "chart",
+            json!({"kind": "chart", "widget": chart()}),
+            "widget",
+            chart(),
+        ),
+        ("route", json!({"kind": "route"}), "pictures", json!([])),
+        (
+            "explain",
+            json!({"kind": "explain", "explain": explain()}),
+            "explain",
+            explain(),
+        ),
+        (
+            "explain-diagram",
+            json!({"kind": "explain", "explain": explain(), "widget": diagram()}),
+            "widget",
+            diagram(),
+        ),
+        (
+            "explain-picture",
+            json!({"kind": "explain", "explain": explain(), "pictures": ["diagram.png"]}),
+            "explain",
+            explain(),
+        ),
+        (
+            "progress",
+            json!({"kind": "progress", "progress": progress.clone()}),
+            "progress",
+            progress.clone(),
+        ),
+        (
+            "progress-by-stage",
+            json!({"kind": "progress", "progress": {"happened": "Moved to review"}}),
+            "progress",
+            json!({"steps_done": null, "steps_total": null, "happened": "Moved to review", "next": null}),
+        ),
+        (
+            "change",
+            json!({"kind": "change", "path": "notes.txt"}),
+            "change",
+            json!({"path": "notes.txt", "added": 1, "removed": 1, "lines": [{"tone": "context", "text": "first line"}, {"tone": "remove", "text": "second line"}, {"tone": "add", "text": "changed line"}]}),
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["id"] = json!(id);
+        arguments["caption"] = json!("A piece of work worth seeing");
+
+        let receipt = fixture.show(PIP, arguments.clone()).await;
+
+        let shown = fixture.shows().await.into_iter().last().unwrap();
+        assert!(receipt.is_ok(), "{id}: {receipt:?}");
+        assert_eq!(shown["kind"], arguments["kind"], "{id}");
+        assert_eq!(shown[field], expected, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_file_is_a_change_of_added_lines_and_an_unchanged_file_is_refused() {
+    let fixture = Fixture::new().await;
+    fixture.write("src/retry.rs", b"pub fn retry() {}\n\tlet waited = 0;\n");
+
+    fixture
+        .show(
+            PIP,
+            json!({"id": "new", "kind": "change", "caption": "The retry queue", "path": "src/retry.rs"}),
+        )
+        .await
+        .unwrap();
+    let unchanged = fixture
+        .show(
+            PIP,
+            json!({"id": "same", "kind": "change", "caption": "Nothing", "path": "notes.txt"}),
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        fixture.shows().await[0]["change"],
+        json!({"path": "src/retry.rs", "added": 2, "removed": 0, "lines": [
+            {"tone": "add", "text": "pub fn retry() {}"}, {"tone": "add", "text": "\tlet waited = 0;"}
+        ]})
+    );
+    assert!(unchanged.to_string().contains("has no change"));
+}
+
+#[tokio::test]
+async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kept() {
+    let fixture = Fixture::new().await;
+    fixture.write("one.png", &png(20, 20));
+    let html_widget =
+        json!({"version": 1, "kind": "html", "title": "Page", "body": "<script>alert(1)</script>"});
+    let mut scripted_chart = chart();
+    scripted_chart["script"] = json!("alert(1)");
+
+    for (arguments, reason) in [
+        (json!({"kind": "route", "approved": true}), "unknown field"),
+        (json!({"kind": "video"}), "unknown variant"),
+        (
+            json!({"kind": "route", "caption": "First line\nsecond line"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "route", "caption": "x".repeat(181)}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "route", "caption": ""}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "picture"}),
+            "a picture show carries one picture",
+        ),
+        (
+            json!({"kind": "picture", "pictures": ["one.png", "one.png", "one.png"]}),
+            "a picture show carries one picture",
+        ),
+        (
+            json!({"kind": "pair", "pictures": ["one.png"]}),
+            "a pair show carries two pictures",
+        ),
+        (
+            json!({"kind": "picture", "pictures": ["one.png"], "widget": chart()}),
+            "a picture show carries one picture",
+        ),
+        (
+            json!({"kind": "chart", "widget": diagram()}),
+            "a chart show carries one bar",
+        ),
+        (
+            json!({"kind": "diagram", "widget": chart()}),
+            "a diagram show carries one picture or one diagram",
+        ),
+        (
+            json!({"kind": "chart", "widget": html_widget}),
+            "a show's widget is a diagram",
+        ),
+        (
+            json!({"kind": "chart", "widget": scripted_chart}),
+            "does not know: script",
+        ),
+        (
+            json!({"kind": "chart", "widget": {"version": 1, "kind": "bar", "title": "Big", "unit": "s", "items": [{"label": "x".repeat(25_000), "value": 1}]}}),
+            "at most 24576 bytes",
+        ),
+        (
+            json!({"kind": "route", "pictures": ["one.png"]}),
+            "a route show is its caption alone",
+        ),
+        (
+            json!({"kind": "explain"}),
+            "an explain show carries explain",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "t".repeat(81), "body": "Plain."}}),
+            "an explanation's title",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why", "body": "b".repeat(601)}}),
+            "an explanation's body",
+        ),
+        (
+            json!({"kind": "explain", "explain": explain(), "widget": chart()}),
+            "an explain show carries explain",
+        ),
+        (
+            json!({"kind": "picture", "pictures": ["one.png"], "explain": explain()}),
+            "a picture show carries one picture",
+        ),
+        (
+            json!({"kind": "progress"}),
+            "a progress show carries progress",
+        ),
+        (
+            json!({"kind": "progress", "progress": {"steps_done": 6, "steps_total": 5, "happened": "Too far"}}),
+            "no more done than there are",
+        ),
+        (
+            json!({"kind": "progress", "progress": {"steps_done": 2, "happened": "Half"}}),
+            "both given or both left out",
+        ),
+        (
+            json!({"kind": "progress", "progress": {"steps_done": 1, "steps_total": 25, "happened": "Long"}}),
+            "at most 24 steps",
+        ),
+        (
+            json!({"kind": "progress", "pictures": ["one.png"], "progress": {"happened": "Shot"}}),
+            "a progress show carries progress",
+        ),
+        (
+            json!({"kind": "change", "path": "../etc/passwd"}),
+            "a change names a file inside the worktree",
+        ),
+        (json!({"kind": "route", "id": "../escape"}), "a show id is"),
+    ] {
+        let mut arguments = arguments;
+        if arguments.get("id").is_none() {
+            arguments["id"] = json!("refused");
+        }
+        if arguments.get("caption").is_none() {
+            arguments["caption"] = json!("A caption");
+        }
+
+        let refused = fixture.show(PIP, arguments.clone()).await;
+
+        let reason_given = refused.as_ref().unwrap_err().to_string();
+        assert!(reason_given.contains(reason), "{arguments}: {reason_given}");
+    }
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_ceo_and_unnamed_chats_make_no_shows() {
+    let fixture = Fixture::new().await;
+
+    let refused = fixture
+        .show(
+            CEO,
+            json!({"id": "route", "kind": "route", "caption": "A route"}),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("only a goblin makes shows"));
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
+async fn shows_survive_a_restart_in_one_order_and_a_reload_repeats_none() {
+    let fixture = Fixture::new().await;
+    fixture.write("one.png", &png(20, 20));
+    for (chat, id) in [(PIP, "first"), (MOSS, "second"), (PIP, "third")] {
+        fixture.clock.0.fetch_add(1000, Ordering::SeqCst);
+        fixture
+            .show(
+                chat,
+                json!({"id": id, "kind": "picture", "caption": id, "pictures": ["one.png"]}),
+            )
+            .await
+            .unwrap();
+    }
+    let early_client = fixture.page(0).await["shows"].clone();
+    let Fixture {
+        root,
+        worktree,
+        clock,
+        store,
+        bridge,
+        shows,
+    } = fixture;
+    drop((store, bridge, shows));
+
+    let (store, bridge, shows) = Fixture::open(root.path(), clock.clone()).await;
+    let fixture = Fixture {
+        root,
+        worktree,
+        clock,
+        store,
+        bridge,
+        shows,
+    };
+    let repeated = fixture
+        .show(
+            PIP,
+            json!({"id": "third", "kind": "picture", "caption": "third", "pictures": ["one.png"]}),
+        )
+        .await
+        .unwrap();
+    fixture
+        .show(
+            MOSS,
+            json!({"id": "fourth", "kind": "route", "caption": "fourth"}),
+        )
+        .await
+        .unwrap();
+    let early_client_next = fixture.page(3).await["shows"].clone();
+    let late_client = fixture.page(0).await["shows"].clone();
+
+    assert_eq!(repeated, json!({"show_id": 3, "placed": false}));
+    let seqs = |shows: &Value| -> Vec<i64> {
+        shows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|show| show["seq"].as_i64().unwrap())
+            .collect()
+    };
+    assert_eq!(seqs(&early_client), [1, 2, 3]);
+    assert_eq!(seqs(&early_client_next), [4]);
+    let mut seen = early_client.as_array().unwrap().clone();
+    seen.extend(early_client_next.as_array().unwrap().iter().cloned());
+    assert_eq!(Value::Array(seen), late_client);
+    assert_eq!(
+        late_client
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|show| show["caption"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third", "fourth"]
+    );
+}
+
+#[tokio::test]
+async fn the_quiet_switch_is_kept_and_read_with_every_page() {
+    let fixture = Fixture::new().await;
+
+    let before = fixture.page(0).await["quiet"].clone();
+    let switched = fixture.shows.set_quiet(true).await.unwrap();
+    let after = fixture.page(0).await["quiet"].clone();
+
+    assert_eq!((before, switched, after), (json!(false), true, json!(true)));
+}

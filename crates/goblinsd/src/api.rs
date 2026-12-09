@@ -17,7 +17,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
@@ -209,6 +209,9 @@ pub fn routes() -> Router<Control> {
         .route("/v2/approvals/{id}/decide", post(decide))
         .route("/v2/browser/{id}/action", post(browser))
         .route("/v2/agent/tools/call", post(agent_tool))
+        .route("/v2/shows", get(shows))
+        .route("/v2/shows/pictures/{sha256}", get(show_picture))
+        .route("/v2/shows/quiet", put(quiet_shows))
         .route("/v2/launch-code", post(launch_code))
         .route(
             "/v2/launch",
@@ -1266,6 +1269,69 @@ async fn agent_tool(
             .into_response());
     };
     Ok(Json(c.app.bridge.call(&scope, r).await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShowsQuery {
+    #[serde(default)]
+    after_seq: u64,
+}
+
+async fn shows(
+    State(c): State<Control>,
+    Query(query): Query<ShowsQuery>,
+) -> ApiResult<Json<Value>> {
+    let after_seq = i64::try_from(query.after_seq).context("after_seq is too large")?;
+    Ok(Json(serde_json::to_value(
+        c.app.shows.page(after_seq).await?,
+    )?))
+}
+
+async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> ApiResult<Response> {
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(anyhow::anyhow!(
+            "a show picture is named by its SHA-256 digest in lowercase hex"
+        )
+        .into());
+    }
+    let Some(picture) = c.app.shows.picture(&sha256).await? else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"no show picture has that digest"})),
+        )
+            .into_response());
+    };
+    Ok((
+        [
+            ("content-type", picture.media_type),
+            ("x-goblins-sha256", sha256),
+            ("x-goblins-image-width", picture.width.to_string()),
+            ("x-goblins-image-height", picture.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        picture.bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuietShows {
+    quiet: bool,
+}
+
+async fn quiet_shows(
+    State(c): State<Control>,
+    Json(request): Json<QuietShows>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"quiet": c.app.shows.set_quiet(request.quiet).await?}),
+    ))
 }
 
 async fn launch_code(State(c): State<Control>) -> Json<Value> {

@@ -28,6 +28,7 @@ pub mod rules;
 pub mod secrets;
 pub mod semantic_index;
 pub mod session;
+pub mod shows;
 pub mod speech;
 pub mod state;
 pub mod task_checks;

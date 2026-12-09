@@ -14,6 +14,7 @@ Goblins is a single local control plane with a serialized SQLite writer. Its Rus
 | `GateService` | Verification receipts and explicit delivery intents/fences | Check commands, Git, and GitHub CLI |
 | `McpService` | Configured connections, tool allowlists, approvals, effect history | Protocol handling to the official MCP SDK |
 | `BridgeService` | Per-chat capabilities and project tools | Context/files to projects; external calls to the broker |
+| `ShowsService` | Goblin shows, their pictures by digest and the quiet switch | Worktree files and diffs to projects |
 | `SessionService` | Durable queue, admission, reservations and reconciliation | Persistent terminal lifecycle to Herdr; required limits to systemd |
 
 Home is a React client of the same authenticated API used by the CLI. FlexLayout owns docking behavior; xterm owns terminal rendering; Herdr relays the actual bytes. No Go process sits between the client and the Rust services.
@@ -56,6 +57,19 @@ When every name is held, a new goblin takes its first name, so two goblins in pl
 Conversations created before names existed are named by the same rule the first time the chat service opens a state whose harness schema is recorded below version 3, in the order of the creation time each record carries and then its ID, and a CEO conversation, current or earlier, is left unnamed.
 A conversation the owner binds as the CEO, or hands the role to, loses any name it had in the same transaction, so the CEO is never shown under a goblin's name.
 Names belong to one installation: the name is stored with the session, so a restored snapshot keeps it, and two machines name their own sessions independently.
+
+## Shows
+
+A show is a piece of goblin work for the owner: a picture, a before and after, a diagram, a chart, a change, a route, an explanation or a progress update.
+It is a row in `shows_v1`, never a turn, a prompt or a card, so nothing in it reads as the owner's words or waits on him.
+A goblin makes one with the bridge tool `goblins_show`, and the engine, never the caller, fills in the goblin's generated name, the quest, the stage and the time from its own records.
+The tool refuses unknown fields and checks every field against the bounds of the web schema in `apps/web/src/shows-api.ts`, and a refusal reaches the goblin with its reason.
+A picture is PNG or JPEG by its content, at most 4 MiB, read from the caller's own worktree one path component at a time without following a symbolic link, and kept in `show_pictures_v1` by SHA-256 with its width and height, so a later edit to the file changes nothing.
+A widget is at most 24 KiB and is a diagram, bar, line or metrics widget of the goblin-ui schema, and a change is the engine's own diff of the named file against the last commit.
+Everything in a show is stored and served as plain text, and the same request ID from the same chat is the same show.
+Each project keeps at most 64 MiB of show pictures; when a new picture does not fit, the oldest pictures that no show in the owner's chat uses are removed, and when nothing can be removed the show is refused with that reason.
+A show whose picture was removed stays, and the screen says the picture is no longer served; a full retention policy for shows is separate work.
+The owner reads shows in order with `GET /v2/shows?after_seq=`, at most 200 a page, a picture with `GET /v2/shows/pictures/{sha256}`, and sets the quiet switch with `PUT /v2/shows/quiet`.
 
 ## Verification identity
 
