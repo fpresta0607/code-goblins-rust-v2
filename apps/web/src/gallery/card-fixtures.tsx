@@ -1,7 +1,7 @@
-import type { Stat } from "../ui/stream/stat-group";
+import type { DecisionLine } from "../ui/cards/decision-row";
 import type { CardFact } from "../ui/cards/fact-list";
-import type { FlowNode } from "../ui/cards/flow-diagram";
-import type { PlanNote } from "../ui/cards/plan-review";
+import type { PlanNote } from "../plan-notes";
+import type { ReportLine } from "../ui/cards/report-row";
 import type { ProposalStage } from "../ui/cards/plan-proposal";
 import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
@@ -43,17 +43,32 @@ export const REVIEW_FACTS: readonly CardFact[] = [
   { icon: "repo", text: "fix/login-refresh into main" },
 ];
 
-export const AWAY_STATS: readonly Stat[] = [
-  { value: "2", label: "merged", tone: "working" },
-  { value: "1", label: "needs you", tone: "waiting" },
-  { value: "0", label: "failed" },
+const PIP = { persona: "builder", name: "Pip" };
+const MOSS = { persona: "reviewer", name: "Moss" };
+const CEO = { persona: "ceo", name: "CEO" };
+
+export const AWAY_PROBLEMS: readonly CardFact[] = [{ icon: "warning", tone: "danger", text: "Saved when Away was reset" }];
+
+export const AWAY_FINISHED: readonly ReportLine[] = [
+  { id: "login", icon: "check", title: "Login tests", detail: "Pip, Atlas, done", goblin: PIP },
+  { id: "export", icon: "close", title: "Old export", detail: "Studio, cancelled", goblin: null },
 ];
 
-export const AWAY_FACTS: readonly CardFact[] = [
-  { icon: "check", text: "Login tests merged after review by Moss" },
-  { icon: "check", text: "Export speed merged, 3 times faster" },
-  { icon: "alert", tone: "waiting", text: "Checkout review waits on your call" },
+export const AWAY_DECISIONS: readonly DecisionLine[] = [
+  { seq: 4, question: "Which schema should the export use?", detail: "Chose v2, for you", options: ["v1", "v2"], evidence: "v2 keeps the old readers working.", changedTo: null, goblin: CEO },
+  { seq: 5, question: "Retry the flaky checkout test?", detail: "Chose retry twice, for Pip", options: ["retry twice", "quarantine"], evidence: "It failed 1 run in 12.", changedTo: null, goblin: CEO },
+  { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it.", changedTo: "Remove it after the next release", goblin: CEO },
 ];
+
+export const AWAY_ACTS: readonly ReportLine[] = [{ id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name", goblin: null }];
+
+export const AWAY_NEEDS: readonly ReportLine[] = [
+  { id: "sign-in", icon: "key", title: "Sign in to the registry", detail: "CEO, needs your sign-in", goblin: CEO },
+  { id: "land", icon: "merge", title: "Login tests", detail: "Pip, Atlas, waiting to land", goblin: PIP },
+  { id: "run", icon: "shield", title: "npm run test:e2e", detail: "Moss, permission to run", goblin: MOSS },
+];
+
+export const AWAY_UNDER_WAY: readonly ReportLine[] = [{ id: "docs", icon: "task", title: "Docs update", detail: "Moss, Studio, reviewing", goblin: MOSS }];
 
 export const SETUP_AGENTS: readonly SetupAgent[] = [
   { id: "claude", name: "Claude Code", harness: "claude", status: "signed-in" },
@@ -81,20 +96,27 @@ export const CEO_CHOICES: readonly CeoChoice[] = [
   { id: "pi", name: "Pi", harness: "pi" },
 ];
 
+export const PLAN_STAGE_ROWS: readonly (readonly { id: string; title: string; detail: string }[])[] = [
+  [{ id: "charge", title: "Retry failed charges", detail: "Atlas" }],
+  [{ id: "banner", title: "Show the retry banner", detail: "Studio" }],
+];
+
+export const CHARGE_TEXT = "Retry a failed charge up to three times with a growing delay, then hand the order to support.";
+export const BANNER_TEXT = "Tell the customer the charge is being retried, in a banner on the account page.";
+export const PICTURE_TITLE = "Account page";
+const QUOTED = "up to three times";
+const QUOTE_START = CHARGE_TEXT.indexOf(QUOTED);
+
 export const PLAN_NOTES: readonly PlanNote[] = [
-  { target: "up to three times", text: "Two is enough. The bank blocks the third." },
-  { target: "Retry queue", text: "Reuse the jobs table instead of a new one." },
-  { target: "Receipt page", text: "Put the banner above the totals." },
+  {
+    id: 1,
+    anchor: { kind: "phrase", component_id: "charge:0", start: QUOTE_START, end: QUOTE_START + QUOTED.length, quote: QUOTED },
+    target: `“${QUOTED}”`,
+    text: "Two is enough. The bank blocks the third.",
+  },
+  { id: 2, anchor: { kind: "part", component_id: "stages", part_id: "banner" }, target: "Show the retry banner", text: "Hold this until the retries pass review." },
+  { id: 3, anchor: { kind: "point", component_id: "banner:1", x: 0.8, y: 0.25 }, target: `${PICTURE_TITLE}, top right`, text: "Put the banner here, beside the greeting." },
 ];
-
-export const PLAN_NODES: readonly FlowNode[] = [
-  { label: "Cart", x: 10, y: 18, width: 120 },
-  { label: "Charge", x: 200, y: 18, width: 120 },
-  { label: "Receipt", x: 400, y: 18, width: 110 },
-  { label: "Retry queue", x: 190, y: 100, width: 140, isMarked: true, pin: 2 },
-];
-
-export const PLAN_LINKS: readonly string[] = ["M130 40h60", "M330 40h60", "M260 62v36"];
 
 export const PROPOSAL_STAGE_ROWS: readonly (readonly ProposalStage[])[] = [
   [{ id: "research", persona: "researcher", title: "Research", goblinName: "Wren", harness: "gemini", model: "Gemini 3 Pro", skillCount: 0, connectorCount: 2 }],

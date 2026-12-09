@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
-import { persistMode, readMode, type ComposerMode } from "../ui/composer-mode";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
 import { UpdateNotice } from "../ui/settings/update-notice";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
+import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { CopiedNote } from "./copied-note";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
@@ -24,6 +24,7 @@ import { useShellData, type ShellData } from "./use-shell-data";
 import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
+import { useAway } from "./use-away";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
 
@@ -54,7 +55,7 @@ export function ShellApp() {
   const dictation = useDictation(api);
   const copied = useCopyOnSelect();
   const isPhone = usePhone();
-  const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
+  const away = useAway(token);
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
@@ -128,16 +129,12 @@ export function ShellApp() {
     setView("home");
     setFocusRevision((revision) => revision + 1);
   };
-  const setMode = (next: ComposerMode) => {
-    persistMode(next, localStorage);
-    setModeState(next);
-  };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
   const openIdea = (id: IdeaId) => {
     const target = IDEA_TARGETS[id];
     if (target.kind === "ceo") setView("ceo");
     if (target.kind === "tile") tiles.open(target.content);
-    if (target.kind === "mode") setMode(target.mode);
+    if (target.kind === "away") away.turnOn();
   };
   const shell: Shell = {
     token,
@@ -152,8 +149,8 @@ export function ShellApp() {
     crew,
     crewSources,
     decisions,
-    mode,
-    setMode,
+    waitingCount: away.isSilencing ? 0 : queue.length,
+    away,
     theme,
     setTheme: (next) => {
       applyTheme(next, document.documentElement);
@@ -177,9 +174,9 @@ export function ShellApp() {
   };
 
   const blocker = homeBlocker(data, ceoChat);
-  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure;
+  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure || away.problem;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
-  const alert = unseen ? (
+  const alert = away.isSilencing ? null : unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
   ) : (
     <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
@@ -206,6 +203,7 @@ export function ShellApp() {
         <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
+          <AwayReturn />
         </div>
       </ShellContext.Provider>
     );
@@ -226,6 +224,7 @@ export function ShellApp() {
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
         {copiedNote}
+        <AwayReturn />
       </div>
     </ShellContext.Provider>
   );

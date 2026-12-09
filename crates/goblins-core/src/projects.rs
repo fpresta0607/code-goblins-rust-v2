@@ -4,7 +4,7 @@
 use crate::{
     controller::private_dir,
     state::{StateError, StateStore, now_ms},
-    workspace,
+    workspace::{self, Repo},
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -84,6 +84,8 @@ pub struct ManagedWorktree {
     pub base_head: String,
     pub state: String,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dir: Option<PathBuf>,
 }
 
 /// A bounded raster image for authenticated owner preview; not a chat upload.
@@ -305,8 +307,8 @@ impl ProjectService {
             .find(|r| r.state == "ready" && r.path == project.cwd)
         {
             let source = self.get(&record.project_id).await?;
-            let child = project.cwd;
-            let parent = source.cwd.clone();
+            let child = self.worktree_repo(&record).await?;
+            let parent = Repo::checkout(&source.cwd);
             let same = tokio::task::spawn_blocking(move || {
                 Ok::<_, anyhow::Error>(
                     workspace::inspect(&child)?.common_dir.canonicalize()?
@@ -378,7 +380,7 @@ impl ProjectService {
         let project = self.get(id).await?;
         validate_relative(prefix, true)?;
         let output = git_read(
-            &project.cwd,
+            &self.repo(&project.cwd).await?,
             &[
                 "ls-files",
                 "-z",
@@ -528,25 +530,44 @@ impl ProjectService {
     }
     pub async fn changes(&self, id: &str) -> Result<Changes> {
         let project = self.get(id).await?;
-        let cwd = project.cwd.clone();
-        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let repo = self.repo(&project.cwd).await?;
+        let inspected = repo.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
         let summary = git_read(
-            &project.cwd,
-            &["status", "--short", "--untracked-files=normal"],
+            &repo,
+            &[
+                "status",
+                "--short",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
             MAX_OUTPUT,
         )
         .await?
         .checked()?;
         let diff = git_read(
-            &project.cwd,
-            &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"],
+            &repo,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "HEAD",
+                "--",
+            ],
             MAX_OUTPUT,
         )
         .await?;
         let diff = if diff.status != 0 && info.head.is_none() {
             git_read(
-                &project.cwd,
-                &["diff", "--no-ext-diff", "--no-textconv", "--"],
+                &repo,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=all",
+                    "--",
+                ],
                 MAX_OUTPUT,
             )
             .await?
@@ -587,9 +608,10 @@ impl ProjectService {
         bounded_text(base, 256, false)?;
         ensure!(!base.starts_with('-'), "invalid base revision");
         let project = self.get(project_id).await?;
+        let source = Repo::checkout(&project.cwd);
         let _guard = self.mutations.lock().await;
         let resolved = git_read(
-            &project.cwd,
+            &source,
             &[
                 "rev-parse",
                 "--verify",
@@ -625,11 +647,12 @@ impl ProjectService {
             base_head,
             state: "creating".into(),
             created_at_ms: now_ms(),
+            git_dir: None,
         };
         ensure!(!record.path.exists(), "worktree path already exists");
         self.save_worktree(&record).await?;
         let output = git_read(
-            &project.cwd,
+            &source,
             &[
                 "worktree",
                 "add",
@@ -645,9 +668,41 @@ impl ProjectService {
             self.save_worktree(&record).await?;
             bail!("git worktree creation failed; inspect the retained worktree record");
         }
+        record.git_dir = Some(administrative_directory(&project.cwd, &record.path).await?);
         record.state = "ready".into();
         self.save_worktree(&record).await?;
         Ok(record)
+    }
+
+    pub(crate) async fn worktree_repo(&self, record: &ManagedWorktree) -> Result<Repo> {
+        let source = self.get(&record.project_id).await?;
+        let git_dir = match &record.git_dir {
+            Some(git_dir) => git_dir.clone(),
+            None => administrative_directory(&source.cwd, &record.path).await?,
+        };
+        Ok(Repo::managed_worktree(&record.path, &git_dir, &source.cwd))
+    }
+
+    pub async fn repo(&self, cwd: &Path) -> Result<Repo> {
+        let records: Vec<ManagedWorktree> = self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str(&r?)?))
+                    .collect::<std::result::Result<Vec<_>, StateError>>()
+            })
+            .await?;
+        let canonical = cwd.canonicalize().ok();
+        match records.into_iter().find(|record| {
+            record.state != "removed"
+                && (record.path == cwd
+                    || canonical.is_some() && record.path.canonicalize().ok() == canonical)
+        }) {
+            Some(record) => self.worktree_repo(&record).await,
+            None => Ok(Repo::checkout(cwd)),
+        }
     }
     pub async fn remove_worktree(&self, project_id: &str, id: &str) -> Result<ManagedWorktree> {
         let project = self.get(project_id).await?;
@@ -668,19 +723,16 @@ impl ProjectService {
             return Ok(record);
         }
         let tip = git_read(
-            &record.path,
+            &self.worktree_repo(&record).await?,
             &["rev-parse", "--verify", "HEAD^{commit}"],
             4096,
         )
         .await?
         .checked()?;
         let tip = std::str::from_utf8(&tip)?.trim();
-        let ancestry = git_read(
-            &project.cwd,
-            &["merge-base", "--is-ancestor", tip, "HEAD"],
-            4096,
-        )
-        .await?;
+        let source = Repo::checkout(&project.cwd);
+        let ancestry =
+            git_read(&source, &["merge-base", "--is-ancestor", tip, "HEAD"], 4096).await?;
         if ancestry.status == 1 {
             if !self.has_completed_merge(&record.path, tip).await? {
                 record.state = "cleanup_pending".into();
@@ -691,7 +743,7 @@ impl ProjectService {
             ancestry.checked()?;
         }
         let output = git_read(
-            &project.cwd,
+            &source,
             &[
                 "worktree",
                 "remove",
@@ -794,12 +846,42 @@ fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
 
 /// `main` and `master` are always protected; the remote's own default branch
 /// is protected too when `origin/HEAD` is known.
-pub(crate) async fn is_default_branch(cwd: &Path, branch: &str) -> Result<bool> {
+async fn administrative_directory(source: &Path, worktree: &Path) -> Result<PathBuf> {
+    let common = git_read(
+        &Repo::checkout(source),
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        4096,
+    )
+    .await?
+    .checked()?;
+    let common = PathBuf::from(String::from_utf8(common)?.trim());
+    let expected = worktree.canonicalize()?;
+    for entry in std::fs::read_dir(common.join("worktrees"))? {
+        let directory = entry?.path();
+        let Ok(pointer) = std::fs::read_to_string(directory.join("gitdir")) else {
+            continue;
+        };
+        if Path::new(pointer.trim())
+            .parent()
+            .and_then(|folder| folder.canonicalize().ok())
+            .as_ref()
+            == Some(&expected)
+        {
+            return Ok(directory);
+        }
+    }
+    bail!(
+        "the managed worktree {} has no Git metadata in its source repository",
+        worktree.display()
+    )
+}
+
+pub(crate) async fn is_default_branch(repo: &Repo, branch: &str) -> Result<bool> {
     if ["main", "master"].contains(&branch) {
         return Ok(true);
     }
     let remote_head = git_read(
-        cwd,
+        repo,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
         4096,
     )
@@ -826,29 +908,9 @@ impl CommandOutput {
         Ok(self.stdout)
     }
 }
-pub(crate) async fn git_read(cwd: &Path, args: &[&str], limit: usize) -> Result<CommandOutput> {
-    let mut command = Command::new("git");
-    command
-        .arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("-c")
-        .arg("core.hooksPath=/dev/null")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1");
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-    ] {
-        command.env_remove(key);
-    }
+pub(crate) async fn git_read(repo: &Repo, args: &[&str], limit: usize) -> Result<CommandOutput> {
+    let mut command = Command::from(repo.git_command());
+    command.args(args);
     run_read(&mut command, limit, Duration::from_secs(30)).await
 }
 pub(crate) async fn run_read(

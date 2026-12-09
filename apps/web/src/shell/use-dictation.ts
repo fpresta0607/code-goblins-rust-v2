@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { dictationKey, dictationTarget, type DictationPhase, type DictationTarget } from "../dictation";
 import { recordingWav } from "../speech-audio";
 import { errorMessage } from "../use-polled";
 import type { WorkspaceClient } from "../workspace-api";
 
-export type DictationComposer = DictationTarget & { projectId: string; insert: (text: string) => void };
-export type DictationState = { chatId: string | null; phase: DictationPhase; note: string };
+export type DictationComposer = DictationTarget & { projectId: string; field?: RefObject<HTMLElement | null>; insert: (text: string) => void };
+export type DictationState = { key: string | null; phase: DictationPhase; note: string };
 
-type Recording = { chatId: string; projectId: string; stream?: MediaStream; recorder?: MediaRecorder; chunks: Blob[]; bytes: number; controller: AbortController; isFinishing: boolean };
+type Recording = { key: string; projectId: string; stream?: MediaStream; recorder?: MediaRecorder; chunks: Blob[]; bytes: number; controller: AbortController; isFinishing: boolean };
 
 const MAX_RECORDING_BYTES = 8 * 1024 * 1024;
-const IDLE: DictationState = { chatId: null, phase: "idle", note: "" };
+const IDLE: DictationState = { key: null, phase: "idle", note: "" };
 
 const releaseMicrophone = (recording: Recording) => recording.stream?.getTracks().forEach((track) => track.stop());
 
@@ -35,21 +35,21 @@ export function useDictation(api: WorkspaceClient) {
       recording.recorder.stop();
     }
     releaseMicrophone(recording);
-    setState({ chatId: recording.chatId, phase: "idle", note });
+    setState({ key: recording.key, phase: "idle", note });
   }, []);
 
   const transcribe = useCallback(
     async (recording: Recording) => {
       releaseMicrophone(recording);
       if (active.current !== recording) return;
-      setState({ chatId: recording.chatId, phase: "transcribing", note: "" });
+      setState({ key: recording.key, phase: "transcribing", note: "" });
       try {
         const wav = await recordingWav(recording.chunks);
         const entry = await api.recognizeSpeech(recording.projectId, wav, recording.controller.signal);
         if (active.current !== recording) return;
         active.current = null;
-        composers.current.get(recording.chatId)?.insert(entry.text);
-        setState({ chatId: recording.chatId, phase: "idle", note: "" });
+        composers.current.get(recording.key)?.insert(entry.text);
+        setState({ key: recording.key, phase: "idle", note: "" });
       } catch (error) {
         if (active.current === recording) abandon(errorMessage(error));
       }
@@ -58,12 +58,12 @@ export function useDictation(api: WorkspaceClient) {
   );
 
   const start = useCallback(
-    async (chatId: string) => {
-      const composer = composers.current.get(chatId);
+    async (key: string) => {
+      const composer = composers.current.get(key);
       if (active.current || !composer) return;
-      const recording: Recording = { chatId, projectId: composer.projectId, chunks: [], bytes: 0, controller: new AbortController(), isFinishing: false };
+      const recording: Recording = { key, projectId: composer.projectId, chunks: [], bytes: 0, controller: new AbortController(), isFinishing: false };
       active.current = recording;
-      setState({ chatId, phase: "starting", note: "" });
+      setState({ key, phase: "starting", note: "" });
       const isCurrent = () => active.current === recording;
       try {
         const history = await api.speechHistory(recording.projectId, recording.controller.signal);
@@ -91,7 +91,7 @@ export function useDictation(api: WorkspaceClient) {
         recorder.onerror = () => abandon("The microphone stopped");
         recorder.onstop = () => void transcribe(recording);
         recorder.start(250);
-        setState({ chatId, phase: "listening", note: "" });
+        setState({ key, phase: "listening", note: "" });
       } catch (error) {
         if (isCurrent()) abandon(errorMessage(error));
       }
@@ -119,8 +119,10 @@ export function useDictation(api: WorkspaceClient) {
       event.preventDefault();
       event.stopPropagation();
       if (meaning.action !== "start") return;
-      const target = dictationTarget([...composers.current.values()], focusedTileId());
-      if (target) void start(target.chatId);
+      const targets = [...composers.current.values()];
+      const fieldKey = targets.find((target) => target.field?.current?.contains(document.activeElement))?.key ?? null;
+      const target = dictationTarget(targets, { tileId: focusedTileId(), fieldKey });
+      if (target) void start(target.key);
     };
     const hide = () => {
       if (document.hidden) stop();
@@ -140,16 +142,16 @@ export function useDictation(api: WorkspaceClient) {
   useEffect(() => () => abandon(""), [abandon]);
 
   const register = useCallback((composer: DictationComposer) => {
-    composers.current.set(composer.chatId, composer);
+    composers.current.set(composer.key, composer);
     return () => {
-      if (composers.current.get(composer.chatId) === composer) composers.current.delete(composer.chatId);
+      if (composers.current.get(composer.key) === composer) composers.current.delete(composer.key);
     };
   }, []);
 
   const toggle = useCallback(
-    (chatId: string) => {
-      if (active.current?.chatId === chatId) stop();
-      else void start(chatId);
+    (key: string) => {
+      if (active.current?.key === key) stop();
+      else void start(key);
     },
     [start, stop],
   );

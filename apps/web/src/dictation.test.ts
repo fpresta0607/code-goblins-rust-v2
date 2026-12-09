@@ -45,21 +45,24 @@ for (const [name, prior, heard, expected] of APPEND_CASES) {
   });
 }
 
-const ceo: DictationTarget = { chatId: "ceo-chat", tileId: null };
-const pip: DictationTarget = { chatId: "pip-chat", tileId: "tile-pip" };
-const moss: DictationTarget = { chatId: "moss-chat", tileId: "tile-moss" };
+const ceo: DictationTarget = { key: "ceo-chat", pane: { kind: "ceo" } };
+const pip: DictationTarget = { key: "pip-chat", pane: { kind: "tile", tileId: "tile-pip" } };
+const moss: DictationTarget = { key: "moss-chat", pane: { kind: "tile", tileId: "tile-moss" } };
+const notes: DictationTarget = { key: "plan-notes", pane: { kind: "field" } };
 
-const TARGET_CASES: readonly { name: string; targets: readonly DictationTarget[]; focusedTileId: string | null; expected: DictationTarget | null }[] = [
-  { name: "the composer of the tile that has focus", targets: [ceo, pip, moss], focusedTileId: "tile-moss", expected: moss },
-  { name: "the CEO's composer when no tile has focus", targets: [ceo, pip, moss], focusedTileId: null, expected: ceo },
-  { name: "the CEO's composer when the focused tile has no composer", targets: [ceo, pip], focusedTileId: "tile-files", expected: ceo },
-  { name: "the one composer on a phone, where one pane shows", targets: [pip], focusedTileId: null, expected: pip },
-  { name: "nothing when no composer is on screen", targets: [], focusedTileId: null, expected: null },
-  { name: "nothing when two tiles show and neither has focus without a CEO", targets: [pip, moss], focusedTileId: null, expected: null },
+const TARGET_CASES: readonly { name: string; targets: readonly DictationTarget[]; focus: { tileId: string | null; fieldKey: string | null }; expected: DictationTarget | null }[] = [
+  { name: "the composer of the tile that has focus", targets: [ceo, pip, moss], focus: { tileId: "tile-moss", fieldKey: null }, expected: moss },
+  { name: "the CEO's composer when no tile has focus", targets: [notes, ceo, pip, moss], focus: { tileId: null, fieldKey: null }, expected: ceo },
+  { name: "the CEO's composer when the focused tile has no composer", targets: [ceo, pip], focus: { tileId: "tile-center", fieldKey: null }, expected: ceo },
+  { name: "the note field that has focus, before the tile it sits in", targets: [ceo, pip, notes], focus: { tileId: "tile-center", fieldKey: "plan-notes" }, expected: notes },
+  { name: "the one composer on a phone, where one pane shows", targets: [pip], focus: { tileId: null, fieldKey: null }, expected: pip },
+  { name: "the one composer on a phone, never a note field without focus", targets: [notes, pip], focus: { tileId: null, fieldKey: null }, expected: pip },
+  { name: "nothing when no composer is on screen", targets: [], focus: { tileId: null, fieldKey: null }, expected: null },
+  { name: "nothing when two tiles show and neither has focus without a CEO", targets: [pip, moss], focus: { tileId: null, fieldKey: null }, expected: null },
 ];
 
-for (const { name, targets, focusedTileId, expected } of TARGET_CASES) {
+for (const { name, targets, focus, expected } of TARGET_CASES) {
   test(`dictation goes to ${name}`, () => {
-    assert.deepEqual(dictationTarget(targets, focusedTileId), expected);
+    assert.deepEqual(dictationTarget(targets, focus), expected);
   });
 }

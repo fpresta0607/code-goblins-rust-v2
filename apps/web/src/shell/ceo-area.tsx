@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
 import { projectOfChat } from "../chat-session";
+import { CEO_PANE } from "../dictation";
 import { useChatSession } from "../use-chat-session";
 import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
@@ -35,7 +36,7 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
   const projectId = projectOfChat(chat, projects);
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
-  const voice = useComposerDictation(dictation, { chatId: chat?.id, tileId: null, projectId, draft: session.draft, setDraft: session.setDraft });
+  const voice = useComposerDictation(dictation, { key: chat?.id, pane: CEO_PANE, projectId, draft: session.draft, setDraft: session.setDraft });
   const homeSession = {
     ...session,
     send: () => {

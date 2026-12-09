@@ -44,13 +44,18 @@ const crew = page.getByRole("complementary", { name: "Crew" });
 const ceo = page.getByRole("region", { name: "CEO", exact: true });
 const posts = (suffix) => requests.filter((request) => request.path.endsWith(suffix));
 const setTheme = (theme, on = page) => on.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const settle = (on) =>
-  on.evaluate(async () => {
+const hasNoLoadingLine = () => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim()));
+const hasEveryImage = () => [...document.images].every((image) => image.complete);
+const settle = async (on) => {
+  await on.waitForFunction(hasNoLoadingLine);
+  await on.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     // A hover that just ended is still fading: wait for it so a screenshot shows the resting state.
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await on.waitForFunction(hasEveryImage);
+};
 
 // Runs in the page: controls and headings that reach past the sides of the window.
 function outsideViewport() {
@@ -235,12 +240,16 @@ try {
   const awayOutline = await composer.evaluate((node) => getComputedStyle(node).backgroundImage);
   assert.notEqual(awayOutline, askOutline, "the outline changes with the mode");
   assert.ok(awayOutline.includes(GOLD), "Away is outlined in gold");
-  assert.equal(await page.evaluate(() => localStorage.getItem("goblins-mode")), "away");
+  assert.equal(posts("/away/on").length, 1, "the mode is the engine's: Shift Tab turns Away on once");
   await page.reload();
   await expect(page.locator("[data-mode]")).toHaveAttribute("data-mode", "away");
   await awayRow.click();
   await expect(composer).toHaveAttribute("data-mode", "ask");
-  assert.equal(requests.length, 0, "the mode is a local preference: no controller call exists for it");
+  assert.equal(posts("/away/off").length, 1, "the sidebar row turns Away off once");
+  const awayReport = page.getByRole("dialog", { name: "While you were away", exact: true });
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(awayReport).toHaveCount(0);
+  assert.equal(requests.length, 2, "switching Away is the only write");
 
   await heroField.fill("/");
   await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
@@ -518,11 +527,12 @@ try {
   await commandCenter.getByRole("heading", { name: "Checkout retry", exact: true }).waitFor();
   await commandCenter.getByText("The CEO proposes this plan", { exact: true }).waitFor();
   await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
-  await expect(commandCenter.getByRole("button", { name: /^Retry failed charges/ })).toContainText("Atlas");
-  await expect(commandCenter.getByRole("button", { name: /^Show the retry banner/ })).toContainText("Studio");
+  await expect(commandCenter.getByText("Atlas", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Studio", { exact: true })).toBeVisible();
   await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
   await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
-  await expect(commandCenter.getByRole("button", { name: "Send notes", exact: true })).toBeDisabled();
+  await expect(commandCenter.getByText("Notes are not reported yet", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Send notes", exact: true })).toHaveCount(0);
   await page.mouse.move(0, 0);
   await review("plan-card");
   await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
@@ -598,6 +608,7 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
   await expect(awayRow).toHaveAttribute("aria-pressed", "false");
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
   await help.getByRole("button", { name: "Close tile", exact: true }).click();
 
   fixture.playbooks = [

@@ -1,10 +1,10 @@
-import { AwayCard } from "../ui/cards/away-card";
 import { ReviewCard } from "../ui/cards/review-card";
 import { RunCard } from "../ui/cards/run-card";
 import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
 import { ready } from "../ui/loadable";
 import { BarList } from "../ui/stream/bar-list";
-import { AWAY_FACTS, AWAY_STATS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
+import { AwayReportFixture } from "./away-report-fixture";
+import { AWAY_NEEDS, AWAY_PROBLEMS, REVIEW_FACTS, RUN_FACTS, SETUP_AGENTS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
@@ -63,7 +63,7 @@ export function CardsSection() {
         </div>
       </GalleryGroup>
 
-      <GalleryGroup title="Review and recap">
+      <GalleryGroup title="Review">
         <div className="wall-tile grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
           <ReviewCard
             persona="reviewer"
@@ -76,7 +76,13 @@ export function CardsSection() {
             onSendBack={noop}
             onMerge={noop}
           />
-          <AwayCard duration="3h 12m" stats={AWAY_STATS} facts={AWAY_FACTS} onFullReport={noop} onGotIt={noop} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="The return report panel: three things need you, one decision already changed and one change refused; and a quiet stretch after a reset">
+        <div className="grid grid-cols-2 items-start gap-6">
+          <AwayReportFixture label="Return report: needs you" needsYou={AWAY_NEEDS} failure={{ seq: 5, message: "this decision was already changed with other words" }} />
+          <AwayReportFixture label="Return report: nothing needs you" needsYou={[]} problems={AWAY_PROBLEMS} />
         </div>
       </GalleryGroup>
 

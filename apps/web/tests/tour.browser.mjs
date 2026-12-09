@@ -17,7 +17,7 @@ const CARDS = [
   { title: "Quests", text: "A quest is one piece of work, and it is checked before it lands. Open a quest to see what passed.", press: "Open quests" },
   { title: "Goblins", text: "Each goblin is one agent at work. Open one to watch its session.", press: "Find goblins" },
   { title: "Command Center", text: "When something needs you, it waits in the Command Center as one card.", press: "Open cards" },
-  { title: "Away", text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.", press: "Turn on" },
+  { title: "Away", text: "Turn on Away when you step out, and the CEO decides what it may without asking you. When you turn it off, its report lists each decision, and you can change any of them.", press: "Turn on" },
 ];
 
 const errors = [];
@@ -81,12 +81,15 @@ function scrollStreamToTop() {
 const setTheme = (page, theme) =>
   page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
 
-const settle = (page) =>
-  page.evaluate(async () => {
+const settle = async (page) => {
+  await page.waitForFunction(() => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim())));
+  await page.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
+};
 
 async function review(page, name, shown) {
   await page.mouse.move(0, 0);
@@ -130,6 +133,7 @@ async function finishFirstRun(page) {
   return tour;
 }
 
+const closeReport = (page) => page.getByRole("dialog", { name: "While you were away", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
 const storedTour = (page) => page.evaluate((key) => localStorage.getItem(key), TOUR_STORAGE_KEY);
 const box = async (locator) => {
   const found = await locator.boundingBox();
@@ -225,11 +229,13 @@ try {
   await expectCard(tour, 4);
   await review(page, "tour-5-away-on", tour);
   await awayRow.click();
+  await closeReport(page);
   await expect(turnOn).toBeVisible();
   await expect(awayOn).toHaveCount(0);
   await awayRow.click();
   await expect(awayOn).toBeVisible();
   await awayRow.click();
+  await closeReport(page);
   await wayOn("Done").click();
   await expect(tour).toHaveCount(0);
   await expect(dockField).toBeFocused();
@@ -255,6 +261,7 @@ try {
   await help.getByRole("button", { name: /^Away/ }).click();
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
+  await closeReport(page);
   await help.getByRole("button", { name: /^Quests/ }).click();
   await questsTile.getByText("No quests yet", { exact: true }).waitFor();
   await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();

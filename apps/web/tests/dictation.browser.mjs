@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
-import { isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { awayStretch, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -51,6 +51,19 @@ const setTheme = async (theme) => {
   await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {}))));
 };
 const recordFor = () => page.waitForTimeout(900);
+const POLLED = { timeout: 15_000 };
+const ceoComposer = ceo.locator("[data-mode]");
+const edgeOf = (composer) =>
+  composer.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return `${style.borderColor} ${style.backgroundImage} ${style.boxShadow}`;
+  });
+const AWAY_STATES = [
+  { name: "on", state: { state: "on", stretch: awayStretch("away-dictation") }, mode: "away" },
+  { name: "turning off", state: { state: "turning_off", stretch: awayStretch("away-dictation"), ending: { ended_at_ms: Date.now(), turned_off_by: { by: "owner_api" } } }, mode: "saving" },
+  { name: "unreadable", state: { state: "unreadable", reason: "its stored record is not a known switch state" }, mode: "unreadable" },
+  { name: "off", state: { state: "off" }, mode: "ask" },
+];
 
 try {
   await page.goto(origin);
@@ -106,6 +119,25 @@ try {
   await expect(pipField).toHaveValue(`${HEARD} ${HEARD}`);
   assert.equal(fixture.requests.filter((request) => request.path.endsWith("/queue")).length, 0, "dictation fills a draft and sends nothing");
 
+  for (const { name, state, mode } of AWAY_STATES) {
+    fixture.away.switch = state;
+    await expect(ceoComposer, `the composer shows Away ${name}`).toHaveAttribute("data-mode", mode, POLLED);
+    await ceoField.fill("");
+    const edge = await edgeOf(ceoComposer);
+    await ceo.getByText("The workshop is open.", { exact: true }).click();
+    await holdShortcut();
+    await expect(ceo.locator("[data-feature='dictation']")).toHaveText("Listening");
+    await expect(ceoComposer).toHaveAttribute("data-mode", mode);
+    assert.equal(await edgeOf(ceoComposer), edge, `Away ${name}: listening leaves the composer's outline as Away draws it`);
+    if (output && name === "on") {
+      await mkdir(output, { recursive: true });
+      await page.screenshot({ path: path.join(output, "dictation-listening-away-night.png") });
+    }
+    await recordFor();
+    await releaseShortcut();
+    await expect(ceoField, `dictation fills the composer with Away ${name}`).toHaveValue(HEARD);
+  }
+
   fixture.speech = { isReady: false, heard: HEARD };
   await pip.getByText("The refresh timer starts after the token has expired.", { exact: true }).click();
   await holdShortcut();
@@ -126,8 +158,41 @@ try {
   await expect(lines.filter({ hasText: "Listening" })).toHaveCount(0);
   assert.equal(fixture.speechUploads.length, uploads, "the shortcut does nothing while a terminal has the keys");
 
+  const planFixture = fixtureFor("reviewing-plan");
+  planFixture.speech = { isReady: true, heard: HEARD };
+  const planContext = await browser.newContext({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
+  await planContext.grantPermissions(["microphone"], { origin });
+  const planPage = await planContext.newPage();
+  planPage.on("pageerror", (error) => errors.push(error.message));
+  await planFixture.install(planPage);
+  await planPage.goto(origin);
+  await planPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
+  await planPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click(POLLED);
+  const plan = planPage.locator('[data-feature="plan-card"]');
+  const notesPanel = plan.getByRole("complementary", { name: "Your notes", exact: true });
+  const noteField = notesPanel.getByRole("textbox", { name: "Add a note", exact: true });
+  await plan.getByRole("button", { name: /^Retry failed charges/ }).click(POLLED);
+  await expect(noteField).toBeFocused();
+  await expect(notesPanel.getByRole("button", { name: "Dictate", exact: true })).toBeEnabled();
+  await planPage.keyboard.down("Control");
+  await planPage.keyboard.down("Shift");
+  await planPage.keyboard.down("Space");
+  await expect(notesPanel.locator("[data-feature='dictation']")).toHaveText("Listening");
+  await expect(notesPanel.getByRole("button", { name: "Dictate", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(planPage.getByRole("region", { name: "CEO", exact: true }).locator("[data-feature='dictation']")).toHaveCount(0);
+  await planPage.waitForTimeout(900);
+  if (output) {
+    await mkdir(output, { recursive: true });
+    await planPage.screenshot({ path: path.join(output, "dictation-plan-note-night.png") });
+  }
+  await planPage.keyboard.up("Space");
+  await planPage.keyboard.up("Shift");
+  await planPage.keyboard.up("Control");
+  await expect(noteField, "the held shortcut dictates into a focused note field").toHaveValue(HEARD);
+  assert.equal(planFixture.requests.filter((request) => request.path.endsWith("/revise")).length, 0, "a dictated note sends nothing");
+
   assert.deepEqual(errors, []);
-  console.log("Dictation browser check passed against the fixture controller: Ctrl Shift Space held anywhere dictates into the focused tile's composer, the CEO's when no tile or a tile without a composer has focus, the button toggles it, the state shows on that composer only, an unconfigured engine is reported there, and a focused terminal keeps the keys.");
+  console.log("Dictation browser check passed against the fixture controller: Ctrl Shift Space held anywhere dictates into the focused tile's composer, the CEO's when no tile or a tile without a composer has focus, the button toggles it, it works in every Away state without touching the outline, a focused plan note field takes it too, the state shows on that field only, an unconfigured engine is reported there, and a focused terminal keeps the keys.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

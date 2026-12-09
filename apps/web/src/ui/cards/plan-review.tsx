@@ -1,13 +1,13 @@
-import type { ReactNode } from "react";
-import { Icon } from "../../Icon";
+import type { ReactNode, Ref } from "react";
+import type { DictationPhase } from "../../dictation";
+import { MAX_PLAN_NOTES, NOTE_MAX_BYTES, type PlanNote } from "../../plan-notes";
 import { Goblin } from "../goblin";
 import { Keycap } from "../keycap";
 import { TextButton } from "../text-button";
 import { CardFoot } from "./card-foot";
 import { NoteField } from "./note-field";
-import { Pin } from "./pin";
-
-export type PlanNote = { target: string; text: string };
+import { PlanAnswerLine, type PlanAnswer } from "./plan-answer-line";
+import { PlanNoteItem } from "./plan-note-item";
 
 export type PlanDecline = {
   note: string | null;
@@ -15,42 +15,40 @@ export type PlanDecline = {
   onConfirm: () => void;
 };
 
-export type PlanAnswer = { state: "approved" | "declined"; note?: string };
+export type PlanNotesControls = {
+  isServed: boolean;
+  items: readonly PlanNote[];
+  target: string | null;
+  draft: string;
+  fieldRef?: Ref<HTMLInputElement>;
+  onDraftChange: (draft: string) => void;
+  onAdd: () => void;
+  onDictate?: () => void;
+  dictationPhase?: DictationPhase;
+  dictationLine?: ReactNode;
+  onFocus: (id: number | null) => void;
+  onShow: (id: number) => void;
+  onEdit: (id: number, text: string) => void;
+  onRemove: (id: number) => void;
+  onSend: () => void;
+};
 
 type PlanReviewProps = {
   persona: string;
   asker: string;
   title: string;
   document: ReactNode;
-  notes: readonly PlanNote[];
-  draft: string;
+  notes: PlanNotesControls;
+  boundary?: string;
   isBusy?: boolean;
   decline?: PlanDecline;
   answer?: PlanAnswer;
-  onDraftChange: (draft: string) => void;
-  onAddNote: () => void;
-  onDictate?: () => void;
   onApprove: () => void;
-  onSendNotes: () => void;
 };
 
-export function PlanReview({
-  persona,
-  asker,
-  title,
-  document,
-  notes,
-  draft,
-  isBusy = false,
-  decline,
-  answer,
-  onDraftChange,
-  onAddNote,
-  onDictate,
-  onApprove,
-  onSendNotes,
-}: PlanReviewProps) {
+export function PlanReview({ persona, asker, title, document, notes, boundary, isBusy = false, decline, answer, onApprove }: PlanReviewProps) {
   const declineNote = decline?.note ?? null;
+  const isEditable = notes.isServed && !answer;
   return (
     <div className="@container h-full min-h-0 overflow-auto">
       <div className="grid grid-cols-1 @2xl:grid-review @2xl:h-full @2xl:min-h-0">
@@ -62,31 +60,36 @@ export function PlanReview({
           <h3 className="text-lg font-semibold">{title}</h3>
           {document}
         </article>
-        <aside aria-label="Your notes" className="flex flex-col gap-3 border-t border-divider px-6 pt-4 pb-6 @2xl:min-h-0 @2xl:overflow-auto @2xl:border-t-0 @2xl:border-l @2xl:px-3 @2xl:pt-2 @2xl:pb-4">
-          <span className="flex gap-2 text-xs text-muted">
-            Your notes
-            <span>{notes.length}</span>
-          </span>
-          <ol className="grid flex-1 content-start gap-3">
-            {notes.map((note, index) => (
-              <li key={`${note.target}-${index}`} className="flex items-start gap-2">
-                <Pin number={index + 1} className="mt-1" />
-                <span>
-                  <span className="block text-xs text-muted">{note.target}</span>
-                  {note.text}
-                </span>
-              </li>
-            ))}
-          </ol>
-          {answer && (
-            <div role="status" className="grid gap-1">
-              <span className={answer.state === "approved" ? "flex items-center gap-2 font-semibold text-working" : "flex items-center gap-2 font-semibold"}>
-                <Icon name={answer.state === "approved" ? "check" : "close"} />
-                {answer.state === "approved" ? "Approved" : "Declined"}
+        <aside
+          data-feature="plan-notes"
+          aria-label="Your notes"
+          className="flex flex-col gap-3 border-t border-divider px-6 pt-4 pb-6 @2xl:min-h-0 @2xl:overflow-auto @2xl:border-t-0 @2xl:border-l @2xl:px-3 @2xl:pt-2 @2xl:pb-4"
+        >
+          {(isEditable || notes.items.length > 0) && (
+            <>
+              <span className="flex gap-2 text-xs text-muted">
+                Your notes
+                <span>{notes.items.length}</span>
               </span>
-              {answer.note && <span className="wrap-anywhere text-muted">{answer.note}</span>}
-            </div>
+              {notes.items.length > 0 && (
+                <ol className="grid content-start gap-3">
+                  {notes.items.map((note, index) => (
+                    <PlanNoteItem
+                      key={note.id}
+                      number={index + 1}
+                      target={note.target}
+                      text={note.text}
+                      onShow={() => notes.onShow(note.id)}
+                      onFocusChange={(isFocused) => notes.onFocus(isFocused ? note.id : null)}
+                      onEdit={isEditable ? (text) => notes.onEdit(note.id, text) : undefined}
+                      onRemove={isEditable ? () => notes.onRemove(note.id) : undefined}
+                    />
+                  ))}
+                </ol>
+              )}
+            </>
           )}
+          {answer && <PlanAnswerLine answer={answer} />}
           {!answer && decline && declineNote !== null && (
             <>
               <NoteField label="Decline note" draft={declineNote} onDraftChange={decline.onNoteChange} onSubmit={decline.onConfirm} />
@@ -103,20 +106,54 @@ export function PlanReview({
           )}
           {!answer && declineNote === null && (
             <>
-              <NoteField draft={draft} onDraftChange={onDraftChange} onSubmit={onAddNote} onDictate={onDictate} />
+              {boundary && (
+                <p role="status" className="text-sm text-muted">
+                  {boundary}
+                </p>
+              )}
+              {notes.isServed && !boundary && (
+                <div className="grid gap-1">
+                  <span aria-live="polite" className="text-xs text-muted wrap-anywhere">
+                    {notes.target ?? "Nothing marked"}
+                  </span>
+                  {notes.target !== null &&
+                    (notes.items.length < MAX_PLAN_NOTES ? (
+                      <NoteField
+                        ref={notes.fieldRef}
+                        draft={notes.draft}
+                        maxBytes={NOTE_MAX_BYTES}
+                        onDraftChange={notes.onDraftChange}
+                        onSubmit={notes.onAdd}
+                        onDictate={notes.onDictate}
+                        dictationPhase={notes.dictationPhase}
+                      />
+                    ) : (
+                      <p className="text-sm text-muted">{MAX_PLAN_NOTES} notes at most</p>
+                    ))}
+                  {notes.dictationLine}
+                </div>
+              )}
               <CardFoot>
-                <TextButton disabled={isBusy} onClick={onApprove}>
-                  Approve
-                </TextButton>
+                {notes.isServed && (
+                  <TextButton disabled={isBusy} onClick={onApprove}>
+                    Approve
+                  </TextButton>
+                )}
                 {decline && (
                   <TextButton disabled={isBusy} onClick={() => decline.onNoteChange("")}>
                     Decline
                   </TextButton>
                 )}
                 <span className="flex-1" />
-                <Keycap icon="send" disabled={isBusy || notes.length === 0} onClick={onSendNotes}>
-                  Send notes
-                </Keycap>
+                {notes.isServed ? (
+                  <Keycap icon="send" disabled={isBusy || notes.items.length === 0 || boundary !== undefined} onClick={notes.onSend}>
+                    Send notes
+                  </Keycap>
+                ) : (
+                  <Keycap icon="check" disabled={isBusy} onClick={onApprove}>
+                    Approve
+                  </Keycap>
+                )}
               </CardFoot>
             </>
           )}

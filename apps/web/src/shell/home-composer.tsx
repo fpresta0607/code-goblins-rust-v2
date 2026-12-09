@@ -24,7 +24,7 @@ type HomeComposerProps = {
 
 /** Home's one composer, or the one line that says why the CEO cannot be reached yet. */
 export function HomeComposer({ session, slash, mention, voice, blocker, connectionError, focusRevision }: HomeComposerProps) {
-  const { mode, setMode, isPhone, tour, moveTour } = useShell();
+  const { away, isPhone, tour, moveTour } = useShell();
   const frameRef = useRef<HTMLDivElement>(null);
   const isReady = blocker === null;
   useEffect(() => {
@@ -40,7 +40,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
       <div ref={frameRef} data-feature="composer" className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
         <Composer
           variant="hero"
-          mode={mode}
+          mode={away.mode}
           draft={session.draft}
           placeholder="Tell the CEO what to build"
           canSend={session.canSend}
@@ -48,7 +48,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
           mention={mention}
           history={session.history}
           onDraftChange={session.setDraft}
-          onModeChange={setMode}
+          onModeSwitch={away.switchMode}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}
@@ -57,6 +57,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
           dictationPhase={voice.phase}
         />
         <DictationLine voice={voice} />
+        {away.notice && <StatusLine tone={away.notice.tone} text={away.notice.text} />}
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} />}
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>

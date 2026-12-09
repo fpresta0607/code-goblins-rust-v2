@@ -3,8 +3,10 @@
 
 use crate::delivery_policy::TaskClass;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 
 pub const MECHANICAL_MAX_LINES: u32 = 50;
+const GLOBSTAR: &[u8] = b"**";
 pub const LARGE_DIFF_LINES: u32 = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -14,6 +16,19 @@ pub enum CheckingTier {
     Standard,
     Deep,
     Critical,
+}
+
+impl CheckingTier {
+    pub const ALL: [Self; 4] = [Self::Mechanical, Self::Standard, Self::Deep, Self::Critical];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mechanical => "mechanical",
+            Self::Standard => "standard",
+            Self::Deep => "deep",
+            Self::Critical => "critical",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,6 +56,51 @@ pub struct TierInput<'a> {
 pub struct TierDecision {
     pub tier: CheckingTier,
     pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TierRequest {
+    pub classes: Vec<TaskClass>,
+    pub touches: Vec<String>,
+    pub floor: Option<CheckingTier>,
+    pub risk_paths: Vec<String>,
+}
+
+impl TierRequest {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTier {
+    pub tier: CheckingTier,
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub raises: Vec<TierRaise>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TierRaise {
+    pub from: CheckingTier,
+    pub to: CheckingTier,
+    pub reasons: Vec<String>,
+    pub gate_id: String,
+}
+
+impl TaskTier {
+    pub fn raise(&mut self, decision: TierDecision, gate_id: &str) {
+        if decision.tier > self.tier {
+            self.raises.push(TierRaise {
+                from: self.tier,
+                to: decision.tier,
+                reasons: decision.reasons,
+                gate_id: gate_id.into(),
+            });
+            self.tier = decision.tier;
+        }
+    }
 }
 
 struct RiskSignal {
@@ -199,32 +259,64 @@ fn path_signals(path: &str) -> Vec<&'static str> {
     signals
 }
 
-/// `*` and `?` stay within a path segment; `**` crosses segments.
-fn glob_matches(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern {
-        [] => text.is_empty(),
-        [b'*', b'*', b'/', rest @ ..] => (0..=text.len())
-            .filter(|&at| at == 0 || text[at - 1] == b'/')
-            .any(|at| glob_matches(rest, &text[at..])),
-        [b'*', b'*', rest @ ..] => (0..=text.len()).any(|at| glob_matches(rest, &text[at..])),
-        [b'*', rest @ ..] => {
-            for at in 0..=text.len() {
-                if glob_matches(rest, &text[at..]) {
-                    return true;
-                }
-                if text.get(at) == Some(&b'/') {
-                    break;
-                }
-            }
-            false
+fn wildcard<P, T>(
+    pattern: &[P],
+    text: &[T],
+    is_star: impl Fn(&P) -> bool,
+    matches: impl Fn(&P, &T) -> Option<bool>,
+    work: &Cell<u64>,
+) -> Option<bool> {
+    let (mut at_pattern, mut at_text) = (0, 0);
+    let mut resume: Option<(usize, usize)> = None;
+    while at_text < text.len() {
+        work.set(work.get().checked_sub(1)?);
+        let element = pattern.get(at_pattern);
+        if element.is_some_and(&is_star) {
+            resume = Some((at_pattern + 1, at_text));
+            at_pattern += 1;
+        } else if let Some(element) = element
+            && matches(element, &text[at_text])?
+        {
+            at_pattern += 1;
+            at_text += 1;
+        } else if let Some((after_star, from)) = resume {
+            at_pattern = after_star;
+            at_text = from + 1;
+            resume = Some((after_star, from + 1));
+        } else {
+            return Some(false);
         }
-        [b'?', rest @ ..] => text
-            .split_first()
-            .is_some_and(|(first, tail)| *first != b'/' && glob_matches(rest, tail)),
-        [literal, rest @ ..] => text
-            .split_first()
-            .is_some_and(|(first, tail)| first == literal && glob_matches(rest, tail)),
     }
+    Some(pattern[at_pattern..].iter().all(is_star))
+}
+
+/// `*` and `?` stay within a path segment; `**` as a whole segment crosses segments.
+pub(crate) fn covers_within(pattern: &str, path: &str, work: &Cell<u64>) -> Option<bool> {
+    let pattern: Vec<&[u8]> = pattern
+        .split('/')
+        .map(str::as_bytes)
+        .chain([GLOBSTAR])
+        .collect();
+    let path: Vec<&[u8]> = path.split('/').map(str::as_bytes).collect();
+    wildcard(
+        &pattern,
+        &path,
+        |segment| *segment == GLOBSTAR,
+        |segment, name| {
+            wildcard(
+                segment,
+                name,
+                |byte| *byte == b'*',
+                |want, have| Some(*want == b'?' || want == have),
+                work,
+            )
+        },
+        work,
+    )
+}
+
+pub(crate) fn covers(pattern: &str, path: &str) -> bool {
+    covers_within(pattern, path, &Cell::new(u64::MAX)) == Some(true)
 }
 
 fn is_documentation(path: &str) -> bool {
@@ -248,10 +340,6 @@ fn module_of(path: &str) -> Option<String> {
     }
 }
 
-pub fn raise(current: CheckingTier, proposed: CheckingTier) -> CheckingTier {
-    current.max(proposed)
-}
-
 pub fn decide(input: &TierInput) -> TierDecision {
     let paths: Vec<String> = input
         .changed_paths
@@ -270,7 +358,7 @@ pub fn decide(input: &TierInput) -> TierDecision {
             risks.push(format!("risk path {path}: {signal}"));
         }
         for pattern in &patterns {
-            if glob_matches(pattern.as_bytes(), path.as_bytes()) {
+            if covers(pattern, path) {
                 risks.push(format!("risk path {path}: project pattern {pattern}"));
             }
         }
@@ -340,6 +428,62 @@ pub fn decide(input: &TierInput) -> TierDecision {
         tier: CheckingTier::Standard,
         reasons: vec!["ordinary change with no risk path".into()],
     }
+}
+
+pub fn decide_for_classes(
+    class: TaskClass,
+    other_classes: &[TaskClass],
+    changed_paths: &[String],
+    changed_lines: u32,
+    risk_paths: &[String],
+) -> TierDecision {
+    let decide_class = |class| {
+        decide(&TierInput {
+            class,
+            changed_paths,
+            changed_lines,
+            is_user_facing: false,
+            is_public_interface: false,
+            project_risk_paths: risk_paths,
+        })
+    };
+    let mut highest = decide_class(class);
+    for other in other_classes {
+        let decision = decide_class(*other);
+        if decision.tier > highest.tier {
+            highest = decision;
+        } else if decision.tier == highest.tier {
+            for reason in decision.reasons {
+                if !highest.reasons.contains(&reason) {
+                    highest.reasons.push(reason);
+                }
+            }
+        }
+    }
+    highest
+}
+
+pub fn tier_at_creation(
+    class: TaskClass,
+    other_classes: &[TaskClass],
+    claimed_paths: &[String],
+    floor: Option<CheckingTier>,
+    risk_paths: &[String],
+) -> TaskTier {
+    let decision = decide_for_classes(class, other_classes, claimed_paths, 0, risk_paths);
+    let mut tier = TaskTier {
+        tier: decision.tier,
+        reasons: decision.reasons,
+        raises: Vec::new(),
+    };
+    if let Some(floor) = floor
+        && floor > tier.tier
+    {
+        tier.tier = floor;
+        tier.reasons
+            .push(format!("the playbook's floor is {}", floor.name()));
+    }
+    tier
 }
 
 pub fn stages(tier: CheckingTier) -> &'static [CheckStage] {
@@ -422,26 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn raise_never_lowers_a_tier() {
-        use CheckingTier::*;
-        let cases = [
-            (Mechanical, Standard, Standard),
-            (Standard, Mechanical, Standard),
-            (Deep, Standard, Deep),
-            (Deep, Critical, Critical),
-            (Critical, Mechanical, Critical),
-            (Standard, Standard, Standard),
-        ];
-        for (current, proposed, expected) in cases {
-            assert_eq!(
-                raise(current, proposed),
-                expected,
-                "{current:?}/{proposed:?}"
-            );
-        }
-    }
-
-    #[test]
     fn built_in_risk_paths_force_critical() {
         let cases = [
             ("src/auth/session.rs", "sign-in or authentication"),
@@ -507,9 +631,13 @@ mod tests {
             ("src/other/entry.rs", "src/ledger/**", false),
             ("certs/site.PEM", "**/*.pem", true),
             ("src/Ledger/entry.rs", "SRC/ledger/*", true),
-            ("src/ledger/deep/entry.rs", "src/ledger/*", false),
+            ("src/ledger/deep/entry.rs", "src/ledger/*", true),
+            ("src/ledger/deep/entry.rs", "src/ledger/*.rs", false),
             ("src/a1.rs", "src/a?.rs", true),
             ("src/ab1.rs", "src/a?.rs", false),
+            ("src/money/a.rs", "src/money", true),
+            ("src/money/deep/a.rs", "SRC/Money", true),
+            ("src/moneyed/a.rs", "src/money", false),
         ];
         for (path, pattern, is_risk) in cases {
             let decision = decide_for(TaskClass::Build, &[path], 3, false, false, &[pattern]);
@@ -519,6 +647,39 @@ mod tests {
                 "{path} against {pattern}"
             );
         }
+    }
+
+    #[test]
+    fn a_hostile_pattern_against_a_long_name_is_decided_in_bounded_work() {
+        let long_name = "a".repeat(4096);
+        let deep_path = vec!["a"; 2048].join("/");
+        let cases = [
+            (format!("{}**b", "**a".repeat(160)), long_name.clone()),
+            (format!("{}*b", "*a".repeat(250)), long_name),
+            (
+                format!("{}/b", vec!["**"; 255].join("/")),
+                deep_path.clone(),
+            ),
+            (format!("**/{}/b", vec!["*a*"; 200].join("/")), deep_path),
+        ];
+        for (pattern, path) in cases {
+            let work = Cell::new(40_000_000);
+
+            let covered = covers_within(&pattern, &path, &work);
+
+            assert_eq!(covered, Some(false), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn matching_stops_when_its_work_runs_out() {
+        let work = Cell::new(10);
+
+        assert_eq!(
+            covers_within("**/*.rs", &vec!["a"; 100].join("/"), &work),
+            None
+        );
+        assert_eq!(work.get(), 0);
     }
 
     #[test]
@@ -697,6 +858,154 @@ mod tests {
         let decision = decide_for(TaskClass::Build, &["src/lib.rs"], 5, false, false, &[]);
         assert_eq!(decision.tier, CheckingTier::Standard);
         assert!(!decision.reasons.is_empty());
+    }
+
+    const CLASSES: [TaskClass; 4] = [
+        TaskClass::Mechanical,
+        TaskClass::Build,
+        TaskClass::Debug,
+        TaskClass::Deep,
+    ];
+
+    fn decided_tier(class: TaskClass, claims: &[String], risk: &[String]) -> CheckingTier {
+        decide(&TierInput {
+            class,
+            changed_paths: claims,
+            changed_lines: 0,
+            is_user_facing: false,
+            is_public_interface: false,
+            project_risk_paths: risk,
+        })
+        .tier
+    }
+
+    #[test]
+    fn a_claim_on_a_risk_path_is_critical_with_its_reasons() {
+        let cases = [
+            (
+                paths(&["src/auth"]),
+                paths(&[]),
+                "risk path src/auth: sign-in or authentication",
+            ),
+            (
+                paths(&["ledger/entry.rs"]),
+                paths(&["ledger/**"]),
+                "risk path ledger/entry.rs: project pattern ledger/**",
+            ),
+        ];
+        for (claims, risk, reason) in cases {
+            let tier = tier_at_creation(TaskClass::Build, &[], &claims, None, &risk);
+            assert_eq!(tier.tier, CheckingTier::Critical, "{claims:?}");
+            assert!(
+                tier.reasons.iter().any(|text| text == reason),
+                "{:?}",
+                tier.reasons
+            );
+            assert!(tier.raises.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_tier_at_creation_is_the_highest_class_and_a_classifier_never_lowers_it() {
+        let claim_sets = [
+            paths(&[]),
+            paths(&["README.md"]),
+            paths(&["src/lib.rs"]),
+            paths(&["crates/a/src/lib.rs", "crates/b/src/lib.rs"]),
+            paths(&["src/billing/mod.rs"]),
+        ];
+        for claims in &claim_sets {
+            for built_in in CLASSES {
+                for classifier in CLASSES {
+                    let tier = tier_at_creation(built_in, &[classifier], claims, None, &[]);
+                    let expected = decided_tier(built_in, claims, &[]).max(decided_tier(
+                        classifier,
+                        claims,
+                        &[],
+                    ));
+                    assert_eq!(
+                        tier.tier, expected,
+                        "{claims:?} {built_in:?} {classifier:?}"
+                    );
+                    assert!(tier.tier >= decided_tier(built_in, claims, &[]));
+                    assert!(!tier.reasons.is_empty());
+                }
+            }
+        }
+        let mechanical =
+            tier_at_creation(TaskClass::Build, &[TaskClass::Mechanical], &[], None, &[]);
+        assert_eq!(mechanical.tier, CheckingTier::Standard);
+    }
+
+    #[test]
+    fn the_playbook_floor_raises_a_tier_and_never_lowers_one() {
+        for class in CLASSES {
+            for floor in CheckingTier::ALL {
+                let claims = paths(&["src/lib.rs"]);
+                let tier = tier_at_creation(class, &[], &claims, Some(floor), &[]);
+                let decided = decided_tier(class, &claims, &[]);
+                assert_eq!(tier.tier, decided.max(floor), "{class:?} {floor:?}");
+                assert_eq!(
+                    tier.reasons.iter().any(|reason| reason.contains("floor")),
+                    floor > decided,
+                    "{:?}",
+                    tier.reasons
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tier_never_goes_down_and_records_every_raise() {
+        for start in CheckingTier::ALL {
+            for first in CheckingTier::ALL {
+                for second in CheckingTier::ALL {
+                    let mut tier = TaskTier {
+                        tier: start,
+                        reasons: vec!["start".into()],
+                        raises: Vec::new(),
+                    };
+                    for (gate, proposed) in [("gate-1", first), ("gate-2", second)] {
+                        let before = tier.tier;
+                        let raises = tier.raises.len();
+                        tier.raise(
+                            TierDecision {
+                                tier: proposed,
+                                reasons: vec![format!("{proposed:?} at {gate}")],
+                            },
+                            gate,
+                        );
+                        assert_eq!(tier.tier, before.max(proposed));
+                        assert_eq!(tier.raises.len(), raises + usize::from(proposed > before));
+                        if proposed > before {
+                            let raise = tier.raises.last().unwrap();
+                            assert_eq!((raise.from, raise.to), (before, proposed));
+                            assert_eq!(raise.gate_id, gate);
+                            assert_eq!(raise.reasons, [format!("{proposed:?} at {gate}")]);
+                        }
+                    }
+                    assert_eq!(tier.tier, start.max(first).max(second));
+                    assert_eq!(tier.reasons, ["start"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_highest_decision_keeps_each_reason_once() {
+        let claims = paths(&["src/auth/mod.rs"]);
+        let decision = decide_for_classes(
+            TaskClass::Build,
+            &[TaskClass::Mechanical, TaskClass::Build],
+            &claims,
+            0,
+            &[],
+        );
+        assert_eq!(decision.tier, CheckingTier::Critical);
+        assert_eq!(
+            decision.reasons,
+            ["risk path src/auth/mod.rs: sign-in or authentication"]
+        );
     }
 
     #[test]

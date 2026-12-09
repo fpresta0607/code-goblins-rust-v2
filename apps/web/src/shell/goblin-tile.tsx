@@ -1,5 +1,7 @@
+import { useMemo } from "react";
 import { projectOfChat } from "../chat-session";
 import { chatContext } from "../chat-usage";
+import type { DictationPane } from "../dictation";
 import { Icon } from "../Icon";
 import { Composer } from "../ui/composer";
 import { Goblin } from "../ui/goblin";
@@ -20,14 +22,15 @@ import { useComposerDictation } from "./use-composer-dictation";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode, openUsage, dictation } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage, dictation } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
   const projectId = projectOfChat(chat, projects);
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
-  const voice = useComposerDictation(dictation, { chatId: chat?.id, tileId, projectId, draft: session.draft, setDraft: session.setDraft });
+  const pane = useMemo<DictationPane>(() => ({ kind: "tile", tileId }), [tileId]);
+  const voice = useComposerDictation(dictation, { key: chat?.id, pane, projectId, draft: session.draft, setDraft: session.setDraft });
 
   if (!chat || !member) {
     return (
@@ -59,7 +62,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
           <div className={isPhone ? "dock-safe px-3" : "composer-dock"}>
             <Composer
               variant="dock"
-              mode={mode}
+              mode={away.mode}
               draft={session.draft}
               placeholder={placeholder}
               canSend={session.canSend}
@@ -67,7 +70,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               mention={mention}
               history={session.history}
               onDraftChange={session.setDraft}
-              onModeChange={setMode}
+              onModeSwitch={away.switchMode}
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
               onStop={onStop}

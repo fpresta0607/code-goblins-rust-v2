@@ -24,11 +24,11 @@ type PhoneHomeProps = {
 
 /** Home on a phone: one top bar, the greeting, the composer and the crew as faces. */
 export function PhoneHome({ session, slash, mention, voice, ceoState, blocker, connectionError, hasCeoConversation, onOpenCeo }: PhoneHomeProps) {
-  const { mode } = useShell();
+  const { away } = useShell();
   return (
     <>
       <PhoneTopBar name="Goblins" />
-      <div data-feature="home" className={joinClasses("grid min-h-0 flex-1 grid-cols-1 content-center-safe justify-items-center gap-4 overflow-auto px-4 pt-4 dock-safe", mode === "away" ? "wall-away-phone" : "wall-home-phone")}>
+      <div data-feature="home" className={joinClasses("grid min-h-0 flex-1 grid-cols-1 content-center-safe justify-items-center gap-4 overflow-auto px-4 pt-4 dock-safe", away.mode === "away" ? "wall-away-phone" : "wall-home-phone")}>
         <Goblin persona="ceo" state={ceoState} size="lg" isLive />
         <PixelHeading as="h1" size="xl" className="text-center">
           {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}

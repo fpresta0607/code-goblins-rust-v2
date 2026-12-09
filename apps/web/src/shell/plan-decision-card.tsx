@@ -1,14 +1,39 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { projectOfChat } from "../chat-session";
 import type { Decision } from "../decision-queue";
+import { FIELD_PANE } from "../dictation";
+import {
+  isTooLong,
+  NOTES_BOUNDARY_LINES,
+  notesBoundary,
+  phraseAnchor,
+  planComponents,
+  pointAt,
+  pointWords,
+  QUOTE_MAX_BYTES,
+  STAGES_COMPONENT,
+  type NoteAnchor,
+  type PlanNote,
+  type PlanReviewDraft,
+  type Point,
+} from "../plan-notes";
 import { CardPager } from "../ui/cards/card-pager";
-import { PlanReview, type PlanAnswer, type PlanNote } from "../ui/cards/plan-review";
-import { joinClasses } from "../ui/join-classes";
+import type { PlanAnswer } from "../ui/cards/plan-answer-line";
+import { PlanReview } from "../ui/cards/plan-review";
+import { PlanStage } from "../ui/cards/plan-stage";
+import { PlanText } from "../ui/cards/plan-text";
+import { StageGraph } from "../ui/stage-graph";
+import { stageLayers } from "../ui/stage-layers";
 import { errorMessage } from "../use-polled";
 import { DECLINE_NOTE_MAX_BYTES, type PortfolioProposal } from "../workspace-api";
+import { Artifact } from "./artifact";
 import { summarizeDecision } from "./decision-copy";
+import { DictationLine } from "./dictation-line";
 import type { DecisionPager } from "./decision-pager";
+import { PlanPicture } from "./plan-picture";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
+import { useComposerDictation } from "./use-composer-dictation";
 
 type PlanDecisionCardProps = {
   decision: Extract<Decision, { kind: "plan" }>;
@@ -16,15 +41,31 @@ type PlanDecisionCardProps = {
   failure: string;
 };
 
+const anchorKey = (anchor: NoteAnchor) => (anchor.kind === "part" ? `${anchor.component_id}/${anchor.part_id}` : anchor.component_id);
+
 export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardProps) {
-  const { api, decisions, crewSources } = useShell();
+  const { api, decisions, crewSources, ceoChat, projects, dictation } = useShell();
   const { proposal: summaryRow } = decision;
   const [proposal, setProposal] = useState<PortfolioProposal | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [notes, setNotes] = useState<readonly PlanNote[]>([]);
-  const [draft, setDraft] = useState("");
+  const { reviewDrafts } = decisions;
+  const [draftKey] = useState(() => `${decision.id}:${summaryRow.revision}`);
+  const [review, setReview] = useState<PlanReviewDraft>(() => reviewDrafts.get(draftKey) ?? { revision: summaryRow.revision, notes: [], pending: null, draft: "", refusal: null });
+  const { revision: shownRevision, notes, pending, draft, refusal } = review;
+  const [focusedId, setFocusedId] = useState<number | null>(null);
+  const [isPhraseTooLong, setIsPhraseTooLong] = useState(false);
   const [declineNote, setDeclineNote] = useState<string | null>(null);
-  const [target, setTarget] = useState(summaryRow.title);
+  const [fieldRequest, setFieldRequest] = useState(0);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const documentRef = useRef<HTMLDivElement>(null);
+  const voice = useComposerDictation(dictation, {
+    key: `plan-notes:${decision.id}`,
+    pane: FIELD_PANE,
+    projectId: projectOfChat(ceoChat, projects),
+    field: fieldRef,
+    draft: review.draft,
+    setDraft: (next) => setReview((current) => ({ ...current, draft: next })),
+  });
 
   useEffect(() => {
     let isCurrent = true;
@@ -41,16 +82,64 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
     };
   }, [api, summaryRow.id]);
 
+  useEffect(() => {
+    if (fieldRequest > 0) fieldRef.current?.focus();
+  }, [fieldRequest]);
+
+  useEffect(() => {
+    reviewDrafts.set(draftKey, review);
+  }, [reviewDrafts, draftKey, review]);
+
+  const stages = useMemo(
+    () =>
+      proposal?.spec.nodes.map((node) => ({
+        id: node.id,
+        dependsOn: node.depends_on ?? [],
+        title: node.task.title,
+        projectId: node.task.project_id,
+        components: planComponents(node.id, node.task.instruction),
+      })) ?? [],
+    [proposal],
+  );
   const projectName = (projectId: string) => crewSources.projects.find((project) => project.id === projectId)?.name ?? projectId;
   const summary = summarizeDecision(decision, crewSources);
-  const sendNotes = async () => {
-    const lines = notes.map((note) => `- ${note.target}: ${note.text}`);
-    const wasSent = await decisions.sendPlanNotes(decision.id, summaryRow, [`Notes on the plan "${summaryRow.title}":`, ...lines].join("\n"));
-    if (wasSent) setNotes([]);
+  const answer: PlanAnswer | undefined =
+    summaryRow.state === "pending"
+      ? undefined
+      : summaryRow.state === "revising"
+        ? { state: "revising", proposer: summary.persona === "ceo" ? "CEO" : "goblin" }
+        : { state: summaryRow.state, note: summaryRow.note };
+  const boundary = notesBoundary(shownRevision, summaryRow.revision, refusal);
+  const canPick = !answer && boundary === null && proposal !== null;
+  const marked = notes.find((note) => note.id === focusedId)?.anchor ?? (canPick ? pending?.anchor : null) ?? null;
+  const isDeclineTooLong = declineNote !== null && isTooLong(declineNote.trim(), DECLINE_NOTE_MAX_BYTES);
+  const notice = failure || (isDeclineTooLong ? "That note is too long to send with a decline" : "") || (isPhraseTooLong ? "That phrase is too long" : "");
+
+  const changeNotes = (update: (current: readonly PlanNote[]) => readonly PlanNote[]) => setReview((current) => ({ ...current, notes: update(current.notes) }));
+  const takeNote = () => setFieldRequest((count) => count + 1);
+  const pick = (anchor: NoteAnchor, target: string) => {
+    setIsPhraseTooLong(false);
+    setReview((current) => ({ ...current, pending: { anchor, target } }));
   };
-  const answer: PlanAnswer | undefined = summaryRow.state === "pending" ? undefined : { state: summaryRow.state, note: summaryRow.note };
-  const isNoteTooLong = declineNote !== null && new TextEncoder().encode(declineNote.trim()).length > DECLINE_NOTE_MAX_BYTES;
-  const notice = failure || (isNoteTooLong ? "That note is too long to send with a decline" : "");
+  const pickPhrase = (componentId: string, text: string, start: number, end: number) => {
+    const anchor = phraseAnchor(componentId, text, start, end);
+    if (!anchor) return;
+    if (isTooLong(anchor.quote, QUOTE_MAX_BYTES)) setIsPhraseTooLong(true);
+    else pick(anchor, `“${anchor.quote}”`);
+  };
+  const pickPoint = (componentId: string, title: string, point: Point) => {
+    const anchor = pointAt(componentId, point.x, point.y);
+    pick(anchor, `${title}, ${pointWords(anchor.x, anchor.y)}`);
+  };
+  const show = (id: number) => {
+    const note = notes.find((candidate) => candidate.id === id);
+    if (note) documentRef.current?.querySelector(`[data-anchor="${CSS.escape(anchorKey(note.anchor))}"]`)?.scrollIntoView({ block: "nearest" });
+  };
+  const send = async () => {
+    if (shownRevision === undefined) return;
+    const outcome = await decisions.revisePlan(decision.id, summaryRow, shownRevision, notes);
+    if (outcome === "unserved" || outcome === "changed") setReview((current) => ({ ...current, refusal: outcome }));
+  };
 
   return (
     <div data-feature="plan-card" className="flex h-full min-h-0 flex-col">
@@ -66,49 +155,101 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
           asker={summary.persona === "ceo" ? "The CEO proposes this plan" : "A goblin proposes this plan"}
           title={summaryRow.title}
           document={
-            <>
+            <div ref={documentRef} className="grid gap-4">
               {!proposal && <StatusLine text={loadError || "Opening the plan"} tone={loadError ? "danger" : "muted"} />}
               {proposal && (
-                <ol className="grid gap-1">
-                  {proposal.spec.nodes.map((node) => (
-                    <li key={node.id}>
-                      <button
-                        type="button"
-                        aria-pressed={target === node.task.title}
-                        onClick={() => setTarget(node.task.title)}
-                        className={joinClasses(
-                          "grid w-full gap-1 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
-                          target === node.task.title && "bg-tint",
-                        )}
-                      >
-                        <span className="font-semibold">{node.task.title}</span>
-                        <span className="text-xs text-muted">{projectName(node.task.project_id)}</span>
-                        <span className="text-sm">{node.task.instruction}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ol>
+                <StageGraph
+                  rows={stageLayers(stages)}
+                  direction="down"
+                  renderStage={(stage) => (
+                    <div data-anchor={`${STAGES_COMPONENT}/${stage.id}`}>
+                      <PlanStage
+                        title={stage.title}
+                        detail={projectName(stage.projectId)}
+                        isMarked={marked?.kind === "part" && marked.part_id === stage.id}
+                        onTakeNote={
+                          canPick
+                            ? () => {
+                                pick({ kind: "part", component_id: STAGES_COMPONENT, part_id: stage.id }, stage.title);
+                                takeNote();
+                              }
+                            : undefined
+                        }
+                      />
+                    </div>
+                  )}
+                />
               )}
-            </>
+              {stages.map((stage) => (
+                <section key={stage.id} aria-label={stage.title} className="grid gap-2">
+                  <h4 className="font-semibold">{stage.title}</h4>
+                  {stage.components.map((component) => (
+                    <div key={component.id} data-anchor={component.id}>
+                      {component.kind === "text" && (
+                        <PlanText
+                          label={`${stage.title} instruction`}
+                          text={component.text}
+                          mark={marked?.kind === "phrase" && marked.component_id === component.id ? marked : null}
+                          onPick={canPick ? (start, end) => pickPhrase(component.id, component.text, start, end) : undefined}
+                          onTakeNote={canPick ? takeNote : undefined}
+                        />
+                      )}
+                      {component.kind === "picture" && (
+                        <PlanPicture
+                          projectId={stage.projectId}
+                          picture={component.picture}
+                          point={marked?.kind === "point" && marked.component_id === component.id ? marked : null}
+                          onPlace={canPick ? (point) => pickPoint(component.id, component.picture.title, point) : undefined}
+                          onTakeNote={canPick ? takeNote : undefined}
+                        />
+                      )}
+                      {component.kind === "widget" && <Artifact widget={component.widget} />}
+                    </div>
+                  ))}
+                </section>
+              ))}
+            </div>
           }
-          notes={notes}
-          draft={draft}
+          notes={{
+            isServed: boundary !== "unserved",
+            items: notes,
+            target: pending?.target ?? null,
+            draft,
+            fieldRef,
+            onDraftChange: (next) => setReview((current) => ({ ...current, draft: next })),
+            onAdd: () =>
+              setReview((current) =>
+                current.pending
+                  ? {
+                      ...current,
+                      notes: [...current.notes, { id: (current.notes.at(-1)?.id ?? 0) + 1, anchor: current.pending.anchor, target: current.pending.target, text: current.draft.trim() }],
+                      draft: "",
+                    }
+                  : current,
+              ),
+            onDictate: voice.onDictate,
+            dictationPhase: voice.phase,
+            dictationLine: <DictationLine voice={voice} />,
+            onFocus: setFocusedId,
+            onShow: show,
+            onEdit: (id, text) => changeNotes((current) => current.map((note) => (note.id === id ? { ...note, text } : note))),
+            onRemove: (id) => {
+              changeNotes((current) => current.filter((note) => note.id !== id));
+              setFocusedId(null);
+            },
+            onSend: () => void send(),
+          }}
+          boundary={boundary ? NOTES_BOUNDARY_LINES[boundary] : undefined}
           isBusy={decisions.busyId !== null || !proposal}
           answer={answer}
           decline={{
             note: declineNote,
             onNoteChange: setDeclineNote,
             onConfirm: () => {
-              if (declineNote !== null && !isNoteTooLong) void decisions.declinePlan(decision.id, summaryRow, declineNote);
+              if (declineNote !== null && !isDeclineTooLong) void decisions.declinePlan(decision.id, summaryRow, declineNote);
             },
           }}
-          onDraftChange={setDraft}
-          onAddNote={() => {
-            setNotes((current) => [...current, { target, text: draft.trim() }]);
-            setDraft("");
-          }}
           onApprove={() => void decisions.approvePlan(decision.id, summaryRow)}
-          onSendNotes={() => void sendNotes()}
         />
       </div>
     </div>

@@ -126,8 +126,9 @@
   --pane-list-width: 320px;
   --route-width: 340px;
   --setup-width: 520px;
+  --panel-width: 640px;
+  --panel-scrim: color-mix(in srgb, var(--color-sunk) 72%, transparent);
   --launcher-width: 440px;
-  --diagram-width: 520px;
   --chat-min-width: 320px;
   --chat-tiled-min-width: 300px;
   --scene-art-width: 1100px;
