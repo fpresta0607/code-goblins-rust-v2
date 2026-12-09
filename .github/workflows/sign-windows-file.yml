@@ -15,6 +15,13 @@ on:
       signed-artifact:
         type: string
         required: true
+    secrets:
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_SUBSCRIPTION_ID:
+        required: false
     outputs:
       sha256:
         value: ${{ jobs.sign.outputs.sha256 }}

@@ -394,6 +394,10 @@ jobs:
     permissions:
       id-token: write
     uses: ./.github/workflows/sign-windows-file.yml
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
     with:
       artifact: windows-program
       file: goblins-desktop.exe
@@ -592,6 +596,10 @@ jobs:
     permissions:
       id-token: write
     uses: ./.github/workflows/sign-windows-file.yml
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
     with:
       artifact: windows-installer-unsigned
       file: Code-Goblins_${{ needs.gate.outputs.version }}_x64.msi
