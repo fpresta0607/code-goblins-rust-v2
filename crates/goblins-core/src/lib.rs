@@ -6,6 +6,7 @@ mod ceo_playbook;
 pub mod ceo_wake;
 pub mod child_process;
 pub mod controller;
+pub mod decided_by;
 pub mod decision_model;
 pub mod delivery_policy;
 pub mod environment;

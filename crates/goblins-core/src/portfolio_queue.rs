@@ -2,6 +2,7 @@
 //! durable before dispatch, and its task is created under the claim's own ID.
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
+    decided_by::{self, Client, Decision},
     projects::validate_id,
     state::{Result, Schema, StateError, StateStore},
     tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
@@ -154,6 +155,7 @@ pub struct PlanProposal {
     pub spec: PlanSpec,
     #[serde(flatten)]
     pub status: ProposalStatus,
+    pub decided_by: Option<Client>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -203,6 +205,7 @@ pub struct ProposalSummary {
     pub project_ids: BTreeSet<String>,
     #[serde(flatten)]
     pub status: ProposalStatus,
+    pub decided_by: Option<Client>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -483,7 +486,7 @@ fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> 
 
 const PROPOSAL_ROWS: &str = "SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposals_v1 p LEFT JOIN portfolio_proposal_resolutions_v1 r ON r.proposal_id=p.id";
 
-fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
+fn read_proposal(db: &Connection, row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
     let stored: StoredProposal = serde_json::from_str(&row.get::<_, String>(0)?)?;
     let decision: Option<String> = row.get(1)?;
     let status = match (decision.as_deref(), row.get::<_, Option<i64>>(3)?) {
@@ -495,19 +498,21 @@ fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
         },
         _ => return Err(invalid("stored proposal resolution is invalid")),
     };
+    let decided_by = decided_by::read(db, Decision::Proposal, &[&stored.id])?;
     Ok(PlanProposal {
         id: stored.id,
         chat_id: stored.chat_id,
         created_at_ms: stored.created_at_ms,
         spec: stored.spec,
         status,
+        decided_by,
     })
 }
 
 pub(crate) fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProposal>> {
     let mut statement = db.prepare(&format!("{PROPOSAL_ROWS} WHERE p.id=?1"))?;
     let mut rows = statement.query([id])?;
-    rows.next()?.map(read_proposal).transpose()
+    rows.next()?.map(|row| read_proposal(db, row)).transpose()
 }
 
 pub(crate) fn resolve_in(
@@ -623,6 +628,7 @@ impl PortfolioQueue {
                     created_at_ms: stored.created_at_ms,
                     spec: stored.spec,
                     status: ProposalStatus::Pending,
+                    decided_by: None,
                 })
             })
             .await
@@ -631,7 +637,12 @@ impl PortfolioQueue {
     /// The owner's answer to a stored proposal. Approval admits exactly the
     /// stored plan in the transaction that records the answer; a decline admits
     /// nothing. An identical repeat returns the recorded outcome.
-    pub async fn resolve(&self, id: String, decision: ProposalDecision) -> Result<ProposalOutcome> {
+    pub async fn resolve(
+        &self,
+        id: String,
+        decision: ProposalDecision,
+        client: Client,
+    ) -> Result<ProposalOutcome> {
         if let ProposalDecision::Decline { note: Some(note) } = &decision
             && (note.trim().is_empty()
                 || note.len() > MAX_DECLINE_NOTE_BYTES
@@ -647,8 +658,10 @@ impl PortfolioQueue {
                 crate::away::require_readable(&tx)?;
                 let was_pending = load_proposal(&tx, &id)?
                     .is_some_and(|proposal| proposal.status == ProposalStatus::Pending);
-                let outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
+                let mut outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
                 if was_pending {
+                    decided_by::record(&tx, Decision::Proposal, &[&id], &client, clock.now_ms())?;
+                    outcome.proposal.decided_by = Some(client);
                     crate::away::record_act(
                         &tx,
                         &crate::away::Act::ResolvedProposal {
@@ -685,7 +698,7 @@ impl PortfolioQueue {
                 let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
                 while let Some(row) = rows.next()? {
-                    let proposal = read_proposal(row)?;
+                    let proposal = read_proposal(db, row)?;
                     if routed_to_ceo.contains(&(String::new(), proposal.id.clone())) {
                         continue;
                     }
@@ -703,6 +716,7 @@ impl PortfolioQueue {
                             .filter_map(|node| node.task["project_id"].as_str().map(str::to_owned))
                             .collect(),
                         status: proposal.status,
+                        decided_by: proposal.decided_by,
                     });
                 }
                 proposals

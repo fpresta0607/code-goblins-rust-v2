@@ -24,6 +24,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
+    decided_by::{self, Client, Decision},
     gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
@@ -472,10 +473,23 @@ async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
 async fn decide_acp_permission(
     State(c): State<Control>,
     Path((id, turn, request)): Path<(String, String, String)>,
+    Extension(client): Extension<Client>,
     Json(decision): Json<goblins_core::harness::PermissionDecision>,
 ) -> ApiResult<Json<Value>> {
+    let decision = c
+        .app
+        .chats
+        .decide_permission(&id, &turn, &request, decision, client)
+        .await?;
+    let decided_by = decided_by::recorded(
+        &c.sessions.store,
+        Decision::Permission,
+        &[&id, &turn, &request],
+    )
+    .await?;
     Ok(Json(json!({
-        "decision":c.app.chats.decide_permission(&id,&turn,&request,decision).await?,
+        "decision":decision,
+        "decided_by":decided_by,
         "provider_execution_confirmed":false
     })))
 }
@@ -612,6 +626,7 @@ async fn portfolio_proposal(
 async fn approve_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
+    Extension(client): Extension<Client>,
 ) -> ApiResult<Json<Value>> {
     let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
     if proposal.status == ProposalStatus::Pending {
@@ -620,7 +635,7 @@ async fn approve_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Approve)
+            .resolve(id, ProposalDecision::Approve, client)
             .await?,
     )?))
 }
@@ -633,12 +648,13 @@ struct DeclineProposal {
 async fn decline_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
+    Extension(client): Extension<Client>,
     Json(r): Json<DeclineProposal>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Decline { note: r.note })
+            .resolve(id, ProposalDecision::Decline { note: r.note }, client)
             .await?,
     )?))
 }
@@ -883,10 +899,11 @@ async fn ask_question(
 async fn answer_question(
     State(c): State<Control>,
     Path((project, id)): Path<(String, String)>,
+    Extension(client): Extension<Client>,
     Json(answer): Json<goblins_core::questions::Answer>,
 ) -> ApiResult<Json<Value>> {
-    c.app.questions.answer(project, id, answer).await?;
-    Ok(Json(json!({"recorded":true})))
+    let decided_by = c.app.questions.answer(project, id, answer, client).await?;
+    Ok(Json(json!({"recorded":true,"decided_by":decided_by})))
 }
 
 async fn projects(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -1287,7 +1304,7 @@ async fn approvals(State(c): State<Control>) -> ApiResult<Json<Value>> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Decision {
+struct ApprovalDecision {
     project_id: String,
     server_id: String,
     approve: bool,
@@ -1295,14 +1312,24 @@ struct Decision {
 async fn decide(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(r): Json<Decision>,
+    Extension(client): Extension<Client>,
+    Json(r): Json<ApprovalDecision>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(
+    let mut decided = serde_json::to_value(
         c.app
             .mcp
-            .decide(&r.project_id, &r.server_id, &id, r.approve)
+            .decide(&r.project_id, &r.server_id, &id, r.approve, client)
             .await?,
-    )?))
+    )?;
+    decided["decided_by"] = serde_json::to_value(
+        decided_by::recorded(
+            &c.sessions.store,
+            Decision::Approval,
+            &[&r.project_id, &r.server_id, &id],
+        )
+        .await?,
+    )?;
+    Ok(Json(decided))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

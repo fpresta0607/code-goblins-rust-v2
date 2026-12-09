@@ -472,8 +472,11 @@ async fn answer(
         Ok(_) => return error(StatusCode::FORBIDDEN, "project is no longer active"),
         Err(_) => return internal(),
     }
-    match c.app.questions.answer(project, id, answer).await {
-        Ok(()) => Json(json!({"recorded":true})).into_response(),
+    let client = goblins_core::decided_by::Client::Phone {
+        device_id: device.id.clone(),
+    };
+    match c.app.questions.answer(project, id, answer, client).await {
+        Ok(_) => Json(json!({"recorded":true})).into_response(),
         Err(_) => error(
             StatusCode::CONFLICT,
             "decision rejected; refresh the current card",

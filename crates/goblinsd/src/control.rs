@@ -98,10 +98,13 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::phone_api::routes())
 }
 
-async fn guard(State(control): State<Control>, request: Request, next: Next) -> Response {
+async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
     let mut response = if let Some(response) = authorize(&control, &request) {
         response
     } else {
+        request
+            .extensions_mut()
+            .insert(goblins_core::decided_by::Client::Desktop);
         next.run(request).await
     };
     response

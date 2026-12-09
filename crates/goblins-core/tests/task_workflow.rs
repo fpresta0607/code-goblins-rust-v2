@@ -1204,7 +1204,13 @@ async fn pending_tool_approval_stops_completed_worker_until_explicit_resolution_
     );
     fixture
         .mcp
-        .decide(&project_id, "approval-server", "pending-change", false)
+        .decide(
+            &project_id,
+            "approval-server",
+            "pending-change",
+            false,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     let task = fixture

@@ -1094,6 +1094,7 @@ impl ChatService {
         turn_id: &str,
         request_id: &str,
         decision: super::PermissionDecision,
+        client: crate::decided_by::Client,
     ) -> Result<super::PermissionDecision> {
         self.store
             .call(|db, _| crate::away::require_readable(db))
@@ -1122,6 +1123,13 @@ impl ChatService {
         let answered =
             super::permission::answer(&turn.directory, turn_id, request_id, decision, active)?;
         if is_new {
+            crate::decided_by::record_once(
+                &self.store,
+                crate::decided_by::Decision::Permission,
+                &[chat_id, turn_id, request_id],
+                client,
+            )
+            .await?;
             let act = crate::away::Act::AnsweredPermission {
                 chat_id: chat_id.to_owned(),
                 turn_id: turn_id.to_owned(),

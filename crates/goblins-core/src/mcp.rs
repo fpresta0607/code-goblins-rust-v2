@@ -258,6 +258,7 @@ impl McpService {
         server_id: &str,
         operation_id: &str,
         approve: bool,
+        client: crate::decided_by::Client,
     ) -> Result<McpCallRecord> {
         self.store
             .call(|db, _| crate::away::require_readable(db))
@@ -292,19 +293,35 @@ impl McpService {
             stored.record.state = "denied".into();
             stored.arguments.clear();
             self.save(&stored).await?;
+            crate::decided_by::record_once(
+                &self.store,
+                crate::decided_by::Decision::Approval,
+                &[project_id, server_id, operation_id],
+                client,
+            )
+            .await?;
             return Ok(stored.record);
         }
-        self.call(
-            server_id,
-            &stored.record.tool,
-            McpCallRequest {
-                project_id: project_id.into(),
-                operation_id: operation_id.into(),
-                arguments: stored.arguments,
-                approved: true,
-            },
+        let record = self
+            .call(
+                server_id,
+                &stored.record.tool,
+                McpCallRequest {
+                    project_id: project_id.into(),
+                    operation_id: operation_id.into(),
+                    arguments: stored.arguments,
+                    approved: true,
+                },
+            )
+            .await?;
+        crate::decided_by::record_once(
+            &self.store,
+            crate::decided_by::Decision::Approval,
+            &[project_id, server_id, operation_id],
+            client,
         )
-        .await
+        .await?;
+        Ok(record)
     }
     pub async fn has_unresolved_effects(&self, project_id: &str) -> Result<bool> {
         let project = project_id.to_owned();

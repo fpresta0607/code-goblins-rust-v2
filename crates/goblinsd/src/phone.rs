@@ -9,7 +9,9 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::StreamExt;
-use goblins_core::{phone::PhoneSettings, phone_devices::PhoneDevice, state::SystemClock};
+use goblins_core::{
+    decided_by::Client, phone::PhoneSettings, phone_devices::PhoneDevice, state::SystemClock,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -384,6 +386,9 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         return next.run(request).await;
     };
     let ended = app.phone_sessions.handle(&device.id);
+    request.extensions_mut().insert(Client::Phone {
+        device_id: device.id.clone(),
+    });
     request.extensions_mut().insert(PhoneCaller(device));
     let response = next.run(request).await;
     let is_stream = response

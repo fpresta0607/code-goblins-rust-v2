@@ -1083,6 +1083,22 @@ async fn revoking_a_device_closes_its_terminal_and_stream_within_a_second() {
     );
     let ticket = json_of(&ticket)["ticket"].as_str().unwrap().to_owned();
     let nonce = format!("{}==", &uuid::Uuid::new_v4().simple().to_string()[..22]);
+    let protocols = format!("goblins-terminal, ticket.{ticket}");
+    let (without_origin, _, _) = f
+        .phone(
+            "GET",
+            "/v2/sessions/shell/terminal/ws",
+            &[
+                ("Connection", "Upgrade"),
+                ("Upgrade", "websocket"),
+                ("Sec-WebSocket-Version", "13"),
+                ("Sec-WebSocket-Key", nonce.as_str()),
+                ("Sec-WebSocket-Protocol", protocols.as_str()),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(without_origin, StatusCode::FORBIDDEN);
     let mut terminal = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
@@ -1226,5 +1242,222 @@ async fn no_phone_response_carries_the_owner_token() {
     );
     assert_eq!(launched, StatusCode::FORBIDDEN);
     assert_eq!(forgotten, StatusCode::OK);
+    f.application.phone.stop().await;
+}
+
+impl Fixture {
+    async fn register_project(&self) {
+        let (status, reply) = self
+            .owner(
+                "POST",
+                "/v2/projects",
+                Some(
+                    json!({"id":"project","name":"Project","cwd":self.root.path().join("project")}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+
+    async fn assign_ceo(&self) {
+        let (_, catalog) = self.owner("GET", "/v2/catalog", None).await;
+        let profile = json!({"id":"ceo","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+        for (path, body) in [
+            (
+                "/v2/catalog",
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+            (
+                "/v2/chats",
+                json!({"id":"ceo","project_id":"project","selection":{"mode":"explicit","profile_id":"ceo"}}),
+            ),
+            (
+                "/v2/portfolio/ceo",
+                json!({"project_id":"project","chat_id":"ceo"}),
+            ),
+            (
+                "/v2/chats/ceo/turns",
+                json!({"id":"owner-hello","text":"Watch the board."}),
+            ),
+        ] {
+            let (status, reply) = self.owner("POST", path, Some(body)).await;
+            assert!(status.is_success(), "{path}: {status} {reply}");
+        }
+    }
+
+    async fn ceo_asks(&self, request: &str) -> (StatusCode, Value) {
+        let descriptor: Value = serde_json::from_slice(
+            &fs::read(self.root.path().join("state/bridges/ceo/bridge.json")).unwrap(),
+        )
+        .unwrap();
+        let capability = descriptor["capability_token"].as_str().unwrap();
+        let body = json!({"name":"goblins_ask_owner","arguments":{"id":request,"prompt":"Ship the release?","choices":["Yes","No"],"recommended":0}});
+        let response = self
+            .owner
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v2/agent/tools/call")
+                    .header("Host", OWNER_ADDRESS)
+                    .header("Origin", OWNER_ORIGIN)
+                    .header("Authorization", format!("Bearer {capability}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, json_of(&bytes))
+    }
+
+    async fn wakes_naming(&self, text: &str) -> usize {
+        let chat = self.application.chats.status("ceo").await.unwrap();
+        let turns = chat.turns.into_iter().map(|turn| (turn.id, turn.text));
+        let queued = chat
+            .message_queue
+            .into_iter()
+            .map(|message| (message.id, message.text));
+        turns
+            .chain(queued)
+            .filter(|(id, wake)| {
+                id.starts_with(goblins_core::ceo_wake::WAKE_ID_PREFIX) && wake.contains(text)
+            })
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let (status, asked) = f
+        .owner(
+            "POST",
+            "/v2/questions",
+            Some(json!({"project_id":"project","id":"ship","prompt":"Ship it?","choices":["Yes","No"],"recommended":0})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let answer = "/v2/projects/project/questions/ship/answer";
+    let phone_client = json!({"client": "phone", "device_id": phone.id});
+
+    let (on_phone, _, phone_reply) = f
+        .phone(
+            "POST",
+            answer,
+            &phone.credential(),
+            Some(json!({"kind":"choice","index":0})),
+        )
+        .await;
+    let (different, different_reply) = f
+        .owner("POST", answer, Some(json!({"kind":"choice","index":1})))
+        .await;
+    let (same, same_reply) = f
+        .owner("POST", answer, Some(json!({"kind":"choice","index":0})))
+        .await;
+    let (_, cards) = f.owner("GET", "/v2/questions", None).await;
+
+    assert_eq!(
+        on_phone,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&phone_reply)
+    );
+    assert_eq!(json_of(&phone_reply)["decided_by"], phone_client);
+    assert_eq!(different, StatusCode::BAD_REQUEST, "{different_reply}");
+    assert!(
+        different_reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("another decision was already recorded")
+    );
+    assert_eq!(same, StatusCode::OK, "{same_reply}");
+    assert_eq!(same_reply["decided_by"], phone_client);
+    let card = &cards["questions"][0];
+    assert_eq!(card["answer"], json!({"kind":"choice","index":0}));
+    assert_eq!(card["decided_by"], phone_client);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    f.assign_ceo().await;
+    let (status, asked) = f.ceo_asks("ship-it").await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    f.application.tick().await.unwrap();
+    let (_, cards) = f.owner("GET", "/v2/questions", None).await;
+    let card = cards["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["prompt"] == "Ship the release?")
+        .unwrap()
+        .clone();
+    let answer = format!(
+        "/v2/projects/{}/questions/{}/answer",
+        card["project_id"].as_str().unwrap(),
+        card["id"].as_str().unwrap()
+    );
+    let told = "The owner answered your question ship-it.";
+
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        replies.push(
+            f.phone(
+                "POST",
+                &answer,
+                &phone.credential(),
+                Some(json!({"kind":"choice","index":0})),
+            )
+            .await
+            .0,
+        );
+    }
+    for _ in 0..3 {
+        f.application.tick().await.unwrap();
+    }
+    let woken = f.wakes_naming(told).await;
+    replies.push(
+        f.phone(
+            "POST",
+            &answer,
+            &phone.credential(),
+            Some(json!({"kind":"choice","index":0})),
+        )
+        .await
+        .0,
+    );
+    for _ in 0..3 {
+        f.application.tick().await.unwrap();
+    }
+    let woken_after_another_repeat = f.wakes_naming(told).await;
+    let (_, after) = f.owner("GET", "/v2/questions", None).await;
+    let answered = after["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|answered| answered["id"] == card["id"])
+        .unwrap()
+        .clone();
+
+    assert!(
+        replies.iter().all(|status| *status == StatusCode::OK),
+        "{replies:?}"
+    );
+    assert_eq!(woken, 1);
+    assert_eq!(woken_after_another_repeat, 1);
+    assert_eq!(
+        answered["decided_by"],
+        json!({"client":"phone","device_id":phone.id})
+    );
     f.application.phone.stop().await;
 }
