@@ -109,6 +109,10 @@
   --spacing-launcher: var(--launcher-width);
   --spacing-measure: var(--measure);
   --spacing-shot: var(--shot-width);
+  --spacing-phone: var(--phone-width);
+  --spacing-diagram: var(--diagram-width);
+  --spacing-diagram-min: var(--diagram-min-width);
+  --spacing-crew-step: var(--crew-step-height);
   --spacing-browser-page: var(--browser-page-min-height);
   --spacing-bars: var(--bars-width);
   --spacing-scene: var(--scene-height);

@@ -1,13 +1,18 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { TURN_WINDOW, windowTurns } from "../chat-session";
+import type { Show } from "../shows-api";
 import { IconButton } from "../ui/icon-button";
 import { joinClasses } from "../ui/join-classes";
 import { FoldLine } from "../ui/stream/fold-line";
 import { Stream } from "../ui/stream/stream";
 import type { Chat } from "../workspace-api";
+import { ShowView } from "./show-view";
+import { placeShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TurnStream } from "./turn-stream";
 import { useFollowScroll } from "./use-follow-scroll";
+
+const NO_SHOWS: readonly Show[] = [];
 
 type SessionStreamProps = {
   chat: Chat;
@@ -15,14 +20,17 @@ type SessionStreamProps = {
   isDense?: boolean;
   isCentered?: boolean;
   pointsToCards?: boolean;
+  shows?: readonly Show[];
+  onAskAboutShow?: (text: string) => void;
   trailing?: ReactNode;
   onPickChoice?: (option: string) => void;
 };
 
 /** The one stream renderer: the CEO's conversation and every goblin's session. */
-export function SessionStream({ chat, emptyText, isDense = false, isCentered = false, pointsToCards = true, trailing, onPickChoice }: SessionStreamProps) {
+export function SessionStream({ chat, emptyText, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, onAskAboutShow, trailing, onPickChoice }: SessionStreamProps) {
   const [windowSize, setWindowSize] = useState(TURN_WINDOW);
   const { visible, earlierCount } = windowTurns(chat.turns, windowSize);
+  const placement = useMemo(() => placeShows(chat.turns, shows), [chat.turns, shows]);
   const { scrollerRef, contentRef, isFollowing, onScroll, jumpToLatest } = useFollowScroll();
   return (
     <div className="relative h-full min-h-0">
@@ -31,9 +39,16 @@ export function SessionStream({ chat, emptyText, isDense = false, isCentered = f
           <Stream isDense={isDense}>
             {earlierCount > 0 && <FoldLine icon="arrow-up" label={`${earlierCount} earlier turns`} onClick={() => setWindowSize((current) => current + TURN_WINDOW)} />}
             {chat.turns.length === 0 && <StatusLine text={emptyText} />}
-            {visible.map((turn) => (
-              <TurnStream key={turn.id} chatId={chat.id} turn={turn} pointsToCards={pointsToCards} onPickChoice={onPickChoice} />
-            ))}
+            {earlierCount === 0 && placement.leading.map((show) => <ShowView key={show.seq} show={show} onAsk={onAskAboutShow} />)}
+            {visible.map((turn) => {
+              const after = placement.afterTurn.get(turn.id);
+              return (
+                <Fragment key={turn.id}>
+                  <TurnStream chatId={chat.id} turn={turn} pointsToCards={pointsToCards} onPickChoice={onPickChoice} />
+                  {after?.map((show) => <ShowView key={show.seq} show={show} onAsk={onAskAboutShow} />)}
+                </Fragment>
+              );
+            })}
             {trailing}
           </Stream>
         </div>

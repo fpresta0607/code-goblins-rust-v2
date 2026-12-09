@@ -81,7 +81,7 @@ export function CardsSection() {
 
       <GalleryGroup title="The return report panel: three things need you, one decision already changed and one change refused; and a quiet stretch after a reset">
         <div className="grid grid-cols-2 items-start gap-6">
-          <AwayReportFixture label="Return report: needs you" needsYou={AWAY_NEEDS} failure={{ seq: 5, message: "this decision was already changed with other words" }} />
+          <AwayReportFixture label="Return report: needs you" needsYou={AWAY_NEEDS} failure={{ seq: 5, message: "this decision was already changed with other words" }} heldShows={6} />
           <AwayReportFixture label="Return report: nothing needs you" needsYou={[]} problems={AWAY_PROBLEMS} />
         </div>
       </GalleryGroup>

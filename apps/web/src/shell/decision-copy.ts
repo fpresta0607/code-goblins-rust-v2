@@ -1,7 +1,21 @@
-import type { Decision } from "../decision-queue.ts";
+import { questionCopy, type Decision } from "../decision-queue.ts";
+import { toWords } from "../stream-items.ts";
 import { memberForChat, type CrewSources } from "./crew-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
+
+export function askedLine(decision: Decision): string {
+  switch (decision.kind) {
+    case "question":
+      return questionCopy(decision.question.prompt).question;
+    case "permission":
+      return `Run ${decision.permission.title}`;
+    case "approval":
+      return toWords(decision.approval.tool);
+    case "plan":
+      return `Plan: ${decision.proposal.title}`;
+  }
+}
 
 /** Who a card is from and what it wants, from what the controller reports.
  * A question carries no asker, so it is named for its project and wears the neutral goblin. */

@@ -142,6 +142,11 @@ test("the report keeps how long Away lasted", () => {
   assert.equal(reportView(REPORT, NAMES).duration, "3h 12m");
 });
 
+test("the report counts the shows Away held back, and says nothing of them when the engine does not", () => {
+  assert.equal(reportView({ ...REPORT, shows_withheld: 4 }, NAMES).heldShows, 4);
+  assert.equal(reportView(REPORT, NAMES).heldShows, null);
+});
+
 test("each decision wears the CEO's portrait, says what was chosen and for whom, and carries what was weighed", () => {
   const { decisions } = reportView(REPORT, NAMES);
   assert.deepEqual(

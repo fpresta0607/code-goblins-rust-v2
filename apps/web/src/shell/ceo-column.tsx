@@ -1,17 +1,19 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { joinClasses } from "../ui/join-classes";
-import { Keycap } from "../ui/keycap";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
+import { askedLine } from "./decision-copy";
 import { DictationLine } from "./dictation-line";
 import { FirstRun } from "./first-run";
 import type { HomeBlocker } from "./home-composer";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
+import { areShowsHeld, chatShows } from "./shows-model";
 import { StatusLine } from "./status-line";
+import { StreamNote } from "./stream-note";
 import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
 import type { ComposerVoice } from "./use-composer-dictation";
@@ -29,8 +31,9 @@ type CeoColumnProps = {
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
 export function CeoColumn({ chat, session, slash, mention, voice, blocker, connectionError, focusRevision }: CeoColumnProps) {
-  const { away, waitingCount, openCommandCenter, isPhone, tiles, tour, moveTour } = useShell();
+  const { away, decisions, isPhone, tiles, tour, moveTour, shows } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
+  const shown = useMemo(() => chatShows(shows, areShowsHeld(away.mode)), [shows, away.mode]);
   useEffect(() => {
     if (!isPhone) dockRef.current?.querySelector("textarea")?.focus();
   }, [focusRevision, isPhone]);
@@ -53,6 +56,11 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
         emptyText="No messages yet"
         isCentered={isCentered}
         pointsToCards={false}
+        shows={shown}
+        onAskAboutShow={(text) => {
+          session.setDraft(session.draft ? `${session.draft}\n${text}` : text);
+          dockRef.current?.querySelector("textarea")?.focus();
+        }}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
         trailing={
           <>
@@ -65,13 +73,9 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
                 onCancel={() => session.actOnQueued(message, "cancel")}
               />
             ))}
-            {waitingCount > 0 && (
-              <div>
-                <Keycap icon="inbox" count={waitingCount} onClick={openCommandCenter}>
-                  Command Center
-                </Keycap>
-              </div>
-            )}
+            {decisions.queue.map((decision) => (
+              <StreamNote key={decision.id} icon="inbox" text={askedLine(decision)} note="Waits in the Command Center" />
+            ))}
             <Tour onClose={() => dockRef.current?.querySelector("textarea")?.focus()} />
           </>
         }

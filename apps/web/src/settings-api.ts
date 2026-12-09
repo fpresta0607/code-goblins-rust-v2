@@ -481,6 +481,7 @@ export const awayReportSchema = z.object({
   needs_owner: z.array(awayNeedSchema),
   under_way: z.array(awayTaskSchema),
   notes: z.array(z.string().min(1)),
+  shows_withheld: z.number().int().nonnegative().optional(),
 });
 export type AwayReport = z.infer<typeof awayReportSchema>;
 

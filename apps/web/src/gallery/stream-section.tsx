@@ -17,6 +17,7 @@ import { GalleryGroup } from "./gallery-group";
 import { GoblinActivitiesFixture } from "./goblin-activities-fixture";
 import { GallerySection } from "./gallery-section";
 import { PageSample } from "./page-sample";
+import { ShowsFixture } from "./shows-fixture";
 
 export function StreamSection() {
   const [isRunOpen, setIsRunOpen] = useState(true);
@@ -161,6 +162,10 @@ export function StreamSection() {
         <Picture caption="login-after.png" onOpen={noop}>
           <PageSample />
         </Picture>
+      </GalleryGroup>
+
+      <GalleryGroup title="Shows: a picture, a before and after, a diagram drawn and as a picture, a chart, a change, a route, a picture on its way, a goblin no longer listed, and a folded run">
+        <ShowsFixture />
       </GalleryGroup>
     </GallerySection>
   );
