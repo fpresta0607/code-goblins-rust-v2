@@ -9,7 +9,7 @@ use crate::{
     projects::{ProjectService, WriteContext, validate_id},
     state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
-    tasks::{FollowUpRoute, TaskService, WorktreeOwner},
+    tasks::{FollowUpRoute, NotRoutedReason, TaskService, WorktreeOwner},
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -424,6 +424,15 @@ impl BridgeService {
                     .as_str()
                     .context("a follow-up node needs its project")?;
                 let route = self.tasks()?.follow_up_route(held, project_id).await?;
+                if let FollowUpRoute::NotRouted {
+                    reason: NotRoutedReason::InProgress,
+                    ..
+                } = route
+                {
+                    routes.push(json!({"route":"after_current_work","node_id":node.id,"task_id":held,
+                        "detail":"The goblin is still working on this quest. The follow-up waits until the quest is ready, its session's next safe boundary, and is never typed into a turn in progress."}));
+                    continue;
+                }
                 if let FollowUpRoute::NotRouted { reason, detail } = route {
                     return Ok(
                         json!({"status":"not_routed","node_id":node.id,"reason":reason,"detail":detail,"dispatched":false}),
@@ -511,11 +520,18 @@ impl BridgeService {
                     task_id: String,
                     project_id: String,
                     instruction: String,
+                    #[serde(default)]
+                    reason: Option<String>,
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let mut title =
                     format!("Follow-up: {}", self.tasks()?.get(&a.task_id).await?.title);
                 title.truncate(title.floor_char_boundary(128));
+                let assignment = a.reason.map(|reason| crate::overlap::Assignment {
+                    choice: crate::overlap::AssignmentChoice::Join,
+                    behind: Some(a.task_id.clone()),
+                    reason,
+                });
                 let plan = crate::portfolio_queue::PlanSpec {
                     id: a.id.clone(),
                     title: title.clone(),
@@ -526,6 +542,7 @@ impl BridgeService {
                         priority: 0,
                         follows: Some(a.task_id),
                         task: json!({"project_id":a.project_id,"title":title,"instruction":a.instruction}),
+                        assignment,
                     }],
                     not_before_ms: None,
                     deadline_ms: None,
@@ -1006,7 +1023,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_graph",
-            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. A node with follows set to an existing task ID is a follow-up to held work instead: its task has only project_id, title and instruction, and it continues that goblin's own conversation and worktree. A follow-up that cannot be routed returns not_routed with the reason and stores nothing. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
+            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. A node with follows set to an existing task ID is a follow-up to held work instead: its task has only project_id, title and instruction, and it continues that goblin's own conversation and worktree. A follow-up that cannot be routed returns not_routed with the reason and stores nothing. A node's task names what it will touch in touches: folders or files of the project, or feature:<name> where the project has a feature map; no touches means the whole project. Give each node an assignment {choice, behind, reason}: join adds the work to the session that holds the overlapping quest (set follows and behind to that quest), queue waits behind the quest named in behind, and new starts its own session; reason is one plain line saying why. Whatever you choose, a node whose touches overlap a running quest's touches or its recorded changes waits and names that quest. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
             json!({"id":string(),"plan":{"type":"object"}}),
             vec!["id", "plan"],
         ),
@@ -1024,8 +1041,8 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_follow_up",
-            "Assigned CEO only: propose more work for a goblin whose task is ready and has not landed. The follow-up continues that goblin's own conversation and worktree, then verification and independent review run again. It is stored for owner review exactly like goblins_propose_graph, so no job is launched. project_id is the project the request is about. The reply is not_routed with a reason when the task belongs to another project, is still running, is not ready, has landed, or its session's context is nearly full; then propose a new task, which starts a new session. Keep id stable and repeat the identical call to read the recorded decision.",
-            json!({"id":string(),"task_id":string(),"project_id":string(),"instruction":string()}),
+            "Assigned CEO only: propose more work for a goblin that holds a quest which has not landed. The follow-up continues that goblin's own conversation and worktree, then verification and independent review run again. While the quest is still running, the follow-up waits until it is ready, its session's next safe boundary, and is never typed into a turn in progress; the route says after_current_work. It is stored for owner review exactly like goblins_propose_graph, so no job is launched. project_id is the project the request is about, and reason is one plain line saying why this work joins that session. The reply is not_routed with a reason when the task belongs to another project, is not ready and not running, has landed, or its session's context is nearly full; then propose a new task, which starts a new session. Keep id stable and repeat the identical call to read the recorded decision.",
+            json!({"id":string(),"task_id":string(),"project_id":string(),"instruction":string(),"reason":string()}),
             vec!["id", "task_id", "project_id", "instruction"],
         ),
         (

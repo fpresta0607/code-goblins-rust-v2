@@ -2,6 +2,7 @@
 //! durable before dispatch, and its task is created under the claim's own ID.
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
+    overlap::{Admission, Assignment, AssignmentChoice, Claim, MAX_CLAIMS, parse_claims},
     projects::validate_id,
     state::{Result, Schema, StateError, StateStore},
     tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
@@ -60,6 +61,8 @@ pub struct NodeSpec {
     pub task: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Assignment>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -94,6 +97,10 @@ pub struct NodeRecord {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_stage: Option<TaskStepKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Assignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -301,6 +308,24 @@ fn validate(spec: &PlanSpec) -> Result<()> {
                 "invalid portfolio node, task template, or dependency",
             ));
         }
+        if let Some(assignment) = &node.assignment {
+            crate::overlap::validate_assignment(assignment, node.follows.as_deref())
+                .map_err(invalid)?;
+        }
+        if let Some(touches) = node.task.get("touches")
+            && touches.as_array().is_none_or(|touches| {
+                touches.len() > MAX_CLAIMS
+                    || touches.iter().any(|touch| {
+                        touch
+                            .as_str()
+                            .is_none_or(|touch| crate::rules::validate_claim(touch).is_err())
+                    })
+            })
+        {
+            return Err(invalid(
+                "a node's touches lists at most 32 folders, files or feature:<name> claims",
+            ));
+        }
     }
     let mut resolved = BTreeSet::new();
     loop {
@@ -348,9 +373,34 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
                 } else {
                     FIRST_STAGE
                 }),
+                assignment: node.assignment.clone(),
+                waits_for: None,
             })
             .collect(),
     }
+}
+
+fn claims_of(task: &Value) -> Vec<Claim> {
+    let touches: Vec<String> = task["touches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    parse_claims(&touches)
+}
+
+fn queued_behind(node: &NodeRecord, tasks: &BTreeMap<String, TaskState>) -> Option<String> {
+    let assignment = node
+        .assignment
+        .as_ref()
+        .filter(|assignment| assignment.choice == AssignmentChoice::Queue)?;
+    let behind = assignment.behind.as_ref()?;
+    tasks
+        .get(behind)
+        .is_some_and(|state| active(*state))
+        .then(|| behind.clone())
 }
 
 const OPEN: &str = "json_extract(body,'$.record.finished_at_ms') IS NULL";
@@ -822,6 +872,7 @@ impl PortfolioQueue {
                 let mut candidates = Vec::new();
                 let mut stalls = Vec::new();
                 let mut claimed_but_not_created = None;
+                let mut admission: Option<Admission> = None;
                 for (pi, plan) in plans.iter_mut().enumerate() {
                     let record = &mut plan.record;
                     // Keep the entire run history reconcilable across restarts.
@@ -898,6 +949,7 @@ impl PortfolioQueue {
                         if node.phase != Phase::Pending {
                             continue;
                         }
+                        node.waits_for = None;
                         let is_held_ready = node
                             .follows
                             .as_ref()
@@ -928,6 +980,12 @@ impl PortfolioQueue {
                         } else if !is_held_ready {
                             node.reason =
                                 Some("waiting for the held task to be ready for a follow-up".into());
+                            node.waits_for = node.follows.clone();
+                        } else if let Some(behind) = queued_behind(node, &tasks) {
+                            node.reason = Some(format!(
+                                "queued behind quest {behind} as the CEO chose, until that quest leaves its running stages"
+                            ));
+                            node.waits_for = Some(behind);
                         } else if active_count >= record.max_active {
                             node.reason = Some("portfolio active-task limit reached".into());
                         } else if active_count >= session_limit {
@@ -935,6 +993,18 @@ impl PortfolioQueue {
                                 "waiting for a running task to finish: this machine runs {session_limit} session{} at once",
                                 if session_limit == 1 { "" } else { "s" }
                             ));
+                        } else if let Some(wait) = match &node.follows {
+                            Some(_) => None,
+                            None => {
+                                let loaded = match admission {
+                                    Some(ref loaded) => loaded,
+                                    None => &*admission.insert(Admission::load(&tx)?),
+                                };
+                                loaded.wait(&node.project_id, &claims_of(&plan.spec.nodes[ni].task))
+                            }
+                        } {
+                            node.reason = Some(wait.reason);
+                            node.waits_for = Some(wait.task_id);
                         } else {
                             node.reason = Some("eligible for priority dispatch".into());
                             candidates.push((

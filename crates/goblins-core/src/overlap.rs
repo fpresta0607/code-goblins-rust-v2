@@ -1,9 +1,15 @@
-use crate::state::Schema;
+use crate::{state::Schema, tasks::TaskState};
 
+mod admission;
+mod assignment;
+mod claims;
 mod record;
 mod regions;
 mod reported;
 
+pub(crate) use admission::Admission;
+pub use assignment::{Assignment, AssignmentChoice, MAX_REASON_BYTES, validate_assignment};
+pub use claims::{Claim, MAX_CLAIMS, claims_overlap, parse_claims};
 pub use record::{FileEdits, QuestEdits, ReportedFile, quest_edits};
 pub(crate) use record::{bind_session, observe_boundary, record_reported};
 pub use regions::{LineRange, MARGIN_LINES, Region, Touched, parse_hunks, regions_close};
@@ -39,3 +45,30 @@ pub(crate) const SCHEMA: Schema = Schema {
             UNIQUE(task_id,path));
         CREATE INDEX task_edits_by_path_v1 ON task_edits_v1(project_id,path);"],
 };
+
+const ACTIVE: [TaskState; 7] = [
+    TaskState::Preparing,
+    TaskState::Planning,
+    TaskState::Implementing,
+    TaskState::Verifying,
+    TaskState::Repairing,
+    TaskState::Reviewing,
+    TaskState::Cancelling,
+];
+
+fn state_list(states: &[TaskState]) -> crate::state::Result<String> {
+    Ok(states
+        .iter()
+        .map(|state| match serde_json::to_value(state)? {
+            serde_json::Value::String(name) => Ok(format!("'{name}'")),
+            _ => Err(crate::state::StateError::InvalidInput(
+                "a task state is stored by its name".into(),
+            )),
+        })
+        .collect::<crate::state::Result<Vec<_>>>()?
+        .join(","))
+}
+
+fn quoted(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
+}

@@ -892,10 +892,8 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
                 json!({"id":request,"task_id":task.id,"project_id":task.project_id,"instruction":"Also log the result."}),
             )
             .await;
-        assert_eq!(reply["status"], "not_routed", "{reply}");
-        *refusals
-            .entry(reply["reason"].as_str().unwrap().to_owned())
-            .or_default() += 1;
+        assert_eq!(reply["status"], "owner_review_required", "{reply}");
+        assert_eq!(reply["routes"][0]["route"], "after_current_work", "{reply}");
         f.ceo_tool(
             "goblins_task_message_send",
             json!({"id":request,"task_id":task.id,"text":"Also log the result."}),
@@ -966,7 +964,6 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
         refusals,
         BTreeMap::from([
             ("context_nearly_full".to_owned(), 2),
-            ("in_progress".to_owned(), 14),
             ("other_project".to_owned(), 8),
         ])
     );

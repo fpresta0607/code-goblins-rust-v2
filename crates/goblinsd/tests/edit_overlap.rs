@@ -330,6 +330,18 @@ impl Fixture {
         self.stage(task_id, TaskStepKind::Verify).await;
     }
 
+    async fn plan_nodes(&self, plan_id: &str) -> Vec<Value> {
+        self.call("GET", "/v2/portfolio/plans", None).await.1["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|plan| plan["id"] == plan_id)
+            .unwrap()["runs"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(method)
@@ -407,4 +419,104 @@ async fn a_stage_boundary_records_the_base_lines_a_goblin_changed_and_what_its_a
     );
     let (missing, _) = f.call("GET", "/v2/tasks/no-such-quest/edits", None).await;
     assert_ne!(missing, StatusCode::OK);
+}
+
+fn node(id: &str, touches: &[&str], assignment: Value) -> Value {
+    let agent = json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
+    json!({"id":id,"assignment":assignment,"task":{"project_id":"project","title":format!("Node {id}"),
+        "instruction":"Change the project.","worker":agent,"reviewer":agent,
+        "gate":{"argv":["/bin/true"],"resources":small_resources()},"touches":touches}})
+}
+
+fn by_id<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes.iter().find(|node| node["id"] == id).unwrap()
+}
+
+#[tokio::test]
+async fn work_whose_claims_meet_a_running_quest_waits_and_names_it_while_separate_work_starts() {
+    let f = Fixture::new().await;
+    f.create_task("quest-a", &["src/auth"]).await;
+    f.implement(
+        "quest-a",
+        |worktree| {
+            fs::create_dir_all(worktree.join("docs")).unwrap();
+            fs::write(worktree.join("docs/guide.md"), "Guide.\n").unwrap();
+        },
+        &[],
+    )
+    .await;
+    let new = |reason: &str| json!({"choice":"new","reason":reason});
+    let nodes = json!([
+        node("claims-src", &["src"], new("A new form needs its own session.")),
+        node("claims-docs", &["docs"], new("The guide is separate work.")),
+        node("queued", &["lib"], json!({"choice":"queue","behind":"quest-a","reason":"It builds on the sign-in work."})),
+        node("separate", &["tests"], new("Tests are separate work.")),
+    ]);
+
+    f.ok(
+        "POST",
+        "/v2/portfolio/plans",
+        json!({"id":"more","title":"More work","max_active":8,"nodes":nodes}),
+    )
+    .await;
+    for _ in 0..4 {
+        f.tick().await;
+    }
+    let nodes = f.plan_nodes("more").await;
+
+    let claims_src = by_id(&nodes, "claims-src");
+    assert_eq!(claims_src["phase"], "pending");
+    assert_eq!(claims_src["waits_for"], "quest-a");
+    assert_eq!(
+        claims_src["reason"],
+        "waiting for quest quest-a \"Quest quest-a\": it claims \"src/auth\", which overlaps this work's claim \"src\""
+    );
+    assert_eq!(
+        claims_src["assignment"],
+        json!({"choice":"new","reason":"A new form needs its own session."})
+    );
+    let claims_docs = by_id(&nodes, "claims-docs");
+    assert_eq!(claims_docs["waits_for"], "quest-a");
+    assert_eq!(
+        claims_docs["reason"],
+        "waiting for quest quest-a \"Quest quest-a\": it has changed \"docs/guide.md\", inside this work's claim \"docs\""
+    );
+    let queued = by_id(&nodes, "queued");
+    assert_eq!(queued["waits_for"], "quest-a");
+    assert_eq!(
+        queued["reason"],
+        "queued behind quest quest-a as the CEO chose, until that quest leaves its running stages"
+    );
+    let separate = by_id(&nodes, "separate");
+    assert_eq!(separate["phase"], "linked", "{separate}");
+    assert!(separate.get("waits_for").is_none());
+}
+
+#[tokio::test]
+async fn a_plan_refuses_an_assignment_or_a_claim_of_the_wrong_shape() {
+    let f = Fixture::new().await;
+    let cases = [
+        node("join", &["src"], json!({"choice":"join","behind":"quest-a","reason":"Same form."})),
+        node("queue", &["src"], json!({"choice":"queue","reason":"After the form."})),
+        node("new", &["src"], json!({"choice":"new","behind":"quest-a","reason":"Own session."})),
+        node("blank", &["src"], json!({"choice":"new","reason":"  "})),
+        node("multiline", &["src"], json!({"choice":"new","reason":"one\ntwo"})),
+        node("escape", &["../outside"], json!({"choice":"new","reason":"Outside."})),
+        node("wildcard", &["src/*"], json!({"choice":"new","reason":"Everything."})),
+        node("unknown", &["src"], json!({"choice":"merge","reason":"Merge it."})),
+    ];
+
+    for case in cases {
+        let (status, reply) = f
+            .call(
+                "POST",
+                "/v2/portfolio/plans",
+                Some(json!({"id":format!("plan-{}", case["id"].as_str().unwrap()),"title":"Work","max_active":1,"nodes":[case]})),
+            )
+            .await;
+
+        assert!(status.is_client_error(), "{status}: {reply}");
+    }
+    let (_, plans) = f.call("GET", "/v2/portfolio/plans", None).await;
+    assert_eq!(plans["plans"], json!([]));
 }
