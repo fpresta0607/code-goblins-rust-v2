@@ -119,6 +119,7 @@
   --frame-step: 4px;
   --composer-width: 720px;
   --composer-input-height: 56px;
+  --composer-inset: var(--gap-block);
   --slash-menu-height: 320px;
   --notes-width: 300px;
   --pane-list-width: 320px;

@@ -74,7 +74,7 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
           </>
         }
       />
-      <div ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "px-6 pb-6", isCentered && "mx-auto w-composer max-w-full")}>
+      <div ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "composer-dock", isCentered && "mx-auto w-composer max-w-full")}>
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="pb-2" />}
         {failure && <StatusLine tone="danger" text={failure} className="pb-2" />}
         <Composer

@@ -51,7 +51,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         <div className="flex-none">
           {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="px-4 pb-2" />}
           {failure && <StatusLine tone="danger" text={failure} className="px-4 pb-2" />}
-          <div className={isPhone ? "dock-safe px-3" : "px-4 pb-4"}>
+          <div className={isPhone ? "dock-safe px-3" : "composer-dock"}>
             <Composer
               variant="dock"
               mode={mode}

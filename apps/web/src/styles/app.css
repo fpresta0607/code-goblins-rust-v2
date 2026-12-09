@@ -434,6 +434,10 @@
   }
 }
 
+@utility composer-dock {
+  padding: 0 var(--composer-inset) var(--composer-inset);
+}
+
 @utility dock-safe {
   padding-bottom: max(var(--space-4), env(safe-area-inset-bottom));
 }
