@@ -94,6 +94,8 @@ const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
 const MAX_GATE_INPUTS_SHOWN: usize = 8;
+const MAX_FEEDBACK_PATHS: usize = 32;
+const MAX_FEEDBACK_PATH_BYTES: usize = 256;
 const MAX_MARKER_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LISTED_NAMES_BYTES: usize = 16 * 1024 * 1024;
 const GATE_MANIFESTS: [&str; 18] = [
@@ -1587,6 +1589,7 @@ impl TaskService {
                         feedback: conflict_feedback(
                             &update.tip,
                             &update.conflicts,
+                            update.conflicts_not_listed,
                             update.error.as_deref(),
                         ),
                         base: (!update.conflicts.is_empty()).then(|| update.tip.clone()),
@@ -1734,13 +1737,23 @@ impl TaskService {
     }
 }
 
-fn conflict_feedback(tip: &str, conflicts: &[String], error: Option<&str>) -> String {
+fn conflict_feedback(
+    tip: &str,
+    conflicts: &[String],
+    not_listed: usize,
+    error: Option<&str>,
+) -> String {
     let shown = |paths: &[String]| {
-        paths
+        let mut lines: Vec<String> = paths
             .iter()
-            .map(|path| format!("- {path}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+            .take(MAX_FEEDBACK_PATHS)
+            .map(|path| format!("- {}", clip(&visible(path), MAX_FEEDBACK_PATH_BYTES)))
+            .collect();
+        let more = paths.len().saturating_sub(MAX_FEEDBACK_PATHS) + not_listed;
+        if more > 0 {
+            lines.push(format!("- and {more} more files in conflict"));
+        }
+        lines.join("\n")
     };
     if conflicts.is_empty() {
         format!(
@@ -2595,6 +2608,30 @@ mod tests {
                 .entries
                 .windows(2)
                 .all(|pair| pair[0].position < pair[1].position)
+        );
+    }
+
+    #[test]
+    fn conflict_feedback_lists_a_bounded_number_of_clean_paths_and_counts_the_rest() {
+        let conflicts: Vec<String> = (0..40)
+            .map(|number| format!("dir/{}{number}\u{202e}.txt", "x".repeat(400)))
+            .collect();
+
+        let feedback = conflict_feedback("tip", &conflicts, 10, None);
+
+        let listed: Vec<&str> = feedback
+            .lines()
+            .filter(|line| line.starts_with("- dir/"))
+            .collect();
+        assert_eq!(listed.len(), MAX_FEEDBACK_PATHS);
+        assert!(
+            listed
+                .iter()
+                .all(|line| line.len() <= MAX_FEEDBACK_PATH_BYTES + 2 && !line.contains('\u{202e}'))
+        );
+        assert!(
+            feedback.contains("- and 18 more files in conflict"),
+            "{feedback}"
         );
     }
 
