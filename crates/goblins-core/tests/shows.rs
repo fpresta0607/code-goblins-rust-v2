@@ -1344,6 +1344,32 @@ async fn a_goblin_makes_at_most_sixty_shows_an_hour_and_neither_a_repeat_nor_the
 }
 
 #[tokio::test]
+async fn a_goblin_at_its_hourly_cap_is_refused_before_any_picture_is_read_or_diff_is_run() {
+    let fixture = Fixture::new().await;
+    for number in 0..60 {
+        fixture
+            .show(PIP, progress(&format!("step-{number}"), "A step passed"))
+            .await
+            .unwrap();
+    }
+
+    let mut refusals = Vec::new();
+    for arguments in [
+        picture_show("missing-picture", "missing.png"),
+        json!({"id": "missing-change", "kind": "change", "caption": "A change", "path": "missing.rs"}),
+    ] {
+        refusals.push(fixture.show(PIP, arguments).await.unwrap_err().to_string());
+    }
+
+    for refused in refusals {
+        assert!(
+            refused.starts_with("Pip has made 60 shows in the last 60 minutes"),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_goblin_cannot_take_the_id_a_presented_show_is_kept_under() {
     let fixture = Fixture::new().await;
     fixture.bind_ceo().await;

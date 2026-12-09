@@ -500,12 +500,12 @@ impl ShowsService {
             request.id.clone(),
             request_digest.clone(),
         );
-        if let Some(repeated) = self
+        if let Some(answer) = self
             .store
-            .call(move |db, _| existing(db, &chat, Maker::Goblin, &id, &digest))
+            .call(move |db, clock| before_the_work(db, clock.now_ms(), &chat, &id, &digest))
             .await?
         {
-            return repeated.map_err(|reason| anyhow!(reason));
+            return answer.map_err(|reason| anyhow!(reason));
         }
         one_line(&request.caption, MAX_CAPTION, "a caption")?;
         let widget = request.widget.as_ref().map(widget_kind).transpose()?;
@@ -1204,6 +1204,42 @@ fn existing(
     }))
 }
 
+fn goblin_over_cap(
+    db: &Connection,
+    chat_id: &str,
+    goblin: &str,
+    now: i64,
+) -> StateResult<Option<String>> {
+    let made: i64 = db.query_row(
+        "SELECT COUNT(*) FROM shows_v1 WHERE maker='goblin' AND chat_id=?1 AND created_at_ms>?2",
+        params![chat_id, now - POLICY.made_by_goblin.within_ms],
+        |row| row.get(0),
+    )?;
+    Ok((made >= POLICY.made_by_goblin.shows).then(|| {
+        format!(
+            "{goblin} has made {} shows in the last {} minutes, the most one goblin makes; keep shows for what someone overseeing the work would want to see",
+            POLICY.made_by_goblin.shows,
+            POLICY.made_by_goblin.within_ms / 60_000
+        )
+    }))
+}
+
+fn before_the_work(
+    db: &Connection,
+    now: i64,
+    chat_id: &str,
+    request_id: &str,
+    digest: &str,
+) -> StateResult<Option<std::result::Result<ShowReceipt, String>>> {
+    if let Some(repeated) = existing(db, chat_id, Maker::Goblin, request_id, digest)? {
+        return Ok(Some(repeated));
+    }
+    let Some(goblin) = goblin_of(db, chat_id)? else {
+        return Ok(None);
+    };
+    Ok(goblin_over_cap(db, chat_id, &goblin.name, now)?.map(Err))
+}
+
 fn goblin_of(db: &Connection, chat_id: &str) -> StateResult<Option<Goblin>> {
     let chat: Option<(Option<String>, Option<String>)> = db
         .query_row(
@@ -1347,20 +1383,10 @@ fn record(
             "only a goblin makes shows, and this chat has no goblin name".into(),
         ));
     };
-    if maker == Maker::Goblin {
-        let made: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM shows_v1 WHERE maker='goblin' AND chat_id=?1 AND created_at_ms>?2",
-            params![new.chat_id, now - POLICY.made_by_goblin.within_ms],
-            |row| row.get(0),
-        )?;
-        if made >= POLICY.made_by_goblin.shows {
-            return Ok(Err(format!(
-                "{} has made {} shows in the last {} minutes, the most one goblin makes; keep shows for what someone overseeing the work would want to see",
-                goblin.name,
-                POLICY.made_by_goblin.shows,
-                POLICY.made_by_goblin.within_ms / 60_000
-            )));
-        }
+    if maker == Maker::Goblin
+        && let Some(reason) = goblin_over_cap(tx, &new.chat_id, &goblin.name, now)?
+    {
+        return Ok(Err(reason));
     }
     let project_id = match (&goblin.project_id, new.pictures.is_empty()) {
         (Some(project_id), _) => project_id.clone(),
