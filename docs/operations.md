@@ -211,6 +211,8 @@ The digest covers whether the subject is the rules file or a fixed file, its pat
 An owner's decision stands for the project, so the same base and content is approved for any quest.
 That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
 Until the owner session lands, an owner decision is only as strong as the instance token.
+`POST /v2/projects/{id}/merge` refuses the checkout of a Critical task, or of a task with no recorded tier, with 409 until the owner records on that route the digest the refusal names, which covers the source project, the task, the gate and the exact head, so a new commit needs a new decision.
+The task is found by its worktree project id or by its worktree path, so a worktree registered under another id is still stopped, and Away changes nothing about it.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
 Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.

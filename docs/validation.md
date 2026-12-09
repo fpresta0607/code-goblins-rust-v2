@@ -84,6 +84,9 @@ Six isolated delivery cases use real Git repositories and a temporary bare remot
 
 A stale PR head and persistent `auto:true` are rejected before merge effects. Lost create/merge replies remain uncertain across reopening and are never automatically repeated. A queued/requested merge with a subsequently changed head becomes `head_changed`. These checks exercise the actual delivery service; they do not authenticate to GitHub or validate a real repository's hosted protections.
 
+The checkout of a Critical task, or of a task with no recorded tier, merges only after the owner records a decision for that task, its gate and its exact head through `POST /v2/projects/{id}/rules/decisions`, and a new commit needs a new decision.
+Until the owner session lands, any holder of the instance token passes as the owner on that route, so these checks prove the stop and its exact-head binding, not who approved.
+
 ## Frontend checks
 
 These checks passed:
