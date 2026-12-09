@@ -209,12 +209,15 @@ async fn every_code_item_reproduces_from_git_show() {
                 source.path, source.start_line, source.end_line
             )
         );
-        let read = context.read("source", &head, &item.id).await.unwrap();
+        let read = context
+            .read("source", &head, &item.id, NoteReach::Relevant)
+            .await
+            .unwrap();
         assert_eq!(read.text, item.text);
     }
     assert!(
         context
-            .read("other", &head, "code:src/cache.rs:1-3")
+            .read("other", &head, "code:src/cache.rs:1-3", NoteReach::Relevant)
             .await
             .is_err()
     );

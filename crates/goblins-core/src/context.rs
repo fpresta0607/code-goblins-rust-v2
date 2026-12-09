@@ -1190,10 +1190,23 @@ impl ContextService {
         })
     }
 
-    pub async fn read(&self, project_id: &str, revision: &str, id: &str) -> Result<Candidate> {
+    pub async fn read(
+        &self,
+        project_id: &str,
+        revision: &str,
+        id: &str,
+        reach: NoteReach,
+    ) -> Result<Candidate> {
         self.projects.get(project_id).await?;
         if let Some(note_id) = id.strip_prefix("note:") {
             let mut notes = self.projects.context(project_id).await?;
+            if reach == NoteReach::PinnedOnly {
+                let note = notes
+                    .iter()
+                    .find(|note| note.id == note_id && note.pinned)
+                    .with_context(|| format!("this session reads only the notes the owner pinned, and {note_id} is not one of them"))?;
+                return Ok(note_candidate(note, Leg::Keyword));
+            }
             notes.extend(
                 self.repository_notes(project_id, revision)
                     .await

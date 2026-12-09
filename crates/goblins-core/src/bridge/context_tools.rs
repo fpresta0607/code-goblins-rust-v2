@@ -54,7 +54,14 @@ impl BridgeService {
                 }
                 let a: Args = serde_json::from_value(args)?;
                 let (project, _) = self.notes_project(scope).await?;
-                Ok(json!({"entries":self.projects.search_context(Some(&project), &a.query).await?}))
+                let mut entries = self
+                    .projects
+                    .search_context(Some(&project), &a.query)
+                    .await?;
+                if self.note_reach(scope).await? == NoteReach::PinnedOnly {
+                    entries.retain(|entry| entry.pinned);
+                }
+                Ok(json!({ "entries": entries }))
             }
             "goblins_repository_search" => {
                 #[derive(Deserialize)]
@@ -97,7 +104,8 @@ impl BridgeService {
                 crate::projects::bounded_text(&a.id, 4096, false)?;
                 let (project_id, revision) = self.reading_place(scope).await?;
                 let scrubber = context.held_scrubber(&project_id).await?;
-                let item = context.read(&project_id, &revision, &a.id).await?;
+                let reach = self.note_reach(scope).await?;
+                let item = context.read(&project_id, &revision, &a.id, reach).await?;
                 let text = scrubber.scrub(&item.text);
                 Ok(json!({
                     "id": item.id,
@@ -124,7 +132,7 @@ impl BridgeService {
                             query,
                             budget: DEFAULT_BUDGET,
                             exclude: Vec::new(),
-                            notes: NoteReach::Relevant,
+                            notes: self.note_reach(scope).await?,
                         }
                     }
                     None => {
@@ -151,12 +159,17 @@ impl BridgeService {
             "goblins_context_list" => {
                 empty(args)?;
                 let (project, revision) = self.notes_revision(scope).await?;
+                let mut entries = self.projects.context(&project).await?;
                 let repository = match revision {
+                    _ if self.note_reach(scope).await? == NoteReach::PinnedOnly => {
+                        entries.retain(|entry| entry.pinned);
+                        Arc::new(RepositoryNotes::default())
+                    }
                     Some(revision) => context.repository_notes(&project, &revision).await,
                     None => Arc::new(RepositoryNotes::default()),
                 };
                 Ok(json!({
-                    "entries": self.projects.context(&project).await?,
+                    "entries": entries,
                     "repository": repository.notes,
                     "repository_notes_skipped": repository.skipped,
                 }))
@@ -223,6 +236,18 @@ impl BridgeService {
                 self.projects.committed_head(&scope.project_id).await?,
             ),
         })
+    }
+
+    async fn note_reach(&self, scope: &BridgeScope) -> Result<NoteReach> {
+        if !scope.read_only {
+            return Ok(NoteReach::Relevant);
+        }
+        Ok(self
+            .tasks()?
+            .context()
+            .chat_request(&scope.chat_id)
+            .await?
+            .map_or(NoteReach::PinnedOnly, |recorded| recorded.notes))
     }
 
     async fn reading_place(&self, scope: &BridgeScope) -> Result<(String, String)> {
