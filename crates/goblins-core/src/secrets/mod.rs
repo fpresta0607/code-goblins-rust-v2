@@ -359,20 +359,15 @@ impl SecretStore {
         }
     }
 
-    fn replace_a_keyring_record_with_the_file(&self) -> Result<()> {
+    fn replace_the_keyring_record_with_the_file(&self) -> Result<()> {
         let StoreChoice::Recorded {
-            fallback,
-            record,
-            host: Host::Wsl,
+            fallback, record, ..
         } = &self.choice
         else {
             return Ok(());
         };
-        if self.keyring_left_behind()? {
-            write_json(record, &file_location(fallback))
-                .map_err(|error| SecretError::Store(error.to_string()))?;
-        }
-        Ok(())
+        write_json(record, &file_location(fallback))
+            .map_err(|error| SecretError::Store(error.to_string()))
     }
 
     pub async fn open_location(location: &StoreLocation, host: Host) -> Result<Arc<dyn Keyring>> {
@@ -434,8 +429,12 @@ impl SecretStore {
     }
 
     pub async fn write(&self, address: &SecretAddress, value: &SecretValue) -> Result<()> {
+        let is_keyring_left_behind = self.keyring_left_behind()?;
         self.writable().await?.keyring.write(address, value).await?;
-        self.replace_a_keyring_record_with_the_file()
+        if is_keyring_left_behind {
+            self.replace_the_keyring_record_with_the_file()?;
+        }
+        Ok(())
     }
 
     pub async fn delete(&self, address: &SecretAddress) -> Result<bool> {
@@ -719,6 +718,28 @@ mod tests {
         );
         assert_eq!(read_record(&record).unwrap(), Some(StoreLocation::System));
         assert!(store.keyring_left_behind().unwrap());
+    }
+
+    #[tokio::test]
+    async fn under_wsl_a_record_others_can_change_is_reported_before_anything_is_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let record = root.path().join("secret-store.json");
+        owner_only_record(&record, &StoreLocation::System);
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = under_wsl(root.path());
+
+        let written = store
+            .write(
+                &SecretAddress::provider("openrouter"),
+                &SecretValue::new("sk-recognisable-0451".into()).unwrap(),
+            )
+            .await;
+
+        assert!(
+            matches!(written, Err(SecretError::Corrupt(_))),
+            "{written:?}"
+        );
+        assert!(!root.path().join("secrets/secrets.json").exists());
     }
 
     #[tokio::test]
