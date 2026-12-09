@@ -337,7 +337,9 @@ An interactive takeover of a sandboxed chat runs the agent in its own terminal s
 Verification gates are not run in the profile yet: a gate starts its command in the worktree with the owner's account.
 
 At start the engine runs the profile once on `/bin/true`.
-If Bubblewrap is missing, cannot create its namespaces, or the session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
+If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
+The engine looks for such a bus in its own `DBUS_SESSION_BUS_ADDRESS` and among the abstract sockets in `/proc/net/unix` whose name contains `dbus`; a bus under another name is not found.
+The Bubblewrap it found at start is used for every launch only because it and every folder above it belong to root and nobody else can write them.
 On macOS the same field says that sessions there are not sandboxed yet: every session there runs with the owner's account, as if it had full access, and the status says so instead of claiming a sandbox.
 
 Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
@@ -359,7 +361,10 @@ The owner's home is not visible in the sandbox, so a toolchain installed under i
 Toolchains under `/usr` and `/usr/local` work, and `/etc/alternatives` is mounted so that `cc` resolves.
 A list of tool folders the owner chooses, mounted read-only, is not built yet.
 
-The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
+The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall.
+With it a sandboxed agent still reaches every host abstract socket, such as an X11 display's or systemd's, every loopback service, the engine's port included, the local network and cloud metadata addresses.
+The profile has no seccomp filter, so an agent can create nested user namespaces and make every system call its account can.
+One agent's home is shared by all its chats, so a configuration it writes there in one project is read in the next, and agent homes have no disk quota yet. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
 
 On WSL2, put state, repositories, and worktrees in the Linux filesystem, such as `~/projects`, for native filesystem behavior. Check actual systemd/controller/namespace capabilities with the running environment. A Windows path mounted under `/mnt` is not automatically shared into a Bubblewrap job.
 

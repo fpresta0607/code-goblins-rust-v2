@@ -58,7 +58,8 @@ impl Sandbox {
             )
         } else if cfg!(target_os = "linux") {
             let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
-            match check(bwrap, session_bus.as_deref()).await {
+            let sockets = std::fs::read_to_string("/proc/net/unix");
+            match check(bwrap, session_bus.as_deref(), sockets.as_deref().ok()).await {
                 Ok(program) => (SandboxStatus::Ready, Some(program)),
                 Err(status) => (status, None),
             }
@@ -104,17 +105,36 @@ fn unavailable(reason: &str, step: &str) -> SandboxStatus {
     }
 }
 
-fn bus_is_reachable(address: &str) -> bool {
-    address
-        .split(';')
-        .any(|one| !one.trim().is_empty() && !one.starts_with("unix:path="))
+fn bus_is_reachable(address: Option<&str>, sockets: &str) -> bool {
+    address.is_some_and(|address| {
+        address
+            .split(';')
+            .any(|one| !one.trim().is_empty() && !one.starts_with("unix:path="))
+    }) || sockets
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(7))
+        .any(|name| name.starts_with('@') && name.contains("dbus"))
+}
+
+fn only_root_can_replace(program: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    program.ancestors().all(|path| {
+        std::fs::metadata(path).is_ok_and(|found| found.uid() == 0 && found.mode() & 0o022 == 0)
+    })
 }
 
 async fn check(
     bwrap: &Path,
     session_bus: Option<&str>,
+    sockets: Option<&str>,
 ) -> std::result::Result<PathBuf, SandboxStatus> {
-    if session_bus.is_some_and(bus_is_reachable) {
+    let Some(sockets) = sockets else {
+        return Err(unavailable(
+            "The engine could not read /proc/net/unix to look for a session bus a sandboxed agent could reach",
+            "Run Goblins where /proc is mounted, then restart it",
+        ));
+    };
+    if bus_is_reachable(session_bus, sockets) {
         return Err(unavailable(
             "The session bus listens where a sandboxed agent could reach it, which would open the system keyring to agents",
             "Run the session bus on a socket file, as a systemd user session does, then restart Goblins",
@@ -136,7 +156,16 @@ async fn check(
         .kill_on_drop(true)
         .output();
     Err(match tokio::time::timeout(START_CHECK_TIMEOUT, run).await {
-        Ok(Ok(output)) if output.status.success() => return Ok(program),
+        Ok(Ok(output)) if output.status.success() => match program.canonicalize() {
+            Ok(installed) if only_root_can_replace(&installed) => return Ok(installed),
+            _ => unavailable(
+                &format!(
+                    "Bubblewrap at {} can be replaced by your account, so a sandbox it starts would prove nothing",
+                    program.display()
+                ),
+                "Install Bubblewrap from your system packages so only root can change it, then restart Goblins",
+            ),
+        },
         Ok(Ok(output)) => unavailable(
             &format!(
                 "Bubblewrap could not start a sandbox: {}",
@@ -359,14 +388,16 @@ pub(super) fn admit_project(state: &Path, cwd: &Path) -> Result<()> {
     validate_path(cwd)
 }
 
-fn admit_mount(state: &Path, path: &Path) -> Result<()> {
+fn admit_mount(state: &Path, path: &Path, agent: Option<&std::ffi::OsStr>) -> Result<()> {
     let is_engine_record = path.strip_prefix(state).is_ok_and(|inside| {
         let mut parts = inside.components();
-        parts.next().is_some_and(|first| {
-            ENGINE_FOLDERS
-                .iter()
-                .any(|folder| first.as_os_str() == *folder)
-        }) && parts.next().is_some()
+        let first = parts.next().map(|part| part.as_os_str());
+        let second = parts.next().map(|part| part.as_os_str());
+        second.is_some()
+            && first.is_some_and(|first| {
+                ENGINE_FOLDERS.iter().any(|folder| first == *folder)
+                    && (first != "agents" || second == agent)
+            })
     });
     if state.starts_with(path) || (path.starts_with(state) && !is_engine_record) {
         return Err(HarnessError::Invalid(
@@ -394,6 +425,7 @@ pub(super) async fn contain(
     admit_project(&state, cwd)?;
     let mut readable = Vec::new();
     let mut home = None;
+    let mut launching = None;
     let agents = state.join("agents");
     if let Ok(inside) = executable.strip_prefix(&agents) {
         let mut parts = inside.components();
@@ -402,6 +434,7 @@ pub(super) async fn contain(
             let agent_home = agent_home(&agents, agent);
             crate::controller::private_dir(&agent_home)?;
             home = Some(agent_home);
+            launching = Some(agent.as_os_str());
         }
     }
     let descriptor = options.mcp_bridge.as_ref().and_then(|bridge| {
@@ -441,7 +474,7 @@ pub(super) async fn contain(
         readable.push(inspected.common_dir);
     }
     for path in readable.iter().chain(&home) {
-        admit_mount(&state, path)?;
+        admit_mount(&state, path, launching)?;
     }
     Ok(Containment::Bubblewrap {
         program,
@@ -654,7 +687,7 @@ mod tests {
     #[tokio::test]
     async fn the_start_check_passes_where_the_profile_runs() {
         for session_bus in [None, Some("unix:path=/run/user/1000/bus")] {
-            let found = check(Path::new("bwrap"), session_bus).await;
+            let found = check(Path::new("bwrap"), session_bus, Some("")).await;
 
             assert!(found.is_ok(), "{session_bus:?}: {found:?}");
         }
@@ -672,34 +705,58 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let replaceable = folder.path().join("own-bwrap");
+        std::fs::write(&replaceable, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&replaceable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let missing = folder.path().join("absent");
-        for (program, session_bus, reason, step) in [
+        let abstract_bus = "Num RefCount Protocol Flags Type St Inode Path\n\
+            0000000000000000: 00000002 00000000 00010000 0001 01 4242 @/tmp/dbus-AveryBus\n";
+        for (program, session_bus, sockets, reason, step) in [
             (
                 missing.as_path(),
                 None,
+                Some(""),
                 "not installed",
                 "apt install bubblewrap",
             ),
             (
                 refusing.as_path(),
                 None,
+                Some(""),
                 "uid map: Permission denied",
                 "user namespaces",
             ),
             (
+                replaceable.as_path(),
+                None,
+                Some(""),
+                "can be replaced by your account",
+                "only root can change it",
+            ),
+            (
                 Path::new("bwrap"),
                 Some("unix:abstract=/tmp/dbus-Avery"),
+                Some(""),
                 "session bus",
                 "socket file",
             ),
             (
                 Path::new("bwrap"),
                 Some("unix:path=/run/user/1000/bus;tcp:host=localhost,port=4000"),
+                Some(""),
                 "session bus",
                 "socket file",
             ),
+            (
+                Path::new("bwrap"),
+                None,
+                Some(abstract_bus),
+                "session bus",
+                "socket file",
+            ),
+            (Path::new("bwrap"), None, None, "/proc/net/unix", "/proc"),
         ] {
-            let found = check(program, session_bus).await;
+            let found = check(program, session_bus, sockets).await;
 
             let Err(SandboxStatus::Unavailable {
                 reason: said,
@@ -746,10 +803,11 @@ mod tests {
             (state.join("secrets/fallback.key"), false),
             (state.join("connection.json"), false),
             (state.join("agents"), false),
+            (state.join("agents/other-agent/home/default"), false),
             (root.path().to_owned(), false),
             (PathBuf::from("/"), false),
         ] {
-            let found = admit_mount(&state, &mount);
+            let found = admit_mount(&state, &mount, Some("fixture-agent".as_ref()));
 
             assert_eq!(found.is_ok(), admitted, "{mount:?}: {found:?}");
         }
