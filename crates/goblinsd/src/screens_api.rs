@@ -205,10 +205,10 @@ impl ScreenFrames {
     }
 }
 
-fn pointer_inputs(input: &PointerInput) -> Vec<OwnerInput> {
+fn pointer_inputs(input: &PointerInput, width: u16, height: u16) -> Vec<OwnerInput> {
     let at = OwnerInput::Pointer {
-        x: input.x,
-        y: input.y,
+        x: input.x.min(width.saturating_sub(1)),
+        y: input.y.min(height.saturating_sub(1)),
     };
     let button = match input.button {
         Button::Left => 1,
@@ -270,7 +270,7 @@ impl FrameSource for ScreenFrames {
 
     fn pointer(&self, input: PointerInput) -> Pending<'_, ()> {
         Box::pin(async move {
-            for owner in pointer_inputs(&input) {
+            for owner in pointer_inputs(&input, self.screen.width, self.screen.height) {
                 self.pass(owner).await?;
             }
             Ok(())

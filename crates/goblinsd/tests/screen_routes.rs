@@ -714,3 +714,30 @@ async fn test_the_actions_list_shows_a_record_that_made_room_as_no_longer_kept()
     assert_eq!(gone["kind"], "screenshot");
     assert_eq!(gone["detail"], "detail no longer kept");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_pointer_at_the_edge_is_clamped_to_the_screen() {
+    let f = Fixture::new().await;
+    let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+    send(&mut viewer, json!({"type": "take"})).await;
+    driver_until(&mut viewer, |driver| driver["who"] == "owner").await;
+
+    send(
+        &mut viewer,
+        json!({"type": "pointer", "action": "move", "x": 1280, "y": 900}),
+    )
+    .await;
+    send(&mut viewer, json!({"type": "release"})).await;
+    driver_until(&mut viewer, |driver| driver["who"] == "goblin").await;
+
+    let socket = f.display_socket();
+    let pointer = tokio::task::spawn_blocking(move || {
+        let connection = display(&socket);
+        let root = connection.setup().roots[0].root;
+        let pointer = connection.query_pointer(root).unwrap().reply().unwrap();
+        (pointer.root_x, pointer.root_y)
+    })
+    .await
+    .unwrap();
+    assert_eq!(pointer, (1279, 799));
+}
