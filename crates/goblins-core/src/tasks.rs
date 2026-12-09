@@ -723,6 +723,7 @@ impl TaskService {
         let Ok(_scheduler) = self.scheduler.try_lock() else {
             return Ok(());
         };
+        crate::overlap::pass(&self.store).await?;
         let active = sql_states(&TaskState::ACTIVE)?;
         let ids: Vec<String> = self
             .store
@@ -1389,6 +1390,12 @@ impl TaskService {
             .len()
             .checked_sub(1)
             .context("active task has no durable stage")?;
+        if task.record.steps[index].state == TaskStepState::Pending
+            && let Some(hold) = crate::overlap::hold(&self.store, &task.record.id).await?
+        {
+            task.record.waiting_reason = Some(hold.reason);
+            return Ok(());
+        }
         match task.actions[index].clone() {
             Action::Chat { request, turn } => {
                 if task.record.steps[index].state == TaskStepState::Pending {

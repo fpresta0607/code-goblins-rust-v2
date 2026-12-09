@@ -1,4 +1,5 @@
 use super::{
+    pass::{OverlapRecord, overlaps_of},
     regions::{LineRange, Touched, is_recordable_path, parse_hunks},
     reported::MAX_REPORTED_PATHS,
 };
@@ -43,6 +44,7 @@ pub struct QuestEdits {
     pub is_incomplete: bool,
     pub files: Vec<FileEdits>,
     pub reported: Vec<ReportedFile>,
+    pub overlaps: Vec<OverlapRecord>,
 }
 
 pub(crate) async fn bind_session(
@@ -285,6 +287,7 @@ pub async fn quest_edits(store: &StateStore, task_id: &str) -> StateResult<Quest
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(QuestEdits {
+                overlaps: overlaps_of(db, &task_id)?,
                 observed_at_ms: observation.as_ref().map(|observation| observation.0),
                 observed_by_chat_id: observation.as_ref().map(|observation| observation.1.clone()),
                 is_incomplete: observation.is_some_and(|observation| observation.2),

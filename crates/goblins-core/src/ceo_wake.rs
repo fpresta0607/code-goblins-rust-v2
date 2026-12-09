@@ -159,6 +159,7 @@ struct Changes {
     away_changes: Vec<AwayChange>,
     away: Option<Stretch>,
     is_silenced: bool,
+    overlaps: Vec<String>,
 }
 
 pub struct CeoWake(StateStore);
@@ -447,7 +448,9 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             ))
         },
     )?;
-    let changes = collect(&tx, &from, &to, &chat_id)?;
+    let mut changes = collect(&tx, &from, &to, &chat_id)?;
+    let overlaps = crate::overlap::wake_news(&tx)?;
+    changes.overlaps = overlaps.lines;
     let (shows_from, shows_to): (i64, i64) = tx.query_row(
         "SELECT seq,(SELECT COALESCE(MAX(seq),0) FROM shows_v1) FROM ceo_wake_shows_v1 WHERE singleton=1",
         [],
@@ -475,9 +478,10 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             [shows_to],
         )?;
     }
-    if from == to && wake.is_none() {
+    if from == to && overlaps.from == overlaps.through && wake.is_none() {
         return Ok(None);
     }
+    crate::overlap::mark_woken(&tx, overlaps.through)?;
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![
@@ -514,6 +518,7 @@ impl Changes {
             && self.worker_questions.is_empty()
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
+            && self.overlaps.is_empty()
     }
 }
 
@@ -698,6 +703,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         away_changes,
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
+        overlaps: Vec::new(),
     })
 }
 
@@ -934,6 +940,13 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
                     ),
                 })
                 .collect(),
+        );
+    }
+    if !changes.overlaps.is_empty() {
+        list(&mut lines, changes.overlaps.clone());
+        tools.push(
+            "goblins_overlap_decide with the overlap number, the quest that continues and your reason; the other quest waits until the one you chose leaves its running stages."
+                .into(),
         );
     }
     if !changes.stalls.is_empty() || !changes.worker_questions.is_empty() {

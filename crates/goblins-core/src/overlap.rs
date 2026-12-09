@@ -3,6 +3,8 @@ use crate::{state::Schema, tasks::TaskState};
 mod admission;
 mod assignment;
 mod claims;
+mod hold;
+mod pass;
 mod record;
 mod regions;
 mod reported;
@@ -10,6 +12,11 @@ mod reported;
 pub(crate) use admission::Admission;
 pub use assignment::{Assignment, AssignmentChoice, MAX_REASON_BYTES, validate_assignment};
 pub use claims::{Claim, MAX_CLAIMS, claims_overlap, parse_claims};
+pub use hold::{Hold, OverlapView, overlap_hold};
+pub(crate) use pass::{hold, mark_woken, pass, wake_news};
+pub use pass::{
+    DecidedBy, OverlapDecisionRecord, OverlapDecisionRequest, OverlapRecord, QuestRegions, decide,
+};
 pub use record::{FileEdits, QuestEdits, ReportedFile, quest_edits};
 pub(crate) use record::{bind_session, observe_boundary, record_reported};
 pub use regions::{LineRange, MARGIN_LINES, Region, Touched, parse_hunks, regions_close};
@@ -43,8 +50,44 @@ pub(crate) const SCHEMA: Schema = Schema {
             path TEXT NOT NULL,
             regions TEXT CHECK(regions IS NULL OR json_valid(regions)),
             UNIQUE(task_id,path));
-        CREATE INDEX task_edits_by_path_v1 ON task_edits_v1(project_id,path);"],
+        CREATE INDEX task_edits_by_path_v1 ON task_edits_v1(project_id,path);",
+        "CREATE TABLE edit_overlaps_v1(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL,
+            first_task_id TEXT NOT NULL,
+            second_task_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            first_regions TEXT CHECK(first_regions IS NULL OR json_valid(first_regions)),
+            second_regions TEXT CHECK(second_regions IS NULL OR json_valid(second_regions)),
+            detected_at_ms INTEGER NOT NULL,
+            CHECK(first_task_id<second_task_id),
+            UNIQUE(first_task_id,second_task_id));
+        CREATE INDEX edit_overlaps_by_second_v1 ON edit_overlaps_v1(second_task_id);
+        CREATE TRIGGER edit_overlaps_no_update BEFORE UPDATE ON edit_overlaps_v1
+            BEGIN SELECT RAISE(ABORT,'an overlap is recorded once'); END;
+        CREATE TABLE edit_overlap_decisions_v1(
+            overlap_seq INTEGER PRIMARY KEY REFERENCES edit_overlaps_v1(seq),
+            continues_task_id TEXT NOT NULL,
+            decided_by TEXT NOT NULL CHECK(decided_by IN ('ceo','owner')),
+            reason TEXT NOT NULL,
+            decided_at_ms INTEGER NOT NULL);
+        CREATE TRIGGER edit_overlap_decisions_no_update BEFORE UPDATE ON edit_overlap_decisions_v1
+            BEGIN SELECT RAISE(ABORT,'an overlap is decided once'); END;
+        CREATE TABLE edit_overlap_cursors_v1(
+            name TEXT PRIMARY KEY CHECK(name IN ('pass','wake')),
+            seq INTEGER NOT NULL);
+        INSERT INTO edit_overlap_cursors_v1(name,seq) VALUES
+            ('pass',(SELECT COALESCE(MAX(seq),0) FROM task_edits_v1)),('wake',0);",
+    ],
 };
+
+const RUNNING: [TaskState; 5] = [
+    TaskState::Planning,
+    TaskState::Implementing,
+    TaskState::Verifying,
+    TaskState::Repairing,
+    TaskState::Reviewing,
+];
 
 const ACTIVE: [TaskState; 7] = [
     TaskState::Preparing,

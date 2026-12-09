@@ -723,7 +723,16 @@ impl BridgeService {
                     },
                     "checks": tasks.checks(&a.quest_id).await?,
                     "rules": rules,
+                    "edits": crate::overlap::quest_edits(&self.store, &a.quest_id).await?,
                 }))
+            }
+            "goblins_overlap_decide" => {
+                self.ensure_overseer(scope).await?;
+                let request: crate::overlap::OverlapDecisionRequest = serde_json::from_value(args)?;
+                Ok(serde_json::to_value(
+                    crate::overlap::decide(&self.store, request, crate::overlap::DecidedBy::Ceo)
+                        .await?,
+                )?)
             }
             "goblins_shows" => {
                 self.ensure_overseer(scope).await?;
@@ -1114,6 +1123,12 @@ fn tools() -> Vec<Tool> {
             "Assigned CEO only: read one quest by its task id: its title, project and state, its stages in order with their state and chat, every check with its result, who ran it and its evidence, and the project's rules with their count now and before. Reading grants no authority.",
             json!({"quest_id":string()}),
             vec!["quest_id"],
+        ),
+        (
+            "goblins_overlap_decide",
+            "Assigned CEO only: when a wake reports that two running goblins changed overlapping lines of one file, choose which quest continues. overlap_id is the overlap's number from the wake, continues is one of its two task IDs, and reason is one plain line. Both quests hold before their next step from the moment the overlap is recorded; after your choice the other one stays held until the quest you chose leaves its running stages. An overlap is decided once, and repeating the identical call returns the record. goblins_quest lists a quest's changed lines and its overlaps.",
+            json!({"overlap_id":{"type":"integer","minimum":1},"continues":string(),"reason":string()}),
+            vec!["overlap_id", "continues", "reason"],
         ),
         (
             "goblins_shows",

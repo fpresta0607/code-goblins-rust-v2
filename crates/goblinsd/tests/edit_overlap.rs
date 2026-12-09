@@ -6,6 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
+    ceo_wake::WAKE_ID_PREFIX,
     controller::write_json,
     resources::ResourcePolicy,
     session::SessionService,
@@ -342,14 +343,119 @@ impl Fixture {
             .clone()
     }
 
+    async fn restart(self) -> Self {
+        let Self {
+            root,
+            service,
+            application,
+            app,
+        } = self;
+        drop((app, application, service));
+        Self::open(root).await
+    }
+
+    async fn tick_stopping_before_the_wake(&self) {
+        self.service.tick().await.unwrap();
+        self.application.chats.tick().await.unwrap();
+        self.application.gates.tick().await.unwrap();
+        self.application.tasks.tick().await.unwrap();
+    }
+
+    async fn start_ceo(&self) {
+        self.ok(
+            "POST",
+            "/v2/chats",
+            json!({"id":"ceo","project_id":"project","selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()}),
+        )
+        .await;
+        let binding = json!({"project_id":"project","chat_id":"ceo"});
+        self.ok("POST", "/v2/portfolio/ceo", binding.clone()).await;
+        self.ok("POST", "/v2/portfolio/ceo/start", binding).await;
+        self.settle_turn("ceo", "ceo-startup-v1", "Supervising.", &[])
+            .await;
+        self.tick().await;
+    }
+
+    async fn wakes(&self) -> Vec<String> {
+        let chat = self.application.chats.status("ceo").await.unwrap();
+        let turns = chat.turns.into_iter().map(|turn| (turn.id, turn.text));
+        let queued = chat.message_queue.into_iter().map(|m| (m.id, m.text));
+        turns
+            .chain(queued)
+            .filter(|(id, _)| id.starts_with(WAKE_ID_PREFIX))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    async fn tool(&self, chat_id: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
+        let descriptor: Value = serde_json::from_slice(
+            &fs::read(
+                self.root
+                    .path()
+                    .join("state/bridges")
+                    .join(chat_id)
+                    .join("bridge.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        self.send(
+            "POST",
+            "/v2/agent/tools/call",
+            Some(json!({"name":name,"arguments":arguments})),
+            (
+                "Authorization",
+                format!("Bearer {}", descriptor["capability_token"].as_str().unwrap()),
+            ),
+        )
+        .await
+    }
+
+    async fn pass_gate(&self, task_id: &str) {
+        let step = self.stage(task_id, TaskStepKind::Verify).await;
+        let project = self
+            .application
+            .tasks
+            .get(task_id)
+            .await
+            .unwrap()
+            .worktree_project_id;
+        for _ in 0..20 {
+            self.tick().await;
+            if let Ok(gate) = self
+                .application
+                .gates
+                .get(&project, step.gate_id.as_deref().unwrap())
+                .await
+                && let Ok(session) = self.service.status(&gate.session_id).await
+                && let Some(address) = session.address
+            {
+                self.exit_terminal(&address);
+                return;
+            }
+        }
+        panic!("the gate never reached a fixture terminal");
+    }
+
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.send(method, path, body, ("X-Goblins-Token", OWNER_TOKEN.into()))
+            .await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        credential: (&str, String),
+    ) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(method)
             .uri(path)
             .header("Host", HOST)
             .header("Origin", format!("http://{HOST}"))
             .header("Content-Type", "application/json")
-            .header("X-Goblins-Token", OWNER_TOKEN)
+            .header(credential.0, credential.1)
             .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
             .unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
@@ -519,4 +625,196 @@ async fn a_plan_refuses_an_assignment_or_a_claim_of_the_wrong_shape() {
     }
     let (_, plans) = f.call("GET", "/v2/portfolio/plans", None).await;
     assert_eq!(plans["plans"], json!([]));
+}
+
+const APPROVED_REVIEW: &str =
+    r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
+const OVERLAP_WAKE: &str = "changed overlapping lines of \"src/form.rs\"";
+
+async fn held(f: &Fixture, task_id: &str) -> Option<String> {
+    f.application
+        .tasks
+        .get(task_id)
+        .await
+        .unwrap()
+        .waiting_reason
+        .filter(|reason| reason.starts_with("held before its next step"))
+}
+
+async fn last_step_is_pending(f: &Fixture, task_id: &str) -> bool {
+    f.application
+        .tasks
+        .get(task_id)
+        .await
+        .unwrap()
+        .steps
+        .last()
+        .is_some_and(|step| step.state == goblins_core::tasks::TaskStepState::Pending)
+}
+
+async fn two_quests_through_implementing(
+    f: &Fixture,
+    quest_a_lines: (usize, usize),
+    quest_b_lines: (usize, usize),
+    quest_a_reports: &[&str],
+) {
+    f.create_task("quest-a", &[]).await;
+    f.create_task("quest-b", &[]).await;
+    for quest in ["quest-a", "quest-b"] {
+        f.settle_stage(quest, TaskStepKind::Plan, &[]).await;
+        f.stage(quest, TaskStepKind::Implement).await;
+    }
+    let form_a = f.worktree("quest-a").await.join("src/form.rs");
+    change_lines(&form_a, quest_a_lines.0, quest_a_lines.1, "a");
+    let form_b = f.worktree("quest-b").await.join("src/form.rs");
+    change_lines(&form_b, quest_b_lines.0, quest_b_lines.1, "b");
+    f.settle_stage("quest-a", TaskStepKind::Implement, quest_a_reports)
+        .await;
+    f.stage("quest-a", TaskStepKind::Verify).await;
+    f.settle_stage("quest-b", TaskStepKind::Implement, &[])
+        .await;
+}
+
+#[tokio::test]
+async fn running_goblins_that_change_nearby_lines_hold_and_wake_the_ceo_once_across_a_stop() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    two_quests_through_implementing(&f, (10, 12), (15, 16), &[]).await;
+
+    f.tick_stopping_before_the_wake().await;
+    f.tick_stopping_before_the_wake().await;
+    let held_before_the_stop = held(&f, "quest-b").await;
+    let wakes_before_the_stop = f.wakes().await;
+    let f = f.restart().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    let f = f.restart().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    assert!(
+        held_before_the_stop
+            .as_deref()
+            .is_some_and(|reason| reason.contains("quest quest-a \"Quest quest-a\"")),
+        "{held_before_the_stop:?}"
+    );
+    assert!(
+        wakes_before_the_stop
+            .iter()
+            .all(|wake| !wake.contains(OVERLAP_WAKE))
+    );
+    let wakes = f.wakes().await;
+    let overlap_wakes: Vec<&String> = wakes
+        .iter()
+        .filter(|wake| wake.contains(OVERLAP_WAKE))
+        .collect();
+    assert_eq!(overlap_wakes.len(), 1, "{wakes:#?}");
+    assert!(overlap_wakes[0].contains("quest quest-a \"Quest quest-a\" changed lines 10 to 12"));
+    assert!(overlap_wakes[0].contains("quest quest-b \"Quest quest-b\" changed lines 15 to 16"));
+    assert!(overlap_wakes[0].contains("goblins_overlap_decide"));
+    assert!(last_step_is_pending(&f, "quest-b").await);
+    let (_, edits) = f.call("GET", "/v2/tasks/quest-b/edits", None).await;
+    let overlap = edits["overlaps"][0].clone();
+    assert_eq!(overlap["path"], "src/form.rs");
+    assert_eq!(overlap["margin_lines"], 3);
+    assert_eq!(
+        overlap["quests"],
+        json!([
+            {"task_id":"quest-a","whole_file":false,"lines":[{"first_line":10,"line_count":3}]},
+            {"task_id":"quest-b","whole_file":false,"lines":[{"first_line":15,"line_count":2}]}
+        ])
+    );
+    assert_eq!(overlap["decision"], Value::Null);
+
+    f.pass_gate("quest-a").await;
+    f.stage("quest-a", TaskStepKind::Review).await;
+    for _ in 0..2 {
+        f.tick().await;
+    }
+    assert!(held(&f, "quest-a").await.is_some());
+    assert!(last_step_is_pending(&f, "quest-a").await);
+    let id = overlap["id"].as_i64().unwrap();
+    let decision = json!({"overlap_id":id,"continues":"quest-a","reason":"Quest A owns the form."});
+    let (status, decided) = f
+        .tool("ceo", "goblins_overlap_decide", decision.clone())
+        .await;
+    let (_, repeated) = f.tool("ceo", "goblins_overlap_decide", decision).await;
+    let (changed, _) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/overlaps/{id}/decide"),
+            Some(json!({"continues":"quest-b","reason":"The owner prefers B."})),
+        )
+        .await;
+    let (stranger, _) = f
+        .tool(
+            "ceo",
+            "goblins_overlap_decide",
+            json!({"overlap_id":id,"continues":"quest-c","reason":"Neither."}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    assert_eq!(decided["decision"]["continues"], "quest-a");
+    assert_eq!(decided["decision"]["decided_by"], "ceo");
+    assert_eq!(repeated, decided);
+    assert_eq!(changed, StatusCode::BAD_REQUEST);
+    assert_eq!(stranger, StatusCode::BAD_REQUEST);
+    for _ in 0..2 {
+        f.tick().await;
+    }
+    assert!(
+        held(&f, "quest-b")
+            .await
+            .is_some_and(|reason| reason.contains("the CEO chose quest quest-a"))
+    );
+    assert_eq!(held(&f, "quest-a").await, None);
+    assert!(!last_step_is_pending(&f, "quest-a").await);
+    let review = f.stage("quest-a", TaskStepKind::Review).await;
+    f.settle_turn(
+        review.chat_id.as_deref().unwrap(),
+        review.turn_id.as_deref().unwrap(),
+        APPROVED_REVIEW,
+        &[],
+    )
+    .await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    assert_eq!(
+        f.application.tasks.get("quest-a").await.unwrap().state,
+        TaskState::Ready
+    );
+    assert_eq!(held(&f, "quest-b").await, None);
+    assert!(!last_step_is_pending(&f, "quest-b").await);
+}
+
+#[tokio::test]
+async fn lines_far_apart_in_one_file_or_an_unconfirmed_report_hold_no_one() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    two_quests_through_implementing(&f, (1, 2), (30, 31), &["src/form.rs", "src/other.rs"])
+        .await;
+    for _ in 0..4 {
+        f.tick().await;
+    }
+
+    assert_eq!(held(&f, "quest-a").await, None);
+    assert_eq!(held(&f, "quest-b").await, None);
+    assert!(!last_step_is_pending(&f, "quest-b").await);
+    assert!(f.wakes().await.iter().all(|wake| !wake.contains("overlapping lines")));
+    let (_, edits_a) = f.call("GET", "/v2/tasks/quest-a/edits", None).await;
+    let (_, edits_b) = f.call("GET", "/v2/tasks/quest-b/edits", None).await;
+    assert_eq!(
+        edits_a["files"],
+        json!([{"path":"src/form.rs","whole_file":false,"lines":[{"first_line":1,"line_count":2}]}])
+    );
+    assert_eq!(
+        edits_b["files"],
+        json!([{"path":"src/form.rs","whole_file":false,"lines":[{"first_line":30,"line_count":2}]}])
+    );
+    assert_eq!(edits_a["reported"].as_array().unwrap().len(), 2);
+    assert_eq!(edits_a["overlaps"], json!([]));
 }

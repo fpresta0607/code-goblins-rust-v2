@@ -70,22 +70,28 @@ impl ReportedEdits {
     }
 
     pub fn observe(&mut self, update: &Value) -> bool {
+        let before = (self.report.paths.len(), self.report.is_truncated);
+        self.note(update);
+        (self.report.paths.len(), self.report.is_truncated) != before
+    }
+
+    fn note(&mut self, update: &Value) {
         if !matches!(
             update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update")
         ) {
-            return false;
+            return;
         }
         let Some(id) = update["toolCallId"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= MAX_TOOL_CALL_ID)
         else {
-            return false;
+            return;
         };
         let is_known = self.kinds.contains_key(id) || self.pending.contains_key(id);
         if !is_known && self.kinds.len().max(self.pending.len()) >= MAX_OPEN_TOOL_CALLS {
             self.report.is_truncated = true;
-            return false;
+            return;
         }
         if let Some(kind) = update["kind"].as_str() {
             self.kinds.insert(id.to_owned(), kind.chars().take(32).collect());
@@ -123,7 +129,6 @@ impl ReportedEdits {
             Some("completed") => {
                 self.kinds.remove(id);
                 let finished = self.pending.remove(id).unwrap_or_default();
-                let before = self.report.paths.len();
                 for path in finished {
                     if self.report.paths.contains(&path) {
                         continue;
@@ -134,14 +139,12 @@ impl ReportedEdits {
                     }
                     self.report.paths.push(path);
                 }
-                self.report.paths.len() != before
             }
             Some("failed") => {
                 self.kinds.remove(id);
                 self.pending.remove(id);
-                false
             }
-            _ => false,
+            _ => {}
         }
     }
 }

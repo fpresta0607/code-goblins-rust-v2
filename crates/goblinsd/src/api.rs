@@ -94,6 +94,7 @@ pub fn routes() -> Router<Control> {
             get(portfolio_plans).post(submit_portfolio_plan),
         )
         .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
+        .route("/v2/portfolio/overlaps/{id}/decide", post(decide_overlap))
         .route("/v2/workers/enrollments", post(issue_worker_enrollment))
         .route("/v2/workers/{id}/revoke", post(revoke_worker))
         .route("/v2/mobile/devices", get(mobile_devices))
@@ -682,6 +683,29 @@ async fn stop_portfolio_plan(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plan": c.app.portfolio_queue.stop(id).await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlapChoice {
+    continues: String,
+    reason: String,
+}
+async fn decide_overlap(
+    State(c): State<Control>,
+    Path(id): Path<i64>,
+    Json(choice): Json<OverlapChoice>,
+) -> ApiResult<Json<Value>> {
+    let request = goblins_core::overlap::OverlapDecisionRequest {
+        overlap_id: id,
+        continues: choice.continues,
+        reason: choice.reason,
+    };
+    Ok(Json(json!({"overlap": goblins_core::overlap::decide(
+        &c.sessions.store,
+        request,
+        goblins_core::overlap::DecidedBy::Owner,
+    )
+    .await?})))
 }
 async fn issue_worker_enrollment(
     State(control): State<Control>,
