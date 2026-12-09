@@ -21,9 +21,7 @@ pub struct Assignment {
 }
 
 pub fn is_plain_reason(reason: &str) -> bool {
-    !reason.trim().is_empty()
-        && reason.len() <= MAX_REASON_BYTES
-        && !reason.chars().any(char::is_control)
+    super::text::is_plain_line(reason, MAX_REASON_BYTES)
 }
 
 pub fn validate_assignment(

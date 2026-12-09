@@ -1,5 +1,5 @@
+use super::text::quoted;
 use crate::rules::FEATURE_PREFIX;
-use serde_json::Value;
 
 pub const MAX_CLAIMS: usize = 32;
 
@@ -14,10 +14,10 @@ impl Claim {
     pub fn describe(&self) -> String {
         match self {
             Self::WholeProject => "the whole project".into(),
-            Self::Path(path) => Value::String(path.clone()).to_string(),
+            Self::Path(path) => quoted(path),
             Self::Feature(feature) => format!(
                 "{} (its files are not read before a quest starts, so it counts as the whole project)",
-                Value::String(format!("{FEATURE_PREFIX}{feature}"))
+                quoted(&format!("{FEATURE_PREFIX}{feature}"))
             ),
         }
     }

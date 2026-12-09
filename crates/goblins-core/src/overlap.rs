@@ -9,6 +9,7 @@ mod pass;
 mod record;
 mod regions;
 mod reported;
+mod text;
 
 pub(crate) use admission::Admission;
 pub use assignment::{Assignment, AssignmentChoice, MAX_REASON_BYTES, validate_assignment};
@@ -24,6 +25,7 @@ pub use record::{FileEdits, QuestEdits, ReportedFile, quest_edits};
 pub(crate) use record::{bind_session, observe_boundary, record_reported};
 pub use regions::{LineRange, MARGIN_LINES, Region, Touched, parse_hunks, regions_close};
 pub use reported::{EDITS_FILE, EditsReport, MAX_REPORT_BYTES, ReportedEdits};
+use text::quoted;
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "overlap",
@@ -126,8 +128,4 @@ fn state_list(states: &[TaskState]) -> crate::state::Result<String> {
         })
         .collect::<crate::state::Result<Vec<_>>>()?
         .join(","))
-}
-
-fn quoted(text: &str) -> String {
-    serde_json::Value::String(text.to_owned()).to_string()
 }

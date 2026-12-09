@@ -1,3 +1,4 @@
+use crate::shows::is_hidden;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -138,13 +139,9 @@ pub fn regions_close(left: &Touched, right: &Touched) -> bool {
 pub fn is_recordable_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= MAX_PATH_BYTES
-        && !path.chars().any(|character| {
-            character.is_control()
-                || matches!(
-                    character,
-                    '\\' | '"' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-                )
-        })
+        && !path
+            .chars()
+            .any(|character| is_hidden(character) || matches!(character, '\\' | '"'))
         && path.split('/').count() <= MAX_PATH_SEGMENTS
         && path
             .split('/')
@@ -413,6 +410,31 @@ Binary files a/picture.png and b/picture.png differ\n";
             &"x".repeat(MAX_PATH_BYTES + 1),
         ] {
             assert!(!is_recordable_path(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_with_an_invisible_or_format_character_is_refused() {
+        for character in [
+            '\u{00ad}',
+            '\u{061c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{2028}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{206f}',
+            '\u{feff}',
+            '\u{fffb}',
+            '\u{e007f}',
+        ] {
+            let path = format!("src/a{character}b.rs");
+
+            assert!(!is_recordable_path(&path), "{:04x}", u32::from(character));
+        }
+        for character in ['\u{2010}', '\u{2027}', '\u{202f}', '\u{2070}', '\u{fffc}'] {
+            assert!(is_recordable_path(&format!("src/a{character}b.rs")));
         }
     }
 }

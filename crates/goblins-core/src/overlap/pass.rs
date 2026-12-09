@@ -265,6 +265,10 @@ pub(crate) async fn hold(store: &StateStore, task_id: &str) -> StateResult<Optio
                     other_title: title(db, &other)?,
                     other_task_id: other,
                     path: overlap.path,
+                    is_owners_choice: overlap
+                        .decision
+                        .as_ref()
+                        .is_some_and(|decision| decision.decided_by == DecidedBy::Owner.name()),
                     continues: overlap.decision.map(|decision| decision.continues),
                 });
             }
