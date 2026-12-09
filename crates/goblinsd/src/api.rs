@@ -124,6 +124,12 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/cancel", post(cancel_task))
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
+        .route("/v2/tasks/{id}/land", post(land_task))
+        .route("/v2/merge-train/{id}", get(merge_train_entry))
+        .route(
+            "/v2/merge-train/{id}/remove",
+            post(remove_merge_train_entry),
+        )
         .route("/v2/projects", get(projects).post(register_project))
         .route(
             "/v2/projects/{id}/quick-connect/ssh",
@@ -1649,6 +1655,38 @@ async fn cleanup_task(State(c): State<Control>, Path(id): Path<String>) -> ApiRe
         .owners_step("Cleaning up a task's worktree")
         .await?;
     Ok(Json(json!({"task":c.app.tasks.cleanup(&id).await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerLanding {
+    id: String,
+}
+async fn land_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<OwnerLanding>,
+) -> ApiResult<Json<Value>> {
+    let request = goblins_core::tasks::LandRequest {
+        id: request.id,
+        evidence: None,
+    };
+    Ok(Json(json!({
+        "entry": c.app.tasks.land(&id, request, goblins_core::tasks::Lander::Owner).await?
+    })))
+}
+async fn merge_train_entry(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"entry": c.app.tasks.landing(&id).await?})))
+}
+async fn remove_merge_train_entry(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"entry": c.app.tasks.remove_landing(&id).await?}),
+    ))
 }
 async fn cancel_gate(
     State(c): State<Control>,

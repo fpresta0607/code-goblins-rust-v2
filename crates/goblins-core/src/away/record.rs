@@ -27,6 +27,9 @@ pub enum Subject {
     Proposal {
         proposal_id: String,
     },
+    Landing {
+        task_id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +169,7 @@ impl DecisionRequest {
         bounded(&self.evidence, MAX_EVIDENCE_BYTES, "the evidence")?;
         match self.subject {
             Subject::GoblinQuestion { .. } => self.validate_goblin_answer()?,
-            Subject::Choice | Subject::Proposal { .. } => {
+            Subject::Choice | Subject::Proposal { .. } | Subject::Landing { .. } => {
                 choices(&self.options, &self.decided, "a decision")?
             }
         }

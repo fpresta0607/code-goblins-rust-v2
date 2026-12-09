@@ -9,6 +9,7 @@ export const ROLE_LABEL: Record<CrewRole, string> = {
 const stageRole: Record<string, CrewRole> = {
   plan: "planner", implement: "builder", repair: "builder",
   review: "reviewer", verify: "tester", finish: "finisher",
+  product_test: "tester", security_review: "reviewer", adversarial_test: "tester",
 };
 
 export function roleForStage(kind: string): CrewRole {
