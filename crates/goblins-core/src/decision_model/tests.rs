@@ -34,7 +34,7 @@ pub(super) fn test_key(seed: usize) -> String {
 pub(super) fn chat_answer(value: &str, certainty: f64) -> Answer {
     Answer::json(json!({
         "choices": [{"message": {"content": json!({"value": value, "certainty": certainty}).to_string()}}],
-        "usage": {"prompt_tokens": 100, "completion_tokens": 10}
+        "usage": {"prompt_tokens": 400, "completion_tokens": 10}
     }))
 }
 
@@ -672,10 +672,10 @@ async fn a_reply_without_usage_counts_its_worst_case() {
     let body_bytes = server.seen()[1].body.to_string().len() as f64;
     let worst_micros = (body_bytes * 0.1 + wire::MAX_OUTPUT_TOKENS as f64 * 0.3).ceil();
     assert_eq!(reported.cost_source, Some(CostSource::ReportedTokens));
-    assert_eq!(reported.cost, Some(13.0 / 1_000_000.0));
+    assert_eq!(reported.cost, Some(43.0 / 1_000_000.0));
     assert_eq!(unreported.cost_source, Some(CostSource::WorstCase));
     assert_eq!(unreported.cost, Some(worst_micros / 1_000_000.0));
-    assert_eq!(window.spent, Some((13.0 + worst_micros) / 1_000_000.0));
+    assert_eq!(window.spent, Some((43.0 + worst_micros) / 1_000_000.0));
 }
 
 #[tokio::test]
@@ -1953,4 +1953,90 @@ async fn the_ceo_cannot_turn_it_on_at_a_moved_address_until_the_owner_confirms()
         settings.address.as_deref(),
         Some("https://new.example.test/v1")
     );
+}
+
+#[tokio::test]
+async fn score_refuses_too_many_items_or_a_long_input_before_any_call() {
+    let server = StandIn::start(vec![]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(7)).await;
+    fixture.turn_on(None).await;
+    let limits = ScoreLimits {
+        budget_micros: 1_000_000_000,
+        worst_micros: 1,
+        floor: 0.8,
+    };
+    let many: Vec<ScoreItem> = (0..301)
+        .map(|index| ScoreItem {
+            id: format!("item-{index}"),
+            input: format!("Fix the crash number {index}."),
+            label: "debug".into(),
+        })
+        .collect();
+    let mut long = kind_items(&["debug", "debug"]);
+    long[1].input = "word ".repeat(3000);
+
+    let too_many = fixture.service.score(Use::Kind, &many, limits).await;
+    let too_long = fixture.service.score(Use::Kind, &long, limits).await;
+
+    let too_many = format!("{:#}", too_many.unwrap_err());
+    assert!(too_many.contains("300"), "{too_many}");
+    let too_long = format!("{:#}", too_long.unwrap_err());
+    assert!(too_long.contains("item-1"), "{too_long}");
+    assert!(server.seen().is_empty());
+}
+
+#[tokio::test]
+async fn score_counts_the_worst_case_when_usage_is_missing_or_implausible() {
+    let content = json!({"value": "debug", "certainty": 0.9}).to_string();
+    let server = StandIn::start(vec![
+        Answer::json(json!({"choices": [{"message": {"content": content.clone()}}]})),
+        Answer::json(json!({
+            "choices": [{"message": {"content": content}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+        })),
+    ])
+    .await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(7)).await;
+    fixture.turn_on(Some("cheap")).await;
+    let limits = ScoreLimits {
+        budget_micros: 10_000_000,
+        worst_micros: 1_000_000,
+        floor: 0.8,
+    };
+
+    let report = fixture
+        .service
+        .score(Use::Kind, &kind_items(&["debug", "debug"]), limits)
+        .await
+        .unwrap();
+
+    assert_eq!(server.seen().len(), 2);
+    assert_eq!(report.spent, 2.0);
+}
+
+#[tokio::test]
+async fn old_scores_are_pruned_with_the_other_tables() {
+    let fixture = fixture("https://p.example.test/v1").await;
+
+    let kept: Vec<String> = fixture
+        .store
+        .call(|db, clock| {
+            let now = clock.now_ms();
+            db.execute(
+                "INSERT INTO decision_scores_v1(use,model_id,input_sha256,item,outcome,counted_micros,ms,at_ms)
+                 VALUES('kind','cheap','a','old','failed',0,0,?1),('kind','cheap','b','new','failed',0,0,?2)",
+                params![now - KEEP_CALLS_MS - 1, now],
+            )?;
+            prune(db, now)?;
+            Ok(db
+                .prepare("SELECT item FROM decision_scores_v1")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(kept, ["new"]);
 }

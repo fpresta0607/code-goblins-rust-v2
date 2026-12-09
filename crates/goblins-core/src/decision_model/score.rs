@@ -1,14 +1,15 @@
 use super::{
-    DecisionService, Use, digest, kind_question,
+    CostSource, DecisionService, MAX_INPUT_BYTES, Use, counted_micros, digest, kind_question,
     triage::TriageCase,
     wire::{self, Question},
-    worst_case_micros,
 };
 use crate::secrets::Scrubber;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
+
+const MAX_ITEMS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +91,11 @@ impl DecisionService {
         if items.is_empty() {
             bail!("the set has no items");
         }
+        ensure!(
+            items.len() <= MAX_ITEMS,
+            "a scoring run takes at most {MAX_ITEMS} items, and this set has {}; split it",
+            items.len()
+        );
         let question = question_for(use_);
         let mut states = Vec::new();
         for item in items {
@@ -103,10 +109,15 @@ impl DecisionService {
                 item.label,
                 use_.name()
             );
-            states.push(
-                state_of(use_, &item.input)
-                    .with_context(|| format!("item {} is not a {} input", item.id, use_.name()))?,
+            let state = state_of(use_, &item.input)
+                .with_context(|| format!("item {} is not a {} input", item.id, use_.name()))?;
+            ensure!(
+                !state.trim().is_empty() && state.len() <= MAX_INPUT_BYTES,
+                "item {} asks nothing or more than the {} bytes one ask may hold",
+                item.id,
+                MAX_INPUT_BYTES
             );
+            states.push(state);
         }
         let settings = self.settings().await?;
         let ceiling = self
@@ -215,14 +226,14 @@ impl DecisionService {
                         let reply = posted
                             .ok()
                             .map(|bytes| wire::read_reply(model.protocol, &question, &bytes));
-                        let counted = reply
-                            .as_ref()
-                            .and_then(|reply| reply.usage)
-                            .and_then(|usage| {
-                                model.cost_micros(usage.input_tokens, usage.output_tokens)
-                            })
-                            .or_else(|| worst_case_micros(&model, body.to_string().len()))
-                            .unwrap_or(limits.worst_micros);
+                        let counted = match counted_micros(
+                            &model,
+                            reply.as_ref().and_then(|reply| reply.usage),
+                            body.to_string().len(),
+                        ) {
+                            (Some(micros), CostSource::ReportedTokens) => micros,
+                            (computed, _) => computed.unwrap_or(0).max(limits.worst_micros),
+                        };
                         match reply.map(|reply| reply.choice) {
                             Some(Ok((proposed, confidence))) => (
                                 Scored {
