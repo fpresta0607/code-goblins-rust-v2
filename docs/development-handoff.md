@@ -592,9 +592,12 @@ Steps; 1 to 3 are web only on the fixture controller:
 8. Web: the poll and the Settings switch, then a read-only A2UI body.
 
 Shapes: `goblins_show {id, kind, caption, pictures?, widget?, path?}` answers `{show_id, placed}` and refuses unknown fields.
-`kind` is `picture`, `pair`, `diagram`, `chart`, `change` or `route`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
+`kind` is `picture`, `pair`, `diagram`, `chart`, `change`, `route`, `explain` or `progress`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
 The record in `shows_v1` is `{seq, chat_id, quest_id, stage, goblin, origin, kind, line, caption, pictures[{sha256, width, height}], widget, change, in_chat, created_at_ms}`.
 Routes: `GET /v2/shows?after_seq=`, `GET /v2/shows/pictures/{sha256}` and `PUT /v2/shows/quiet`.
+Later on December 8 the owner added: "reporting into the CEO, showing off, but also showing how cool things are and saying like explaining how they work and why they did it certain ways. Progress checks and stuff, updates."
+So `explain` carries a short title and a few plain sentences with an optional diagram or picture, and `progress` carries how far a quest is and what just happened; the engine makes progress shows itself, without a model, when a stage passes, a check passes or fails or a plan is made, and the web side reports the exact fields it chose.
+He also asked that the CEO's chat carry no Command Center button: it is a live log to read, and a card that was raised appears in it as one quiet line.
 Rejected: a CEO turn per show, which costs tokens and waits on the single wake; a show as a turn, which would read as the owner's; twenty tiles, which would hold twenty streams; pictures read from the worktree at display time, which would change or vanish; and server thumbnails, which need an image decoder.
 Not established: whether real agents send picture blocks; the size of the chats reply at twenty goblins; whether the name the CEO calls the owner is a setting; and the AG-UI event for outside clients.
 
