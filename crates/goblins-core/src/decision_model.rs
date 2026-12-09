@@ -145,6 +145,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             at_ms INTEGER NOT NULL);
         CREATE INDEX decision_scores_known ON decision_scores_v1(use,model_id,input_sha256);",
         "ALTER TABLE decision_settings_v1 ADD COLUMN turns_seen INTEGER NOT NULL DEFAULT 0;",
+        "UPDATE decision_settings_v1 SET turns_seen=(SELECT COALESCE(MAX(rowid),0) FROM harness_turns) WHERE turns_seen=0;",
     ],
 };
 

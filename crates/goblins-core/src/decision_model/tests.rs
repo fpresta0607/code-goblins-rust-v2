@@ -2523,3 +2523,40 @@ async fn a_brief_holding_a_provider_key_shape_is_not_sent() {
     assert_eq!(plain.class, Some(TaskClass::Build));
     assert_eq!(server.seen().len(), 1);
 }
+
+#[tokio::test]
+async fn an_owner_message_older_than_the_upgrade_does_not_switch_it_on() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    with_ceo(&fixture, &[("owner-1", "Turn the decision model on.")]).await;
+    let revision = fixture.service.settings().await.unwrap().revision;
+    fixture.service.confirm_address(revision).await.unwrap();
+    fixture
+        .store
+        .call(|db, _| {
+            db.execute_batch(
+                "UPDATE decision_settings_v1 SET turns_seen=0;
+                 UPDATE routing_decisions_schema SET version=5;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let path = fixture._dir.path().join("state.sqlite");
+
+    let upgraded = DecisionService::open_with_catalog(
+        StateStore::open(&path).unwrap(),
+        fixture.secrets.clone(),
+        catalog("https://p.example.test/v1"),
+    )
+    .await
+    .unwrap();
+    let switched = call_tool(
+        &upgraded,
+        "goblins_decision_model_switch",
+        json!({"on": true, "owner_words": "Turn the decision model on."}),
+    )
+    .await;
+
+    assert!(switched.is_err());
+    assert!(!upgraded.settings().await.unwrap().enabled);
+}
