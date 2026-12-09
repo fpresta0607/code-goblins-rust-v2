@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
+import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, phoneDevice, sampleAwayReport, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -377,6 +377,19 @@ export function addBrowsers(fixture) {
     ["atlas", { address: "http://localhost:3000/login", driver: { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 }, grantsControl: true, closeReason: null }],
     ["shop", { address: "http://localhost:4000/", driver: { who: "nobody", chat_id: null, tool: null, refused: 0 }, grantsControl: true, closeReason: "the goblin's session ended" }],
   ]);
+}
+
+export function addPhones(fixture) {
+  const day = 24 * 60 * 60_000;
+  const at = Date.now();
+  return servePhone(fixture, {
+    devices: [
+      phoneDevice("phone-1", "Pocket phone"),
+      phoneDevice("phone-2", "Work phone", { push: false, last_seen_at_ms: null, created_at_ms: at - 3 * day }),
+      phoneDevice("phone-3", "Old phone", { status: "revoked", push: false, last_seen_at_ms: at - 2 * day, created_at_ms: at - 20 * day }),
+      phoneDevice("phone-4", "Travel phone", { status: "expired", push: false, last_seen_at_ms: at - 31 * day, created_at_ms: at - 60 * day }),
+    ],
+  });
 }
 
 export function addQuestWork(fixture) {
@@ -780,6 +793,18 @@ const FIXTURE_STATES = {
   },
   shows: (fixture) => {
     addShowsWork(fixture);
+  },
+  "phone-not-set-up": (fixture) => {
+    addCeo(fixture);
+    servePhone(fixture, { origin: null });
+  },
+  "phone-running": (fixture) => {
+    addCeo(fixture);
+    addPhones(fixture);
+  },
+  "phone-not-running": (fixture) => {
+    addCeo(fixture);
+    addPhones(fixture).listener.running = false;
   },
 };
 

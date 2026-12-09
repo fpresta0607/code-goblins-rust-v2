@@ -30,6 +30,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/shows(\/|$)/,
   /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
+  /^\/v2\/phone(\/|$)/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
 const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
@@ -56,6 +57,75 @@ export function addShowPicture(fixture, bytes) {
   fixture.shows.pictures.set(sha256, bytes);
   const { width, height } = pictureOf(bytes);
   return { sha256, width, height };
+}
+
+export const PHONE_ORIGIN = "https://box.example.ts.net";
+export const PHONE_PORT = 47100;
+export const PAIRING_CODE = "7K3MQ9XD2HRT";
+const PAIRING_LIFETIME_MS = 10 * 60_000;
+const QR_MODULES = 29;
+const QR_QUIET_ZONE = 4;
+const DAY_MS = 24 * 60 * 60_000;
+
+function isQrModuleDark(x, y) {
+  const finder = [[0, 0], [QR_MODULES - 7, 0], [0, QR_MODULES - 7]].find(([left, top]) => x >= left - 1 && x <= left + 7 && y >= top - 1 && y <= top + 7);
+  if (!finder) return (x * 7 + y * 13 + x * y) % 5 < 2;
+  const ring = Math.max(Math.abs(x - finder[0] - 3), Math.abs(y - finder[1] - 3));
+  return ring !== 2 && ring < 4;
+}
+
+export function phoneQrSvg() {
+  const span = QR_MODULES + 2 * QR_QUIET_ZONE;
+  const modules = [];
+  for (let y = 0; y < QR_MODULES; y += 1) {
+    for (let x = 0; x < QR_MODULES; x += 1) if (isQrModuleDark(x, y)) modules.push(`M${x + QR_QUIET_ZONE} ${y + QR_QUIET_ZONE}h1v1h-1z`);
+  }
+  return `<?xml version="1.0" standalone="yes"?><svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${span}" height="${span}" viewBox="0 0 ${span} ${span}" shape-rendering="crispEdges"><rect width="${span}" height="${span}" fill="#fff"/><path fill="#000" d="${modules.join("")}"/></svg>`;
+}
+
+export function phoneDevice(id, label, change = {}) {
+  const at = Date.now();
+  return { id, label, kind: "owner_phone", created_at_ms: at - DAY_MS, expires_at_ms: at + 29 * DAY_MS, idle_expires_at_ms: at + 7 * DAY_MS, last_seen_at_ms: at - 5 * 60_000, status: "paired", push: true, ...change };
+}
+
+export function servePhone(fixture, { origin = PHONE_ORIGIN, running = origin !== null, port = PHONE_PORT, devices = [], isPushEnabled = true } = {}) {
+  fixture.phone = { listener: { port, origin, running }, devices, push: { enabled: isPushEnabled }, codes: [PAIRING_CODE], qrSvg: phoneQrSvg(), pairingLifetimeMs: PAIRING_LIFETIME_MS, pairingRefusal: null, revokeRefusal: null, issued: 0 };
+  return fixture.phone;
+}
+
+function answerPhone(phone, method, parts, body) {
+  const path = parts.slice(3).join("/");
+  const at = Date.now();
+  if (method === "GET" && path === "") {
+    const devices = phone.devices.map((device) => (device.status === "pending" && device.expires_at_ms <= at ? { ...device, status: "expired" } : device));
+    return { value: { listener: phone.listener, devices, push: phone.push } };
+  }
+  if (method === "POST" && path === "setup") {
+    assert.deepEqual(Object.keys(body).sort(), ["origin", "port"], "setup carries the origin and the port alone");
+    if (body.port < 1024) return { status: 400, error: `port ${body.port} is reserved; choose one from 1024 to 65535` };
+    phone.listener = { port: body.port, origin: body.origin, running: true };
+    return { value: { listener: phone.listener } };
+  }
+  if (method === "POST" && path === "pairing") {
+    assert.deepEqual(Object.keys(body), ["label"], "pairing carries the label alone");
+    if (phone.pairingRefusal) return { status: 409, error: phone.pairingRefusal };
+    if (!phone.listener.running) return { status: 409, error: "the phone listener is not running" };
+    phone.issued += 1;
+    const id = `pairing-${phone.issued}`;
+    const expiresAt = at + phone.pairingLifetimeMs;
+    phone.devices.push({ id, label: body.label, kind: "owner_phone", created_at_ms: at, expires_at_ms: expiresAt, idle_expires_at_ms: null, last_seen_at_ms: null, status: "pending", push: false });
+    const code = phone.codes[(phone.issued - 1) % phone.codes.length];
+    return { value: { pairing: { id, code, expires_at_ms: expiresAt, address: `${phone.listener.origin}/`, qr_svg: phone.qrSvg } } };
+  }
+  if (method === "POST" && parts[3] === "devices" && parts[5] === "revoke" && parts.length === 6) {
+    assert.deepEqual(body, {}, "a revoke carries an empty body");
+    if (phone.revokeRefusal) return { status: 409, error: phone.revokeRefusal };
+    const device = phone.devices.find((candidate) => candidate.id === decodeURIComponent(parts[4]));
+    if (!device) return { status: 404, error: "no phone has that id" };
+    if (device.status === "pending" || device.status === "paired") Object.assign(device, { status: "revoked", push: false });
+    return { value: { device } };
+  }
+  throw new Error(`Unexpected fixture phone API: ${method} /v2/phone/${path}`);
 }
 
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
@@ -494,6 +564,7 @@ export function createFixtureController() {
     browsers: null,
     browserSockets: [],
     browserMessages: [],
+    phone: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -642,6 +713,15 @@ export function createFixtureController() {
               }
             }
           }
+        }
+        else if (parts[2] === "phone" && fixture.phone) {
+          const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
         }
         else if (url.pathname === "/v2/shows" && method === "GET" && fixture.shows) {
           const after = Number(url.searchParams.get("after_seq"));
