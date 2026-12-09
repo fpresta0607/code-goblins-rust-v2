@@ -208,6 +208,8 @@ A stage's card shows what the stage needs against the model it was routed to.
 - [x] C02 A2UI component catalog using Goblins styling.
 - [ ] C03 Interactive charts, architecture diagrams and drawings.
   Charts, graphs of stages, architecture diagrams and drawings render in the stream and in Command Center cards, follow the theme, and take notes on any part.
+  Pieces of goblin work reach the CEO's chat as shows, between its messages and as they happen: a picture, a before and after, a diagram, a chart, a change or a route, each with the CEO's line, the goblin's name and a way to open the goblin or the file.
+  The owner asked for this on December 8: the CEO's chat is the one live window, kept up to date as the goblins work, and the same for every agent because it rides on ACP and the engine's own tools.
 - [ ] C04 Tool-call lines, loading states and streaming animations.
 - [ ] C05 Folder and file uploads, drag-and-drop and image attachments.
 - [ ] C06 File mentions, slash commands and skill commands.
@@ -228,6 +230,8 @@ Preserve composer state on refresh and across two clients; conflicts must not lo
 Execute shell only from explicit controls under scoped resources and permissions.
 AG-UI carries text, tool calls, sub-agent activity, state and permission interrupts with stable identities, and a reconnect replays nothing twice.
 Validate A2UI schemas and keep partial or invalid output inert.
+With twenty stand-in goblins, two clients show the same shows in the same order, a reload repeats none, no show starts a CEO turn or reads as an owner message, at most eight reach the chat in ten minutes, and none appears while Away.
+In a show, HTML, SVG, a remote address, an oversize picture and an invalid widget are refused or drawn inert.
 V1 composer parity: a slash-command and skill list, `@` file mentions with search, `!` shell mode, attachments by paste, drop and picker with a long paste kept as a file, drafts that survive a reload, Up and Down history recall, Escape to stop, and an interrupt key.
 V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking folded to one line, a plan card, a picture viewer, copy and a timestamp on each message, and text zoom.
 
@@ -249,6 +253,7 @@ Test single-machine operation without Redis.
 
 - [ ] E01 Tauri native shell and system tray.
 - [ ] E02 Tiles that split, resize, maximize and swap by dragging.
+  One Crew tile shows every goblin as a square, so twenty at once can be watched together, and a square opens that goblin's tile.
 - [ ] E03 Mobbin-informed component and layout review.
 - [ ] E05 Editable Git diffs and inline review.
 - [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
@@ -285,6 +290,7 @@ Test keyboard, touch, focus, overflow, loading, error and stale states, contrast
 The UI passes the design checks defined in `DESIGN.md`, in both themes.
 Edits must be revision-bound, invalidate verification and respect project permissions.
 Use genuine captured application screens, not generated mockups.
+The Crew tile shows every goblin from one poll and passes the design checks by keyboard, at phone width and with reduced motion.
 Controls for unavailable backends must be disabled or explain the boundary.
 V1 Command Center parity: one card at a time with a count on its button and on the window title, a pager, number keys, and advance after each answer.
 It carries V1's card types: question, review, run request, credential, browser sign-in, update, shipped and CEO stopped.

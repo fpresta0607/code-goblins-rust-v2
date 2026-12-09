@@ -7,6 +7,7 @@ import {
   type Session,
 } from "./client";
 import { consumeJournalSse } from "./agui-observation";
+import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
 
 export interface SshProfile {
   id: string; label: string; hostname: string; username: string; port: number;
@@ -132,9 +133,10 @@ export interface PortfolioSpec {
   deadline_ms?: number;
   repeat?: { runs: number; interval_seconds: number };
   nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+  questions?: unknown;
 }
 const proposalAnswerFields = {
-  state: z.enum(["pending", "approved", "declined"]),
+  state: z.enum(["pending", "approved", "declined", "revising"]),
   resolved_at_ms: z.number().optional(),
   note: z.string().optional(),
 };
@@ -146,6 +148,7 @@ const proposalSummarySchema = z.object({
   title: z.string(),
   node_count: z.number(),
   project_ids: z.array(z.string()),
+  revision: z.number().int().positive().optional(),
   ...proposalAnswerFields,
 });
 export type PortfolioProposalSummary = z.infer<typeof proposalSummarySchema>;
@@ -563,6 +566,8 @@ export function createWorkspaceClient(token: string) {
       checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, {})).proposal,
     declineProposal: async (id: string, note: string | null) =>
       checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/decline`, note === null ? {} : { note })).proposal,
+    reviseProposal: async (id: string, input: ReviseInput) =>
+      checked(reviseReplySchema, await request(`/portfolio/proposals/${segment(id)}/revise`, reviseInputSchema.parse(input))).proposal,
     portfolioProposal: async (id: string) =>
       record<PortfolioProposal>(await request(`/portfolio/proposals/${segment(id)}`), "proposal"),
     portfolioPlans: async (signal?: AbortSignal) =>

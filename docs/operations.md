@@ -186,7 +186,38 @@ Closing the terminal tile only detaches; it does not end the provider. A missing
 
 ## Run an autonomous development task
 
-A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation. Reaching `ready` requires fresh deterministic evidence and an approved structured review; it does not commit, push, merge, or deploy.
+A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation.
+Reaching `ready` requires fresh deterministic evidence, the project's rules passing on the verified content and an approved structured review; it does not commit, push, merge, or deploy.
+
+A project keeps its rules in `.goblins/rules.json` in its repository, as `{"rules": [...], "risk_paths": [...], "features": {...}}`.
+Each rule has an `id`, a `name` and a `kind`: `forbidden_text` with `text`, `paths` and `except`; `count_down` with `text`, `paths`, `except` and `counts` per file; or `fixed_files` with `files`.
+A rule's `paths`, `except` and `files` may name `feature:<name>` from `features`, and an empty `paths` covers the whole repository.
+The rules are read at the task's base commit and checked only over the files changed since it.
+A rules file at the base that cannot be read or parsed fails the check with a finding, for a repair or the owner to deal with.
+A rule's `text` is matched byte for byte, so a `\n` in a rule never matches a carriage return and line feed pair.
+A changed file over 8 MiB (8388608 bytes) is not read, and fails every rule that would read it with a finding that names the file and the limit.
+One check reads at most 64 MiB (67108864 bytes) of changed files in all, and a file past that total fails the same way.
+A nested Git repository in the worktree fails the check with a finding that names its folder; remove the folder or its `.git`.
+Git-ignored files are not checked, because delivery stages with `git add --all`, which never includes them.
+The engine's status and diff ignore submodules, so it never runs Git inside a folder an agent could replace with its own repository.
+A risk path, feature path or claim written as a bare folder covers the files under it.
+In a path pattern, `*` and `?` stay within one folder name and `**` crosses folders only as a whole segment; a pattern holds at most four `**` segments and eight other wildcards.
+Rule matching runs off the engine's request workers with a bound on its work, and a check that reaches the bound fails with a finding instead of running on.
+Findings print paths, names and rule text quoted and escaped, cut at 200 characters.
+A task may lower a count, add a rule or add a path to a feature in its own edit of the file; raising a count, removing or changing a rule, adding an exception, releasing a fixed file, or removing a risk path, a feature or a feature's path fails until the owner records a decision with `POST /v2/projects/{id}/rules/decisions` and `{"sha256": "<digest named by the failed check>"}`.
+A fixed file changes only under such a decision for that file.
+The failed check carries each digest the owner would approve in `evidence.decisions_needed`, as `{kind, path, sha256}` with `kind` either `rules_file` or `fixed_file`, so a screen reads it from that field and never from a finding's text.
+The digest covers whether the subject is the rules file or a fixed file, its path, its blob at the base, whether it is deleted or present with which file mode, and its new content, so a decision never approves another file, a deletion, a mode change, or the same edit against another base.
+An owner's decision stands for the project, so the same base and content is approved for any quest.
+That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
+Until the owner session lands, an owner decision is only as strong as the instance token.
+`GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
+A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
+Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.
+A check names a `commit` only when the checked worktree was clean at that commit.
+Task stages are not asked to commit, and sandboxed stages cannot write the shared Git directory or the worktree's `.git` file, so a check of uncommitted work carries no commit.
+The engine reads a worktree's repository configuration only from the Git directory it recorded when it created the worktree, so a `.git` an agent puts in the worktree is never used, and the owner's own global configuration still applies.
+`GET /v2/projects/{id}/rules` lists each rule of the project's checkout with the count its record allows now and in the previous version of the file, and `previous_count` is `null` when the rule did not exist before or the previous version cannot be read.
 
 Save `task.json`, replacing the instruction and repository command:
 
@@ -219,7 +250,8 @@ goblins task status fix-parser
 
 Using the same provider for worker and reviewer still uses separate conversations. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
 
-The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
+The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty.
+It also carries `checking`, the tier with its reasons and every later raise, and, before the first stage starts, `next_stage`. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
 
 ```sh
 goblins task cancel fix-parser
@@ -358,6 +390,11 @@ Use `systemctl --user show <unit-name> --property=MainPID --property=ControlGrou
 System logout or host/guest shutdown can still stop jobs; enable user lingering only if your operating policy permits running after logout. A Linux user service does not itself keep an outer WSL VM or Mac VM running indefinitely.
 
 These are installation instructions and a template; the build does not install services or change your login configuration. This service ownership has been checked against source, not exercised with a live Herdr binary in this build environment. For the underlying behavior, see the [pinned Herdr startup path](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/client.rs), [systemd adapter](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/platform/systemd.rs), and [systemd process cleanup documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+
+## What Away mode cannot check
+
+Whether an answer or an approved plan deletes data is declared by the CEO when it decides while Away is on, and the engine cannot check that declaration.
+Any newest owner message in the CEO's conversation that contains the word away or afk lets the CEO turn Away on, so the judgment that the owner asked for it stays with the CEO.
 
 ## Recovery and diagnosis
 

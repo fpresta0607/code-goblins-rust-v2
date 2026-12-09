@@ -39,15 +39,16 @@ pub struct WorkspaceFingerprint {
 }
 
 /// Call from a blocking worker; Git and disk reads are synchronous.
-pub fn inspect(path: &Path) -> Result<WorkspaceInfo> {
+pub fn inspect(repo: &Repo) -> Result<WorkspaceInfo> {
     ensure!(
-        path.is_dir(),
+        repo.path().is_dir(),
         "workspace is not a directory: {}",
-        path.display()
+        repo.path().display()
     );
-    let root = path_output(git(path, &["rev-parse", "--show-toplevel"])?)
+    let root = path_output(git(repo, &["rev-parse", "--show-toplevel"])?)
         .context("resolve Git worktree root")?;
     let root = root.canonicalize().context("canonicalize worktree root")?;
+    let root = repo.at(&root);
     let common_dir = path_output(git(
         &root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -76,7 +77,7 @@ pub fn inspect(path: &Path) -> Result<WorkspaceInfo> {
         );
     };
     Ok(WorkspaceInfo {
-        root,
+        root: root.work_tree,
         common_dir,
         head,
         detached: branch.is_none(),
@@ -86,10 +87,10 @@ pub fn inspect(path: &Path) -> Result<WorkspaceInfo> {
 
 /// Refuse gitlinks and conflicts instead of silently returning an incomplete
 /// receipt. Ignored files and external tool inputs belong in GateIdentity.
-pub fn fingerprint(path: &Path) -> Result<WorkspaceFingerprint> {
-    let workspace = inspect(path)?;
-    let first = scan(&workspace.root)?;
-    let second = scan(&workspace.root)?;
+pub fn fingerprint(repo: &Repo) -> Result<WorkspaceFingerprint> {
+    let root = repo.at(&inspect(repo)?.root);
+    let first = scan(&root)?;
+    let second = scan(&root)?;
     ensure!(
         first == second,
         "workspace changed while fingerprinting; pause writers and retry"
@@ -97,8 +98,9 @@ pub fn fingerprint(path: &Path) -> Result<WorkspaceFingerprint> {
     Ok(second)
 }
 
-fn scan(root: &Path) -> Result<WorkspaceFingerprint> {
-    let paths = candidate_paths(root)?;
+fn scan(repo: &Repo) -> Result<WorkspaceFingerprint> {
+    let paths = candidate_paths(repo)?;
+    let root = repo.path();
     let mut digest = Sha256::new();
     framed(&mut digest, b"goblins-workspace-v1");
     let mut bytes = 0_u64;
@@ -190,7 +192,7 @@ fn scan(root: &Path) -> Result<WorkspaceFingerprint> {
         validate_parents(root, &relative)?;
     }
     ensure!(
-        paths == candidate_paths(root)?,
+        paths == candidate_paths(repo)?,
         "workspace path set changed while fingerprinting"
     );
     Ok(WorkspaceFingerprint {
@@ -201,8 +203,8 @@ fn scan(root: &Path) -> Result<WorkspaceFingerprint> {
     })
 }
 
-fn candidate_paths(root: &Path) -> Result<BTreeSet<Vec<u8>>> {
-    let tracked = checked(git(root, &["ls-files", "--stage", "-z"])?)
+fn candidate_paths(repo: &Repo) -> Result<BTreeSet<Vec<u8>>> {
+    let tracked = checked(git(repo, &["ls-files", "--stage", "-z"])?)
         .context("list tracked workspace paths")?;
     let mut paths = BTreeSet::new();
     for record in tracked
@@ -226,7 +228,7 @@ fn candidate_paths(root: &Path) -> Result<BTreeSet<Vec<u8>>> {
         paths.insert(record[tab + 1..].to_vec());
     }
     let untracked = checked(git(
-        root,
+        repo,
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?)
     .context("list untracked workspace paths")?;
@@ -342,24 +344,97 @@ fn path_bytes(path: &Path) -> Result<Vec<u8>> {
     }
 }
 
-fn git(path: &Path, args: &[&str]) -> Result<Output> {
-    // Read-only plumbing. GIT_OPTIONAL_LOCKS=0 avoids incidental index refresh.
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0");
-    // The caller's shell must not redirect inspection to another repository.
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-    ] {
-        command.env_remove(name);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    work_tree: PathBuf,
+    managed: Option<ManagedGit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ManagedGit {
+    git_dir: PathBuf,
+    source: PathBuf,
+}
+
+impl Repo {
+    pub fn checkout(path: &Path) -> Self {
+        Self {
+            work_tree: path.to_path_buf(),
+            managed: None,
+        }
     }
-    command
+
+    pub(crate) fn managed_worktree(work_tree: &Path, git_dir: &Path, source: &Path) -> Self {
+        Self {
+            work_tree: work_tree.to_path_buf(),
+            managed: Some(ManagedGit {
+                git_dir: git_dir.to_path_buf(),
+                source: source.to_path_buf(),
+            }),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.work_tree
+    }
+
+    pub fn source_checkout(&self) -> &Path {
+        self.managed
+            .as_ref()
+            .map_or(&self.work_tree, |managed| &managed.source)
+    }
+
+    pub fn is_managed_worktree(&self) -> bool {
+        self.managed.is_some()
+    }
+
+    fn at(&self, work_tree: &Path) -> Self {
+        Self {
+            work_tree: work_tree.to_path_buf(),
+            managed: self.managed.clone(),
+        }
+    }
+
+    pub(crate) fn git_command(&self) -> Command {
+        let mut command = Command::new("git");
+        command
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "diff.ignoreSubmodules=all",
+            ])
+            .arg("-C")
+            .arg(&self.work_tree)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1");
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+        ] {
+            command.env_remove(name);
+        }
+        if let Some(managed) = &self.managed {
+            command
+                .arg("--git-dir")
+                .arg(&managed.git_dir)
+                .arg("--work-tree")
+                .arg(&self.work_tree);
+        }
+        command
+    }
+}
+
+fn git(repo: &Repo, args: &[&str]) -> Result<Output> {
+    repo.git_command()
+        .args(args)
         .output()
         .with_context(|| format!("run git {}", args.join(" ")))
 }
@@ -404,7 +479,7 @@ pub struct GateReceipt {
 impl GateReceipt {
     /// Capture the input receipt BEFORE starting a gate. Call is_fresh after it
     /// exits successfully; a changed input makes that result unusable.
-    pub fn capture(path: &Path, identity: GateIdentity) -> Result<Self> {
+    pub fn capture(repo: &Repo, identity: GateIdentity) -> Result<Self> {
         ensure!(
             !identity.command.is_empty(),
             "gate command must not be empty"
@@ -415,15 +490,15 @@ impl GateReceipt {
         );
         Ok(Self {
             version: 1,
-            workspace: fingerprint(path)?,
+            workspace: fingerprint(repo)?,
             identity,
         })
     }
 
-    pub fn is_fresh(&self, path: &Path, identity: &GateIdentity) -> Result<bool> {
+    pub fn is_fresh(&self, repo: &Repo, identity: &GateIdentity) -> Result<bool> {
         if self.version != 1 || &self.identity != identity {
             return Ok(false);
         }
-        Ok(self.workspace == fingerprint(path)?)
+        Ok(self.workspace == fingerprint(repo)?)
     }
 }

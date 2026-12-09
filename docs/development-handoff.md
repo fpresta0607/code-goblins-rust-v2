@@ -57,9 +57,29 @@ The round's items: an explicit git directory for every engine git call in a work
 The largest open security item, confirmed again by that review: `crates/goblinsd/src/control.rs` writes the instance token into the page it serves without authentication, and a sandboxed agent shares the network, so an agent can fetch the page and call any owner route.
 A design for an owner session that the page does not carry is in the section "Design for the owner session" and is not built, and the sandbox on by default (the first four steps of its design, further down) is being built on `~/goblins-target-b`.
 Until both land, an owner decision, a permission answer and the Away switch are only as strong as that token.
-The Browser tile (gate E07) has its design in the section "Design for the Browser tile", and a read-only design pass is running for the app updater with the one update checker (gate H07); its result belongs in this document as a design section.
+The Browser tile (gate E07) and the app update (gate H07) each have a design section further down; neither is built.
 Web workers running: the Away row wired to the engine's routes, and tile swap by drag with the recorded contrast check and goblin mentions.
 Pushes are held while a desktop qualification run is in flight when its verdict is wanted, as it was for the smoke fix.
+Both CI fixes are confirmed on GitHub: the source checks pass with Bubblewrap installed, and the Linux desktop smoke passes on `976c3d3`.
+Tile swap by drag and by Alt, Shift and an arrow key, the contrast check with corrected tokens, and goblin mentions are merged as `2a7fe07` and pushed; the merged tree passed 1,350 web unit tests and every browser suite with 294 views of 80 features.
+Checks and rules is merged as `4e6270f` after its fix round (`9b16355`, `ae7fb9b`); the merged tip passed fmt, clippy, 647 engine tests and the model checks in the Linux clone.
+The fix round first blanked the owner's global git configuration for worktree calls at my request, which would have broken Git LFS, signing and filters; `ae7fb9b` undid that and kept the explicit git directory, with a test.
+A second security pass confirmed the git binding, the decision digest and the fail-closed gate, and left these open, which a third round on `worktree-agent-a62b65a12082916c1` is closing and which block a release, not this branch: a rule's path pattern can make matching take exponential time and hang the engine; changed files are each capped but all held in memory at once; goblin-written paths and rule names reach the owner unescaped in findings, beside the digest he would approve; engine status and diff look inside a submodule folder a goblin could replace; and three small ones (a link swapped in between the length check and the read, the file mode missing from the fixed-file digest, and `git worktree remove` outside `git_command`).
+That round builds in the Linux clone's own target folder, `~/goblins-v2/target`, so do not run a merged-tree check there until it reports.
+On the evening of December 8 the owner gave three sets of notes, all being built and all in `DESIGN.md` except the last, which waits for its design.
+On the Away report: "that could be a full modal pop-up that goes over the center of the screen", with what needs him "the main thing at the top with a little button", and V1's return report as the reference, "they had like some icons and goblins. It was pretty clean and I liked it."
+V1's report is in WSL at `~/code/code-goblins/internal/supervisor/afk_report_http.go` and `internal/afk/report.go`.
+On the workshop: "It bothers me that the chat input boxes are not in line between CEO and a goblin when it's tiled in", a nicer tile surface with "some of that artistic background, or maybe a gradient", speech to text that is "global across the entire app, depending on where your cursor was or whatever focused chat pane you were in", and copy "based on select and drag and release".
+On the CEO chat as the live window, for about twenty goblins at once: "there should be a way to kind of make grids or squares with more tiles", and "bring that back to the CEO chat and just kind of show me and just give me a cool, hey, look at this, Overlord, almost showing off some of the goblin work as it's happening, especially with images", "a live chat window that keeps getting updated as these goblins work for you", "universal in our AGUI, essentially harness connection via ACP".
+Its design is in the section "Design for shows and the Crew tile", with rules in `DESIGN.md` and acceptance text under C03 and E02; its web half is being built against the fixture controller and its engine half waits for a build slot.
+Notes on a plan review card (gate E08) are merged on the web side as `7f25ad2`: a phrase, a stage or a point on a picture takes a note, and the notes go back with the decision in one request bound to the revision shown.
+The engine does not serve it yet, so the live app offers only approve and decline. It must: report `revision` on both proposal reads; serve `POST /v2/portfolio/proposals/{id}/revise` with `{operation_id, revision, notes}` (at most 16 notes, 2,048 bytes a note, 512 bytes a quote, unknown fields refused; anchors are `phrase {component_id, start, end, quote}`, `part {component_id, part_id}` and `point {component_id, x, y}`, where a component is `stages` or `{node}:{index}`); check every anchor against the stored plan; in one transaction refuse with 409 unless the proposal is pending at that revision, then record the state `revising` and deliver the notes once to the proposing chat, labelled as the owner's review of that revision; and accept a new plan under the same id as the next revision, which it refuses today.
+Approve and decline carry no revision yet, and dictation on the card stays off until the composer's dictation exists: its Dictate button was never wired, which the workshop notes worker is building.
+The owner then read a picture of the plan review card and could not tell how it works: what Approve and Decline mean, whether a note is added or sent, why the note field has no arrow to add a note to the selection on the left, whether questions in a long page (V1's Scrawl pages) can be answered with one press and travel with the notes, and whether the tile can go full screen and flex.
+That round is merged as `b117a09` and its rules are in `DESIGN.md`: the note field says what it attaches to and adds with an arrow, the actions are named Approve plan, Decline plan and Send notes to the CEO with one line each, a question sits in its stage and is answered with one press, and every tile kind can maximize over the CEO's column.
+For questions the engine must add `spec.questions` to a plan (at most eight, each `{id, question, options[2..8], recommended?, node_id}`, kept with the revision) and accept the revise anchor `{kind: "question", question_id, option_id}`, one per question, whose text equals the option's label.
+He also asked that the application run lean, watch its own data over time and keep it clean, with retention and the context layer, "whether it's from Redis or SQL", well managed; the audit of everything the engine writes and the design for retention and housekeeping are in the section "Design for retention and housekeeping"; its step 1 starts when an engine build slot is free.
+Also running: the Away screens with those notes (`worktree-agent-ae99bf03fef23b0d1`), the workshop notes (`worktree-agent-acb782ae17c9541a3`), notes on a plan review card for gate E08, the web half of the Browser tile against the fixture controller, and the app update's transition function in the desktop crate.
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
@@ -158,7 +178,8 @@ A worker listed as running belongs to that session; if the session has ended, re
   - Medium: an unreadable switch is treated as not-Away when asking; `merge` checks the switch in a separate call from the `gh pr merge` it guards, and ship, push and commit do not check it; permission requests and connector approvals still reach the owner and expire after 300 seconds; the owner-only boundary rests on the CEO declaring `deletes_data` and choosing to hold.
   - Low: the model test's items, decisions and landings are hand-written model code and do not drive the real store.
   What the engine cannot yet do for Away: the CEO has no landing path, there is no verified backup, and there is no spend figure for a stretch.
-  The web app proposes no contract for Away, so the routes are new and the shell's Away row is still a local setting.
+  The web app now reads and switches Away through those routes (merged as `dc6eb86`): the mode word, Shift Tab, the sidebar row, Help and the tour all use the engine's switch, an unreadable switch is never shown as off, and the return report opens as one centered panel with what needs the owner first, as he asked on December 8.
+  The report still lacks from the engine: a spent figure, whether a finished quest merged or failed, which goblin an item under way belongs to, and `changed_to` on a decision that was already changed, which the web contract already accepts.
 - `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
   Merged locally as `31ec7b8` after its fix round (tip `61a707c`), which the worker reports fixed all nine findings below; a second security pass on that round and the checks on the merged result were running when this was written.
   The round added: a stream scrubber that holds back any tail that could begin a secret and matches base64, URL, JSON and hex forms; `catalog/agent-variables.json`, which says which agents read which provider variable, with `POST /v2/keys/{provider}/agents/{agent}/remove`; `catalog/sensitive.json` for sensitive and refused names; a recorded store choice in `secret-store.json` with `POST /v2/secret-store` to change it; and the secret type in its own module, cleared on drop.
@@ -411,7 +432,13 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
 
 ## Design for the owner session
 
-Made from the code at `99d5732` on December 8 by a read-only design pass; none of it is built.
+Made from the code at `99d5732` on December 8 by a read-only design pass.
+Steps 1 and 2 are built and merged as `3bcd5b6`: `LaunchCodes` beside the terminal tickets, `POST /v2/launch-code` and `POST /v2/launch`, `goblinsd open [--print]`, one `open_in_browser` in `child_process.rs` for every address the engine opens, and the shell opening Home with a code on all three platforms; a code was redeemed once from Windows by hand and its second use was refused.
+They are inert while the page still carries the token, which step 3 removes.
+A security review of the two commits found nothing critical or high and judged them sound to merge.
+For step 3 and before a release it left: the code is 244 random bits and not the 256 the text says, because it is made from two UUIDs; expired codes are never purged and the cap of eight drops live ones; on Windows nothing proves that the program on the forwarded port is the engine, so a program that took the port first would be shown in the trusted window and handed the code, which a nonce answered with a keyed digest computed inside WSL would close; and `open_in_browser` accepts any https address, which matters once sandboxed sign-in links use it.
+Step 3 must strip the fragment with `history.replaceState` before any render or fetch, keep the token only in `sessionStorage`, treat a 403 on redeem as final and never fall back to the tag, remove the tag in the same commit, and prove that no unauthenticated response carries a credential.
+Because script in the app's origin could then read the token from `sessionStorage`, everything that origin renders from goblins (markdown, pictures, previews, the Browser tile) must stay inert, and previews must stay on other origins.
 It closes the finding that the page carries the instance token to anything that can open the loopback port.
 It rests on these facts.
 `crates/goblinsd/src/control.rs` writes the instance token into `index.html` (lines 461 to 472), and `authorize` (132 to 163) serves `/` without a credential and accepts that token on every owner route.
@@ -483,6 +510,153 @@ Open, and to settle in step 1 before the port exists: a goblin shares the networ
 The candidate fix is a browser started with a debugging pipe and no port, behind an engine socket whose address carries a secret that only the connector's arguments hold.
 Not established: Chromium under Bubblewrap in WSL 2 and on macOS; a screencast from the headless build; Playwright MCP reusing the existing page beside a second client; and a page a goblin paints to look like a sign-in form, which the tile must label as the goblin's page.
 
+## Design for the app update and its rollback
+
+Made from the code at `976c3d3` on December 8 by a read-only design pass for gate H07.
+Step 4 is built and merged as `1f5a8c9`, compiled for tests only because nothing calls it yet; the other steps are not started.
+As built, `update::transition` in `apps/desktop/src-tauri/src/update.rs` has the seven states and eight events below with three changes: `Pending` says whether the package or the engine is being prepared; `Restart` carries the shell's own version, because on Windows the installer exits the shell and only the new shell can say the package landed; and `Activity` is the engine's stop-when-quiet answer with its counts of running and queued turns.
+The version pair is a type that can hold only a higher target, a bounded exploration reaches all 41 reachable states and checks seven invariants after every step, and the model is its own `specs/tla/AppUpdate.tla` (4,705 distinct states), because the agent model switches in one write while the app has a switching window, a package restart and a state restore.
+The model found one thing for the later steps: an ask must come through a running engine, so a return has to finish before a new ask is read.
+Corrections to the plugin facts below, from its source: `tauri-plugin-updater` 2.14.1 requires Tauri 2.12 or later, not 2.13; it always refuses a package signed for another version, and `requireSignedVersion` only adds refusing a signature that carries no version; where `pkexec` fails on Linux it falls back to `sudo` with a password prompt; on Windows it runs `msiexec /i /passive /promptrestart`; and it brings in reqwest 0.13 beside the shell's 0.12.
+`scripts/update-manifest.py` already writes the manifest the plugin reads.
+It rests on these facts.
+Every package is signed with minisign, bound to its file and version, and listed in `latest.json` or `preview.json` (`.github/workflows/release.yml` 1025 to 1060, `scripts/update-manifest.py`).
+The Tauri updater plugin 2.14.1 needs Tauri 2.13, offers only higher versions, verifies the minisign signature before installing, and with `requireSignedVersion` refuses a package signed for another version; it installs a deb through `pkexec`, runs `msiexec /i /passive` and exits on Windows, and deletes the old macOS bundle after the swap.
+A Windows major upgrade removes the old product, refuses an older MSI and ignores the fourth version field.
+The WSL engine is already verified, installed beside the old one and returned to when it exits before answering, but only once found stopped (`apps/desktop/src-tauri/src/engine_windows.rs` 590 to 657, `wsl-host.sh` 88 to 142).
+On macOS and Linux the engine runs inside the package and calls its own path, so a swap would change running turns (`engine_unix.rs` 91 to 102).
+An older build already refuses a newer schema, so a return needs the earlier state (`crates/goblins-core/src/state.rs` 193).
+The elevated Windows entry accepts two fixed words, and a turn cannot write the state or install folders.
+
+The mechanism, on every platform: the shell calls the plugin from Rust only.
+`tauri.conf.json` holds the update public key, which the release gate compares with `TAURI_UPDATER_PUBLIC_KEY`, and `requireSignedVersion`.
+Two addresses are compiled in: `releases/latest/download/latest.json`, which GitHub never points at a pre-release, and, for a pre-release build, `releases/download/preview/preview.json`, which a small workflow replaces when the owner publishes.
+The package goes first and never touches the engine, which runs from `versions/<version>` outside it.
+The new shell installs its engine beside the old one, probes it, stops the old one only when no turn is queued or running, starts the new one, and records `Switched` in `update.json` when an engine of its own version answers.
+Otherwise it selects the previous engine and Home, still in `versions/`, restores the state copied before migration, and says why.
+Quests, queued messages and terminal names carry across in the engine's state.
+On Windows the MSI installs in passive mode, so Windows Installer itself asks for consent once, naming the signed publisher; on macOS the bundle is swapped in place and the shell restarts; on Linux the deb installs through `pkexec`, and where nothing can ask for the password the row fails with that reason and the release address.
+
+Steps:
+
+1. Engine: `goblinsd stop --when-quiet`, under the lock `when_quiet` takes. Tests: an active turn refuses, an idle engine stops, and Herdr jobs stay.
+2. Engine: copy each database before migrating, and `state restore`. Test: a restore returns the old bytes.
+3. Engine: the checker and its routes (new `crates/goblins-core/src/updates.rs`), reading the manifest every six hours on the controller tick, agents through the registry code and Herdr Core against its pin; connectors and the browser stay unchecked until Goblins installs one. Tests: one notice when the set grows; applying the app records the ask and installs nothing.
+4. Desktop: `update.rs` with one `next(state, event)`. States: `Idle`, `Pending`, `WaitingForQuiet`, `Switching`, `Switched`, `Returned`, `RolledBack`. Events: `Asked`, `PackageInstalled`, `PackageFailed`, `Probed`, `Activity`, `EngineAnswered`, `EngineFailed`, `Restart`. Invariants: only `Asked` leaves `Idle`; only an empty `Activity` enters `Switching`; outside `Switching` the selected engine has answered before; the previous folder stays until `Switched`; a returned version needs a new `Asked`; `Pending` is always a higher version. Tests: a bounded exploration as in `crates/goblins-core/src/agents/life.rs`, and `specs/tla/AgentUpdate.tla` gains a `Return` step that only a new `AppUpdate.cfg` enables.
+5. Desktop, Unix: run the engine from a versioned copy (`engine_unix.rs`). Tests: Linux and macOS runners with a stub engine.
+6. Desktop, Windows: split install from select in `wsl-host.sh`, drive steps 1 and 2, and persist the returned version. Tests: recorded output, and the live checks by hand.
+7. Desktop, release and web: the configured plugin, `update.json`, the notice, the gate check and the preview workflow.
+
+Routes: `GET /v2/updates` keeps today's fields and gains `unchecked[]`, `waiting_for[]`, `is_new` per update and the state `needs_sign_in`; the apply and preference routes are unchanged; `POST /v2/updates/notice/seen` is new.
+`GET /v2/updates/app/shell` answers 204: the page opens it after an app apply, and the shell cancels the navigation and reads the ask.
+For the shell only, through the engine's own client: `GET /v2/updates/app/ask`, `POST /v2/updates/app/report` and `POST /v2/engine/stop-when-quiet`.
+Rejected: `createUpdaterArtifacts`, because it signs inside a job that runs npm code; returning the Windows shell, which needs downgrades allowed or an uninstall with two consents; and a watcher left by the old shell, because Windows exits the shell at install.
+A limit the owner has not decided on: no platform returns the shell package itself, so a new shell that cannot start at all waits for him to install the previous one, while the engine and its state do roll back.
+The contract says the app "rolls back if the new one does not start", so either that sentence is narrowed to the engine and state or a way to return the shell is designed.
+Not established: whether release files download without a sign-in; whether a new engine can adopt terminals when the Herdr pin moves; and, provable only on a real machine, the consent prompt, an upgrade between real MSI versions, the engine copy under the macOS hardened runtime, `pkexec`, and a return with a terminal open.
+
+## Design for shows and the Crew tile
+
+Made from the code at `75d808f` on December 8 by a read-only design pass, after the owner asked for the CEO's chat to be the live window on about twenty goblins; none of it is built.
+His words are quoted in the status under work in flight, and the rules are in `DESIGN.md` (Shows, Crew tile) and in the acceptance document under C03 and E02.
+It rests on these facts.
+Every turn opens with an owner line (`apps/web/src/stream-items.ts` 650), so a wake (`crates/goblins-core/src/ceo_wake.rs` 288 to 296) reads on screen as the owner's words, which the contract forbids.
+A journal belongs to one running turn and drops picture bytes (`harness/acp.rs` 1154 to 1168).
+The shell draws an `image` widget as a file row and a diagram or an A2UI body as a note (`apps/web/src/shell/artifact.tsx` 80 to 91).
+No Home showcase exists in the code or its history; the legacy page drew pictures only in decision cards.
+A goblin's bridge scope is its worktree project (`bridge.rs` 38 to 48), whose PNG and JPEG files the picture route serves with a digest (`projects.rs` 505 to 528).
+The largest tile count is six (`apps/web/src/shell/tile-layout.ts` 26), and each goblin tile reads its own turn.
+One 2.5 second poll carries every chat and quest (`apps/web/src/shell/use-shell-data.ts`).
+Four sessions run at once by default (`resources.rs` 216), so twenty goblins running together needs the admission policy raised on a machine that can carry them; the screens must show twenty either way, running or waiting.
+
+Shows: a show is a row in one engine table, never a turn or a prompt.
+A goblin makes one with the bridge tool `goblins_show`; the engine makes one, without a model, from a PNG or JPEG block in ACP updates and from a stage's first plan.
+The engine stores pictures by digest, names the goblin, quest and stage from its own records, computes a change from the worktree, and adds the CEO's line from a fixed list, so the line costs no tokens.
+The existing poll reads shows, and each sits after the turn that was newest when it arrived.
+The CEO's next wake lists at most twelve, and no show causes a wake.
+Each goblin gets one show in three minutes and the chat eight in ten; the rest stay on their squares.
+The Away return report counts the shows it withheld.
+
+The grid: a tile kind, `crew`, draws the crew as squares from the same poll, with the current step from a new `activity` field on the chat record.
+Squares cannot be dragged, so there is still no free canvas; the limit of six tiles stays and the sidebar stays the list.
+
+Steps; 1 to 3 are web only on the fixture controller:
+
+1. Draw `image` and diagram widgets in the stream, and a `ceo-wake-` turn as a note and not as the owner's line.
+2. `apps/web/src/ui/stream/show.tsx`, a shows model and fixture routes, with tests for order, folding, refused fields and a browser suite.
+3. `apps/web/src/shell/crew-tile.tsx` and its tile kind, with layout units, arrow keys, phone width and reduced motion.
+4. Engine: `shows.rs`, the tool in `bridge.rs` and the routes; tests for traversal, SVG, oversize, repeats, limits, Away and a restart.
+5. Engine: `activity.json`, copied into the chat record like usage; bounded, with a redacted label.
+6. Engine: automatic shows, tested with a stand-in agent.
+7. Engine: the wake lines and the report count; a show alone wakes nobody.
+8. Web: the poll and the Settings switch, then a read-only A2UI body.
+
+Shapes: `goblins_show {id, kind, caption, pictures?, widget?, path?}` answers `{show_id, placed}` and refuses unknown fields.
+`kind` is `picture`, `pair`, `diagram`, `chart`, `change` or `route`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
+The record in `shows_v1` is `{seq, chat_id, quest_id, stage, goblin, origin, kind, line, caption, pictures[{sha256, width, height}], widget, change, in_chat, created_at_ms}`.
+Routes: `GET /v2/shows?after_seq=`, `GET /v2/shows/pictures/{sha256}` and `PUT /v2/shows/quiet`.
+Rejected: a CEO turn per show, which costs tokens and waits on the single wake; a show as a turn, which would read as the owner's; twenty tiles, which would hold twenty streams; pictures read from the worktree at display time, which would change or vanish; and server thumbnails, which need an image decoder.
+Not established: whether real agents send picture blocks; the size of the chats reply at twenty goblins; whether the name the CEO calls the owner is a setting; and the AG-UI event for outside clients.
+
+## Design for retention and housekeeping
+
+Made from the code on December 8 by a read-only audit and design pass for gates D07, F06, G09 and H08, after the owner asked that the application run lean, watch its own data over time and keep it clean, with retention and the context layer, "whether it's from Redis or SQL", well managed; none of it is built.
+It extends the storage design and the lean prompt design above.
+
+What grows today, largest and unbounded first; nothing was run, so sizes are the limits the code states.
+Worktrees with their build output, under `<state>/worktrees` (`projects.rs`): one per task, removed only on the owner's press, which refuses unlanded or dirty work; cancel and restart keep them.
+Build and package caches: one `target` or `node_modules` per worktree, and the sandbox home and `/tmp` are memory with no size.
+Agent and engine versions (`<state>/agents/<id>/<version>`, up to 4 GiB unpacked, and `versions/<commit>`): one per update, never removed.
+Turn folders (`<state>/chats/<chat>/<turn>`, journal capped at 32 MiB): one per turn, never deleted.
+SQLite rows: 85 tables, and nothing deletes tasks, chats, turns, sessions, gates, events, bridge tokens or tool results of up to 4 MiB each; ten tables forbid delete by trigger.
+The SQLite file (`state.rs`): one connection, WAL, `synchronous=FULL`, no `auto_vacuum` and no `VACUUM`, mode 0600; it never shrinks, and nineteen modules have no table version.
+Work per tick: most passes read partial indexes, and `crates/goblinsd/tests/ceo_under_load.rs` holds them flat behind 5,000 finished items, but it skips the agent pass, where `agents/observe.rs` `observe_turns` scans all of `harness_turns` every second, `reconcile` rewrites every unfinished turn every second, and `ceo_wake.rs` loads every CEO turn.
+List routes: the web shell polls chats and tasks every 2.5 seconds, and both parse every stored row on the tick's thread.
+Logs and Herdr: `<state>/desktop-engine.log` is appended and never rotated, and the engine never asks Herdr to forget a terminal.
+Git: a fetch per task, and a local and a remote branch per delivery that are never deleted.
+Notes and prompts: 512 KiB a note with no count cap; a prompt cuts notes at 32 KiB silently, adds every skill whole and stops at 256 KiB.
+Redis: `goblins:orch:v1:*` lives 15 seconds and `goblins:vec:v1:*:doc:*` an hour with 512 chunks a project, but the index key has no TTL, `maxmemory` is never read, and SQLite lists the index after its vectors expire; without Redis, SQLite serves, and the repository index is SQLite text of 8 MiB a project.
+Temporary files (`.write-*`, `.staging-*`, `.registry-*`, `shipping/*.md`, `speech-tmp/*`) go on success and on failure but never after a crash, and sixteen test files keep a `TempDir` in a static that never drops.
+Backups are by hand, cover the database and the identity only, and have no restore; web drafts stop at 30.
+
+The policy: `crates/goblins-core/policy/retention.json` is the seed, `owner_settings_v1` holds the owner's changes, and Settings shows both.
+Regenerable things are deleted oldest first: crash leftovers after a day, versions other than current, previous and candidate, caches over the limit, and a landed clean worktree after 3 days.
+History is archived: a task whose worktree is removed, with its chats, sessions, gates and turn folders, after 14 days.
+Protected things have no action at all: unlanded or dirty work and its branches, whatever a live task, an open plan, the bound CEO chat or an uncertain operation refers to, and the owner's decisions, receipts, notes and secrets.
+
+One pass: `housekeeping.rs` runs last in `Application::tick`.
+Its state is one row, and one pure `next(state, facts, policy, now)` returns one action a tick, of at most 64 rows, 2,000 directory entries or 8 MiB.
+A unit goes copied, verified, removed, and each action can be repeated, so a crash resumes.
+
+The archive: one versioned, owner-only SQLite file per month under `<state>/archive`.
+A unit is one such task or an idle chat: its rows and turn files as gzip with a SHA-256.
+Live rows and folders go only after the copy reads back equal; `archive_index_v1` keeps one small live row per unit, and a read route returns it in the live record shapes.
+Delete triggers on archived tables allow a delete only for an id in `archive_moved_v1`, and the newest `harness_turns` row stays, because `away.rs` stores its rowid.
+
+SQLite: new files get `auto_vacuum=INCREMENTAL` and a WAL size limit; the pass frees 256 pages a tick and truncates the WAL when idle; one `VACUUM` at start converts an existing file when free space is twice its size.
+Redis: two functions in `redis_cache.rs` become the only writers and both require a TTL; the pass scans 100 keys a tick, expires strays, drops unused indexes and deletes a manifest whose vectors are gone.
+Measurement: `storage_samples_v1` gets one row per day, kind and project from a cursor walk every six hours; `GET /v2/storage` keeps the contract's fields and adds optional ones, and `clear` runs the pass now.
+Limits: one pure `disk_level` gives `ok`, `warn` (a card and a clear) or `hold` (the existing floor) and reads the state disk too; a gate reserves the largest build measured for its project, not 256 MiB; project and goblin budgets are checked at stage boundaries, where the task waits with a card and nothing is killed; the sandbox `/tmp` gets a size; and an archive month is deleted only after a newer verified snapshot or on the owner's press.
+
+Steps, each mergeable alone:
+
+1. Lean tick: index the turn update time, save on change, read only open CEO turns (`harness/service.rs`, `agents/observe.rs`, `ceo_wake.rs`). Test: the step test includes the agent pass and counts writes.
+2. Every module uses `state::migrate`. Test: each refuses a newer state.
+3. Policy, samples and the storage routes: `retention.rs`, `storage.rs`, `crates/goblinsd/src/usage_api.rs`, `apps/web/src/settings-api.ts`. Tests: `may_remove` over every combination of facts, and replies that parse against the web contract.
+4. The pass for regenerable things and Redis: `housekeeping.rs`, `crates/goblinsd/src/application.rs`, `redis_cache.rs`. Test: every bounded sequence with a stop between actions converges.
+5. The archive: `archive.rs`. Tests: a unit is always live or archived, and steps are equal behind 100 and 5,000 tasks.
+6. SQLite upkeep in `state.rs`. Test: the file shrinks after an archive.
+7. Disk levels and budgets: `resources.rs`, `tasks.rs`, `gates.rs`. Test: `disk_level` over every threshold.
+8. Shared caches as data: `crates/goblins-core/catalog/tool-caches.json` and `harness/sandbox.rs`. Test: two worktrees share one store.
+9. `goblinsd snapshot` and `restore` over the whole state tree. Test: a restore equals its snapshot.
+10. The Settings storage view.
+
+Shapes: a policy kind is `kind, class, keep_days, keep_count, action`; `housekeeping_v1` is `state, unit, cursor, next_due_ms`; `archive_index_v1` is `kind, id, project_id, settled_at_ms, month, bytes, sha256`; `storage_samples_v1` is `day, kind, project_id, bytes, files`.
+`GET /v2/storage` adds `reclaimable_bytes`, `disk {free_bytes, floor_bytes, level}`, `projects`, `trend` and `held`; new routes are `GET` and `POST /v2/storage/retention`, `GET /v2/storage/archive/{kind}/{id}` and `POST /v2/storage/archive/delete {operation_id, through_month}`.
+Rejected: moving rows through `ATTACH`, which is not atomic across files under WAL; a flag on archived rows, which keeps the file and the lists growing; `VACUUM` while serving; and deleting the owner's branches.
+Not established: whether Herdr bounds its finished terminals; the size of each agent's own transcripts; whether Bubblewrap accepts a size for a temporary file system; whether one build cache is safe for goblins building at once; and whether the Redis account may `SCAN`.
+The development machine showed the same faults on December 8: build folders, a stale `target` in `/var/tmp` and crash dumps filled the disk, which the note on disk below records.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
@@ -499,6 +673,15 @@ Not established: Chromium under Bubblewrap in WSL 2 and on macOS; a screencast f
   That incident is a false positive that only the owner can mark in his GitGuardian dashboard, and the pull request's scanner check stays red until he does.
   These rules only approximate the scanner. The same engine can be run before a push with GitGuardian's own command line tool, `ggshield`, which needs the owner to sign it in to his GitGuardian account himself; that was proposed to him on December 8 and is not set up.
 
+- Disk. On the evening of December 8 the C: drive fell to 3 GB free, a desktop link step failed for want of space and the WSL machine restarted at 19:23, its second restart that day; kernel panic notes from 17:16 are among the crash dumps.
+  What had grown: the WSL disk file `ext4.vhdx` (316 GB on C:), 7 GB of old WSL crash dumps in the Windows temp folder, the 9 GB desktop build folder, 30 GB of incremental cache in `~/goblins-target-a`, and a 32 GB `target` folder inside `/var/tmp/goblins-gate-checkout`, left by a qualification run on December 7.
+  What was done, deleting nothing of the owner's: the crash dumps and the desktop build folder were moved to `D:\goblins-moved-from-C`, with a directory link left at `C:\dev\.goblins-desktop-target` so that path still works; the two caches inside WSL were removed, which leaves the checkout in `/var/tmp` with its five changed files.
+  WSL then used 240 GB of a 316 GB file, so its builds reuse freed space and the file stops growing; giving that space back to C: needs the disk file compacted with WSL shut down, which waits for the owner's word.
+  The largest thing inside WSL is the owner's `~/UnrealEngine5.8` at 127 GB, with no build running.
+  The D: drive is a Dev Drive kept as one file, `C:\DevDrives\CodeGoblins.vhdx`, and holds the removed no-mistakes tool's folder (24 git worktrees, none with uncommitted files, and its repositories are the 37 bundles in `C:\Users\fpres\Code Goblins kept\no-mistakes-windows`), a disk trace and small caches; the user variable `NM_HOME` still points there.
+  The owner said that evening he does not think the drive is needed and that he could approve removing it; before it goes, move `D:\goblins-moved-from-C` back, and ask him for a plain yes naming what is deleted.
+  `wsl_free_idle_cache.sh` in the session scratch folder removes the incremental cache of every engine build folder that no cargo or rustc process is using; run it between rounds.
+  Three engine builders with several browser suites at once is what was running when the machine restarted; keep to two.
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
 - A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.

@@ -40,6 +40,8 @@ use std::{
 };
 use uuid::Uuid;
 
+const LAUNCH_BODY_LIMIT: usize = 256;
+
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
@@ -108,6 +110,12 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks", get(tasks).post(create_task))
         .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
+        .route("/v2/tasks/{id}/checks", get(task_checks))
+        .route("/v2/projects/{id}/rules", get(project_rules))
+        .route(
+            "/v2/projects/{id}/rules/decisions",
+            post(record_rule_decision),
+        )
         .route("/v2/tasks/{id}/cancel", post(cancel_task))
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
@@ -201,6 +209,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/approvals/{id}/decide", post(decide))
         .route("/v2/browser/{id}/action", post(browser))
         .route("/v2/agent/tools/call", post(agent_tool))
+        .route("/v2/launch-code", post(launch_code))
+        .route(
+            "/v2/launch",
+            post(launch).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
 }
@@ -1255,6 +1268,27 @@ async fn agent_tool(
     Ok(Json(c.app.bridge.call(&scope, r).await?).into_response())
 }
 
+async fn launch_code(State(c): State<Control>) -> Json<Value> {
+    Json(json!({"code":c.app.launch_codes.mint().await}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchRequest {
+    code: String,
+}
+async fn launch(State(c): State<Control>, Json(r): Json<LaunchRequest>) -> Response {
+    if c.app.launch_codes.redeem(&r.code).await {
+        Json(json!({"token":c.connection.instance})).into_response()
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"launch code refused"})),
+        )
+            .into_response()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TicketRequest {
@@ -1388,6 +1422,31 @@ async fn tasks(State(c): State<Control>) -> ApiResult<Json<Value>> {
 }
 async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"task":c.app.tasks.get(&id).await?})))
+}
+async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
+}
+async fn project_rules(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let project = c.app.projects.get(&id).await?;
+    let repo = c.app.projects.repo(&project.cwd).await?;
+    Ok(Json(
+        json!({"rules": goblins_core::rules::rule_counts(&repo).await?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleDecisionRequest {
+    sha256: String,
+}
+async fn record_rule_decision(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<RuleDecisionRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    Ok(Json(json!({
+        "decision": c.app.tasks.rule_decisions().record(&id, &request.sha256).await?
+    })))
 }
 async fn create_task(
     State(c): State<Control>,

@@ -298,7 +298,13 @@ const questCheckSchema = z.discriminatedUnion("result", [
     ...checkFields,
     result: z.enum(["passed", "failed"]),
     commit: commit.optional(),
-    evidence: z.object({ receipt_id: id, command: z.array(z.string()).min(1).optional(), output: z.string().optional(), findings: z.array(z.string().min(1)) }),
+    evidence: z.object({
+      receipt_id: id,
+      command: z.array(z.string()).min(1).optional(),
+      output: z.string().optional(),
+      findings: z.array(z.string().min(1)),
+      decisions_needed: z.array(z.object({ kind: z.enum(["rules_file", "fixed_file"]), path: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) })).optional(),
+    }),
   }),
   z.object({ ...checkFields, result: z.literal("not_run") }),
 ]);
@@ -306,7 +312,8 @@ export type QuestCheck = z.infer<typeof questCheckSchema>;
 
 export const questChecksSchema = z
   .object({
-    tier: checkingTierSchema,
+    tier: checkingTierSchema.nullable(),
+    tier_note: z.string().min(1).optional(),
     stages: z.array(
       z.object({
         step_id: id,

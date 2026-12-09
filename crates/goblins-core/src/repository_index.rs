@@ -4,6 +4,7 @@
 use crate::{
     projects::{ProjectService, bounded_text, git_read},
     state::StateStore,
+    workspace::Repo,
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -61,9 +62,9 @@ fn valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(crate) async fn head(root: &Path) -> Result<String> {
+pub(crate) async fn head(repo: &Repo) -> Result<String> {
     let top = git_read(
-        root,
+        repo,
         &["--no-replace-objects", "rev-parse", "--show-toplevel"],
         8192,
     )
@@ -71,11 +72,11 @@ pub(crate) async fn head(root: &Path) -> Result<String> {
     .checked()?;
     let top = std::str::from_utf8(&top)?.trim_end_matches('\n');
     ensure!(
-        Path::new(top) == root,
+        Path::new(top) == repo.path(),
         "indexing requires the registered Git root"
     );
     let revision = git_read(
-        root,
+        repo,
         &["--no-replace-objects", "rev-parse", "--verify", "HEAD"],
         128,
     )
@@ -181,9 +182,9 @@ fn tree_blobs(tree: &[u8]) -> Result<(Vec<Blob>, usize)> {
     Ok((files, skipped))
 }
 
-async fn collect(root: &Path, revision: &str) -> Result<(Vec<(String, String)>, usize, usize)> {
+async fn collect(repo: &Repo, revision: &str) -> Result<(Vec<(String, String)>, usize, usize)> {
     let tree = git_read(
-        root,
+        repo,
         &[
             "--no-replace-objects",
             "ls-tree",
@@ -202,7 +203,7 @@ async fn collect(root: &Path, revision: &str) -> Result<(Vec<(String, String)>, 
     let mut bytes = 0;
     for blob in blobs {
         let content = git_read(
-            root,
+            repo,
             &["--no-replace-objects", "cat-file", "blob", &blob.oid],
             MAX_FILE_BYTES,
         )
@@ -229,13 +230,14 @@ impl ProjectService {
     pub async fn refresh_repository_index(&self, id: &str) -> Result<RepositorySnapshot> {
         let _guard = self.mutations.lock().await;
         let project = self.get(id).await?;
-        let revision = head(&project.cwd).await?;
+        let repo = self.repo(&project.cwd).await?;
+        let revision = head(&repo).await?;
         let (files, bytes, skipped) =
-            tokio::time::timeout(Duration::from_secs(45), collect(&project.cwd, &revision))
+            tokio::time::timeout(Duration::from_secs(45), collect(&repo, &revision))
                 .await
                 .context("repository index collection exceeded 45 seconds")??;
         ensure!(
-            head(&project.cwd).await? == revision,
+            head(&repo).await? == revision,
             "HEAD changed; refresh the index again"
         );
         let snapshot = self.store.call(move |db, clock| {
@@ -272,7 +274,8 @@ impl ProjectService {
             .collect::<Vec<_>>()
             .join(" AND ");
         let project = self.get(id).await?;
-        let current_head = head(&project.cwd).await?;
+        let repo = self.repo(&project.cwd).await?;
+        let current_head = head(&repo).await?;
         let expected = current_head.clone();
         let project_id = project.id.clone();
         let (snapshot, mut hits) = self.store.call(move |db, _| {
@@ -285,7 +288,7 @@ impl ProjectService {
             }
             Ok((snapshot, hits))
         }).await?;
-        let observed = head(&project.cwd).await?;
+        let observed = head(&repo).await?;
         let stale =
             observed != current_head || snapshot.as_ref().is_some_and(|s| s.head != observed);
         if stale {

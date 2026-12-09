@@ -7,18 +7,20 @@ type RadioOptionProps = {
   lead?: ReactNode;
   hint?: string;
   note?: string;
+  disabled?: boolean;
   onSelect: () => void;
 };
 
-export function RadioOption({ label, isChecked, lead, hint, note, onSelect }: RadioOptionProps) {
+export function RadioOption({ label, isChecked, lead, hint, note, disabled, onSelect }: RadioOptionProps) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={isChecked}
+      disabled={disabled}
       onClick={onSelect}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-3 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-3 text-left transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:hover:bg-transparent motion-reduce:transition-none",
         isChecked && "bg-tint",
       )}
     >

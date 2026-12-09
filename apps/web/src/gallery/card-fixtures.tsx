@@ -1,8 +1,7 @@
 import type { DecisionLine } from "../ui/cards/decision-row";
 import type { CardFact } from "../ui/cards/fact-list";
+import type { PlanNote, PlanQuestion } from "../plan-notes";
 import type { ReportLine } from "../ui/cards/report-row";
-import type { FlowNode } from "../ui/cards/flow-diagram";
-import type { PlanNote } from "../ui/cards/plan-review";
 import type { ProposalStage } from "../ui/cards/plan-proposal";
 import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
@@ -97,20 +96,39 @@ export const CEO_CHOICES: readonly CeoChoice[] = [
   { id: "pi", name: "Pi", harness: "pi" },
 ];
 
+export const PLAN_STAGE_ROWS: readonly (readonly { id: string; title: string; detail: string }[])[] = [
+  [{ id: "charge", title: "Retry failed charges", detail: "Atlas" }],
+  [{ id: "banner", title: "Show the retry banner", detail: "Studio" }],
+];
+
+export const CHARGE_TEXT = "Retry a failed charge up to three times with a growing delay, then hand the order to support.";
+export const BANNER_TEXT = "Tell the customer the charge is being retried, in a banner on the account page.";
+export const PICTURE_TITLE = "Account page";
+const QUOTED = "up to three times";
+const QUOTE_START = CHARGE_TEXT.indexOf(QUOTED);
+
 export const PLAN_NOTES: readonly PlanNote[] = [
-  { target: "up to three times", text: "Two is enough. The bank blocks the third." },
-  { target: "Retry queue", text: "Reuse the jobs table instead of a new one." },
-  { target: "Receipt page", text: "Put the banner above the totals." },
+  {
+    id: 1,
+    anchor: { kind: "phrase", component_id: "charge:0", start: QUOTE_START, end: QUOTE_START + QUOTED.length, quote: QUOTED },
+    target: `“${QUOTED}”`,
+    text: "Two is enough. The bank blocks the third.",
+  },
+  { id: 2, anchor: { kind: "part", component_id: "stages", part_id: "banner" }, target: "Show the retry banner", text: "Hold this until the retries pass review." },
+  { id: 3, anchor: { kind: "point", component_id: "banner:1", x: 0.8, y: 0.25 }, target: `${PICTURE_TITLE}, top right`, text: "Put the banner here, beside the greeting." },
+  { id: 4, anchor: { kind: "question", question_id: "attempts", option_id: "two" }, target: "How many retries?", text: "Two" },
 ];
 
-export const PLAN_NODES: readonly FlowNode[] = [
-  { label: "Cart", x: 10, y: 18, width: 120 },
-  { label: "Charge", x: 200, y: 18, width: 120 },
-  { label: "Receipt", x: 400, y: 18, width: 110 },
-  { label: "Retry queue", x: 190, y: 100, width: 140, isMarked: true, pin: 2 },
-];
-
-export const PLAN_LINKS: readonly string[] = ["M130 40h60", "M330 40h60", "M260 62v36"];
+export const PLAN_QUESTION: PlanQuestion = {
+  id: "attempts",
+  question: "How many retries?",
+  options: [
+    { id: "two", label: "Two" },
+    { id: "three", label: "Three" },
+  ],
+  recommended: "three",
+  node_id: "charge",
+};
 
 export const PROPOSAL_STAGE_ROWS: readonly (readonly ProposalStage[])[] = [
   [{ id: "research", persona: "researcher", title: "Research", goblinName: "Wren", harness: "gemini", model: "Gemini 3 Pro", skillCount: 0, connectorCount: 2 }],

@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { DictationPhase } from "../dictation";
 import { escapeAction, isSendNowKey } from "./composer-keys";
 import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
@@ -40,6 +41,7 @@ type ComposerProps = {
   onModeSwitch?: () => void;
   onAttach?: () => void;
   onDictate?: () => void;
+  dictationPhase?: DictationPhase;
   onSend: () => void;
   onSendNow?: () => void;
   onStop?: () => void;
@@ -81,6 +83,7 @@ export function Composer({
   onModeSwitch,
   onAttach,
   onDictate,
+  dictationPhase = "idle",
   onSend,
   onSendNow,
   onStop,
@@ -119,6 +122,18 @@ export function Composer({
   const active = menuItems.at(Math.min(activeIndex, menuItems.length - 1));
   const isHero = variant === "hero";
   const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined);
+  const isListening = dictationPhase === "starting" || dictationPhase === "listening";
+  const dictate = (isLarge: boolean) => (
+    <IconButton
+      isLarge={isLarge}
+      isStrong
+      icon={isListening ? "stop-circle" : "mic"}
+      label="Dictate"
+      aria-pressed={isListening}
+      disabled={!onDictate || dictationPhase === "transcribing"}
+      onClick={onDictate}
+    />
+  );
 
   const pick = (id: string) => {
     setActiveIndex(0);
@@ -226,7 +241,7 @@ export function Composer({
         {menuPanel}
         <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
         {field}
-        <IconButton isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
+        {dictate(false)}
         {keyKind === "now" ? (
           <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
         ) : (
@@ -253,7 +268,7 @@ export function Composer({
           <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
         </span>
         <span className="flex flex-none items-center gap-2">
-          <IconButton isLarge isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
+          {dictate(true)}
           <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
             {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
           </Keycap>

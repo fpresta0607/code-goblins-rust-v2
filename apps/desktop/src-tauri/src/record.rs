@@ -75,7 +75,7 @@ pub fn read_connection(path: &Path) -> Result<Connection> {
 
 /// Check the public protocol and a protected endpoint before allowing a
 /// navigation. A loopback port alone does not prove controller identity.
-pub fn connect(path: &Path) -> Result<Url> {
+pub fn connect(path: &Path) -> Result<Connection> {
     let record = read_connection(path)?;
     let origin = format!("http://{}", record.address);
     let client = connection::client()?;
@@ -87,13 +87,71 @@ pub fn connect(path: &Path) -> Result<Url> {
     if protected.status() != reqwest::StatusCode::OK {
         return Err("controller instance authentication failed".into());
     }
-    Ok(Url::parse(&format!("{origin}/"))?)
+    Ok(record)
+}
+
+pub fn home(record: &Connection) -> Result<Url> {
+    let origin = format!("http://{}", record.address);
+    let response = connection::client()?
+        .post(format!("{origin}/v2/launch-code"))
+        .header("x-goblins-token", &record.instance)
+        .header("origin", &origin)
+        .send()?
+        .error_for_status()?;
+    let mut minted = Vec::new();
+    response.take(4096).read_to_end(&mut minted)?;
+    let minted: serde_json::Value = serde_json::from_slice(&minted)?;
+    let page = Url::parse(&format!("{origin}/"))?;
+    minted["code"]
+        .as_str()
+        .and_then(|code| connection::launched(page, code))
+        .ok_or_else(|| "the engine gave no well formed launch code".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        io::Write,
+        net::TcpListener,
+        os::unix::fs::{PermissionsExt, symlink},
+        thread,
+    };
+
+    #[test]
+    fn the_home_address_carries_the_code_the_engine_minted() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let code = "0123456789abcdef".repeat(4);
+        let body = format!("{{\"code\":\"{code}\"}}");
+        let engine = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request[..read]).to_lowercase()
+        });
+        let instance = "11111111-1111-4111-8111-111111111111";
+        let record = Connection {
+            protocol_version: 1,
+            address,
+            instance: instance.into(),
+            pid: 1,
+        };
+
+        let page = home(&record).unwrap();
+
+        let request = engine.join().unwrap();
+        assert_eq!(page.as_str(), format!("http://{address}/#launch={code}"));
+        assert!(request.starts_with("post /v2/launch-code "), "{request}");
+        assert!(request.contains(&format!("\r\norigin: http://{address}\r\n")));
+        assert!(request.contains(&format!("\r\nx-goblins-token: {instance}\r\n")));
+    }
 
     #[test]
     fn connection_requires_a_private_file_and_loopback() {

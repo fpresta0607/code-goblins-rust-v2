@@ -272,6 +272,8 @@ pub struct DispatchPolicy {
     pub decide: Option<DecisionConfig>,
     #[serde(default)]
     pub skills: BTreeMap<String, SkillDefinition>,
+    #[serde(default)]
+    pub risk_paths: Vec<String>,
 }
 fn default_floor() -> u8 {
     10
@@ -387,9 +389,12 @@ impl DispatchPolicy {
             }
         }
         ensure!(
-            self.quota.len() <= 512 && self.skills.len() <= 64,
-            "too many quota observations or skills"
+            self.quota.len() <= 512 && self.skills.len() <= 64 && self.risk_paths.len() <= 64,
+            "too many quota observations, skills or risk paths"
         );
+        self.risk_paths
+            .iter()
+            .try_for_each(|pattern| crate::rules::validate_pattern(pattern))?;
         let mut seen = BTreeSet::new();
         for q in &self.quota {
             ensure!(

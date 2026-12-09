@@ -10,6 +10,7 @@ import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
 import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
+import { CopiedNote } from "./copied-note";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
@@ -20,6 +21,8 @@ import { TileView } from "./tile-view";
 import { PREFERENCES } from "./preferences";
 import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { useShellData, type ShellData } from "./use-shell-data";
+import { useCopyOnSelect } from "./use-copy-on-select";
+import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
 import { useAway } from "./use-away";
 import { useTileArea } from "./use-tile-area";
@@ -49,6 +52,8 @@ export function ShellApp() {
   const decisions = useDecisions(api, intents);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
+  const dictation = useDictation(api);
+  const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const away = useAway(token);
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
@@ -120,14 +125,18 @@ export function ShellApp() {
   });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
+  const showCeoColumn = (next: "home" | "ceo") => {
+    setView(next);
+    if (tiles.layout.maximizedId !== null) tiles.toggleMaximized(tiles.layout.maximizedId);
+  };
   const newQuest = () => {
-    setView("home");
+    showCeoColumn("home");
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
   const openIdea = (id: IdeaId) => {
     const target = IDEA_TARGETS[id];
-    if (target.kind === "ceo") setView("ceo");
+    if (target.kind === "ceo") showCeoColumn("ceo");
     if (target.kind === "tile") tiles.open(target.content);
     if (target.kind === "away") away.turnOn();
   };
@@ -154,6 +163,8 @@ export function ShellApp() {
     },
     isPhone,
     tiles,
+    dictation,
+    copyText: copied.copy,
     firstRun,
     tour,
     moveTour,
@@ -162,7 +173,7 @@ export function ShellApp() {
     openCommandCenter,
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
-    showCeo: () => setView("ceo"),
+    showCeo: () => showCeoColumn("ceo"),
     newQuest,
   };
 
@@ -175,6 +186,7 @@ export function ShellApp() {
     <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
+  const copiedNote = copied.notice && <CopiedNote key={copied.notice.id} notice={copied.notice} onGone={copied.clearNotice} />;
   const ceoArea = (ceoView: "home" | "chat") => (
     <CeoArea
       chat={ceoChat}
@@ -194,6 +206,7 @@ export function ShellApp() {
       <ShellContext.Provider value={shell}>
         <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
+          {copiedNote}
           <AwayReturn />
         </div>
       </ShellContext.Provider>
@@ -211,9 +224,10 @@ export function ShellApp() {
           crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
           onToggleCollapsed={toggleSidebar}
           onNewQuest={newQuest}
-          onOpenCeo={() => setView("ceo")}
+          onOpenCeo={() => showCeoColumn("ceo")}
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
+        {copiedNote}
         <AwayReturn />
       </div>
     </ShellContext.Provider>

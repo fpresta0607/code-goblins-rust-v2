@@ -80,8 +80,8 @@ impl Engine {
     ) -> Result<Url, Problem> {
         let (state, resources) = (self.state.as_path(), self.resources.as_path());
         progress(Step::FINDING);
-        if let Ok(url) = record::connect(state) {
-            return Ok(url);
+        if let Ok(engine) = record::connect(state) {
+            return record::home(&engine).map_err(|_| Problem::launch_refused());
         }
         record::private_state(state, true).map_err(|_| Problem::start_failed())?;
         // A stale or ambiguous instance is not authority to launch another one.
@@ -108,11 +108,11 @@ impl Engine {
                 Ok(Some(_)) => return Err(Problem::engine_exited()),
                 Err(_) => return Err(Problem::start_failed()),
             }
-            if let Ok(url) = record::connect(state) {
+            if let Ok(engine) = record::connect(state) {
                 thread::spawn(move || {
                     let _ = child.wait();
                 });
-                return Ok(url);
+                return record::home(&engine).map_err(|_| Problem::launch_refused());
             }
             thread::sleep(Duration::from_millis(200));
         }

@@ -190,6 +190,16 @@ test("Terminal and Connections tiles survive storage, with the terminal or conne
   assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
 });
 
+test("Browser tiles survive storage, with the project each was opened on", () => {
+  const createId = ids();
+  let layout = EMPTY_LAYOUT;
+  const contents = [{ kind: "browser", projectId: null }, { kind: "browser", projectId: "atlas" }] as const;
+  contents.forEach((content, index) => {
+    layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
+  });
+  assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
+});
+
 test("Files and Git tiles survive storage, with the project, file, change or commit each was opened on", () => {
   const createId = ids();
   let layout = EMPTY_LAYOUT;
@@ -233,7 +243,9 @@ const UNREADABLE: readonly { name: string; stored: string | null }[] = [
   { name: "nothing stored", stored: null },
   { name: "text that is not JSON", stored: "{" },
   { name: "a value that is not a layout", stored: "[1,2]" },
-  { name: "an unknown tile kind", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "browser" } } }, maximizedId: null }) },
+  { name: "an unknown tile kind", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "radio" } } }, maximizedId: null }) },
+  { name: "a browser tile with no project field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "browser" } } }, maximizedId: null }) },
+  { name: "a browser tile opened on something that is not a project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "browser", projectId: 4 } } }, maximizedId: null }) },
   { name: "a terminal tile opened on something that is not a session", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "terminal", sessionId: 7 } } }, maximizedId: null }) },
   { name: "a connections tile opened on something that is not a connector", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "connections", connectorId: false } } }, maximizedId: null }) },
   { name: "a terminal tile with no session field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "terminal" } } }, maximizedId: null }) },
