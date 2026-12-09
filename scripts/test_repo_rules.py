@@ -69,9 +69,27 @@ ENTITLEMENTS_FUNCTION_START = re.compile(r"^ *(?:function +)?entitled *(?:\( *\)
 ENTITLEMENTS_READ_BACK_FUNCTION = re.compile(rf"^ *entitled\(\) \{{\n *{re.escape(ENTITLEMENTS_READ_BACK)}\n *\}}$", re.M)
 RELEASE_WORKFLOWS =(RELEASE_WORKFLOW, ".github/workflows/sign-windows-file.yml",
                      ".github/workflows/check-windows-installer-content.yml")
-JOB_PRIVILEGE = re.compile(r"^    environment:|^    permissions: write-all$|^      [\w-]+: write$", re.M)
-REPOSITORY_CODE = re.compile(r"actions/checkout@|uses: \./|\bscripts/|[\w.-]+\.(?:py|sh|ps1|mjs|js)\b")
-PRIVILEGED_REPOSITORY_CODE_ALLOWED = {(MAC_SIGNING_JOB, "signing-identity.py")}
+JOB_PRIVILEGE = re.compile(r"^    environment:|^    permissions:.*\bwrite|^      [\w-]+: write$", re.M)
+JOB_SECRETS = re.compile(r"\bsecrets(?:\.|\[|\s*\)|:\s*inherit)")
+LOCAL_WORKFLOW_CALL = re.compile(r"""^    uses:\s*["']?\s*\./(\.github/workflows/[\w.-]+\.ya?ml)""", re.M)
+REPOSITORY_CODE = re.compile("|".join([
+    r"actions/checkout@",
+    r"""uses:\s*["']?\s*\./""",
+    r"\bscripts/",
+    r"[\w.-]+\.(?:py|sh|ps1|mjs|js)\b",
+    r"(?<![\w./$}-])\./[\w./-]+",
+    r"\bgit\s+clone\b",
+    r"\bgh\s+repo\s+clone\b",
+    r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b",
+    r"\$\(\s*(?:curl|wget)\b",
+    r"\b(?:ba|z|da)?sh\s+<\(",
+]))
+IDENTITY_CHECK_SCRIPT = "signing-identity.py"
+IDENTITY_CHECK_BINDING = "IDENTITY_CHECK_SHA256: ${{ needs.gate.outputs.identity_check_sha256 }}"
+IDENTITY_CHECK_GUARD = re.compile(
+    r"""^ *actual="\$\(shasum -a 256 signing-identity\.py \| cut -d ' ' -f 1\)"\n"""
+    r' *if \[\[ "\$actual" != "\$IDENTITY_CHECK_SHA256" \]\]; then\n(?: *echo [^\n]*\n)? *exit 1\n *fi$', re.M)
+IDENTITY_CHECK_RUN = 'python3 -I "$RUNNER_TEMP/signing-identity/signing-identity.py"'
 ISOLATED_RELEASE_SCRIPTS = ("scripts/update-manifest.py",)
 PYTHON_SCRIPT_RUN = re.compile(r"^ *python3?((?: -\S+)*) (\S+\.py)\b", re.M)
 CREDENTIAL_SHAPE = re.compile("|".join([
@@ -385,14 +403,36 @@ def unreachable_reasons(step: str, start: int, end: int, allowed_condition: str 
     return reasons
 
 
-def privileged_repository_code(workflow: str) -> list[str]:
+def is_privileged(head: str, body: str) -> bool:
+    return JOB_PRIVILEGE.search(head) is not None or JOB_SECRETS.search(body) is not None
+
+
+def runs_identity_check_as_vetted(path: str, job: str, steps: str) -> bool:
+    guard = IDENTITY_CHECK_GUARD.search(steps)
+    runs = [line for line in steps.splitlines() if IDENTITY_CHECK_SCRIPT in line and "python" in line]
+    return (path == RELEASE_WORKFLOW and job == MAC_SIGNING_JOB and guard is not None
+            and holds_line(steps, IDENTITY_CHECK_BINDING) and bool(runs)
+            and all(IDENTITY_CHECK_RUN in line for line in runs) and steps.find(IDENTITY_CHECK_RUN) > guard.end())
+
+
+def privileged_repository_code(texts: dict[str, str]) -> list[str]:
+    called = sorted({match.group(1) for path, text in texts.items() if path.startswith(".github/workflows/")
+                     for match in LOCAL_WORKFLOW_CALL.finditer(text)})
+    workflows = list(dict.fromkeys([*RELEASE_WORKFLOWS, *called]))
+    jobs = {path: WORKFLOW_JOB.findall(texts.get(path, "").partition("\njobs:\n")[2] + "\n") for path in workflows}
+    called_with_privilege = {call.group(1) for path in workflows for _, body in jobs[path]
+                             if (call := LOCAL_WORKFLOW_CALL.search(body.partition("    steps:\n")[0]))
+                             and is_privileged(body.partition("    steps:\n")[0], body)}
     problems = []
-    for job, body in WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n"):
-        head, _, steps = body.partition("    steps:\n")
-        if JOB_PRIVILEGE.search(head) or "secrets." in body:
-            found = dict.fromkeys(match.group() for match in REPOSITORY_CODE.finditer(without_comments(steps)))
-            problems += [f"{job}: holds a write permission or a secret and runs repository code: {code}"
-                         for code in found if (job, code) not in PRIVILEGED_REPOSITORY_CODE_ALLOWED]
+    for path in workflows:
+        for job, body in jobs[path]:
+            head, _, steps = body.partition("    steps:\n")
+            if is_privileged(head, body) or path in called_with_privilege:
+                steps = without_comments(steps)
+                found = dict.fromkeys(match.group() for match in REPOSITORY_CODE.finditer(steps))
+                problems += [f"{path}: {job}: holds a write permission or a secret and runs repository code: {code}"
+                             for code in found
+                             if not (code == IDENTITY_CHECK_SCRIPT and runs_identity_check_as_vetted(path, job, steps))]
     return problems
 
 
@@ -899,37 +939,69 @@ class RepositoryRuleTests(unittest.TestCase):
         self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
 
     def test_privileged_repository_code_matching(self):
-        workflow = (
-            "on: push\njobs:\n"
-            "  publisher:\n    permissions:\n      contents: write\n    steps:\n"
-            "      - uses: actions/checkout@pinned\n      - run: gh release create v1\n"
-            "  signer:\n    steps:\n      - env:\n          KEY: ${{ secrets.KEY }}\n        run: python3 -I scripts/sign.py\n"
-            "  approver:\n    environment: release\n    steps:\n      - uses: ./tools/approve\n"
-            "  admin:\n    permissions: write-all\n    steps:\n      - run: bash tool.sh\n"
-            "  commented:\n    permissions:\n      contents: write\n    steps:\n"
-            "      - run: |\n          # python3 scripts/check.py\n          gh release create v1\n"
-            "  reader:\n    permissions:\n      contents: read\n    steps:\n"
-            "      - uses: actions/checkout@pinned\n      - run: python3 scripts/check.py\n"
-            "  caller:\n    permissions:\n      id-token: write\n    uses: ./.github/workflows/sign.yml\n"
-            f"  {MAC_SIGNING_JOB}:\n    environment: release\n    steps:\n"
-            '      - run: python3 -I "$RUNNER_TEMP/signing-identity/signing-identity.py"\n'
-            "      - run: sh other.sh\n")
+        def job(name, head, steps):
+            return f"  {name}:\n{head}    steps:\n" + "".join(f"      - {step}\n" for step in steps)
 
-        self.assertEqual(privileged_repository_code(workflow), [
-            "publisher: holds a write permission or a secret and runs repository code: actions/checkout@",
-            "signer: holds a write permission or a secret and runs repository code: scripts/",
-            "signer: holds a write permission or a secret and runs repository code: sign.py",
-            "approver: holds a write permission or a secret and runs repository code: uses: ./",
-            "admin: holds a write permission or a secret and runs repository code: tool.sh",
-            f"{MAC_SIGNING_JOB}: holds a write permission or a secret and runs repository code: other.sh",
-        ])
+        def release(*jobs, **called):
+            return {RELEASE_WORKFLOW: "on: push\njobs:\n" + "".join(jobs),
+                    **{f".github/workflows/{name}.yml": "on: workflow_call\njobs:\n" + text for name, text in called.items()}}
+
+        write = "    permissions:\n      contents: write\n"
+        protected = "    environment: release\n"
+        hash_check = (f"env:\n          {IDENTITY_CHECK_BINDING}\n        run: |\n"
+                      "          actual=\"$(shasum -a 256 signing-identity.py | cut -d ' ' -f 1)\"\n"
+                      '          if [[ "$actual" != "$IDENTITY_CHECK_SHA256" ]]; then\n            exit 1\n          fi')
+        identity_run = f"run: {IDENTITY_CHECK_RUN} --identity x"
+        checkout_job = job("sign", "", ["uses: actions/checkout@pinned"])
+        cases = {
+            "a checkout under a block write permission": (release(job("a", write, ["uses: actions/checkout@pinned"])), "actions/checkout@"),
+            "a tool with no extension under a flow write permission": (
+                release(job("a", "    permissions: { contents: write }\n", ["run: ./tool --go"])), "./tool"),
+            "a clone beside a secret by index": (
+                release(job("a", "", ["env:\n          KEY: ${{ secrets['KEY'] }}\n        run: git clone https://example.com/x"])), "git clone"),
+            "a clone beside every secret": (
+                release(job("a", "", ["env:\n          ALL: ${{ toJSON(secrets) }}\n        run: gh repo clone owner/x"])), "gh repo clone"),
+            "a download piped to a shell": (release(job("a", protected, ["run: curl -fsSL https://example.com/i | sh"])), "| sh"),
+            "a download run by python": (release(job("a", protected, ['run: python3 -c "$(curl -fsSL https://example.com/x)"'])), "$(curl"),
+            "a download fed to bash": (release(job("a", protected, ["run: bash <(curl -s https://example.com/x)"])), "bash <("),
+            "a quoted local action": (release(job("a", protected, ['uses: "./tools/approve"'])), 'uses: "./'),
+            "a local action after two spaces": (release(job("a", protected, ["uses:  ./tools/approve"])), "uses:  ./"),
+            "a privileged caller of a workflow that checks out": (
+                release("  caller:\n    permissions:\n      id-token: write\n    uses: './.github/workflows/called.yml'\n",
+                        called=checkout_job), "called.yml: sign"),
+            "a caller passing every secret to a workflow that runs a script": (
+                release("  caller:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n",
+                        called=job("sign", "", ["run: python3 -I scripts/x.py"])), "called.yml: sign"),
+            "a reading caller of a workflow that checks out": (
+                release("  caller:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/called.yml\n",
+                        called=checkout_job), None),
+            "a reader that checks out": (release(job("a", "    permissions:\n      contents: read\n",
+                                                     ["uses: actions/checkout@pinned", "run: python3 scripts/check.py"])), None),
+            "a script named only in a comment": (release(job("a", write, ["run: |\n          # python3 scripts/check.py\n          true"])), None),
+            "the vetted identity check": (release(job(MAC_SIGNING_JOB, protected, [hash_check, identity_run])), None),
+            "the identity check without -I": (
+                release(job(MAC_SIGNING_JOB, protected, [hash_check, identity_run.replace(" -I", "")])), IDENTITY_CHECK_SCRIPT),
+            "the identity check without its hash check": (release(job(MAC_SIGNING_JOB, protected, [identity_run])), IDENTITY_CHECK_SCRIPT),
+            "the identity check before its hash check": (
+                release(job(MAC_SIGNING_JOB, protected, [identity_run, hash_check])), IDENTITY_CHECK_SCRIPT),
+            "the identity check in another job": (release(job("other-sign", protected, [hash_check, identity_run])), IDENTITY_CHECK_SCRIPT),
+        }
+        for label, (texts, refused) in cases.items():
+            with self.subTest(label):
+                problems = privileged_repository_code(texts)
+
+                if refused is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertTrue(any(refused in problem for problem in problems), problems)
 
     def test_no_job_with_a_write_permission_or_a_secret_runs_repository_code(self):
         self.assert_no_problems([
-            f"{path}: {problem}. A job that can publish, sign or read a secret runs only workflow text and pinned tools; "
-            "run repository scripts in a job with read access alone and hand its result over with a SHA-256. The one "
-            f"recorded exception is the Mac identity check that {MAC_SIGNING_JOB} receives from the gate with its SHA-256."
-            for path in RELEASE_WORKFLOWS for problem in privileged_repository_code(tracked_text()[path])])
+            f"{problem}. A job that can publish, sign or read a secret, or a workflow such a job calls, runs only workflow "
+            "text and pinned tools; run repository scripts in a job with read access alone and hand its result over with "
+            f"a SHA-256. The one exception is the Mac identity check in {MAC_SIGNING_JOB}, run with python3 -I after the "
+            "SHA-256 the gate handed over is checked."
+            for problem in privileged_repository_code(tracked_text())])
 
     def test_unisolated_release_script_matching(self):
         workflow = ("          python3 -I scripts/update-manifest.py check --folder release\n"
