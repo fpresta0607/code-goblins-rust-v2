@@ -49,6 +49,9 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS ceo_wake_landing_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             seq INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS ceo_wake_decision_notices_v1(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            seq INTEGER NOT NULL);",
     ],
 };
 
@@ -105,6 +108,7 @@ struct Cursor {
     away_switch_seq: i64,
     away_change_seq: i64,
     landing_seq: i64,
+    decision_notice_seq: i64,
 }
 
 struct LandingEnd {
@@ -170,6 +174,7 @@ struct Changes {
     away_switches: Vec<SwitchLogEntry>,
     away_changes: Vec<AwayChange>,
     landings: Vec<LandingEnd>,
+    decision_failures: Vec<String>,
     away: Option<Stretch>,
     is_silenced: bool,
 }
@@ -405,6 +410,11 @@ fn start_cursor(db: &Connection) -> StateResult<()> {
             (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1))",
         [],
     )?;
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_decision_notices_v1(singleton,seq) VALUES(1,
+            (SELECT COALESCE(MAX(seq),0) FROM decision_notices_v1))",
+        [],
+    )?;
     Ok(())
 }
 
@@ -441,7 +451,9 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             (SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_switch_log_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_changes_v1),
-            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1)
+            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1),
+            (SELECT seq FROM ceo_wake_decision_notices_v1 WHERE singleton=1),
+            (SELECT COALESCE(MAX(seq),0) FROM decision_notices_v1)
          FROM ceo_wake_v1 WHERE singleton=1",
         [],
         |row| {
@@ -455,6 +467,7 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
                     away_switch_seq: row.get(5)?,
                     away_change_seq: row.get(6)?,
                     landing_seq: row.get(7)?,
+                    decision_notice_seq: row.get(16)?,
                 },
                 Cursor {
                     observation_seq: row.get(8)?,
@@ -465,6 +478,7 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
                     away_switch_seq: row.get(13)?,
                     away_change_seq: row.get(14)?,
                     landing_seq: row.get(15)?,
+                    decision_notice_seq: row.get(17)?,
                 },
             ))
         },
@@ -526,6 +540,10 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
         "UPDATE ceo_wake_landing_v1 SET seq=?1 WHERE singleton=1",
         [to.landing_seq],
     )?;
+    tx.execute(
+        "UPDATE ceo_wake_decision_notices_v1 SET seq=?1 WHERE singleton=1",
+        [to.decision_notice_seq],
+    )?;
     tx.commit()?;
     Ok(wake)
 }
@@ -541,6 +559,7 @@ impl Changes {
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
             && self.landings.is_empty()
+            && self.decision_failures.is_empty()
     }
 }
 
@@ -659,6 +678,15 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let decision_failures = db
+        .prepare(
+            "SELECT reason_code FROM decision_notices_v1 WHERE seq>?1 AND seq<=?2 ORDER BY seq",
+        )?
+        .query_map(
+            params![from.decision_notice_seq, to.decision_notice_seq],
+            |row| row.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
     let switch = crate::away::read_switch(db)?;
     let routing = |silence: Option<String>| match (&switch, silence) {
         (Switch::On { stretch }, Some(silence)) if stretch.id == silence => {
@@ -742,6 +770,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         away_switches,
         away_changes,
         landings,
+        decision_failures,
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
     })
@@ -991,6 +1020,17 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
             "goblins_orchestration_current for the task, and goblins_ceo_playbook with topic ceo-delivery for what to do next."
                 .to_owned(),
         );
+    }
+    if !changes.decision_failures.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .decision_failures
+                .iter()
+                .map(|reason| format!("The decision model's calls began failing with {reason}. Tasks are classed by the built-in rules until a call answers again, and nothing waits for a decision."))
+                .collect(),
+        );
+        tools.push("goblins_decision_model for its state and its last decisions.".to_owned());
     }
     if !changes.stalls.is_empty() || !changes.worker_questions.is_empty() {
         tools.push(

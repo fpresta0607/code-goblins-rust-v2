@@ -1419,3 +1419,48 @@ async fn a_wake_lists_the_newest_twelve_shows_not_in_the_chat_once() {
     assert_eq!(wakes.len(), 2);
     assert!(!wakes[1].contains("- Show "));
 }
+
+#[tokio::test]
+async fn each_run_of_decision_model_failures_wakes_the_ceo_once() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.sql()
+        .execute_batch(
+            "INSERT INTO decision_notices_v1(at_ms,reason_code) VALUES(1,'rate_limited'),(2,'key_rejected')",
+        )
+        .unwrap();
+
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    for reason in ["rate_limited", "key_rejected"] {
+        let line = format!(
+            "- The decision model's calls began failing with {reason}. Tasks are classed by the built-in rules until a call answers again, and nothing waits for a decision."
+        );
+        assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
+    }
+    assert!(
+        wakes[0].contains("- goblins_decision_model for its state and its last decisions."),
+        "{}",
+        wakes[0]
+    );
+    let topic = f
+        .tool(
+            &f.ceo_scope(),
+            "goblins_ceo_playbook",
+            json!({"topic": "ceo-decision-model"}),
+        )
+        .await;
+    assert!(
+        topic
+            .to_string()
+            .contains("tell the owner once, with the reason"),
+        "{topic}"
+    );
+}
