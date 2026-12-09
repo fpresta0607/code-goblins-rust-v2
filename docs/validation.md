@@ -119,6 +119,9 @@ A successful process exit, a fresh deterministic gate, an accepted independent r
 
 No real Claude Code, Codex, or Pi model request, live GitHub delivery, or installed Herdr daemon was used in this environment. Native macOS and Windows/WSL2 installations were not exercised here. Linux fixture success does not certify them. The supported local platform paths and unimplemented remote/ACP/native-wrapper features are listed in [capabilities](capabilities.md).
 
+The macOS launch check in `native-desktop.yml` starts the app from its development dmg on a `macos-15` runner without Herdr, and proves only that its window shows the title for missing Herdr, that a picture of that window is not one flat colour, and that the app ends on TERM without writing `connection.json`.
+It does not prove that Home draws in WKWebView, that a notarised app launches, how system prompts behave, that the menus work, or anything about an Intel Mac.
+
 There are no throughput, idle-memory, or comparative Rust-versus-Go benchmark claims. Resource reservations are admission estimates, and only an actual supported enforced job may claim hard limits.
 
 ## V2 Rust development checkpoint
