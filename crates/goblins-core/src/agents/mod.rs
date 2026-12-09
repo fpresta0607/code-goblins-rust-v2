@@ -23,8 +23,10 @@ mod probe;
 mod programs;
 mod sign_in;
 mod update;
+#[cfg(test)]
+pub(crate) use failure::made_up_value;
 pub use failure::{AgentFailure, FailureCategory};
-pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
+pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};
