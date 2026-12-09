@@ -1225,13 +1225,13 @@ async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_polic
         disk_bytes: 0,
         ..Default::default()
     };
-    let profile = |id: &str| ChatCreateRequest {
+    let profile = |id: &str, model: &str| ChatCreateRequest {
         id: id.into(),
         title: None,
         kind: HarnessKind::Codex,
         executable: "/bin/true".into(),
         cwd: project.clone(),
-        model: None,
+        model: Some(model.into()),
         resources: resources(),
         priority: 0,
         environment: Default::default(),
@@ -1245,10 +1245,11 @@ async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_polic
             title: "Check the notes".into(),
             instruction: "Check the notes and change nothing.".into(),
             base: "HEAD".into(),
-            worker: profile("unrouted-worker"),
-            reviewer: profile("unrouted-review"),
+            worker: profile("unrouted-worker", "build"),
+            reviewer: profile("unrouted-review", "review"),
             implementer: None,
             repairer: None,
+            adversary: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {

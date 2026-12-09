@@ -1,4 +1,5 @@
 use goblins_core::{
+    checking::CheckingTier,
     delivery_policy::{
         Assessment, DispatchPolicy, TaskClass, available_skills, classify, freeze_skills,
         validate_skills,
@@ -179,8 +180,9 @@ fn the_adversary_is_never_the_implementers_model() {
         candidate("codex", HarnessVendor::Codex, true),
         candidate("claude", HarnessVendor::ClaudeCode, true),
     ];
+    let deep_work = Assessment::of(TaskClass::Architecture);
     let lead = p
-        .choose(&p.lead_order(TaskClass::Deep), &both, 400_000, &[])
+        .choose(&p.lead_order(deep_work), &both, 400_000, &[])
         .unwrap();
 
     let adversary = p
@@ -192,6 +194,7 @@ fn the_adversary_is_never_the_implementers_model() {
         )
         .unwrap();
 
+    assert_eq!(deep_work.class.minimum_tier(), CheckingTier::Deep);
     assert_eq!(lead.selected, "deep");
     assert_eq!(adversary.selected, "alternate");
 }

@@ -260,7 +260,7 @@ impl StageFixture {
             kind: HarnessKind::Codex,
             executable: "/bin/true".into(),
             cwd: self.source.clone(),
-            model: None,
+            model: Some("fixture-worker".into()),
             resources: resources(),
             priority: 0,
             environment: Default::default(),
@@ -268,6 +268,7 @@ impl StageFixture {
         };
         let mut reviewer = profile.clone();
         reviewer.id = format!("{id}-reviewer");
+        reviewer.model = Some("fixture-reviewer".into());
         CreateTask {
             id: id.into(),
             project_id: "source".into(),
@@ -278,6 +279,7 @@ impl StageFixture {
             reviewer,
             implementer: None,
             repairer: None,
+            adversary: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {

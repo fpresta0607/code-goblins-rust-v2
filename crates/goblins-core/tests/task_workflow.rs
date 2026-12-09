@@ -4003,6 +4003,7 @@ async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps
         ],
     });
     request.reviewer = request.worker.clone();
+    request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
     let stage_scope = |chat: &str| -> BridgeScope {
         let raw: String = Connection::open(&fixture.database)
