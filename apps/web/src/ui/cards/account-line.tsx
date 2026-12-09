@@ -4,7 +4,7 @@ import { joinClasses } from "../join-classes";
 
 type AccountLineProps = Pick<HTMLAttributes<HTMLElement>, "data-feature"> & {
   name: ReactNode;
-  detail?: string;
+  detail?: ReactNode;
   children?: ReactNode;
   /** Makes the whole line one button. Its children must then not be controls. */
   onSelect?: () => void;

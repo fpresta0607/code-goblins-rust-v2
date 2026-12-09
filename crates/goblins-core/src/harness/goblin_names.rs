@@ -3,13 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
 const RECENT_GOBLIN_MS: i64 = 24 * 60 * 60 * 1000;
-const QUEST_CHATS_IN_PLAY: &str = "SELECT json_extract(step.value,'$.chat_id')
-    FROM autonomous_tasks_v1 task,json_each(task.stored,'$.record.steps') step
-    WHERE json_extract(task.stored,'$.record.state')<>'cancelled'
-      AND json_extract(task.stored,'$.record.cleanup')<>'removed'
-      AND json_extract(step.value,'$.chat_id') IS NOT NULL";
-const NO_QUEST_CHATS: &str = "SELECT NULL WHERE 0";
-const IN_PLAY: &str = "SELECT chat_id FROM quest_chats
+const IN_PLAY: &str = "WITH in_play(chat_id) AS (SELECT chat_id FROM quest_chats_in_play_v1
     UNION ALL SELECT id FROM harness_chats WHERE json_extract(stored,'$.updated_at_ms')>?1
     UNION ALL SELECT chat_id FROM harness_turns
         WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
@@ -19,7 +13,7 @@ const IN_PLAY: &str = "SELECT chat_id FROM quest_chats
     UNION ALL SELECT chat_id FROM harness_takeovers
         WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
     UNION ALL SELECT chat_id FROM harness_message_queue_v1
-        WHERE json_extract(stored,'$.record.state')='pending'";
+        WHERE json_extract(stored,'$.record.state')='pending')";
 const HELD_NAMES: &str = "SELECT DISTINCT json_extract(chat.stored,'$.name') FROM harness_chats chat
     WHERE chat.id IN (SELECT chat_id FROM in_play) AND json_extract(chat.stored,'$.name') IS NOT NULL";
 const ROSTER: &str =
@@ -57,26 +51,15 @@ fn has_table(db: &Connection, table: &str) -> rusqlite::Result<bool> {
     )
 }
 
-fn in_play(db: &Connection) -> rusqlite::Result<String> {
-    let quest_chats = if has_table(db, "autonomous_tasks_v1")? {
-        QUEST_CHATS_IN_PLAY
-    } else {
-        NO_QUEST_CHATS
-    };
-    Ok(format!(
-        "WITH quest_chats(chat_id) AS ({quest_chats}), in_play(chat_id) AS ({IN_PLAY})"
-    ))
-}
-
 fn held_names(db: &Connection, now_ms: i64) -> rusqlite::Result<BTreeSet<String>> {
-    let mut statement = db.prepare(&format!("{} {HELD_NAMES}", in_play(db)?))?;
+    let mut statement = db.prepare(&format!("{IN_PLAY} {HELD_NAMES}"))?;
     statement
         .query_map([now_ms - RECENT_GOBLIN_MS], |row| row.get(0))?
         .collect()
 }
 
 fn roster(db: &Connection, now_ms: i64) -> rusqlite::Result<Vec<RosterEntry>> {
-    let mut statement = db.prepare(&format!("{} {ROSTER}", in_play(db)?))?;
+    let mut statement = db.prepare(&format!("{IN_PLAY} {ROSTER}"))?;
     statement
         .query_map([now_ms - RECENT_GOBLIN_MS], |row| {
             Ok(RosterEntry {
@@ -245,6 +228,120 @@ mod tests {
             assert_eq!(
                 choose_goblin_name(names, &id, &everyone),
                 choose_goblin_name(names, &id, &BTreeSet::new())
+            );
+        }
+    }
+
+    const EVERY_QUEST_SCANNED: &str = "SELECT DISTINCT json_extract(step.value,'$.chat_id')
+        FROM autonomous_tasks_v1 task,json_each(task.stored,'$.record.steps') step
+        WHERE json_extract(task.stored,'$.record.state')<>'cancelled'
+          AND json_extract(task.stored,'$.record.cleanup')<>'removed'
+          AND json_extract(step.value,'$.chat_id') IS NOT NULL";
+    const UPSERT: &str = "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET stored=excluded.stored";
+    const SET_STATE: &str =
+        "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state',?2) WHERE id=?1";
+    const SET_CLEANUP: &str =
+        "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.cleanup',?2) WHERE id=?1";
+    const SET_UPDATED: &str = "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.updated_at_ms',?2) WHERE id=?1";
+    const DELETE: &str = "DELETE FROM autonomous_tasks_v1 WHERE id=?1 AND ?2 IS NOT NULL";
+
+    fn chat_ids(db: &Connection, query: &str) -> BTreeSet<String> {
+        db.prepare(query)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn quest(state: &str, cleanup: Option<&str>, chats: &[Option<&str>]) -> String {
+        let steps: Vec<serde_json::Value> = chats
+            .iter()
+            .map(|chat| serde_json::json!({"kind": "implement", "chat_id": chat}))
+            .collect();
+        let mut record = serde_json::json!({
+            "project_id": "alpha", "state": state, "updated_at_ms": 1, "steps": steps
+        });
+        if let Some(cleanup) = cleanup {
+            record["cleanup"] = cleanup.into();
+        }
+        serde_json::json!({ "record": record }).to_string()
+    }
+
+    #[test]
+    fn the_quest_chats_kept_in_play_are_the_ones_a_scan_of_every_quest_finds() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("state.sqlite3");
+        drop(crate::state::StateStore::open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        let (one, two, three, four, five) = (
+            Some("one"),
+            Some("two"),
+            Some("three"),
+            Some("four"),
+            Some("five"),
+        );
+        let writes: [(&str, &str, String, &[&str]); 12] = [
+            (
+                UPSERT,
+                "a",
+                quest("implementing", Some("retained"), &[one, None, two, one]),
+                &["one", "two"],
+            ),
+            (
+                UPSERT,
+                "b",
+                quest("ready", Some("retained"), &[two, three]),
+                &["one", "three", "two"],
+            ),
+            (
+                UPSERT,
+                "c",
+                quest("ready", None, &[four]),
+                &["one", "three", "two"],
+            ),
+            (
+                UPSERT,
+                "a",
+                quest("reviewing", Some("retained"), &[one, None, two, one, five]),
+                &["five", "one", "three", "two"],
+            ),
+            (SET_STATE, "b", "cancelled".into(), &["five", "one", "two"]),
+            (SET_CLEANUP, "a", "removed".into(), &[]),
+            (SET_STATE, "b", "ready".into(), &["three", "two"]),
+            (
+                SET_CLEANUP,
+                "c",
+                "retained".into(),
+                &["four", "three", "two"],
+            ),
+            (SET_UPDATED, "c", "9".into(), &["four", "three", "two"]),
+            (DELETE, "b", String::new(), &["four"]),
+            (
+                UPSERT,
+                "d",
+                r#"{"record":{"project_id":"alpha","state":"ready","cleanup":"retained","updated_at_ms":1}}"#.into(),
+                &["four"],
+            ),
+            (DELETE, "c", String::new(), &[]),
+        ];
+
+        for (write, quest_id, value, expected) in writes {
+            db.execute(write, params![quest_id, value]).unwrap();
+
+            let kept = chat_ids(&db, "SELECT chat_id FROM quest_chats_in_play_v1");
+            assert_eq!(
+                kept,
+                chat_ids(&db, EVERY_QUEST_SCANNED),
+                "{write} {quest_id}"
+            );
+            assert_eq!(
+                kept,
+                expected
+                    .iter()
+                    .map(|chat| chat.to_string())
+                    .collect::<BTreeSet<String>>(),
+                "{write} {quest_id}"
             );
         }
     }

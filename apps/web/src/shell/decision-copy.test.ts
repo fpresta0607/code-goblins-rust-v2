@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readDecisionModel } from "../decision-model-api.ts";
 import type { Decision } from "../decision-queue.ts";
+import SETTINGS from "../gallery/decision-model.json" with { type: "json" };
 import type { Chat, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
 import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
@@ -65,6 +67,13 @@ const approval: Decision = {
   createdAtMs: 0,
   approval: { operation_id: "op", project_id: "atlas", server_id: "browser-tools", tool: "browser_navigate", state: "awaiting_approval", arguments: {}, created_at_ms: 0 },
 };
+const modelChange: Decision = {
+  kind: "decision-model",
+  id: "decision-model:card",
+  createdAtMs: 0,
+  card: { id: "card", at_ms: 0, digest: "d".repeat(64), text: "The CEO proposes that the decision model send briefs from Atlas.", changes: { project_ids: ["atlas"] } },
+  model: readDecisionModel(SETTINGS),
+};
 
 const CASES: readonly { name: string; decision: Decision; expected: ReturnType<typeof summarizeDecision> }[] = [
   { name: "a goblin's permission request names its session", decision: permission("pip"), expected: { persona: "general", title: "Login tests", detail: "Asks to run a tool" } },
@@ -74,6 +83,7 @@ const CASES: readonly { name: string; decision: Decision; expected: ReturnType<t
   { name: "a question for an unregistered project shows the project ID", decision: question("studio"), expected: { persona: "general", title: "studio", detail: "Needs your call" } },
   { name: "a tool approval is named for its project", decision: approval, expected: { persona: "general", title: "Atlas", detail: "Asks to run a tool" } },
   { name: "a plan from the CEO wears the CEO", decision: plan("ceo-chat"), expected: { persona: "ceo", title: "Checkout hardening", detail: "Proposes a plan" } },
+  { name: "a decision model proposal wears the CEO", decision: modelChange, expected: { persona: "ceo", title: "CEO", detail: "Proposes a decision model change" } },
   { name: "an uncertain landing names its quest and asks for an inspection", decision: landing("uncertain"), expected: { persona: "general", title: "Search ranking", detail: "Landing to inspect" } },
   { name: "a parked landing asks for the owner's approval", decision: landing("awaiting_owner"), expected: { persona: "general", title: "Search ranking", detail: "Waits for your approval" } },
   { name: "a failed landing says it did not land", decision: landing("failed"), expected: { persona: "general", title: "Search ranking", detail: "Did not land" } },
@@ -91,6 +101,7 @@ const ASKED_CASES: readonly (readonly [string, Decision, string])[] = [
   ["a permission request by what it would run", permission("pip"), "Run Run scoped tests"],
   ["a tool approval by its tool", approval, "Browser navigate"],
   ["a plan by its title", plan("ceo-chat"), "Plan: Checkout hardening"],
+  ["a decision model proposal by what it is, never its text", modelChange, "Decision model change"],
   ["a landing by its quest", landing("failed"), "Landing: Search ranking"],
 ];
 

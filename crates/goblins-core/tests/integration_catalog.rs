@@ -510,6 +510,44 @@ async fn an_acp_program_is_never_looked_up_on_path() {
 }
 
 #[tokio::test]
+async fn an_explicit_request_does_not_look_for_the_programs_of_profiles_it_does_not_name() {
+    let fixture = Fixture::new().await;
+    fixture
+        .replace(CatalogDocument {
+            harnesses: vec![terminal("named"), terminal("unnamed")],
+            ..CatalogDocument::default()
+        })
+        .await;
+    let mut route = fixture.route();
+    route.selection = RouteSelection::Explicit {
+        profile_id: "named".into(),
+    };
+
+    let decision = fixture.service.route(&route).await.unwrap();
+
+    let candidate = |id: &str| {
+        decision
+            .candidates
+            .iter()
+            .find(|candidate| candidate.profile_id == id)
+            .unwrap()
+    };
+    assert!(candidate("named").executable.is_some());
+    assert!(candidate("unnamed").executable.is_none());
+    assert!(!candidate("unnamed").eligible);
+    assert!(has_blocker(
+        &decision,
+        "unnamed",
+        RouteReasonCode::NotRequested
+    ));
+    assert!(!has_blocker(
+        &decision,
+        "unnamed",
+        RouteReasonCode::ExecutableMissing
+    ));
+}
+
+#[tokio::test]
 async fn concurrent_catalog_replacements_are_compare_and_swap_and_survive_reopen() {
     let fixture = Fixture::new().await;
     let mut first = CatalogDocument::default();

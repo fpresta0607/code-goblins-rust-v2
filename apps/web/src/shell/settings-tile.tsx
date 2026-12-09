@@ -9,6 +9,7 @@ import { failureMessage } from "../ui/loadable";
 import { NotificationsRow, type NotificationsState } from "../ui/settings/notifications-row";
 import { SettingsLive } from "../ui/settings/settings-live";
 import { StateLine } from "../ui/state-line";
+import { DecisionModelSettings } from "./decision-model-settings";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
@@ -28,7 +29,7 @@ export function SettingsTile({ tileId }: { tileId: string }) {
   };
   return (
     <TileFrame tileId={tileId} data-feature="settings" lead={<Icon name="settings" />} name="Settings">
-      <SettingsLive token={token} onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)}>
+      <SettingsLive token={token} onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)} decisionModel={<DecisionModelSettings />}>
         <ListGroup label="Theme">
           <div role="radiogroup" aria-label="Theme" className="grid gap-1">
             {THEMES.map((option) => (

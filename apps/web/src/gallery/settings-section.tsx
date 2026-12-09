@@ -1,4 +1,5 @@
 import { AccountsStates } from "./accounts-states";
+import { DecisionModelStates } from "./decision-model-states";
 import { EnvironmentStates } from "./environment-states";
 import { GallerySection } from "./gallery-section";
 import { LiveStates } from "./live-states";
@@ -20,6 +21,7 @@ export function SettingsSection() {
       <NotificationsStates />
       <WhatsNewStates />
       <AccountsStates />
+      <DecisionModelStates />
       <EnvironmentStates />
       <UsageStates />
       <LiveStates />
