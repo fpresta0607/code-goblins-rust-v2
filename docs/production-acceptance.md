@@ -406,7 +406,7 @@ Finished tasks, sessions, journals and turn folders are archived on a schedule, 
 The database file is owner-only wherever the controller is started.
 No unsupported native Windows or platform claim.
 Require platform-specific signing and release checks for every distributed artifact.
-Every installer carries the company's name and never a person's: a stable release is refused when the Mac signing identity does not name the same organisation as the Windows publisher.
+Every installer carries the company's name and never a person's: a stable release never carries a Mac installer whose signing identity does not name the same organisation as the Windows publisher, and once a stable release has carried the Mac installer a later one is refused rather than published without it.
 The 2.0 release is published for Windows through WSL2 and for Linux.
 The macOS installer is built, signed and notarised in every pre-release, and joins the stable release once Apple has moved the membership to the company and a certificate in the company's name is in place.
 Until then a stable release carries no Mac installer and no Mac update, and the README and the website say that the Mac version follows.
