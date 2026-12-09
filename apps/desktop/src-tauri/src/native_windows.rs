@@ -42,7 +42,8 @@ use windows_sys::{
                 SERVICE_QUERY_STATUS,
             },
             SystemInformation::{
-                GetSystemDirectoryW, GetSystemWindowsDirectoryW, GetTickCount64, OSVERSIONINFOW,
+                ComputerNameDnsHostname, GetComputerNameExW, GetSystemDirectoryW,
+                GetSystemWindowsDirectoryW, GetTickCount64, OSVERSIONINFOW,
             },
             Threading::{
                 CreateMutexW, GetExitCodeProcess, INFINITE, ReleaseMutex, WaitForSingleObject,
@@ -391,6 +392,16 @@ pub fn elevate(owner: Option<isize>, step: setup::Step) -> Ended {
     // SAFETY: the handle is still open and owned here.
     unsafe { CloseHandle(execute.hProcess) };
     ended
+}
+
+pub fn machine_name() -> Option<String> {
+    let mut name = vec![0u16; DIRECTORY_LIMIT];
+    let mut length = u32::try_from(name.len()).ok()?;
+    // SAFETY: the buffer is writable for the length passed with it, which the call updates.
+    let is_read =
+        unsafe { GetComputerNameExW(ComputerNameDnsHostname, name.as_mut_ptr(), &mut length) } != 0;
+    let length = usize::try_from(length).ok()?;
+    (is_read && length < name.len()).then(|| String::from_utf16_lossy(&name[..length]))
 }
 
 pub fn open_in_browser(address: &BrowserAddress) -> bool {

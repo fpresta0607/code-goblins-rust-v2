@@ -1,20 +1,31 @@
 #[cfg(unix)]
 use std::process::{Command, Stdio};
-use std::{net::IpAddr, thread};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    thread,
+};
 use tauri::Url;
 
 #[cfg(target_os = "macos")]
 const SYSTEM_OPENER: &str = "open";
 #[cfg(all(unix, not(target_os = "macos")))]
 const SYSTEM_OPENER: &str = "xdg-open";
+const THIS_MACHINE_SUFFIXES: [&str; 4] = [".localhost", ".local", ".internal", ".localdomain"];
+const NAT64_PREFIX: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
 
 pub struct BrowserAddress(Url);
 
 impl BrowserAddress {
     pub fn checked(url: &Url) -> Option<Self> {
+        Self::checked_on(url, machine_name().as_deref())
+    }
+
+    fn checked_on(url: &Url, machine: Option<&str>) -> Option<Self> {
         let is_plain_https =
             url.scheme() == "https" && url.username().is_empty() && url.password().is_none();
-        let is_elsewhere = url.host_str().is_some_and(|host| !is_this_machine(host));
+        let is_elsewhere = url
+            .host_str()
+            .is_some_and(|host| !is_this_machine(host, machine));
         (is_plain_https && is_elsewhere).then(|| Self(url.clone()))
     }
 
@@ -31,22 +42,55 @@ impl BrowserAddress {
     }
 }
 
-fn is_this_machine(host: &str) -> bool {
-    let name = host.trim_end_matches('.');
-    if name == "localhost" || name.ends_with(".localhost") {
-        return true;
-    }
+fn is_this_machine(host: &str, machine: Option<&str>) -> bool {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
     let literal = name
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(name);
-    match literal.parse::<IpAddr>() {
-        Ok(address) => {
-            let address = address.to_canonical();
-            address.is_loopback() || address.is_unspecified()
-        }
-        Err(_) => false,
+        .unwrap_or(&name);
+    if let Ok(address) = literal.parse::<IpAddr>() {
+        return is_this_machine_address(address);
     }
+    let first_label = name.split('.').next().unwrap_or_default();
+    name == "localhost"
+        || THIS_MACHINE_SUFFIXES
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+        || machine
+            .and_then(|machine| machine.split('.').next())
+            .is_some_and(|machine| !machine.is_empty() && machine.eq_ignore_ascii_case(first_label))
+}
+
+fn is_this_machine_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_loopback() || address.octets()[0] == 0,
+        IpAddr::V6(address) => {
+            let segments = address.segments();
+            let embedded = if segments[..6] == NAT64_PREFIX {
+                let [high, low] = [segments[6], segments[7]].map(u16::to_be_bytes);
+                Some(Ipv4Addr::new(high[0], high[1], low[0], low[1]))
+            } else {
+                address.to_ipv4()
+            };
+            address.is_loopback()
+                || address.is_unspecified()
+                || embedded.is_some_and(|embedded| is_this_machine_address(IpAddr::V4(embedded)))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn machine_name() -> Option<String> {
+    crate::native_windows::machine_name()
+}
+
+#[cfg(unix)]
+fn machine_name() -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is writable for the length passed with it.
+    let status = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
+    let length = name.iter().position(|byte| *byte == 0)?;
+    (status == 0).then(|| String::from_utf8_lossy(&name[..length]).into_owned())
 }
 
 #[cfg(windows)]
@@ -70,8 +114,11 @@ mod tests {
     use super::*;
     use crate::connection;
 
+    const MACHINE: &str = "Goblin-Box";
+
     fn checked(address: &str) -> Option<String> {
-        BrowserAddress::checked(&Url::parse(address).unwrap()).map(|url| url.as_str().to_string())
+        BrowserAddress::checked_on(&Url::parse(address).unwrap(), Some(MACHINE))
+            .map(|url| url.as_str().to_string())
     }
 
     #[test]
@@ -87,6 +134,19 @@ mod tests {
             ),
             ("HTTPS://Example.COM/Path", Some("https://example.com/Path")),
             ("https://192.0.2.7/", Some("https://192.0.2.7/")),
+            ("https://[2001:db8::7]/", Some("https://[2001:db8::7]/")),
+            (
+                "https://[64:ff9b::c000:207]/",
+                Some("https://[64:ff9b::c000:207]/"),
+            ),
+            (
+                "https://goblin-boxes.example.com/",
+                Some("https://goblin-boxes.example.com/"),
+            ),
+            (
+                "https://example.local.example.com/",
+                Some("https://example.local.example.com/"),
+            ),
             ("http://example.com/", None),
             ("http://github.com/owner/repository/pull/7", None),
             ("file:///etc/passwd", None),
@@ -119,6 +179,19 @@ mod tests {
             ("https://name@example.com/", None),
             ("https://name:word@example.com/", None),
             ("https://:word@example.com/", None),
+            ("https://0.1.2.3/", None),
+            ("https://[::7f00:1]/", None),
+            ("https://[::127.0.0.1]/", None),
+            ("https://[64:ff9b::7f00:1]/", None),
+            ("https://[64:ff9b::]/", None),
+            ("https://[::ffff:0.0.0.0]/", None),
+            ("https://goblin-box.local/", None),
+            ("https://printer.local./", None),
+            ("https://build.internal/", None),
+            ("https://localhost.localdomain/", None),
+            ("https://goblin-box/", None),
+            ("https://GOBLIN-BOX:8443/", None),
+            ("https://goblin-box.corp.example.com/", None),
         ] {
             assert_eq!(checked(address).as_deref(), expected, "{address}");
         }
@@ -143,6 +216,15 @@ mod tests {
         for url in kept {
             assert!(BrowserAddress::checked(&url).is_none(), "{url}");
         }
+    }
+
+    #[test]
+    fn this_machine_by_its_own_name_is_never_handed_to_the_system_browser() {
+        let machine = machine_name().expect("the machine's name");
+        let own = Url::parse(&format!("https://{machine}/")).unwrap();
+
+        assert!(!machine.is_empty());
+        assert!(BrowserAddress::checked(&own).is_none(), "{own}");
     }
 
     #[test]
