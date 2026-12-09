@@ -421,8 +421,12 @@ impl Application {
         let shows =
             goblins_core::shows::ShowsService::new(sessions.store.clone(), projects.clone());
         let storage = Arc::new(
-            goblins_core::storage::Storage::open(sessions.store.clone(), &sessions.state_dir)
-                .await?,
+            goblins_core::storage::Storage::open(
+                sessions.store.clone(),
+                &sessions.state_dir,
+                sessions.resources().await?.policy.disk_floor_bytes,
+            )
+            .await?,
         );
         Ok(Arc::new(Self {
             projects,

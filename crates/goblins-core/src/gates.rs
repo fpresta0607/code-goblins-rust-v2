@@ -221,6 +221,20 @@ impl GateService {
                 .to_string_lossy()
                 .into_owned();
         }
+        let measured_as = project
+            .cwd
+            .strip_prefix(self.sessions.state_dir.join("worktrees"))
+            .ok()
+            .and_then(|inside| inside.components().next())
+            .and_then(|parent| parent.as_os_str().to_str())
+            .unwrap_or(project_id)
+            .to_owned();
+        let largest_build = self
+            .store
+            .call(move |db, _| crate::storage::largest_build_bytes(db, &measured_as))
+            .await?;
+        let mut resources = request.resources;
+        resources.disk_bytes = resources.disk_bytes.max(largest_build);
         let session = SessionStartRequest {
             id: session_id.clone(),
             cwd: project.cwd.clone(),
@@ -228,7 +242,7 @@ impl GateService {
                 .chats
                 .gate_launch(project_id, &project.cwd, &command)
                 .await?,
-            resources: request.resources,
+            resources,
             priority: request.priority,
         };
         let normalized = self.sessions.normalize_request(session)?;

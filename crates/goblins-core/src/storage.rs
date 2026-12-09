@@ -1,4 +1,5 @@
 use crate::{
+    resources::{DiskLevel, disk_level, free_bytes_at},
     retention::{self, DAY_MS, Facts, Policy, may_remove},
     state::{Schema, StateError, StateStore},
 };
@@ -593,9 +594,28 @@ pub struct Held {
     pub why: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct DiskReport {
+    pub free_bytes: Option<u64>,
+    pub floor_bytes: u64,
+    pub level: DiskLevel,
+}
+
+impl DiskReport {
+    pub fn at(path: &Path, floor_bytes: u64) -> Self {
+        let free_bytes = free_bytes_at(path);
+        Self {
+            free_bytes,
+            floor_bytes,
+            level: disk_level(free_bytes, floor_bytes),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct StorageReport {
     pub kinds: Vec<KindReport>,
+    pub disk: DiskReport,
     pub other_bytes: u64,
     pub regenerable_limit_bytes: u64,
     pub measured_at_ms: i64,
@@ -630,12 +650,17 @@ impl From<rusqlite::Error> for StorageError {
 pub struct Storage {
     store: StateStore,
     root: PathBuf,
+    floor_bytes: u64,
     next_due_ms: AtomicI64,
     walk: Mutex<Option<Walk>>,
 }
 
 impl Storage {
-    pub async fn open(store: StateStore, state_dir: &Path) -> Result<Self, StorageError> {
+    pub async fn open(
+        store: StateStore,
+        state_dir: &Path,
+        floor_bytes: u64,
+    ) -> Result<Self, StorageError> {
         let next_due_ms = store
             .call(|db, _| {
                 Ok(db.query_row(
@@ -648,6 +673,7 @@ impl Storage {
         Ok(Self {
             store,
             root: state_dir.canonicalize()?,
+            floor_bytes,
             next_due_ms: AtomicI64::new(next_due_ms),
             walk: Mutex::new(None),
         })
@@ -694,13 +720,31 @@ impl Storage {
 
     pub async fn report(&self) -> Result<StorageReport, StorageError> {
         let root = self.root.clone();
+        let floor_bytes = self.floor_bytes;
+        let disk = tokio::task::spawn_blocking(move || DiskReport::at(&root, floor_bytes)).await?;
+        let root = self.root.clone();
         self.store
-            .call(move |db, clock| Ok(report(db, &root, clock.now_ms())))
+            .call(move |db, clock| Ok(report(db, &root, disk, clock.now_ms())))
             .await?
     }
 }
 
-fn report(db: &Connection, root: &Path, now_ms: i64) -> Result<StorageReport, StorageError> {
+pub(crate) fn largest_build_bytes(db: &Connection, project_id: &str) -> crate::state::Result<u64> {
+    let bytes: Option<i64> = db.query_row(
+        "SELECT MAX(bytes) FROM storage_samples_v1 WHERE kind='build_caches' AND project_id=?1
+           AND day=(SELECT MAX(day) FROM storage_samples_v1)",
+        [project_id],
+        |row| row.get(0),
+    )?;
+    Ok(bytes.map_or(0, |bytes| bytes.max(0) as u64))
+}
+
+fn report(
+    db: &Connection,
+    root: &Path,
+    disk: DiskReport,
+    now_ms: i64,
+) -> Result<StorageReport, StorageError> {
     let policy = retention::current(db)?;
     let measured_at_ms: Option<i64> = db.query_row(
         "SELECT measured_at_ms FROM storage_walk_v1 WHERE singleton=1",
@@ -763,6 +807,7 @@ fn report(db: &Connection, root: &Path, now_ms: i64) -> Result<StorageReport, St
     }
     held.truncate(LISTED_HELD);
     Ok(StorageReport {
+        disk,
         reclaimable_bytes: judged
             .iter()
             .filter(|(_, verdict)| *verdict == Verdict::Remove)
