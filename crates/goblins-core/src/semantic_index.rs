@@ -375,7 +375,7 @@ impl ProjectService {
             .as_ref()
             .context("local Redis is not configured")?;
         let project = self.get(id).await?;
-        let revision = head(&project.cwd).await?;
+        let revision = head(&self.repo(&project.cwd).await?).await?;
         let project_id = id.to_owned();
         let expected = revision.clone();
         let (namespace, snapshot, files) = self.store.call(move |db, _| {
@@ -420,7 +420,7 @@ impl ProjectService {
         let _guard = self.mutations.lock().await;
         self.get(id).await?;
         ensure!(
-            head(&project.cwd).await? == revision,
+            head(&self.repo(&project.cwd).await?).await? == revision,
             "HEAD changed during semantic indexing"
         );
         let count = chunks.len();
@@ -490,7 +490,7 @@ impl ProjectService {
         .context("semantic retrieval timed out")??;
         let project = self.get(id).await?;
         ensure!(
-            head(&project.cwd).await? == revision,
+            head(&self.repo(&project.cwd).await?).await? == revision,
             "HEAD changed during retrieval"
         );
         let project_id = id.to_owned();
@@ -523,7 +523,7 @@ impl ProjectService {
             add_semantic_hits(&mut result.hits, semantic);
         }
         let project = self.get(id).await?;
-        let observed = head(&project.cwd).await?;
+        let observed = head(&self.repo(&project.cwd).await?).await?;
         if observed != result.current_head {
             result.current_head = observed;
             result.stale = true;
