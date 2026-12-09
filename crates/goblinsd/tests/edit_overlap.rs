@@ -20,8 +20,9 @@ use goblinsd::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
@@ -1003,4 +1004,223 @@ async fn a_new_session_starts_with_the_open_quests_and_a_goblin_can_ask_who_chan
     assert_eq!(quest_ids(&by_goblin_c), quest_ids(&by_ceo));
     assert_eq!(elsewhere, StatusCode::BAD_REQUEST);
     assert_eq!(outside, StatusCode::BAD_REQUEST);
+}
+
+struct Unrecordable {
+    case: &'static str,
+    before_planning: fn(&Path),
+    before_implementing: fn(&Path),
+    recorded: fn(&Value) -> bool,
+    reason: Option<&'static [&'static str]>,
+}
+
+fn write_raw(worktree: &Path, name: &[u8]) {
+    fs::write(worktree.join(OsStr::from_bytes(name)), "made by a goblin\n").unwrap();
+}
+
+fn nothing(_: &Path) {}
+
+fn only_ok_file(files: &Value) -> bool {
+    *files == json!([{"path":"src/ok.rs","whole_file":true,"lines":[]}])
+}
+
+fn unrecordable_cases() -> Vec<Unrecordable> {
+    vec![
+        Unrecordable {
+            case: "a nested repository",
+            before_planning: nothing,
+            before_implementing: |worktree| {
+                fs::write(worktree.join("src/ok.rs"), "ok\n").unwrap();
+                fs::create_dir_all(worktree.join("src/vendor/inner")).unwrap();
+                git(&worktree.join("src/vendor/inner"), &["init", "-q"]);
+                fs::write(worktree.join("src/vendor/inner/lib.rs"), "inner\n").unwrap();
+            },
+            recorded: only_ok_file,
+            reason: None,
+        },
+        Unrecordable {
+            case: "a name with a quote",
+            before_planning: nothing,
+            before_implementing: |worktree| {
+                fs::write(worktree.join("src/ok.rs"), "ok\n").unwrap();
+                write_raw(worktree, b"src/a\"b.rs");
+            },
+            recorded: only_ok_file,
+            reason: Some(&[
+                "1 changed file name could not be recorded",
+                "when the quest lands",
+            ]),
+        },
+        Unrecordable {
+            case: "a name with a backslash",
+            before_planning: nothing,
+            before_implementing: |worktree| {
+                fs::write(worktree.join("src/ok.rs"), "ok\n").unwrap();
+                write_raw(worktree, b"src/a\\b.rs");
+            },
+            recorded: only_ok_file,
+            reason: Some(&["1 changed file name could not be recorded"]),
+        },
+        Unrecordable {
+            case: "a name with a control byte",
+            before_planning: nothing,
+            before_implementing: |worktree| {
+                fs::write(worktree.join("src/ok.rs"), "ok\n").unwrap();
+                write_raw(worktree, b"src/a\x01b.rs");
+            },
+            recorded: only_ok_file,
+            reason: Some(&["1 changed file name could not be recorded"]),
+        },
+        Unrecordable {
+            case: "a name that is not UTF-8",
+            before_planning: nothing,
+            before_implementing: |worktree| {
+                fs::write(worktree.join("src/ok.rs"), "ok\n").unwrap();
+                write_raw(worktree, b"src/a\xffb.rs");
+            },
+            recorded: only_ok_file,
+            reason: Some(&["1 changed file name could not be recorded"]),
+        },
+        Unrecordable {
+            case: "513 changed files",
+            before_planning: nothing,
+            before_implementing: |worktree| {
+                for number in 0..513 {
+                    fs::write(worktree.join(format!("src/f{number:03}.rs")), "new\n").unwrap();
+                }
+            },
+            recorded: |files| files.as_array().unwrap().len() == 512,
+            reason: Some(&[
+                "1 changed file past the first 512 was not recorded",
+                "when the quest lands",
+            ]),
+        },
+        Unrecordable {
+            case: "a list of changed files over its cap",
+            before_planning: |worktree| change_lines(&worktree.join("src/form.rs"), 5, 5, "early"),
+            before_implementing: |worktree| {
+                let long = "n".repeat(230);
+                for number in 0..2400 {
+                    fs::write(worktree.join(format!("src/{long}{number}.rs")), "new\n").unwrap();
+                }
+            },
+            recorded: |files| {
+                *files
+                    == json!([{"path":"src/form.rs","whole_file":false,"lines":[{"first_line":5,"line_count":1}]}])
+            },
+            reason: Some(&[
+                "could not be read",
+                "the files listed are from the last boundary that could be read",
+            ]),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn edits_the_engine_could_not_record_are_left_for_landing_and_hold_no_plan_node_beyond_its_claims()
+ {
+    for case in unrecordable_cases() {
+        let f = Fixture::new().await;
+        f.create_task("quest-a", &["src"]).await;
+        f.stage("quest-a", TaskStepKind::Plan).await;
+        let worktree = f.worktree("quest-a").await;
+        (case.before_planning)(&worktree);
+        f.settle_stage("quest-a", TaskStepKind::Plan, &[]).await;
+        f.stage("quest-a", TaskStepKind::Implement).await;
+        (case.before_implementing)(&worktree);
+        f.settle_stage("quest-a", TaskStepKind::Implement, &[])
+            .await;
+        f.stage("quest-a", TaskStepKind::Verify).await;
+        let nodes = json!([
+            node(
+                "elsewhere",
+                &["docs"],
+                json!({"choice":"new","reason":"The guide is separate work."})
+            ),
+            node(
+                "inside",
+                &["src/form.rs"],
+                json!({"choice":"new","reason":"The form needs work."})
+            ),
+        ]);
+
+        let (_, edits) = f.call("GET", "/v2/tasks/quest-a/edits", None).await;
+        f.ok(
+            "POST",
+            "/v2/portfolio/plans",
+            json!({"id":"more","title":"More work","max_active":8,"nodes":nodes}),
+        )
+        .await;
+        for _ in 0..4 {
+            f.tick().await;
+        }
+        let nodes = f.plan_nodes("more").await;
+
+        assert!((case.recorded)(&edits["files"]), "{}: {edits}", case.case);
+        assert_eq!(
+            edits["is_incomplete"],
+            case.reason.is_some(),
+            "{}",
+            case.case
+        );
+        match case.reason {
+            Some(parts) => {
+                let reason = edits["incomplete_reason"].as_str().unwrap();
+                for part in parts {
+                    assert!(reason.contains(part), "{}: {reason}", case.case);
+                }
+            }
+            None => assert_eq!(edits["incomplete_reason"], Value::Null, "{}", case.case),
+        }
+        assert_eq!(
+            by_id(&nodes, "elsewhere")["phase"],
+            "linked",
+            "{}",
+            case.case
+        );
+        let inside = by_id(&nodes, "inside");
+        assert_eq!(inside["waits_for"], "quest-a", "{}", case.case);
+        assert!(
+            inside["reason"]
+                .as_str()
+                .unwrap()
+                .contains("it claims \"src\""),
+            "{}: {inside}",
+            case.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_change_to_a_file_over_a_mebibyte_counts_as_the_whole_file() {
+    let f = Fixture::new().await;
+    let project = f.root.path().join("project");
+    let big: String = (0..40_000)
+        .map(|line| format!("a big line of text number {line}\n"))
+        .collect();
+    assert!(big.len() > 1024 * 1024);
+    fs::write(project.join("src/big.txt"), &big).unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "big"]);
+    f.create_task("quest-a", &["src"]).await;
+
+    f.implement(
+        "quest-a",
+        |worktree| {
+            change_lines(&worktree.join("src/big.txt"), 100, 100, "edited");
+            change_lines(&worktree.join("src/form.rs"), 2, 2, "edited");
+        },
+        &[],
+    )
+    .await;
+    let (_, edits) = f.call("GET", "/v2/tasks/quest-a/edits", None).await;
+
+    assert_eq!(
+        edits["files"],
+        json!([
+            {"path":"src/big.txt","whole_file":true,"lines":[]},
+            {"path":"src/form.rs","whole_file":false,"lines":[{"first_line":2,"line_count":1}]}
+        ])
+    );
+    assert_eq!(edits["is_incomplete"], false);
 }

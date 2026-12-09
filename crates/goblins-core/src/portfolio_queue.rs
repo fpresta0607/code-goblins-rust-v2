@@ -1000,7 +1000,10 @@ impl PortfolioQueue {
                                     Some(ref loaded) => loaded,
                                     None => &*admission.insert(Admission::load(&tx)?),
                                 };
-                                loaded.wait(&node.project_id, &claims_of(&plan.spec.nodes[ni].task))
+                                loaded.wait_on_claims_and_recorded_edits(
+                                    &node.project_id,
+                                    &claims_of(&plan.spec.nodes[ni].task),
+                                )
                             }
                         } {
                             node.reason = Some(wait.reason);

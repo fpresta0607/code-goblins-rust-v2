@@ -5,14 +5,13 @@ use super::{
 };
 use crate::state::Result as StateResult;
 use rusqlite::Connection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 struct ActiveQuest {
     task_id: String,
     title: String,
     claims: Vec<Claim>,
-    edited: Vec<String>,
-    is_incomplete: bool,
+    recorded_edits: Vec<String>,
 }
 
 pub(crate) struct Admission {
@@ -36,7 +35,7 @@ impl Admission {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let ids = serde_json::to_string(&active.iter().map(|quest| &quest.0).collect::<Vec<_>>())?;
-        let mut edited: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut recorded_edits: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in db
             .prepare(
                 "SELECT task_id,path FROM task_edits_v1 WHERE task_id IN (SELECT value FROM json_each(?1)) ORDER BY task_id,path",
@@ -44,14 +43,8 @@ impl Admission {
             .query_map([&ids], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         {
             let (task_id, path) = row?;
-            edited.entry(task_id).or_default().push(path);
+            recorded_edits.entry(task_id).or_default().push(path);
         }
-        let incomplete: BTreeSet<String> = db
-            .prepare(
-                "SELECT task_id FROM task_observations_v1 WHERE is_incomplete=1 AND task_id IN (SELECT value FROM json_each(?1))",
-            )?
-            .query_map([&ids], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
         let mut quests: BTreeMap<String, Vec<ActiveQuest>> = BTreeMap::new();
         for (task_id, project_id, title, touches) in active {
             let touches: Vec<String> = touches
@@ -60,8 +53,7 @@ impl Admission {
                 .transpose()?
                 .unwrap_or_default();
             quests.entry(project_id).or_default().push(ActiveQuest {
-                edited: edited.remove(&task_id).unwrap_or_default(),
-                is_incomplete: incomplete.contains(&task_id),
+                recorded_edits: recorded_edits.remove(&task_id).unwrap_or_default(),
                 claims: parse_claims(&touches),
                 task_id,
                 title,
@@ -73,7 +65,11 @@ impl Admission {
         Ok(Self { quests })
     }
 
-    pub(crate) fn wait(&self, project_id: &str, claims: &[Claim]) -> Option<Wait> {
+    pub(crate) fn wait_on_claims_and_recorded_edits(
+        &self,
+        project_id: &str,
+        claims: &[Claim],
+    ) -> Option<Wait> {
         self.quests.get(project_id)?.iter().find_map(|quest| {
             let named = format!("quest {} {}", quest.task_id, quoted(&quest.title));
             let reason = if let Some((ours, theirs)) = claims_overlap(claims, &quest.claims) {
@@ -82,24 +78,19 @@ impl Admission {
                     theirs.describe(),
                     ours.describe()
                 )
-            } else if let Some((claim, path)) = claims.iter().find_map(|claim| {
-                quest
-                    .edited
-                    .iter()
-                    .find(|path| claim.covers(path))
-                    .map(|path| (claim, path))
-            }) {
+            } else {
+                let (claim, path) = claims.iter().find_map(|claim| {
+                    quest
+                        .recorded_edits
+                        .iter()
+                        .find(|path| claim.covers(path))
+                        .map(|path| (claim, path))
+                })?;
                 format!(
                     "waiting for {named}: it has changed {}, inside this work's claim {}",
                     quoted(path),
                     claim.describe()
                 )
-            } else if quest.is_incomplete {
-                format!(
-                    "waiting for {named}: its changes could not all be recorded, so they may lie inside this work's claims"
-                )
-            } else {
-                return None;
             };
             Some(Wait {
                 task_id: quest.task_id.clone(),

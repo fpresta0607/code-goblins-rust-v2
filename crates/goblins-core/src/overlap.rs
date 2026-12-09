@@ -84,6 +84,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             seq INTEGER NOT NULL);
         INSERT INTO edit_overlap_cursors_v1(name,seq) VALUES
             ('pass',(SELECT COALESCE(MAX(seq),0) FROM task_edits_v1)),('wake',0);",
+        "ALTER TABLE task_observations_v1 ADD COLUMN incomplete_reason TEXT;",
     ],
 };
 
