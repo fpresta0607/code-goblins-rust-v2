@@ -204,6 +204,10 @@ if assessment="$(spctl --assess --type execute -vv "$app" 2>&1)"; then status=0;
 say "spctl --assess exited $status and printed:"
 printf '%s\n' "$assessment" | sed 's/^/  spctl: /'
 if [ "$status" -eq 0 ]; then say "Gatekeeper: accepted."; else say "Gatekeeper: not accepted, as expected for a build without a Developer ID and notarisation."; fi
+if ! usage="$(plutil -extract NSMicrophoneUsageDescription raw -o - "$app/Contents/Info.plist" 2>&1)" || [ -z "$usage" ]; then
+  fail "the app's Info.plist carries no NSMicrophoneUsageDescription, so macOS would refuse dictation the microphone: $usage"
+fi
+say "Info.plist asks for the microphone with: $usage"
 
 home="$(cd "$HOME" && pwd -P)"
 if [ -n "${GOBLINS_HC+set}" ]; then say "GOBLINS_HC is set here; the app is started without it."; else say "GOBLINS_HC is not set."; fi
