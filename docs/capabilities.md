@@ -22,6 +22,11 @@ This describes the implemented standalone workspace, not every possible feature 
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
+- The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
+  A paired phone can start any command and type in any terminal, and a terminal is the owner's shell.
+  The routes it is denied keep the owner token and pairing off the phone; they are not what limits a stolen phone.
+  What limits a stolen phone is its expiry, revocation and the tailnet.
+  Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 
 ## Execution ownership

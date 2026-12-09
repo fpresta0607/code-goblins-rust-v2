@@ -154,6 +154,24 @@ An authorized phone uses the same CEO queue as Home. For example, **Send next** 
 
 API, database and Chromium fixture tests cover pairing, queue changes and revocation. Live HTTPS proxy and physical iPhone qualification remain open.
 
+## The owner's phone
+
+The owner's phone uses a second listener on 127.0.0.1, set with `POST /v2/phone/setup` and kept in state, which the phone reaches only through Tailscale Serve inside the tailnet.
+A request that arrives through Tailscale Funnel is refused.
+The owner pairs it with a one-time code from `POST /v2/phone/pairing`, which lasts ten minutes and works once.
+The paired phone holds a cookie and a key, and the engine keeps only their hashes.
+
+A paired phone has the owner's reach, not a reduced one.
+It can start any command as a session and type into any terminal, and a terminal is the owner's shell.
+The routes a phone is denied keep the owner token and pairing off the phone, along with keys, secrets and engine setup; they are not what limits a stolen phone.
+What limits a stolen phone is its expiry, revocation and the tailnet.
+A pairing ends 30 days after it was made, or after 7 days in which the phone sent nothing, and the event streams and terminal sockets it holds end at those times too.
+Revoking it with `POST /v2/phone/devices/{id}/revoke` refuses its next request and ends its open streams and sockets.
+Only a device inside the owner's tailnet can reach the listener at all.
+
+Revocation does not stop the sessions the phone started.
+The phone's entry in `GET /v2/phone` and the revoke reply list the sessions it started that have not finished, so the owner can stop them himself.
+
 ## Gateway qualification
 
 The Mobile HTTPS and WebKit workflow exercises the real compiled Rust gateway through an isolated self-signed HTTPS proxy using Playwright WebKit's iPhone 13 emulation. It checks actual secure HttpOnly pairing cookies, one-time code use, project scoping, durable owner decisions, restart and revocation. The workflow records its actual source commit and captures the rendered phone screen. This is not production TLS, physical iPhone installation, Safari push, or live-provider qualification.
