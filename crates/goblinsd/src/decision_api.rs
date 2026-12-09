@@ -71,7 +71,8 @@ struct Scoring {
 #[serde(deny_unknown_fields)]
 struct Importing {
     routing: Value,
-    dry_run: bool,
+    #[serde(default)]
+    apply: bool,
 }
 
 #[derive(Deserialize)]
@@ -156,7 +157,7 @@ async fn v1_import(
     Json(request): Json<Importing>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
-        "import": c.app.import_v1_routing(&request.routing, request.dry_run).await?
+        "import": c.app.import_v1_routing(&request.routing, !request.apply).await?
     })))
 }
 

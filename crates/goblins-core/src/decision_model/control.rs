@@ -1,4 +1,4 @@
-use super::{ChangedBy, DecisionService, Settings, read_settings};
+use super::{ChangedBy, DecisionService, Settings, read_ceiling, read_settings};
 use crate::{
     away::{AwayError, MAX_OWNER_WORDS_CHARS, Refusal, Switch, owners_newest_message, read_switch},
     projects::validate_id,
@@ -193,7 +193,7 @@ impl DecisionService {
             None => None,
         };
         let ids = changes.project_ids.clone();
-        let names: Vec<String> = self
+        let (names, ceiling) = self
             .store
             .call(move |db, _| {
                 let mut names = Vec::new();
@@ -209,18 +209,15 @@ impl DecisionService {
                         StateError::InvalidInput(format!("{id} is not a registered project"))
                     })?);
                 }
-                Ok(names)
+                Ok((names, read_ceiling(db)?))
             })
             .await?;
         let mut parts = Vec::new();
         if let Some(model) = model {
-            parts.push(match model.prices() {
-                Some((input, output)) => format!(
-                    "ask {} at {input} in and {output} out per million tokens",
-                    model.name
-                ),
-                None => format!("ask {}, whose price the catalog does not list", model.name),
-            });
+            parts.push(format!(
+                "ask {}",
+                model.price_words(provider.currency.as_deref(), ceiling.as_ref())
+            ));
         }
         if let Some(cap) = changes.daily_cap {
             parts.push(format!("make at most {cap} calls in any 24 hours"));

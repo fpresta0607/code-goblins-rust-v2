@@ -101,7 +101,7 @@ pub async fn decide(state: &Path, command: DecideCommand) -> Result<()> {
     }
 }
 
-pub async fn v1_import(state: &Path, from: &Path, is_dry_run: bool) -> Result<()> {
+pub async fn v1_import(state: &Path, from: &Path, should_apply: bool) -> Result<()> {
     let routing: Value =
         serde_json::from_str(&read_bounded(from)?).context("the V1 routing table is JSON")?;
     show(
@@ -109,7 +109,7 @@ pub async fn v1_import(state: &Path, from: &Path, is_dry_run: bool) -> Result<()
             state,
             "POST",
             "/v2/decision-model/v1-import",
-            Some(json!({"routing": routing, "dry_run": is_dry_run})),
+            Some(json!({"routing": routing, "apply": should_apply})),
             IMPORT_WAIT,
         )
         .await?,

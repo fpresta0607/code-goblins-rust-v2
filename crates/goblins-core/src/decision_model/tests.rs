@@ -1700,3 +1700,92 @@ async fn triage_searches_only_the_projects_own_repository() {
     assert_eq!(report.proposal, Some(TriageAnswer::Duplicate));
     assert_eq!(report.read_before_closing, ["acme/atlas#14 (issue)"]);
 }
+
+#[tokio::test]
+async fn a_card_says_when_its_model_is_over_the_ceiling_or_unpriced() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+    fixture
+        .service
+        .set_ceiling(Some(Ceiling {
+            per_million: 1.0,
+            currency: "USD".into(),
+        }))
+        .await
+        .unwrap();
+    let card = |model: &str| {
+        fixture.service.propose_card(CardChanges {
+            model_id: Some(model.into()),
+            daily_cap: None,
+            project_ids: vec!["atlas".into()],
+        })
+    };
+
+    let cheap = card("cheap").await.unwrap();
+    let dear = card("dear").await.unwrap();
+    let unpriced = card("one").await.unwrap();
+
+    assert!(
+        cheap
+            .text
+            .contains("ask Cheap at 0.1 USD in and 0.3 USD out per million tokens,"),
+        "{}",
+        cheap.text
+    );
+    assert!(!cheap.text.contains("ceiling"), "{}", cheap.text);
+    assert!(
+        dear.text
+            .contains("which is over the price ceiling of 1 USD per million tokens"),
+        "{}",
+        dear.text
+    );
+    assert!(
+        unpriced
+            .text
+            .contains("has no listed price, so what it spends cannot be bounded in money"),
+        "{}",
+        unpriced.text
+    );
+}
+
+#[tokio::test]
+async fn the_settings_reply_bounds_a_day_in_money_or_says_it_cannot() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    let priced_settings = fixture.turn_on(Some("cheap")).await;
+    let priced = serde_json::to_value(fixture.service.view().await.unwrap()).unwrap();
+    fixture
+        .service
+        .change(
+            SettingsChange {
+                revision: priced_settings.revision,
+                enabled: true,
+                provider_id: Some("p".into()),
+                model_id: Some("one".into()),
+                daily_cap: 10,
+                confidence_floor: 0.8,
+                uses: Uses {
+                    kind: true,
+                    triage: true,
+                },
+                lane_may_go_down: true,
+            },
+            ChangedBy::Owner,
+        )
+        .await
+        .unwrap();
+    let unpriced = serde_json::to_value(fixture.service.view().await.unwrap()).unwrap();
+
+    let per_call = priced["window"]["worst_case_per_call"].as_f64().unwrap();
+    let per_day = priced["window"]["worst_case_per_day"].as_f64().unwrap();
+    assert!((per_day - per_call * 10.0).abs() < 1e-9, "{priced:#}");
+    assert_eq!(priced["window"]["is_spend_bounded"], json!(true));
+    assert_eq!(unpriced["window"]["is_spend_bounded"], json!(false));
+    assert!(unpriced["window"].get("worst_case_per_day").is_none());
+    assert!(unpriced["window"].get("worst_case_per_call").is_none());
+    for reply in [priced, unpriced] {
+        shape::assert_fits(
+            &json!({"decision_model": reply}),
+            &shape::fixture("decision-model.json"),
+        );
+    }
+}

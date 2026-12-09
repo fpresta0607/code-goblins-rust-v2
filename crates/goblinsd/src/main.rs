@@ -153,13 +153,13 @@ enum Command {
         command: decide_command::DecideCommand,
     },
     #[command(
-        about = "Import a V1 routing table and its decide block into the running engine; the dry run names every V1 key not carried"
+        about = "Import a V1 routing table and its decide block into the running engine; without --apply it is a dry run that names every V1 key not carried, the model's price and the projects it would grant"
     )]
     V1Import {
         #[arg(long)]
         from: PathBuf,
-        #[arg(long)]
-        dry_run: bool,
+        #[arg(long, help = "Write the routing table and the decision model settings")]
+        apply: bool,
     },
     #[command(about = "Save a provider key from a terminal, without opening Home")]
     Key {
@@ -449,8 +449,8 @@ async fn main() -> Result<()> {
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
         Command::Decide { command } => decide_command::decide(&state_dir, command).await?,
-        Command::V1Import { from, dry_run } => {
-            decide_command::v1_import(&state_dir, &from, dry_run).await?
+        Command::V1Import { from, apply } => {
+            decide_command::v1_import(&state_dir, &from, apply).await?
         }
         Command::Key { command } => key_client::key(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,

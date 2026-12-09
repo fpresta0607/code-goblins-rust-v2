@@ -288,6 +288,9 @@ pub struct Window {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worst_case_per_call: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub worst_case_per_day: Option<f64>,
+    pub is_spend_bounded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub frees_at_ms: Option<i64>,
 }
 
@@ -393,6 +396,16 @@ pub struct ImportedDecide {
     pub confidence_floor: f64,
     pub use_kind: bool,
     pub project_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportChange {
+    pub is_changed: bool,
+    pub turns_on: bool,
+    pub is_kept_off: bool,
+    pub grants: Vec<String>,
+    pub price: Option<String>,
+    pub is_over_ceiling: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -922,31 +935,29 @@ impl DecisionService {
             .await?)
     }
 
-    pub async fn would_import_change(&self, decide: &ImportedDecide) -> Result<bool> {
-        self.import_settings(decide, true).await
-    }
-
-    pub async fn import_decide(&self, decide: &ImportedDecide) -> Result<bool> {
-        self.import_settings(decide, false).await
-    }
-
-    async fn import_settings(&self, decide: &ImportedDecide, is_dry_run: bool) -> Result<bool> {
-        let address = self
+    pub async fn import(&self, decide: &ImportedDecide, is_dry_run: bool) -> Result<ImportChange> {
+        let provider = self
             .catalog
             .provider(&decide.provider_id)
-            .and_then(|provider| provider.api.clone());
+            .context("the catalog has no such provider")?;
+        let model = provider
+            .model(&decide.model_id)
+            .with_context(|| format!("{} lists no model {}", provider.id, decide.model_id))?;
+        let address = provider.api.clone();
         let decide = decide.clone();
-        Ok(self
+        let (is_changed, turns_on, is_kept_off, grants, ceiling) = self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let current = read_settings(&tx)?;
+                let ceiling = read_ceiling(&tx)?;
+                let is_kept_off = !current.enabled && current.revision > 1;
                 let provider_id = Some(decide.provider_id.clone());
                 let should_pin = !current.enabled
                     || current.provider_id != provider_id
                     || current.address.is_none();
                 let mut next = Settings {
-                    enabled: true,
+                    enabled: !is_kept_off,
                     address: if should_pin {
                         address
                     } else {
@@ -973,6 +984,8 @@ impl DecisionService {
                     .chain(decide.project_ids.iter().cloned())
                     .collect();
                 let is_changed = next != current || wanted != held;
+                let turns_on = next.enabled && !current.enabled;
+                let grants: Vec<String> = wanted.difference(&held).cloned().collect();
                 if is_changed && !is_dry_run {
                     let now = clock.now_ms();
                     replace_grants(&tx, &wanted, now, "v1_import")?;
@@ -982,9 +995,18 @@ impl DecisionService {
                     write_settings(&tx, &next)?;
                     tx.commit()?;
                 }
-                Ok(is_changed)
+                Ok((is_changed, turns_on, is_kept_off, grants, ceiling))
             })
-            .await?)
+            .await?;
+        let currency = provider.currency.as_deref();
+        Ok(ImportChange {
+            is_changed,
+            turns_on,
+            is_kept_off,
+            grants,
+            price: Some(model.price_words(currency, ceiling.as_ref())),
+            is_over_ceiling: model.is_over(ceiling.as_ref(), currency),
+        })
     }
 
     pub async fn confirm_address(&self, revision: i64) -> Result<Settings> {
@@ -1120,6 +1142,12 @@ impl DecisionService {
                     .spent_micros
                     .map(|micros| micros as f64 / 1_000_000.0),
                 worst_case_per_call: worst_case.map(|micros| micros as f64 / 1_000_000.0),
+                worst_case_per_day: worst_case.map(|micros| {
+                    micros.saturating_mul(u64::from(settings.daily_cap)) as f64 / 1_000_000.0
+                }),
+                is_spend_bounded: resolved
+                    .as_ref()
+                    .is_none_or(|resolved| resolved.model.prices().is_some()),
                 frees_at_ms: snapshot
                     .oldest_ms
                     .filter(|_| calls >= settings.daily_cap)

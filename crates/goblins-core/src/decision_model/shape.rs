@@ -1,10 +1,11 @@
 use serde_json::Value;
 
 const NULLABLE: [&str; 3] = ["provider", "model", "ceiling"];
-const OPTIONAL: [&str; 20] = [
+const OPTIONAL: [&str; 21] = [
     "price_list",
     "spent",
     "worst_case_per_call",
+    "worst_case_per_day",
     "frees_at_ms",
     "granted_by",
     "granted_at_ms",

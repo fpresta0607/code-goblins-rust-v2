@@ -115,6 +115,36 @@ impl CatalogModel {
         }
     }
 
+    pub fn price_words(&self, currency: Option<&str>, ceiling: Option<&Ceiling>) -> String {
+        let Some((input, output)) = self.prices() else {
+            return format!(
+                "{}, which has no listed price, so what it spends cannot be bounded in money",
+                self.name
+            );
+        };
+        let amount = |price: f64| match currency {
+            Some(currency) => format!("{price} {currency}"),
+            None => price.to_string(),
+        };
+        let words = format!(
+            "{} at {} in and {} out per million tokens",
+            self.name,
+            amount(input),
+            amount(output)
+        );
+        match ceiling {
+            Some(ceiling) if currency != Some(ceiling.currency.as_str()) => format!(
+                "{words}, whose currency is not the price ceiling's, so it cannot be held to the ceiling of {} {} per million tokens",
+                ceiling.per_million, ceiling.currency
+            ),
+            Some(ceiling) if self.is_over(Some(ceiling), currency) => format!(
+                "{words}, which is over the price ceiling of {} {} per million tokens",
+                ceiling.per_million, ceiling.currency
+            ),
+            _ => words,
+        }
+    }
+
     pub fn cost_micros(&self, input_tokens: u64, output_tokens: u64) -> Option<u64> {
         let (input, output) = self.prices()?;
         Some((input_tokens as f64 * input + output_tokens as f64 * output).ceil() as u64)

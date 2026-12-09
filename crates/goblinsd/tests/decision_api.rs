@@ -225,7 +225,7 @@ async fn the_ceiling_cards_and_routes_answer_and_refuse_what_is_not_there() {
 }
 
 #[tokio::test]
-async fn a_v1_routing_table_imports_once_and_an_unmapped_harness_is_refused() {
+async fn a_v1_routing_table_is_a_dry_run_until_applied_and_imports_once() {
     let fixture = Fixture::new().await;
     let table = json!({
         "default_lane": "build", "escalate_to": "deep", "review_lane": "check",
@@ -238,21 +238,22 @@ async fn a_v1_routing_table_imports_once_and_an_unmapped_harness_is_refused() {
     });
     let mut unmapped = table.clone();
     unmapped["lanes"]["build"]["harness"] = json!("elsewhere");
-    let import = |routing: &Value, dry_run: bool| {
-        fixture.call(
-            "POST",
-            "/v2/decision-model/v1-import",
-            Some(json!({"routing": routing, "dry_run": dry_run})),
-        )
+    let import = |routing: &Value, apply: Option<bool>| {
+        let mut body = json!({ "routing": routing });
+        if let Some(apply) = apply {
+            body["apply"] = json!(apply);
+        }
+        fixture.call("POST", "/v2/decision-model/v1-import", Some(body))
     };
 
-    let (refused, _) = import(&unmapped, false).await;
-    let (dry, planned) = import(&table, true).await;
-    let (written, imported) = import(&table, false).await;
-    let (again, repeated) = import(&table, false).await;
+    let (refused, _) = import(&unmapped, Some(true)).await;
+    let (dry, planned) = import(&table, None).await;
+    let (written, imported) = import(&table, Some(true)).await;
+    let (again, repeated) = import(&table, Some(true)).await;
 
     assert_eq!(refused, StatusCode::BAD_REQUEST);
     assert_eq!(dry, StatusCode::OK);
+    assert_eq!(planned["import"]["is_dry_run"], json!(true));
     assert_eq!(planned["import"]["routing_written"], json!(false));
     assert_eq!(planned["import"]["not_carried"], json!(["rules"]));
     assert_eq!(written, StatusCode::OK);

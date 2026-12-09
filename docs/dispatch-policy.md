@@ -14,14 +14,15 @@ This development checkpoint adds optional V1-inspired routing and universal task
 The running engine imports a V1 routing table and its decide block itself:
 
 ```sh
-goblinsd --state-dir "$STATE" v1-import --from /absolute/path/to/routing.json --dry-run
 goblinsd --state-dir "$STATE" v1-import --from /absolute/path/to/routing.json
+goblinsd --state-dir "$STATE" v1-import --from /absolute/path/to/routing.json --apply
 ```
 
 V1 harness names map to registry agents through `crates/goblins-core/catalog/v1-harnesses.json`.
 The routing table is written as the private `dispatch-policy.json` with mode 0600, and an existing different table is refused rather than replaced.
-A decide block becomes the decision model's settings, turned on, with its projects recorded as granted by the import; it then needs only the provider's key.
-The dry run writes nothing and names every V1 key it does not carry, such as fault switch rules, tiers, notes, a paid last resort and the key variable.
+A decide block becomes the decision model's settings with its projects recorded as granted by the import; it then needs only the provider's key.
+It turns the model on only when its V2 settings are untouched; once they were changed in V2 and it is off, it stays off and the report says so.
+Without `--apply` the import is a dry run: it writes nothing and names every V1 key it does not carry, such as fault switch rules, tiers, notes, a paid last resort and the key variable, the model's price against the owner's price ceiling, and the projects it would grant.
 A second import of the same table writes nothing.
 
 The owner-side script below remains for skills and quota observations. It is a Python 3 standard-library tool for Linux, macOS and WSL. It writes only the private policy file and never signs in, invokes agents, or grants tools. Keep the V1 checkout separate from V2.

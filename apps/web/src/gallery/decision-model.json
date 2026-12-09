@@ -61,6 +61,8 @@
       "uncertain": 1,
       "spent": 0.0031,
       "worst_case_per_call": 0.0023,
+      "worst_case_per_day": 0.46,
+      "is_spend_bounded": true,
       "frees_at_ms": 1796774400000
     },
     "uses": {

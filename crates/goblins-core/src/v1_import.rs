@@ -46,8 +46,12 @@ pub struct ImportReport {
     pub is_dry_run: bool,
     pub routing_written: bool,
     pub decision_model_changed: bool,
+    pub turns_model_on: bool,
     pub lanes: usize,
     pub decision_model_model: Option<String>,
+    pub decision_model_price: Option<String>,
+    pub is_over_ceiling: bool,
+    pub grants: Vec<String>,
     pub not_carried: Vec<String>,
 }
 
@@ -318,21 +322,34 @@ pub async fn apply(
     if routing_written {
         crate::controller::write_json(policy_path, &routing.policy)?;
     }
-    let decision_model_changed = match &routing.decide {
-        Some(decide) if is_dry_run => service.would_import_change(decide).await?,
-        Some(decide) => service.import_decide(decide).await?,
-        None => false,
+    let imported = match &routing.decide {
+        Some(decide) => Some(service.import(decide, is_dry_run).await?),
+        None => None,
     };
+    let mut not_carried = routing.not_carried.clone();
+    if imported.as_ref().is_some_and(|change| change.is_kept_off) {
+        not_carried.push(
+            "decide (the decision model stays off because it is off in V2 after a change there; turn it on in Settings)"
+                .into(),
+        );
+        not_carried.sort();
+    }
     Ok(ImportReport {
         is_dry_run,
         routing_written,
-        decision_model_changed,
+        decision_model_changed: imported.as_ref().is_some_and(|change| change.is_changed),
+        turns_model_on: imported.as_ref().is_some_and(|change| change.turns_on),
         lanes: routing.policy["lanes"].as_object().map_or(0, Map::len),
         decision_model_model: routing
             .decide
             .as_ref()
             .map(|decide| decide.model_id.clone()),
-        not_carried: routing.not_carried.clone(),
+        decision_model_price: imported.as_ref().and_then(|change| change.price.clone()),
+        is_over_ceiling: imported
+            .as_ref()
+            .is_some_and(|change| change.is_over_ceiling),
+        grants: imported.map(|change| change.grants).unwrap_or_default(),
+        not_carried,
     })
 }
 
@@ -595,5 +612,119 @@ mod tests {
 
         assert!(!harnesses().is_empty());
         assert!(harnesses().values().all(|id| ids.contains(&id.as_str())));
+    }
+
+    #[tokio::test]
+    async fn the_import_weighs_the_model_against_the_ceiling_and_names_the_grants() {
+        let fixture = fixture().await;
+        fixture
+            .service
+            .set_ceiling(Some(crate::decision_model::Ceiling {
+                per_million: 1.0,
+                currency: "USD".into(),
+            }))
+            .await
+            .unwrap();
+        let unpriced = convert(
+            &table(Some(decide_block())),
+            &harness_map(),
+            fixture.service.catalog(),
+            &registered(),
+        )
+        .unwrap();
+        let mut cheap_block = decide_block();
+        cheap_block["model"] = json!("cheap");
+        cheap_block["api"] = json!("chat");
+        let cheap = convert(
+            &table(Some(cheap_block)),
+            &harness_map(),
+            fixture.service.catalog(),
+            &registered(),
+        )
+        .unwrap();
+
+        let over = serde_json::to_value(
+            apply(&fixture.policy_path, &fixture.service, &unpriced, true)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let under = serde_json::to_value(
+            apply(&fixture.policy_path, &fixture.service, &cheap, true)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(over["is_over_ceiling"], json!(true));
+        assert_eq!(
+            over["decision_model_price"],
+            json!("One, which has no listed price, so what it spends cannot be bounded in money")
+        );
+        assert_eq!(over["grants"], json!(["atlas"]));
+        assert_eq!(under["is_over_ceiling"], json!(false));
+        assert_eq!(
+            under["decision_model_price"],
+            json!("Cheap at 0.1 USD in and 0.3 USD out per million tokens")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_import_never_turns_on_a_model_the_owner_switched_off() {
+        use crate::decision_model::{SettingsChange, Uses};
+        let fixture = fixture().await;
+        let change = |revision: i64, enabled: bool| SettingsChange {
+            revision,
+            enabled,
+            provider_id: Some("p".into()),
+            model_id: None,
+            daily_cap: 10,
+            confidence_floor: 0.8,
+            uses: Uses {
+                kind: true,
+                triage: false,
+            },
+            lane_may_go_down: true,
+        };
+        let on = fixture
+            .service
+            .change(change(1, true), ChangedBy::Owner)
+            .await
+            .unwrap();
+        fixture
+            .service
+            .change(change(on.revision, false), ChangedBy::Owner)
+            .await
+            .unwrap();
+        let converted = convert(
+            &table(Some(decide_block())),
+            &harness_map(),
+            fixture.service.catalog(),
+            &registered(),
+        )
+        .unwrap();
+
+        let report = serde_json::to_value(
+            apply(&fixture.policy_path, &fixture.service, &converted, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let settings = fixture.service.settings().await.unwrap();
+
+        assert!(!settings.enabled);
+        assert_eq!(settings.model_id.as_deref(), Some("one"));
+        assert_eq!(report["turns_model_on"], json!(false));
+        assert!(
+            report["not_carried"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry
+                    .as_str()
+                    .unwrap()
+                    .starts_with("decide (the decision model stays off")),
+            "{report:#}"
+        );
     }
 }
