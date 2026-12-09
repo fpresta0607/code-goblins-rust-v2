@@ -9,9 +9,12 @@ mod launcher;
 pub use goblin_names::{choose_goblin_name, goblin_names};
 mod mcp_config;
 mod permission;
+mod pulse;
 pub use permission::{
     PermissionCard, PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
 };
+pub use pulse::TurnPulse;
+pub(crate) use pulse::{PULSE_FILE, Pulse};
 mod sandbox;
 pub(crate) use sandbox::{
     AgentRun, LINK_OUTBOX, SandboxedCommand, agent_home, upgrade_stored_sandboxes,

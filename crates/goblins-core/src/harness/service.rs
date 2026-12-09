@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, ToolStore, ToolStoreSource, digest,
-    goblin_names, tool_stores, types::*, validate_id, wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, ToolStore, ToolStoreSource, TurnPulse,
+    digest, goblin_names, tool_stores, types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -84,6 +84,8 @@ struct StoredTurn {
     usage: Option<ChatUsage>,
     #[serde(default)]
     activity: Option<ChatActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pulse: Option<TurnPulse>,
     #[serde(default)]
     has_shown_plan: bool,
     #[serde(default)]
@@ -707,6 +709,7 @@ impl ChatService {
             cancel_operation: None,
             usage: None,
             activity: None,
+            pulse: None,
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
@@ -868,6 +871,7 @@ impl ChatService {
             cancel_operation: None,
             usage: None,
             activity: None,
+            pulse: None,
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
@@ -1474,6 +1478,16 @@ impl ChatService {
                 ));
             }
             turn.activity = Some(activity);
+        }
+        let pulse_path = turn.directory.join(super::PULSE_FILE);
+        if pulse_path.exists() {
+            let pulse: TurnPulse = wrapper::read_private(&pulse_path, 4096)?;
+            if pulse.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "pulse report belongs to another turn".into(),
+                ));
+            }
+            turn.pulse = Some(pulse);
         }
         let plan_path = turn.directory.join(super::PLAN_FILE);
         if !turn.has_shown_plan && plan_path.exists() {

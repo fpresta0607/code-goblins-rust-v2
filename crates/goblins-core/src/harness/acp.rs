@@ -6,7 +6,7 @@ use super::{
 use crate::agents::{AgentFailure, FailureCategory, TurnFailureReport, from_agent_error};
 use crate::harness::{
     ACTIVITY_FILE, ChatActivity, ChatUsage, FAILURE_FILE, MAX_ACTIVITY_LABEL, PICTURE_FILE,
-    PLAN_FILE, PlanReport, SandboxMode, USAGE_FILE,
+    PLAN_FILE, PULSE_FILE, PlanReport, Pulse, SandboxMode, USAGE_FILE,
     permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
@@ -55,6 +55,7 @@ struct AcpOutput {
     pictures: usize,
     has_plan: bool,
     edits: crate::overlap::ReportedEdits,
+    pulse: Pulse,
 }
 
 pub(super) async fn run(
@@ -96,6 +97,7 @@ pub(super) async fn run(
             descriptor.cwd.clone(),
             descriptor.turn_id.clone(),
         ),
+        pulse: Pulse::new(descriptor.turn_id.clone()),
     }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
     let trouble = Arc::new(Mutex::new(None));
@@ -857,6 +859,7 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
         Ok(parsed) => {
             let mut update = serde_json::to_value(parsed.update)?;
             output.journal.scrubber.scrub_json(&mut update);
+            report_pulse(output, &update)?;
             report_for_shows(output, &update)?;
             if output.edits.observe(&update) {
                 crate::controller::write_json(
@@ -866,7 +869,10 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
             }
             project_update(output, &update)
         }
-        Err(_) => unhandled(&mut output.journal, &params["update"], false),
+        Err(_) => {
+            report_pulse(output, &Value::Null)?;
+            unhandled(&mut output.journal, &params["update"], false)
+        }
     }
 }
 
@@ -913,6 +919,13 @@ fn keep_picture(output: &mut AcpOutput, block: &Value) -> Result<()> {
             .join(format!("{PICTURE_FILE}{}", output.pictures)),
         &bytes,
     )?;
+    Ok(())
+}
+
+fn report_pulse(output: &mut AcpOutput, update: &Value) -> Result<()> {
+    if let Some(pulse) = output.pulse.observe(update, crate::state::now_ms()) {
+        crate::controller::write_json(&output.directory.join(PULSE_FILE), pulse)?;
+    }
     Ok(())
 }
 
@@ -1507,6 +1520,7 @@ mod tests {
                 pictures: 0,
                 has_plan: false,
                 edits: crate::overlap::ReportedEdits::new(directory.to_owned(), "turn".into()),
+                pulse: Pulse::new("turn".into()),
             }),
             request,
         )
@@ -1755,6 +1769,7 @@ mod tests {
             pictures: 0,
             has_plan: false,
             edits: crate::overlap::ReportedEdits::new(directory.to_owned(), "turn".into()),
+            pulse: Pulse::new("turn".into()),
         }
     }
 
@@ -1772,6 +1787,32 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn tool_calls_and_a_failed_call_reach_the_turns_pulse_file() {
+        let root = tempfile::tempdir().unwrap();
+        let mut output = update_fixture(root.path());
+        for wire in [
+            json!({"sessionUpdate":"tool_call","toolCallId":"one","title":"Read"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed"}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"two","title":"Run"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"two","status":"failed"}),
+        ] {
+            record_update(&mut output, &update("session", wire)).unwrap();
+        }
+
+        let pulse: crate::harness::TurnPulse =
+            serde_json::from_slice(&std::fs::read(root.path().join(PULSE_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            (
+                pulse.turn_id.as_str(),
+                pulse.tool_calls,
+                pulse.tool_failures
+            ),
+            ("turn", 2, 1)
+        );
+        assert!(pulse.reported_at_ms > 0);
     }
 
     #[test]
