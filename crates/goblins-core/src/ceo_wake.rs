@@ -173,6 +173,7 @@ struct Changes {
     away: Option<Stretch>,
     is_silenced: bool,
     overlaps: Vec<String>,
+    root_issues: Vec<String>,
 }
 
 pub struct CeoWake(StateStore);
@@ -473,6 +474,8 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
     let mut changes = collect(&tx, &from, &to, &chat_id)?;
     let overlaps = crate::overlap::wake_news(&tx)?;
     changes.overlaps = overlaps.lines;
+    let roots = crate::root_issues::wake_news(&tx)?;
+    changes.root_issues = roots.lines;
     let (shows_from, shows_to): (i64, i64) = tx.query_row(
         "SELECT seq,(SELECT COALESCE(MAX(seq),0) FROM shows_v1) FROM ceo_wake_shows_v1 WHERE singleton=1",
         [],
@@ -500,10 +503,15 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             [shows_to],
         )?;
     }
-    if from == to && overlaps.from == overlaps.through && wake.is_none() {
+    if from == to
+        && overlaps.from == overlaps.through
+        && roots.from == roots.through
+        && wake.is_none()
+    {
         return Ok(None);
     }
     crate::overlap::mark_woken(&tx, overlaps.through, &overlaps.incomplete_reported)?;
+    crate::root_issues::mark_woken(&tx, roots.through)?;
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![
@@ -546,6 +554,7 @@ impl Changes {
             && self.away_changes.is_empty()
             && self.landings.is_empty()
             && self.overlaps.is_empty()
+            && self.root_issues.is_empty()
     }
 }
 
@@ -750,6 +759,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
         overlaps: Vec::new(),
+        root_issues: Vec::new(),
     })
 }
 
@@ -1002,6 +1012,13 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
         list(&mut lines, changes.overlaps.clone());
         tools.push(
             "goblins_overlap_decide with the overlap number, the quest that continues and your reason; the other quest waits until the one you chose leaves its running stages. goblins_pending_changes with a path says who else has changes there."
+                .into(),
+        );
+    }
+    if !changes.root_issues.is_empty() {
+        list(&mut lines, changes.root_issues.clone());
+        tools.push(
+            "goblins_root_issues for each root issue with its two first quests, how often it recurred and whether it is filed on the project's host, and goblins_ceo_playbook with topic ceo-root-issues for what to do with one."
                 .into(),
         );
     }
