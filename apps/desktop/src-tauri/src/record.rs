@@ -147,7 +147,10 @@ mod tests {
         let page = home(&record).unwrap();
 
         let request = engine.join().unwrap();
-        assert_eq!(page.as_str(), format!("http://{address}/#launch={code}"));
+        assert_eq!(
+            page.as_str(),
+            format!("http://{address}/#launch={code}&shell")
+        );
         assert!(request.starts_with("post /v2/launch-code "), "{request}");
         assert!(request.contains(&format!("\r\norigin: http://{address}\r\n")));
         assert!(request.contains(&format!("\r\nx-goblins-token: {instance}\r\n")));
