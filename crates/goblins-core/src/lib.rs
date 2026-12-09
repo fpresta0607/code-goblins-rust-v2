@@ -6,6 +6,7 @@ pub mod backup;
 mod ceo_playbook;
 pub mod ceo_wake;
 pub mod child_process;
+pub mod classification;
 pub mod controller;
 pub mod decision_model;
 pub mod delivery_policy;
@@ -38,6 +39,7 @@ mod task_messages;
 pub mod tasks;
 pub mod terminal;
 pub mod uninstall;
+pub mod v1_import;
 pub mod workflow;
 pub mod workspace;
 

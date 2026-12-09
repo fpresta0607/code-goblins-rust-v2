@@ -1,5 +1,6 @@
 import { Goblin } from "../goblin";
 import { RadarChart } from "../radar-chart";
+import { RadarLegend } from "../radar-legend";
 import { NoteField } from "./note-field";
 import { FactList, type CardFact } from "./fact-list";
 
@@ -25,16 +26,7 @@ export function StageRouting({ persona, title, goblinName, radar, modelName, fac
         <span className="text-xs text-muted">{goblinName}</span>
       </div>
       <RadarChart {...radar} />
-      <ul className="grid gap-1 text-xs text-muted">
-        <li className="flex items-center gap-2">
-          <i className="w-4 border-t-2 border-dashed border-waiting" />
-          what this stage needs
-        </li>
-        <li className="flex items-center gap-2">
-          <i className="w-4 border-t-2 border-working" />
-          {modelName}
-        </li>
-      </ul>
+      <RadarLegend modelName={modelName} />
       <FactList facts={facts} />
       <NoteField draft={draft} onDraftChange={onDraftChange} onSubmit={onAddNote} onDictate={onDictate} />
     </aside>

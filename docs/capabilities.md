@@ -5,6 +5,7 @@ This describes the implemented standalone workspace, not every possible feature 
 ## Included
 
 - Optional owner-configured pre-dispatch routing lanes, optional closed-set JEV/chat classification, ordered same-model account profiles, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). Provider/account behavior still requires live qualification; consult the exact-commit CI record for source tests.
+- The decision model's switch, project grant, daily cap and settings revision are checked again in the transaction that reserves a call, and any settings change in between records the call as not asked. A call already reserved is still sent if the owner turns the model off or revokes the project while it runs, within its ten second limit.
 - CEO-authored graph proposals, portfolio dependency diagram and freshness labels for local resource measurements and imported account observations; none implies live distributed worker or direct provider quota monitoring.
 
 - A Rust core/daemon/CLI, independent React build, one Home workspace, and saved project layouts.

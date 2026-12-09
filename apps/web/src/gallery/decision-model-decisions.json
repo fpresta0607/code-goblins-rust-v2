@@ -1,0 +1,64 @@
+{
+  "decisions": [
+    {
+      "call_id": 42,
+      "use": "kind",
+      "item": "task-17",
+      "task_id": "task-17",
+      "project_id": "atlas",
+      "at_ms": 1796760000000,
+      "model": "qwen/qwen3.8-flash",
+      "outcome": "answered",
+      "proposed": "debug",
+      "confidence": 0.91,
+      "reason": "answered",
+      "rules_class": "build",
+      "class": "debug",
+      "effect": "same",
+      "cost": 0.000041,
+      "cost_source": "reported_tokens"
+    },
+    {
+      "call_id": 41,
+      "use": "kind",
+      "item": "task-16",
+      "task_id": "task-16",
+      "project_id": "atlas",
+      "at_ms": 1796759000000,
+      "model": "qwen/qwen3.8-flash",
+      "outcome": "abstained",
+      "proposed": "mechanical",
+      "confidence": 0.55,
+      "reason": "below_floor",
+      "rules_class": "build",
+      "class": "build",
+      "cost": 0.000039,
+      "cost_source": "reported_tokens"
+    },
+    {
+      "call_id": 40,
+      "use": "kind",
+      "item": "task-15",
+      "task_id": "task-15",
+      "project_id": "ledger",
+      "at_ms": 1796758000000,
+      "model": null,
+      "outcome": "not_asked",
+      "reason": "not_granted",
+      "rules_class": "security",
+      "class": "security"
+    },
+    {
+      "call_id": 39,
+      "use": "triage",
+      "item": "acme/atlas#12",
+      "project_id": "atlas",
+      "at_ms": 1796757000000,
+      "model": "qwen/qwen3.8-flash",
+      "outcome": "failed",
+      "reason": "timeout",
+      "cost": 0.0023,
+      "cost_source": "worst_case"
+    }
+  ]
+}
