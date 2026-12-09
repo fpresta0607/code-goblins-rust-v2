@@ -2,7 +2,7 @@ use crate::{
     context::{self, Fallback, SemanticHits, note_vector_id},
     projects::{ContextEntry, ProjectService, bounded_text},
     redis_cache::{Redis, Ttl, VectorIndex},
-    repository_index::{RepositoryHit, RepositorySearch, head},
+    repository_index::{RepositoryHit, RepositorySearch, head, queue_upkeep},
     state::{Schema, StateStore},
 };
 use anyhow::{Context, Result, ensure};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 const MAX_CHUNKS: usize = 512;
 const EMBEDDED_BYTES: usize = 2 * context::CHUNK_BYTES;
-const VECTORS_LIVE: Duration = Duration::from_secs(60 * 60);
+const VECTORS_LIVE: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_REPLY: usize = 8 * 1024 * 1024;
 const SEARCH_TIME: Duration = Duration::from_secs(5);
 const NEAREST: usize = 20;
@@ -419,6 +419,16 @@ pub(crate) async fn hits(
     .unwrap_or(Err(Fallback::Timeout));
     let searched = match searched {
         Ok(hits) => hits,
+        Err(Fallback::VectorsExpired) => {
+            let project_id = project_id.to_owned();
+            store
+                .call(move |db, clock| {
+                    queue_upkeep(db, &project_id, true, clock.now_ms())?;
+                    Ok(())
+                })
+                .await?;
+            return Ok(Err(Fallback::VectorsExpired));
+        }
         Err(reason) => return Ok(Err(reason)),
     };
     let name = index.name.clone();
@@ -436,6 +446,21 @@ pub(crate) async fn hits(
 }
 
 impl ProjectService {
+    pub(crate) async fn keep_semantic_index_current(
+        &self,
+        id: &str,
+        revision: &str,
+        is_forced: bool,
+    ) -> Result<()> {
+        if self.redis.is_none() || Embedder::configured()?.is_none() {
+            return Ok(());
+        }
+        if !is_forced && manifest_at(&self.store, id, revision).await?.is_some() {
+            return Ok(());
+        }
+        self.refresh_semantic_index(id).await.map(|_| ())
+    }
+
     pub async fn refresh_semantic_index(&self, id: &str) -> Result<SemanticIndex> {
         let _permit = REBUILDS
             .try_acquire()
@@ -682,5 +707,247 @@ mod tests {
             .raw::<()>(redis::cmd("FT.DROPINDEX").arg(&index.name).arg("DD"))
             .await
             .unwrap();
+    }
+
+    fn live_repository(root: &std::path::Path, files: &[(&str, &str)]) {
+        std::fs::create_dir_all(root).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args([
+                    "-c",
+                    "user.name=Goblins Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (path, text) in files {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        git(&["add", "--", "."]);
+        git(&["commit", "-qm", "fixture"]);
+    }
+
+    async fn live_projects(
+        root: &std::path::Path,
+        projects: &[(&str, &[(&str, &str)])],
+    ) -> std::sync::Arc<ProjectService> {
+        let store = StateStore::open(root.join("state.sqlite3")).unwrap();
+        let service = ProjectService::open(store, root.join("state"))
+            .await
+            .unwrap();
+        for (id, files) in projects {
+            let path = root.join(id);
+            live_repository(&path, files);
+            service
+                .register(crate::projects::RegisterProject {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    cwd: path,
+                })
+                .await
+                .unwrap();
+            service.refresh_repository_index(id).await.unwrap();
+            service.refresh_semantic_index(id).await.unwrap();
+        }
+        service
+    }
+
+    async fn live_head(projects: &ProjectService, id: &str) -> String {
+        let project = projects.get(id).await.unwrap();
+        head(&projects.repo(&project.cwd).await.unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn live_chunk_ids(projects: &ProjectService, id: &str) -> BTreeSet<String> {
+        let id = id.to_owned();
+        projects
+            .store
+            .call(move |db, _| {
+                let mut statement =
+                    db.prepare("SELECT chunk_id FROM repository_chunks_v1 WHERE project_id=?1")?;
+                let ids = statement
+                    .query_map([id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<BTreeSet<String>>>()?;
+                Ok(ids)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn live_expired_vectors_fall_back_with_the_reason() {
+        if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let projects = live_projects(
+            root.path(),
+            &[(
+                "alpha",
+                &[(
+                    "vehicles.md",
+                    "A battery-powered car runs on rechargeable cells.\n",
+                )],
+            )],
+        )
+        .await;
+        let redis = projects.redis.as_ref().expect("the live test needs Redis");
+        let revision = live_head(&projects, "alpha").await;
+        let query = "electric automobile";
+        let before = hits(&projects.store, redis, "alpha", &revision, query)
+            .await
+            .unwrap();
+        let namespace: String = projects
+            .store
+            .call(|db, _| {
+                Ok(db.query_row(
+                    "SELECT namespace FROM semantic_namespace_v1 WHERE singleton=1",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        let keys: Vec<String> = redis
+            .raw(redis::cmd("KEYS").arg(format!("goblins:vec:v1:{namespace}:*:doc:*")))
+            .await
+            .unwrap();
+        for key in &keys {
+            let _: () = redis.raw(redis::cmd("DEL").arg(key)).await.unwrap();
+        }
+
+        let expired = hits(&projects.store, redis, "alpha", &revision, query)
+            .await
+            .unwrap();
+        let is_queued: bool = projects
+            .store
+            .call(|db, _| {
+                Ok(db.query_row(
+                    "SELECT vectors_expired=1 AND due_at_ms IS NOT NULL FROM repository_index_upkeep_v1 WHERE project_id='alpha'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        let rebuilt = projects.run_index_upkeep().await.unwrap();
+        let after = hits(&projects.store, redis, "alpha", &revision, query)
+            .await
+            .unwrap();
+
+        assert!(before.is_ok());
+        assert!(!keys.is_empty());
+        assert_eq!(expired.err(), Some(Fallback::VectorsExpired));
+        assert!(is_queued);
+        assert_eq!(rebuilt.as_deref(), Some("alpha"));
+        assert!(after.is_ok());
+    }
+
+    #[tokio::test]
+    async fn live_changed_model_or_dimension_never_reads_the_old_index() {
+        if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let projects = live_projects(
+            root.path(),
+            &[(
+                "alpha",
+                &[(
+                    "vehicles.md",
+                    "A battery-powered car runs on rechargeable cells.\n",
+                )],
+            )],
+        )
+        .await;
+        let redis = projects.redis.as_ref().expect("the live test needs Redis");
+        let revision = live_head(&projects, "alpha").await;
+        let query = "electric automobile";
+        let change = |statement: &'static str| {
+            projects.store.call(move |db, _| {
+                db.execute(statement, [])?;
+                Ok(())
+            })
+        };
+
+        change("UPDATE semantic_manifest_v1 SET model=lower(hex(randomblob(32))) WHERE project_id='alpha'")
+            .await
+            .unwrap();
+        let other_model = hits(&projects.store, redis, "alpha", &revision, query)
+            .await
+            .unwrap();
+        projects.refresh_semantic_index("alpha").await.unwrap();
+        change("UPDATE semantic_manifest_v1 SET dimension=dimension+1 WHERE project_id='alpha'")
+            .await
+            .unwrap();
+        let other_dimension = hits(&projects.store, redis, "alpha", &revision, query)
+            .await
+            .unwrap();
+
+        assert_eq!(other_model.err(), Some(Fallback::ModelChanged));
+        assert_eq!(other_dimension.err(), Some(Fallback::DimensionChanged));
+    }
+
+    #[tokio::test]
+    async fn live_two_projects_never_share_semantic_hits() {
+        if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let projects = live_projects(
+            root.path(),
+            &[
+                (
+                    "alpha",
+                    &[(
+                        "vehicles.md",
+                        "A battery-powered car runs on rechargeable cells.\n",
+                    )],
+                ),
+                (
+                    "beta",
+                    &[(
+                        "charging.md",
+                        "Electric automobiles charge at public stations.\n",
+                    )],
+                ),
+            ],
+        )
+        .await;
+        let redis = projects.redis.as_ref().expect("the live test needs Redis");
+        let query = "electric automobile charging";
+
+        let mut found = BTreeMap::new();
+        for id in ["alpha", "beta"] {
+            let revision = live_head(&projects, id).await;
+            let Ok(semantic) = hits(&projects.store, redis, id, &revision, query)
+                .await
+                .unwrap()
+            else {
+                panic!("{id} served no semantic hits");
+            };
+            found.insert(id, semantic.code);
+        }
+
+        let alpha = live_chunk_ids(&projects, "alpha").await;
+        let beta = live_chunk_ids(&projects, "beta").await;
+        assert!(alpha.is_disjoint(&beta));
+        assert!(!found["alpha"].is_empty() && !found["beta"].is_empty());
+        assert!(found["alpha"].iter().all(|chunk| alpha.contains(chunk)));
+        assert!(found["beta"].iter().all(|chunk| beta.contains(chunk)));
     }
 }

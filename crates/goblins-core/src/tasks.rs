@@ -730,6 +730,7 @@ impl TaskService {
             follow_ups: BTreeMap::new(),
         };
         self.save(&stored, "task.created").await?;
+        self.projects.queue_index_upkeep(&record.project_id).await?;
         Ok(record)
     }
 

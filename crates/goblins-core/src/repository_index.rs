@@ -8,7 +8,7 @@ use crate::{
     workspace::Repo,
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
@@ -16,6 +16,8 @@ const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 256;
 const MAX_TREE_BYTES: usize = 2 * 1024 * 1024;
+const HEAD_CHECK_EVERY_MS: i64 = 60_000;
+const MAX_UPKEEP_ERROR: usize = 2048;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RepositorySnapshot {
@@ -81,8 +83,36 @@ pub(crate) const SCHEMA: Schema = Schema {
             CREATE TABLE IF NOT EXISTS repository_index_choice_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id), chosen_at_ms INTEGER NOT NULL);
             INSERT OR IGNORE INTO repository_index_choice_v1(project_id,chosen_at_ms) SELECT project_id,0 FROM repository_snapshots_v1;
             DELETE FROM repository_snapshots_v1;
-            DELETE FROM repository_search_v1;"],
+            DELETE FROM repository_search_v1;",
+        "CREATE TABLE IF NOT EXISTS repository_index_upkeep_v1(
+                project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),
+                due_at_ms INTEGER,
+                vectors_expired INTEGER NOT NULL DEFAULT 0 CHECK(vectors_expired IN (0,1)),
+                checked_at_ms INTEGER NOT NULL DEFAULT 0,
+                error TEXT CHECK(error IS NULL OR length(CAST(error AS BLOB)) <= 2048)
+            );"],
 };
+
+pub(crate) fn queue_upkeep(
+    db: &Connection,
+    project_id: &str,
+    is_vectors_expired: bool,
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "INSERT INTO repository_index_upkeep_v1(project_id,due_at_ms,vectors_expired) SELECT project_id,?2,?3 FROM repository_index_choice_v1 WHERE project_id=?1 ON CONFLICT(project_id) DO UPDATE SET due_at_ms=coalesce(due_at_ms,excluded.due_at_ms),vectors_expired=max(vectors_expired,excluded.vectors_expired)",
+        params![project_id, now_ms, is_vectors_expired],
+    )? > 0)
+}
+
+fn clipped(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let mut end = text.len().min(MAX_UPKEEP_ERROR);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
 
 fn valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
@@ -255,7 +285,99 @@ async fn collect(
 }
 
 impl ProjectService {
-    /// Explicit owner action; no automatically indexed repositories.
+    pub async fn queue_index_upkeep(&self, project_id: &str) -> Result<bool> {
+        let project_id = project_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, clock| Ok(queue_upkeep(db, &project_id, false, clock.now_ms())?))
+            .await?)
+    }
+
+    pub async fn run_index_upkeep(&self) -> Result<Option<String>> {
+        let Ok(_build) = self.upkeep.try_lock() else {
+            return Ok(None);
+        };
+        let unchecked: Vec<(String, Option<String>)> = self.store.call(|db, clock| {
+            let mut statement = db.prepare("SELECT c.project_id,json_extract(s.snapshot,'$.head') FROM repository_index_choice_v1 c LEFT JOIN repository_snapshots_v1 s ON s.project_id=c.project_id LEFT JOIN repository_index_upkeep_v1 u ON u.project_id=c.project_id WHERE coalesce(u.checked_at_ms,0)<=?1 AND c.project_id NOT IN (SELECT project_id FROM project_archives_v1) ORDER BY c.project_id")?;
+            let rows = statement.query_map([clock.now_ms() - HEAD_CHECK_EVERY_MS], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        }).await?;
+        for (project_id, indexed) in unchecked {
+            let observed = match self.get(&project_id).await {
+                Ok(project) => match self.repo(&project.cwd).await {
+                    Ok(repo) => head(&repo).await,
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            };
+            let (has_moved, error) = match observed {
+                Ok(current) => (indexed.as_deref() != Some(current.as_str()), None),
+                Err(error) => (false, Some(clipped(&error))),
+            };
+            self.store.call(move |db, clock| {
+                let now = clock.now_ms();
+                db.execute("INSERT INTO repository_index_upkeep_v1(project_id,checked_at_ms,error) VALUES(?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET checked_at_ms=excluded.checked_at_ms,error=coalesce(excluded.error,error)", params![project_id, now, error])?;
+                if has_moved {
+                    queue_upkeep(db, &project_id, false, now)?;
+                }
+                Ok(())
+            }).await?;
+        }
+        let due: Option<(String, bool)> = self.store.call(|db, _| {
+            let tx = db.transaction()?;
+            let due: Option<(String, bool)> = tx.query_row("SELECT project_id,vectors_expired FROM repository_index_upkeep_v1 WHERE due_at_ms IS NOT NULL ORDER BY due_at_ms,project_id LIMIT 1", [], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+            if let Some((project_id, _)) = &due {
+                tx.execute("UPDATE repository_index_upkeep_v1 SET due_at_ms=NULL,vectors_expired=0 WHERE project_id=?1", [project_id])?;
+            }
+            tx.commit()?;
+            Ok(due)
+        }).await?;
+        let Some((project_id, is_vectors_expired)) = due else {
+            return Ok(None);
+        };
+        let error = self
+            .rebuild_index(&project_id, is_vectors_expired)
+            .await
+            .err()
+            .map(|error| clipped(&error));
+        let id = project_id.clone();
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "UPDATE repository_index_upkeep_v1 SET error=?2 WHERE project_id=?1",
+                    params![id, error],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(Some(project_id))
+    }
+
+    async fn rebuild_index(&self, id: &str, is_vectors_expired: bool) -> Result<()> {
+        let project = self.get(id).await?;
+        let current = head(&self.repo(&project.cwd).await?).await?;
+        let project_id = id.to_owned();
+        let indexed: Option<String> = self
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT json_extract(snapshot,'$.head') FROM repository_snapshots_v1 WHERE project_id=?1",
+                        [project_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?;
+        let has_moved = indexed.as_deref() != Some(current.as_str());
+        if has_moved {
+            self.refresh_repository_index(id).await?;
+        }
+        self.keep_semantic_index_current(id, &current, has_moved || is_vectors_expired)
+            .await
+    }
+
+    /// Explicit owner action, and index upkeep for a project the owner opted in.
     pub async fn refresh_repository_index(&self, id: &str) -> Result<RepositorySnapshot> {
         let _guard = self.mutations.lock().await;
         let project = self.get(id).await?;
@@ -369,6 +491,10 @@ impl ProjectService {
                 )?;
                 tx.execute(
                     "DELETE FROM repository_chunks_v1 WHERE project_id=?1",
+                    [&id],
+                )?;
+                tx.execute(
+                    "DELETE FROM repository_index_upkeep_v1 WHERE project_id=?1",
                     [&id],
                 )?;
                 tx.execute(

@@ -440,6 +440,7 @@ pub struct ProjectService {
     pub(crate) mutations: Mutex<()>,
     pub(crate) redis: Option<crate::redis_cache::Redis>,
     git_reads: std::sync::atomic::AtomicU64,
+    pub(crate) upkeep: Mutex<()>,
 }
 
 impl ProjectService {
@@ -451,6 +452,7 @@ impl ProjectService {
             mutations: Mutex::new(()),
             redis: crate::redis_cache::Redis::configured(),
             git_reads: std::sync::atomic::AtomicU64::new(0),
+            upkeep: Mutex::new(()),
         }))
     }
 
