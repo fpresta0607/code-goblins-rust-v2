@@ -101,7 +101,7 @@ jobs:
         if: env.QUALIFICATION == 'release'
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
       - name: Build exact-source development archive

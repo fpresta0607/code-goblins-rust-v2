@@ -71,8 +71,16 @@ impl Sandbox {
             Some(refused) => (refused, None),
             None => {
                 let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+                let display = std::env::var("DISPLAY").ok();
                 let sockets = std::fs::read_to_string("/proc/net/unix");
-                match check(bwrap, session_bus.as_deref(), sockets.as_deref().ok()).await {
+                match check(
+                    bwrap,
+                    session_bus.as_deref(),
+                    display.as_deref(),
+                    sockets.as_deref().ok(),
+                )
+                .await
+                {
                     Ok(program) => (SandboxStatus::Ready, Some(program)),
                     Err(status) => (status, None),
                 }
@@ -131,6 +139,17 @@ fn bus_is_reachable(address: Option<&str>, sockets: &str) -> bool {
         .any(|name| name.starts_with('@') && name.contains("dbus"))
 }
 
+fn display_is_reachable(display: Option<&str>, sockets: &str) -> bool {
+    display.is_some_and(|display| {
+        display
+            .rsplit_once(':')
+            .is_some_and(|(host, _)| !host.is_empty() && host != "unix")
+    }) || sockets
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(7))
+        .any(|name| name.starts_with("@/tmp/.X11-unix/"))
+}
+
 fn only_root_can_replace(program: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     program.ancestors().all(|path| {
@@ -141,6 +160,7 @@ fn only_root_can_replace(program: &Path) -> bool {
 async fn check(
     bwrap: &Path,
     session_bus: Option<&str>,
+    display: Option<&str>,
     sockets: Option<&str>,
 ) -> std::result::Result<PathBuf, SandboxStatus> {
     let Some(sockets) = sockets else {
@@ -153,6 +173,12 @@ async fn check(
         return Err(unavailable(
             "The session bus listens where a sandboxed agent could reach it, which would open the system keyring to agents",
             "Run the session bus on a socket file, as a systemd user session does, then restart Goblins",
+        ));
+    }
+    if display_is_reachable(display, sockets) {
+        return Err(unavailable(
+            "An X display listens where a sandboxed agent could reach it, which would let an agent see and drive your screen",
+            "Start the X server with -nolisten local and -nolisten tcp so it listens only on its socket file, then restart Goblins",
         ));
     }
     let Ok(program) = executable_path(bwrap, Path::new("/")) else {
@@ -828,7 +854,7 @@ mod tests {
     #[tokio::test]
     async fn the_start_check_passes_where_the_profile_runs() {
         for session_bus in [None, Some("unix:path=/run/user/1000/bus")] {
-            let found = check(Path::new("bwrap"), session_bus, Some("")).await;
+            let found = check(Path::new("bwrap"), session_bus, Some(":0"), Some("")).await;
 
             assert!(found.is_ok(), "{session_bus:?}: {found:?}");
         }
@@ -897,7 +923,7 @@ mod tests {
             ),
             (Path::new("bwrap"), None, None, "/proc/net/unix", "/proc"),
         ] {
-            let found = check(program, session_bus, sockets).await;
+            let found = check(program, session_bus, None, sockets).await;
 
             let Err(SandboxStatus::Unavailable {
                 reason: said,
@@ -909,6 +935,137 @@ mod tests {
             assert!(said.contains(reason), "{said}");
             assert!(next.contains(step), "{next}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn test_sandboxed_goblin_cannot_reach_an_abstract_display() {
+        let mut arguments = base_arguments(SandboxNetwork::Disabled, true);
+        arguments.extend([
+            "--".into(),
+            "/bin/sh".into(),
+            "-c".into(),
+            "mkfifo /tmp/ready && { Xvfb :7 -nolisten tcp -displayfd 3 3>/tmp/ready >/dev/null 2>&1 & read -r shown < /tmp/ready; } && cat /proc/net/unix".into(),
+        ]);
+        let listed = tokio::time::timeout(
+            START_CHECK_TIMEOUT,
+            crate::agents::async_agent_process("bwrap")
+                .args(arguments)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let sockets = String::from_utf8(listed.stdout).unwrap();
+        assert!(
+            sockets.contains("@/tmp/.X11-unix/X7"),
+            "the probe display made no abstract socket: {sockets}"
+        );
+
+        let reached_through_the_socket =
+            check(Path::new("bwrap"), None, Some(":7"), Some(&sockets)).await;
+        let reached_through_the_network =
+            check(Path::new("bwrap"), None, Some("localhost:10.0"), Some("")).await;
+
+        for found in [reached_through_the_socket, reached_through_the_network] {
+            let Err(SandboxStatus::Unavailable { reason, step }) = found else {
+                panic!("the start check let agents start beside a reachable display");
+            };
+            assert!(reason.contains("X display"), "{reason}");
+            assert!(step.contains("-nolisten local"), "{step}");
+        }
+        assert!(
+            check(Path::new("bwrap"), None, Some(":7"), Some(""))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn test_sandboxed_goblin_cannot_start_a_windows_program() {
+        let interop_paths = [Path::new("/init"), Path::new("/run/WSL"), Path::new("/mnt")];
+        for network in [SandboxNetwork::Shared, SandboxNetwork::Disabled] {
+            for is_own_session in [true, false] {
+                let arguments = base_arguments(network, is_own_session);
+                for pair in arguments.windows(2) {
+                    let is_mount = matches!(
+                        pair[0].as_str(),
+                        "--bind" | "--ro-bind" | "--dev-bind" | "--bind-try" | "--ro-bind-try"
+                    );
+                    let source = Path::new(&pair[1]);
+                    assert!(
+                        !is_mount
+                            || !interop_paths
+                                .iter()
+                                .any(|exposed| source.starts_with(exposed)
+                                    || exposed.starts_with(source)),
+                        "the sandbox mounts {source:?}, which exposes WSL interop"
+                    );
+                }
+            }
+        }
+        let registration = std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop");
+        let windows_program = Path::new("/mnt/c/Windows/System32/whoami.exe");
+        let (Ok(registration), true) = (registration, windows_program.is_file()) else {
+            eprintln!(
+                "skipped the run: this machine has no WSL interop, so no Windows program starts anywhere"
+            );
+            return;
+        };
+        let outside = crate::agents::async_agent_process(windows_program)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let outside = tokio::time::timeout(START_CHECK_TIMEOUT, outside).await;
+        if !matches!(&outside, Ok(Ok(ran)) if ran.status.success()) {
+            eprintln!(
+                "skipped the run: WSL interop is registered but no Windows program starts outside the sandbox either"
+            );
+            return;
+        }
+
+        let mut arguments = base_arguments(SandboxNetwork::Shared, true);
+        bind(
+            &mut arguments,
+            windows_program,
+            Path::new("/tmp/program.exe"),
+            false,
+        );
+        arguments.extend([
+            "--".into(),
+            "/bin/sh".into(),
+            "-c".into(),
+            "/tmp/program.exe; started=$?; test -e /init && exit 90; test -e /run/WSL && exit 91; exit $started".into(),
+        ]);
+        let inside = tokio::time::timeout(
+            START_CHECK_TIMEOUT,
+            crate::agents::async_agent_process("bwrap")
+                .args(arguments)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert!(
+            !inside.status.success() && inside.stdout.is_empty(),
+            "a sandboxed program started a Windows program (exit {:?}, registration {})",
+            inside.status.code(),
+            registration
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        assert!(
+            !matches!(inside.status.code(), Some(90 | 91)),
+            "WSL interop is visible inside the sandbox (exit {:?})",
+            inside.status.code()
+        );
     }
 
     #[test]
