@@ -270,6 +270,15 @@ test("a quest stored before tiers existed is read with no tier and the engine's 
   assert.equal(report.tier_note, "No checking tier was recorded");
 });
 
+test("a failed rule check names the decision the owner would record as its own field", () => {
+  const decision = { kind: "rules_file", path: ".goblins/rules.json", sha256: "ab".repeat(32) };
+  const withDecision = { ...PASSED_CHECK, result: "failed", evidence: { receipt_id: "verify-1", findings: ["A count was raised"], decisions_needed: [decision] } };
+  const [check] = questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [withDecision] }])).stages[0].checks;
+  assert.deepEqual(check.result === "failed" ? check.evidence.decisions_needed : null, [decision]);
+  const shortDigest = { ...withDecision, evidence: { ...withDecision.evidence, decisions_needed: [{ ...decision, sha256: "abc" }] } };
+  assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [shortDigest] }])).success, false);
+});
+
 test("a check run on work that is not committed yet is read without a commit", () => {
   const [check] = questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: undefined }] }])).stages[0].checks;
   assert.equal(check.result === "passed" ? check.commit : "not passed", undefined);
