@@ -2237,3 +2237,93 @@ async fn a_stale_ceiling_write_is_refused_like_a_stale_settings_write() {
     assert_eq!(stale_ceiling.to_string(), stale_change.to_string());
     assert_eq!(fixture.service.view().await.unwrap().ceiling, Some(ceiling));
 }
+
+#[tokio::test]
+async fn an_older_card_never_grants_again_a_project_revoked_since() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    let on = fixture.turn_on(None).await;
+    let both = fixture
+        .service
+        .grant(
+            on.revision,
+            vec!["atlas".into(), "vault".into()],
+            ChangedBy::Owner,
+        )
+        .await
+        .unwrap();
+    let card = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(30),
+            project_ids: vec!["atlas".into(), "vault".into()],
+        })
+        .await
+        .unwrap();
+    let revoked = fixture
+        .service
+        .grant(both.revision, vec!["atlas".into()], ChangedBy::Owner)
+        .await
+        .unwrap();
+    let card_id = card.id.clone();
+    let revision = revoked.revision;
+    fixture
+        .store
+        .call(move |db, _| {
+            db.execute(
+                "INSERT INTO decision_cards_v1(id,created_at_ms,settings_revision,digest,text,changes,state)
+                 SELECT 'forged',created_at_ms,?2,digest,text,changes,'pending' FROM decision_cards_v1 WHERE id=?1",
+                params![card_id, revision],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let forged = fixture
+        .service
+        .settle_card("forged", &card.digest, true)
+        .await;
+    let older = fixture
+        .service
+        .settle_card(&card.id, &card.digest, true)
+        .await;
+    let settings = fixture.service.settings().await.unwrap();
+    let granted: Vec<String> = fixture
+        .service
+        .view()
+        .await
+        .unwrap()
+        .projects
+        .into_iter()
+        .filter(|project| project.may_send)
+        .map(|project| project.id)
+        .collect();
+    let replacement = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(30),
+            project_ids: vec!["atlas".into(), "vault".into()],
+        })
+        .await
+        .unwrap();
+
+    assert!(forged.is_err());
+    assert!(older.is_err());
+    assert_eq!(granted, ["atlas"]);
+    assert_eq!(
+        (settings.revision, settings.daily_cap),
+        (revoked.revision, revoked.daily_cap)
+    );
+    assert_ne!(replacement.digest, card.digest);
+    let shown: Vec<String> = fixture
+        .service
+        .cards()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+    assert!(shown.contains(&replacement.id) && !shown.contains(&card.id));
+}
