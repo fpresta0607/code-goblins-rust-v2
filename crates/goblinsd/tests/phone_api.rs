@@ -438,9 +438,9 @@ async fn the_phone_listener_starts_from_saved_settings_after_a_restart() {
 
     assert_eq!(
         before["listener"],
-        json!({"port": DEFAULT_PORT, "origin": null, "running": false})
+        json!({"port": DEFAULT_PORT, "origin": null, "running": false, "problem": null})
     );
-    let listening = json!({"port": port, "origin": PHONE_ORIGIN, "running": true});
+    let listening = json!({"port": port, "origin": PHONE_ORIGIN, "running": true, "problem": null});
     assert_eq!(set_up["listener"], listening);
     assert_eq!(after["listener"], listening);
     assert_eq!(status_line(&served), "HTTP/1.1 200 OK", "{served}");
@@ -517,14 +517,14 @@ async fn setup_refuses_a_non_https_origin_or_a_non_loopback_address() {
     }
     assert_eq!(
         untouched["listener"],
-        json!({"port": DEFAULT_PORT, "origin": null, "running": false})
+        json!({"port": DEFAULT_PORT, "origin": null, "running": false, "problem": null})
     );
     assert_eq!(non_loopback, [true; 3]);
     assert_eq!(loopback, [true; 2]);
     assert_eq!(over_flags, StatusCode::CONFLICT, "{flags_reply}");
     assert_eq!(
         flagged_report["listener"],
-        json!({"port": flagged.address().port(), "origin": PHONE_ORIGIN, "running": true})
+        json!({"port": flagged.address().port(), "origin": PHONE_ORIGIN, "running": true, "problem": null})
     );
     f.application.phone.stop().await;
 }
@@ -676,7 +676,7 @@ async fn the_owner_routes_answer_in_the_shapes_the_phone_tile_reads() {
     assert!(!svg.contains(&code), "the picture is drawn, not written");
     assert_eq!(
         waiting["listener"],
-        json!({"port": port, "origin": PHONE_ORIGIN, "running": true})
+        json!({"port": port, "origin": PHONE_ORIGIN, "running": true, "problem": null})
     );
     assert_eq!(waiting["push"], json!({"enabled": false}));
     let pending = &waiting["devices"][0];
@@ -1556,5 +1556,70 @@ async fn junk_elsewhere_cannot_refuse_a_pairing_attempt_and_pairing_has_its_own_
     let wait: u64 = budget_headers["retry-after"].to_str().unwrap().parse().unwrap();
     assert!((1..=60).contains(&wait), "{wait}");
     assert_eq!(json_of(&budget_body)["retry_after_seconds"], wait);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_saved_row_that_no_longer_validates_is_reported_and_the_engine_still_starts() {
+    let f = Fixture::new().await;
+    let port = f.set_up_phone().await;
+    f.application.phone.stop().await;
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE phone_listener_v1 SET origin='http://box.example.ts.net'",
+            [],
+        )
+        .unwrap();
+
+    let f = f.restart().await;
+    let (_, report) = f.owner("GET", "/v2/phone", None).await;
+
+    let listener = &report["listener"];
+    assert_eq!(listener["running"], false);
+    assert_eq!(listener["port"], DEFAULT_PORT);
+    assert!(
+        listener["problem"]
+            .as_str()
+            .is_some_and(|problem| problem.contains("saved phone settings")),
+        "{listener} on {port}"
+    );
+}
+
+#[tokio::test]
+async fn a_port_held_by_another_program_is_reported_and_retried_only_by_setup() {
+    let f = Fixture::new().await;
+    let port = f.set_up_phone().await;
+    f.application.phone.stop().await;
+    let holder = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+
+    let f = f.restart().await;
+    let (_, held) = f.owner("GET", "/v2/phone", None).await;
+    drop(holder);
+    let (_, still_held) = f.owner("GET", "/v2/phone", None).await;
+    let (status, retried) = f
+        .owner(
+            "POST",
+            "/v2/phone/setup",
+            Some(json!({"origin": PHONE_ORIGIN, "port": port})),
+        )
+        .await;
+
+    assert_eq!(held["listener"]["running"], false);
+    assert_eq!(held["listener"]["origin"], PHONE_ORIGIN);
+    assert!(
+        held["listener"]["problem"]
+            .as_str()
+            .is_some_and(|problem| problem.contains(&format!("port {port}"))),
+        "{held}"
+    );
+    assert_eq!(still_held["listener"], held["listener"]);
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(
+        retried["listener"],
+        json!({"port": port, "origin": PHONE_ORIGIN, "running": true, "problem": null})
+    );
     f.application.phone.stop().await;
 }

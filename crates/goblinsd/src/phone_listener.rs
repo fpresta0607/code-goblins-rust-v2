@@ -18,6 +18,7 @@ pub struct ListenerReport {
     pub port: u16,
     pub origin: Option<String>,
     pub running: bool,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug)]
@@ -53,6 +54,7 @@ impl From<StateError> for SetUpError {
 pub struct PhoneListener {
     store: PhoneSettingsStore,
     current: RwLock<Option<PhoneSettings>>,
+    problem: RwLock<Option<String>>,
     is_set_by_flags: AtomicBool,
     server: Mutex<Option<JoinHandle<()>>>,
 }
@@ -62,6 +64,7 @@ impl PhoneListener {
         Self {
             store: PhoneSettingsStore::new(store),
             current: RwLock::new(None),
+            problem: RwLock::new(None),
             is_set_by_flags: AtomicBool::new(false),
             server: Mutex::new(None),
         }
@@ -78,6 +81,20 @@ impl PhoneListener {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(settings);
     }
 
+    fn note(&self, problem: Option<String>) {
+        if let Some(problem) = &problem {
+            eprintln!("phone listener: {problem}");
+        }
+        *self.problem.write().unwrap_or_else(PoisonError::into_inner) = problem;
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.problem
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub async fn start(
         &self,
         control: &Control,
@@ -85,8 +102,18 @@ impl PhoneListener {
     ) -> anyhow::Result<()> {
         let mut server = self.server.lock().await;
         let is_set_by_flags = flags.is_some();
-        let Some(settings) = flags.or(self.store.saved().await?) else {
-            return Ok(());
+        let settings = match flags {
+            Some(settings) => settings,
+            None => match self.store.saved().await {
+                Ok(Some(settings)) => settings,
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    self.note(Some(format!(
+                        "the saved phone settings cannot be used ({error}); set the phone address again"
+                    )));
+                    return Ok(());
+                }
+            },
         };
         self.is_set_by_flags
             .store(is_set_by_flags, Ordering::SeqCst);
@@ -94,15 +121,16 @@ impl PhoneListener {
         match TcpListener::bind(settings.address()).await {
             Ok(listener) => {
                 *server = Some(serve(control, listener));
+                self.note(None);
                 Ok(())
             }
             Err(error) if is_set_by_flags => Err(anyhow::Error::new(error)
                 .context(format!("open the phone listener on {}", settings.address()))),
             Err(error) => {
-                eprintln!(
-                    "phone listener: port {} could not be opened: {error}",
+                self.note(Some(format!(
+                    "port {} could not be opened: {error}; another program may hold it, and it would receive what Tailscale Serve forwards",
                     settings.address().port()
-                );
+                )));
                 Ok(())
             }
         }
@@ -126,18 +154,20 @@ impl PhoneListener {
         let listener = if is_serving_the_port {
             None
         } else {
-            Some(
-                TcpListener::bind(settings.address())
-                    .await
-                    .map_err(|error| {
-                        SetUpError::PortUnavailable(format!(
-                            "port {port} could not be opened: {error}"
-                        ))
-                    })?,
-            )
+            match TcpListener::bind(settings.address()).await {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    let refusal = format!("port {port} could not be opened: {error}");
+                    if server.as_ref().is_none_or(JoinHandle::is_finished) {
+                        self.note(Some(refusal.clone()));
+                    }
+                    return Err(SetUpError::PortUnavailable(refusal));
+                }
+            }
         };
         self.store.save(&settings).await?;
         self.adopt(settings.clone());
+        self.note(None);
         if let Some(listener) = listener
             && let Some(previous) = server.replace(serve(control, listener))
         {
@@ -159,11 +189,13 @@ impl PhoneListener {
                 port: settings.address().port(),
                 origin: Some(settings.origin().to_owned()),
                 running,
+                problem: self.problem(),
             },
             None => ListenerReport {
                 port: DEFAULT_PORT,
                 origin: None,
                 running: false,
+                problem: self.problem(),
             },
         }
     }
