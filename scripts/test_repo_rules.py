@@ -90,8 +90,9 @@ IDENTITY_CHECK_GUARD = re.compile(
     r"""^ *actual="\$\(shasum -a 256 signing-identity\.py \| cut -d ' ' -f 1\)"\n"""
     r' *if \[\[ "\$actual" != "\$IDENTITY_CHECK_SHA256" \]\]; then\n(?: *echo [^\n]*\n)? *exit 1\n *fi$', re.M)
 IDENTITY_CHECK_RUN = 'python3 -I "$RUNNER_TEMP/signing-identity/signing-identity.py"'
-ISOLATED_RELEASE_SCRIPTS = ("scripts/update-manifest.py",)
-PYTHON_SCRIPT_RUN = re.compile(r"^ *python3?((?: -\S+)*) (\S+\.py)\b", re.M)
+ISOLATED_RELEASE_SCRIPTS = ("update-manifest.py",)
+PYTHON_INTERPRETER = re.compile(r"\bpython3?((?:\s+-\w+)*)\s")
+BARE_PATH_LINE = re.compile(r" *[\w./-]+ *")
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -437,8 +438,14 @@ def privileged_repository_code(texts: dict[str, str]) -> list[str]:
 
 
 def unisolated_release_script_runs(workflow: str) -> list[str]:
-    return [match.group().strip() for match in PYTHON_SCRIPT_RUN.finditer(without_comments(workflow))
-            if match.group(2) in ISOLATED_RELEASE_SCRIPTS and "-I" not in match.group(1).split()]
+    runs = []
+    for line in without_comments(workflow).splitlines():
+        if not any(script in line for script in ISOLATED_RELEASE_SCRIPTS) or BARE_PATH_LINE.fullmatch(line):
+            continue
+        interpreter = PYTHON_INTERPRETER.search(line)
+        if interpreter is None or "-I" not in interpreter.group(1).split():
+            runs.append(line.strip())
+    return runs
 
 
 def step_field(step: str, field: str) -> str | None:
@@ -1004,17 +1011,23 @@ class RepositoryRuleTests(unittest.TestCase):
             for problem in privileged_repository_code(tracked_text())])
 
     def test_unisolated_release_script_matching(self):
-        workflow = ("          python3 -I scripts/update-manifest.py check --folder release\n"
-                    "          python3 scripts/update-manifest.py write --folder bundles\n"
-                    "          python3 -B scripts/update-manifest.py write\n"
-                    "          python -I scripts/update-manifest.py check\n"
-                    "          # python3 scripts/update-manifest.py write\n"
-                    "          python3 scripts/production-preflight.py --require-complete\n")
+        isolated = ["python3 -I scripts/update-manifest.py check --folder release",
+                    "python -I -B scripts/update-manifest.py check",
+                    "  scripts/update-manifest.py",
+                    "# python3 scripts/update-manifest.py write",
+                    "python3 scripts/production-preflight.py --require-complete"]
+        unisolated = ["python3 scripts/update-manifest.py write --folder bundles",
+                      "- run: python3 scripts/update-manifest.py write",
+                      "sudo python3 scripts/update-manifest.py write",
+                      "python3 ./scripts/update-manifest.py write",
+                      'python3 "scripts/update-manifest.py" write',
+                      "cd scripts && python3 update-manifest.py write",
+                      "./scripts/update-manifest.py write",
+                      "python3 -B scripts/update-manifest.py write"]
 
-        self.assertEqual(unisolated_release_script_runs(workflow), [
-            "python3 scripts/update-manifest.py",
-            "python3 -B scripts/update-manifest.py",
-        ])
+        runs = unisolated_release_script_runs("".join(f"          {line}\n" for line in isolated + unisolated))
+
+        self.assertEqual(runs, unisolated)
 
     def test_release_scripts_run_isolated_from_the_environment(self):
         self.assert_no_problems([
