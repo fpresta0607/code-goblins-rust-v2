@@ -142,6 +142,13 @@ const TEXTS: readonly (readonly [string, string | null, string | null])[] = [
   ["zero-width spaces", "\u200b\u200c\u200d", null],
   ["word joiners and an Arabic letter mark", " \u2060\u061c ", null],
   ["a Hangul filler", "\u3164", null],
+  ["a blank Braille pattern", "\u2800", null],
+  ["variation selectors", "\ufe00\ufe0f", null],
+  ["deprecated format characters", "\u206a\u206f", null],
+  ["musical format characters", "\u{1d173}\u{1d17a}", null],
+  ["tag characters", "\u{e0000}\u{e0041}\u{e007f}", null],
+  ["supplementary variation selectors", "\u{e0100}\u{e01ef}", null],
+  ["a word with a variation selector", "ok\ufe0f", "ok\ufe0f"],
   ["words joined by a zero-width space", "host\u200bdown", "host\u200bdown"],
 ];
 
@@ -149,6 +156,8 @@ const TITLES: readonly (readonly [string, string, string])[] = [
   ["a title of words", "Search ranking", "Search ranking"],
   ["a title of zero-width spaces", "\u200b\u200b", "search"],
   ["a title of spaces, a word joiner and a Hangul filler", " \u2060\u3164 ", "search"],
+  ["a title of a blank Braille pattern and tag characters", "\u2800\u{e0041}\u{e0042}", "search"],
+  ["a title of variation selectors and musical format characters", "\ufe0f\u{e0100}\u{1d173}\u206a", "search"],
   ["a title with a zero-width space between words", "F\u200bixes search", "F\u200bixes search"],
 ];
 

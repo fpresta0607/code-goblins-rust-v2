@@ -38,7 +38,8 @@ export const NEED_WORDS: Readonly<Record<OwnerNeed, string>> = {
 };
 
 const MAY_HAVE_MERGED = "Removed, may have merged";
-const NO_VISIBLE_CHARACTER = /^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200d\u2060-\u2064\u3164\ufeff\uffa0]*$/;
+const NO_VISIBLE_CHARACTER =
+  /^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200d\u2060-\u2064\u206a-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]*$/u;
 const REMOVABLE: ReadonlySet<EntryState> = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
 const ENDED: ReadonlySet<EntryState> = new Set(["landed", "failed", "removed"]);
 const MARKS: Readonly<Record<EntryState, GoblinState>> = {
