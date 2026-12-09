@@ -10,9 +10,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use goblins_core::{
+    decided_by::{self, Client},
+    phone_devices::PhoneDevice,
+};
 use qrcode::{QrCode, render::svg};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const QR_SIDE_PIXELS: u32 = 256;
 
@@ -34,12 +39,41 @@ fn refused(status: StatusCode, message: &str) -> Response {
 }
 
 async fn phone(State(c): State<Control>) -> ApiResult<Response> {
+    let live = live_sessions(&c).await?;
+    let mut devices = Vec::new();
+    for device in c.app.phone_devices.list().await? {
+        devices.push(entry(&c, &live, device).await?);
+    }
     Ok(Json(json!({
         "listener": c.app.phone.report().await,
-        "devices": c.app.phone_devices.list().await?,
+        "devices": devices,
         "push": { "enabled": false },
     }))
     .into_response())
+}
+
+async fn live_sessions(c: &Control) -> ApiResult<BTreeSet<String>> {
+    Ok(c.sessions
+        .list()
+        .await?
+        .into_iter()
+        .filter(|session| !matches!(session.launch_state.as_str(), "finished" | "cancelled"))
+        .map(|session| session.id)
+        .collect())
+}
+
+async fn entry(c: &Control, live: &BTreeSet<String>, device: PhoneDevice) -> ApiResult<Value> {
+    let mut sessions = decided_by::sessions_started_by(
+        &c.sessions.store,
+        &Client::Phone {
+            device_id: device.id.clone(),
+        },
+    )
+    .await?;
+    sessions.retain(|session| live.contains(session));
+    let mut entry = serde_json::to_value(device)?;
+    entry["sessions"] = json!(sessions);
+    Ok(entry)
 }
 
 #[derive(Deserialize)]
@@ -115,7 +149,10 @@ async fn revoke(
     Json(_): Json<Revoke>,
 ) -> ApiResult<Response> {
     Ok(match c.app.revoke_phone(id).await? {
-        Some(device) => Json(json!({ "device": device })).into_response(),
+        Some(device) => {
+            let live = live_sessions(&c).await?;
+            Json(json!({ "device": entry(&c, &live, device).await? })).into_response()
+        }
         None => refused(StatusCode::NOT_FOUND, "no phone has that id"),
     })
 }

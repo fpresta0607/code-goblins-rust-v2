@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
@@ -263,11 +263,12 @@ async fn session(State(control): State<Control>, Path(id): Path<String>) -> ApiR
 
 async fn start_session(
     State(control): State<Control>,
+    Extension(client): Extension<goblins_core::decided_by::Client>,
     Json(request): Json<SessionStartRequest>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"session":control.sessions.start(request).await?})),
+        Json(json!({"session":control.sessions.start_by(request, client).await?})),
     ))
 }
 

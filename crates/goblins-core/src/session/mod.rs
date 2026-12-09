@@ -121,6 +121,22 @@ impl SessionService {
 
     /// A durable enqueue. Scheduling is owned by tick, never by an HTTP retry.
     pub async fn start(&self, request: SessionStartRequest) -> Result<SessionRecord> {
+        self.begin(request, None).await
+    }
+
+    pub async fn start_by(
+        &self,
+        request: SessionStartRequest,
+        client: crate::decided_by::Client,
+    ) -> Result<SessionRecord> {
+        self.begin(request, Some(client)).await
+    }
+
+    async fn begin(
+        &self,
+        request: SessionStartRequest,
+        started_by: Option<crate::decided_by::Client>,
+    ) -> Result<SessionRecord> {
         let request = self.normalize_request(request)?;
         // Check required enforcement before accepting work; a missing boundary
         // cannot be silently downgraded to a monitoring-only reservation.
@@ -170,6 +186,7 @@ impl SessionService {
                 run: None,
                 record: record.clone(),
             },
+            started_by,
         )
         .await?;
         Ok(record)

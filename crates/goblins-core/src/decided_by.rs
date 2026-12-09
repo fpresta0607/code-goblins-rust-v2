@@ -9,7 +9,11 @@ pub(crate) const SCHEMA: Schema = Schema {
             subject TEXT NOT NULL,
             client TEXT NOT NULL CHECK(json_valid(client)),
             decided_at_ms INTEGER NOT NULL,
-            PRIMARY KEY(kind,subject));"],
+            PRIMARY KEY(kind,subject));",
+        "CREATE TABLE IF NOT EXISTS started_by_v1(
+            session_id TEXT PRIMARY KEY,
+            client TEXT NOT NULL CHECK(json_valid(client)),
+            started_at_ms INTEGER NOT NULL);"],
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +87,35 @@ pub async fn recorded(
         .call(move |db, _| {
             let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
             read(db, decision, &keys)
+        })
+        .await
+}
+
+pub(crate) fn record_start(
+    db: &Connection,
+    session_id: &str,
+    client: &Client,
+    now: i64,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO started_by_v1(session_id,client,started_at_ms) VALUES(?1,?2,?3)
+         ON CONFLICT(session_id) DO NOTHING",
+        params![session_id, serde_json::to_string(client)?, now],
+    )?;
+    Ok(())
+}
+
+pub async fn sessions_started_by(store: &StateStore, client: &Client) -> Result<Vec<String>> {
+    let client = serde_json::to_string(client)?;
+    store
+        .call(move |db, _| {
+            Ok(db
+                .prepare(
+                    "SELECT session_id FROM started_by_v1 WHERE client=?1
+                     ORDER BY started_at_ms,session_id",
+                )?
+                .query_map([client], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await
 }

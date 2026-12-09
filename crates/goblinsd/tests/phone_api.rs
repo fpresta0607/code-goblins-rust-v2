@@ -1837,3 +1837,40 @@ async fn a_phone_has_a_terminal_ticket_budget_of_its_own() {
     assert_eq!(desktop, StatusCode::OK, "{desktop_ticket}");
     f.application.phone.stop().await;
 }
+
+#[tokio::test]
+async fn a_phone_entry_lists_the_running_sessions_that_phone_started() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let other = f.pair_phone("Tablet").await;
+
+    let from_phone = f.start_shell("from-phone", Some(&phone)).await;
+    let from_other = f.start_shell("from-tablet", Some(&other)).await;
+    let from_desk = f.start_shell("from-desk", None).await;
+    let (_, listed) = f.owner("GET", "/v2/phone", None).await;
+    let entry = listed["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["id"] == phone.id)
+        .unwrap()
+        .clone();
+    let (revoked, reply) = f
+        .owner(
+            "POST",
+            &format!("/v2/phone/devices/{}/revoke", phone.id),
+            Some(json!({})),
+        )
+        .await;
+    let (_, still) = f.owner("GET", "/v2/sessions/from-phone", None).await;
+
+    assert_eq!(from_phone, StatusCode::ACCEPTED);
+    assert_eq!(from_other, StatusCode::ACCEPTED);
+    assert_eq!(from_desk, StatusCode::ACCEPTED);
+    assert_eq!(entry["sessions"], json!(["from-phone"]));
+    assert_eq!(revoked, StatusCode::OK);
+    assert_eq!(reply["device"]["sessions"], json!(["from-phone"]));
+    assert_eq!(still["session"]["launch_state"], "running");
+    f.application.phone.stop().await;
+}
