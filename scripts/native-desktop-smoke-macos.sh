@@ -69,6 +69,38 @@ system_events_titles() {
     -e 'end run' "$pid" 2>&1
 }
 
+menu_bar_titles() {
+  bounded 10 osascript \
+    -e 'on run argv' \
+    -e 'tell application "System Events" to set found to name of every menu bar item of menu bar 1 of (first process whose unix id is (item 1 of argv as integer))' \
+    -e "set AppleScript's text item delimiters to linefeed" \
+    -e 'return found as text' \
+    -e 'end run' "$pid" 2>&1
+}
+
+menu_item_titles() {
+  bounded 10 osascript \
+    -e 'on run argv' \
+    -e 'tell application "System Events" to set found to name of every menu item of menu 1 of menu bar item (item 2 of argv) of menu bar 1 of (first process whose unix id is (item 1 of argv as integer))' \
+    -e "set AppleScript's text item delimiters to linefeed" \
+    -e 'return found as text' \
+    -e 'end run' "$pid" "$1" 2>&1
+}
+
+check_edit_menu() {
+  local titles items wanted
+  if ! titles="$(menu_bar_titles)"; then
+    fail "System Events did not list the app's menu bar ($titles), so the Edit menu cannot be checked; the macos-15 runner lets System Events read it, so this is a failure and never a skip"
+  fi
+  say "The menu bar holds: $(tr '\n' '|' <<<"$titles")"
+  if ! grep -qx 'Edit' <<<"$titles"; then fail "the menu bar has no Edit menu, so Cmd X, C, V, A and Z do nothing in the page"; fi
+  if ! items="$(menu_item_titles Edit)"; then fail "System Events listed the menu bar but not the items of its Edit menu: $items"; fi
+  for wanted in Undo Redo Cut Copy Paste 'Select All'; do
+    if ! grep -qx -- "$wanted" <<<"$items"; then fail "the Edit menu has no $wanted item; it holds: $(tr '\n' '|' <<<"$items")"; fi
+  done
+  say "The Edit menu holds Undo, Redo, Cut, Copy, Paste and Select All."
+}
+
 picture_size_and_colours() {
   sips -s format bmp "$1" --out "$root/goblins-macos-window.bmp" >/dev/null
   python3 - "$root/goblins-macos-window.bmp" <<'PYTHON'
@@ -171,6 +203,10 @@ if assessment="$(spctl --assess --type execute -vv "$app" 2>&1)"; then status=0;
 say "spctl --assess exited $status and printed:"
 printf '%s\n' "$assessment" | sed 's/^/  spctl: /'
 if [ "$status" -eq 0 ]; then say "Gatekeeper: accepted."; else say "Gatekeeper: not accepted, as expected for a build without a Developer ID and notarisation."; fi
+if ! usage="$(plutil -extract NSMicrophoneUsageDescription raw -o - "$app/Contents/Info.plist" 2>&1)" || [ -z "$usage" ]; then
+  fail "the app's Info.plist carries no NSMicrophoneUsageDescription, so macOS would refuse dictation the microphone: $usage"
+fi
+say "Info.plist asks for the microphone with: $usage"
 
 home="$(cd "$HOME" && pwd -P)"
 if [ -n "${GOBLINS_HC+set}" ]; then say "GOBLINS_HC is set here; the app is started without it."; else say "GOBLINS_HC is not set."; fi
@@ -191,6 +227,7 @@ env -u GOBLINS_HC GOBLINS_STATE_DIR="$state" "$app/Contents/MacOS/goblins-deskto
 pid="$!"
 say "Started the app as pid $pid with the state folder $state."
 capture_window '^Code Goblins \| Herdr Core [0-9.]+ is not installed$' "$picture"
+check_edit_menu
 
 kill -TERM "$pid"
 deadline="$((SECONDS + 30))"

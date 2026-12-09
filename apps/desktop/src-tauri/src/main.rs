@@ -2,14 +2,17 @@
 //! in goblinsd. A window close is not an engine shutdown.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod connection;
+mod edit_menu;
 #[cfg(unix)]
 #[path = "engine_unix.rs"]
 mod engine;
 #[cfg(windows)]
 #[path = "engine_windows.rs"]
 mod engine;
+mod link;
 #[cfg(windows)]
 mod native_windows;
+mod permission;
 #[cfg(unix)]
 mod record;
 #[cfg(any(windows, test))]
@@ -26,21 +29,26 @@ mod wsl;
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
 };
 use tauri::{
-    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     menu::{MenuBuilder, SubmenuBuilder},
     tray::TrayIconBuilder,
-    webview::{NewWindowResponse, PageLoadEvent},
+    webview::NewWindowResponse,
 };
+#[cfg(target_os = "linux")]
+use webkit2gtk::{SettingsExt, WebViewExt};
+
+use crate::connection::Navigation;
 
 struct Shell {
     engine: Arc<engine::Engine>,
     origin: Arc<Mutex<Option<Url>>>,
+    opening: Arc<Mutex<Option<Url>>>,
     busy: Arc<AtomicBool>,
 }
 
@@ -61,6 +69,7 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
     }
     let engine = shell.engine.clone();
     let origin = shell.origin.clone();
+    let opening = shell.opening.clone();
     let app = app.clone();
     thread::spawn(move || {
         let stepping = app.clone();
@@ -95,6 +104,9 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
                         )
                     }
                 };
+                if let Ok(mut pending) = opening.lock() {
+                    pending.clone_from(&url);
+                }
                 if let Ok(mut allowed) = origin.lock() {
                     *allowed = url;
                 }
@@ -189,10 +201,16 @@ fn main() {
             .map_err(|error| std::io::Error::other(error.to_string()))?;
             let engine = Arc::new(engine);
             let origin = Arc::new(Mutex::new(None));
+            let opening = Arc::new(Mutex::new(None));
             let navigation = origin.clone();
+            let engine_origin = origin.clone();
+            let loaded_origin = origin.clone();
+            let shell_opening = opening.clone();
+            let proving = engine.clone();
             app.manage(Shell {
                 engine: engine.clone(),
                 origin,
+                opening,
                 busy: Arc::new(AtomicBool::new(false)),
             });
             let workshop = SubmenuBuilder::new(app, "Workshop")
@@ -201,7 +219,11 @@ fn main() {
                 .separator()
                 .text("quit", engine::QUIT_LABEL)
                 .build()?;
-            app.set_menu(MenuBuilder::new(app).item(&workshop).build()?)?;
+            let mut menu_bar = MenuBuilder::new(app).item(&workshop);
+            if edit_menu::IS_SHOWN {
+                menu_bar = menu_bar.item(&edit_menu::build(app)?);
+            }
+            app.set_menu(menu_bar.build()?)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
                 .text("quit", "Quit desktop")
@@ -215,47 +237,86 @@ fn main() {
                     .build(app);
             }
             let retry = app.handle().clone();
-            let current_page: Arc<Mutex<Option<Url>>> = Arc::new(Mutex::new(None));
-            let loaded_page = current_page.clone();
+            let leaving = app.handle().clone();
+            let shown: Arc<OnceLock<WebviewWindow>> = Arc::new(OnceLock::new());
+            let navigating = shown.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(680.0, 480.0)
                 .on_navigation(move |url| {
-                    if connection::is_retry(url) {
-                        if current_page
-                            .lock()
-                            .ok()
-                            .is_some_and(|current| connection::is_press(url, current.as_ref()))
-                        {
-                            refresh(&retry, true);
-                        }
-                        return false;
-                    }
-                    let Ok(origin) = navigation.lock() else {
+                    let live = navigating.get().and_then(|window| window.url().ok());
+                    let connected = navigation.lock().ok().and_then(|origin| origin.clone());
+                    let Ok(mut pending) = shell_opening.lock() else {
                         return false;
                     };
-                    if connection::is_launch_again(url, origin.as_ref()) {
-                        drop(origin);
-                        refresh(&retry, false);
-                        return false;
+                    let decided = connection::navigation(
+                        url,
+                        live.as_ref(),
+                        pending.as_ref(),
+                        connected.as_ref(),
+                    );
+                    if decided == Navigation::Load && pending.as_ref() == Some(url) {
+                        *pending = None;
                     }
-                    connection::allowed_navigation(url, origin.as_ref())
+                    drop(pending);
+                    match decided {
+                        Navigation::Load => true,
+                        Navigation::Press => {
+                            refresh(&retry, true);
+                            false
+                        }
+                        Navigation::Reconnect => {
+                            refresh(&retry, false);
+                            false
+                        }
+                        Navigation::Refuse => {
+                            if let Some(address) =
+                                link::BrowserAddress::requested(url, link::Request::Navigation)
+                            {
+                                address.open();
+                            }
+                            false
+                        }
+                    }
                 })
-                .on_page_load(move |_, payload| {
-                    if payload.event() == PageLoadEvent::Started
-                        && let Ok(mut current) = loaded_page.lock()
+                .on_page_load(move |window, _| {
+                    let connected = loaded_origin.lock().ok().and_then(|origin| origin.clone());
+                    if !connection::is_kept_page(window.url().ok().as_ref(), connected.as_ref()) {
+                        let _ = window.navigate(connection::offline());
+                        refresh(&leaving, false);
+                    }
+                })
+                .on_new_window(|url, _| {
+                    if let Some(address) =
+                        link::BrowserAddress::requested(&url, link::Request::NewWindow)
                     {
-                        *current = Some(payload.url().clone());
+                        address.open();
                     }
+                    NewWindowResponse::Deny
                 })
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_permission_request(move |webview, kind| {
+                    let connected = engine_origin.lock().ok().and_then(|engine| engine.clone());
+                    permission::answer_from_webview(
+                        kind,
+                        webview.url(),
+                        connected.as_ref(),
+                        |page| proving.proves(page),
+                    )
+                })
                 .build()?;
+            let _ = shown.set(window.clone());
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {
                 engine.set_owner(handle.0 as isize);
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            window.with_webview(|webview| {
+                if let Some(settings) = WebViewExt::settings(&webview.inner()) {
+                    settings.set_enable_media_stream(true);
+                }
+            })?;
+            #[cfg(target_os = "macos")]
             let _ = window;
             refresh(app.handle(), false);
             Ok(())

@@ -69,3 +69,6 @@ Original Goblins is the default pack. Pixel Workshop is an optional built-in pre
 `src/gallery/sample-page.jpg` is an 800x500 JPEG of a made-up Atlas sign-in page, rendered for this repository from inline HTML with the Playwright Chromium the tests already use.
 The gallery paints it as the page in the Browser tile's states, and `tests/fixture-controller.mjs` sends it as the fixture's frames.
 It is covered by the repository's license and holds no third-party artwork.
+`src/gallery/sample-site.jpg` is a 640x400 JPEG of a made-up bakery site with invented names, drawn for this repository on December 9, 2026 from inline HTML and captured with the same Chromium.
+The gallery shows it as a running site's picture on its card, and `tests/fixture-controller.mjs` serves it from the sites picture route.
+It is covered by the repository's license and holds no third-party artwork.

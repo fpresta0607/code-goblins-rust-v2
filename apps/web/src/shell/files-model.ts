@@ -60,6 +60,13 @@ export function baseName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+export function projectFile(cwd: string, path: string): string | null {
+  const root = cwd.endsWith("/") ? cwd : `${cwd}/`;
+  if (!path.startsWith(root)) return null;
+  const inside = path.slice(root.length);
+  return inside.includes("\\") || inside.split("/").some((segment) => segment === "" || segment === "." || segment === "..") ? null : inside;
+}
+
 export function folderOf(path: string): string {
   const slash = path.lastIndexOf("/");
   return slash < 0 ? "" : path.slice(0, slash);

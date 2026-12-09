@@ -644,6 +644,26 @@ fn insert_record(
     })
 }
 
+const LANDED_ONLY_BY_LAND: &str = "a landing is decided only by landing the task with goblins_land, which records the decision with its merge train entry";
+
+pub(crate) fn record_landing(
+    db: &Connection,
+    request: &DecisionRequest,
+    task_id: &str,
+    now: i64,
+) -> Result<i64, AwayError> {
+    request.validate()?;
+    let stretch = read_switch(db)?.ceo_may_decide()?.clone();
+    Ok(record_once(
+        db,
+        &stretch,
+        &request.id,
+        request.decided(Some(task_id.into())),
+        now,
+    )?
+    .seq)
+}
+
 fn record_once(
     db: &Connection,
     stretch: &Stretch,
@@ -921,6 +941,9 @@ impl Away {
 
     pub async fn decide(&self, request: DecisionRequest) -> Result<StoredRecord, AwayError> {
         request.validate()?;
+        if matches!(request.subject, Subject::Landing { .. }) {
+            return Err(AwayError::Invalid(LANDED_ONLY_BY_LAND.into()));
+        }
         self.run(move |db, clock| {
             let tx = db.transaction()?;
             let stretch = read_switch(&tx)?.ceo_may_decide()?.clone();
@@ -953,6 +976,9 @@ impl Away {
                 Subject::Proposal { proposal_id } => {
                     decide_proposal(&tx, &stretch, &request, proposal_id, now)?;
                     None
+                }
+                Subject::Landing { .. } => {
+                    return Err(AwayError::Invalid(LANDED_ONLY_BY_LAND.into()));
                 }
             };
             let stored = record_once(&tx, &stretch, &request.id, request.decided(task_id), now)?;

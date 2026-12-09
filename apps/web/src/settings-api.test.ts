@@ -330,6 +330,23 @@ for (const { name, report } of REFUSED_QUEST_CHECKS) {
   });
 }
 
+test("the product test, security review and adversarial test stages of a deep or critical quest are read", () => {
+  const kinds = ["product_test", "security_review", "adversarial_test"];
+  const stages = kinds.map((kind, index) => ({ ...PLAN_STAGE, step_id: kind, kind, depends_on: kinds.slice(0, index).slice(-1) }));
+  assert.deepEqual(
+    questChecksSchema.parse(stagesOf(stages)).stages.map((stage) => stage.kind),
+    kinds,
+  );
+});
+
+test("a product test's attachments reach the screen by name and digest, and a digest that is not one is refused", () => {
+  const attachments = [{ name: "fixture output", sha256: "a".repeat(64) }];
+  const tested = { id: "review:product-test", name: "Product test", result: "passed", ran_by: { kind: "goblin", step_id: "test" }, evidence: { receipt_id: "verify-1", findings: [], attachments } };
+  assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [tested] }])).stages[0].checks[0], tested);
+  const forged = { ...tested, evidence: { ...tested.evidence, attachments: [{ name: "fixture output", sha256: "fixture ok" }] } };
+  assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [forged] }])).success, false);
+});
+
 test("a check that has not run carries no commit and no evidence to the screen", () => {
   const notRun = { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "engine" }, commit: questFixtures.QUEST_COMMIT, evidence: { receipt_id: "stale", findings: [] } };
   assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [notRun] }])).stages[0].checks, [
@@ -575,6 +592,15 @@ for (const [name, broken] of [
     assert.equal(awayReportSchema.safeParse(broken).success, false);
   });
 }
+
+test("a landing the CEO decided while Away is read as a decision for the owner", () => {
+  const landing = { ...ENGINE_DECISION(8, { kind: "landing", task_id: "login-fix" }, "login-fix"), record: { ...ENGINE_DECISION(8, null, null).record, options: ["land", "leave it for the owner"], decided: "land", subject: { kind: "landing", task_id: "login-fix" }, task_id: "login-fix" } };
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, decided_for_owner: [landing] });
+  assert.deepEqual(
+    report.decided_for_owner.map((decision) => [decision.record.subject.kind, decision.record.decided, decision.record.task_id]),
+    [["landing", "land", "login-fix"]],
+  );
+});
 
 test("a decision the engine reports as already changed keeps what it was changed to, and one without the field reads as unchanged", () => {
   const changed = { ...ENGINE_DECISION(4, { kind: "choice" }, null), changed_to: "Use v1 instead" };

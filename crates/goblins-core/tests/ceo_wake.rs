@@ -857,6 +857,37 @@ async fn a_plan_node_that_could_not_be_started_wakes_the_ceo() {
 }
 
 #[tokio::test]
+async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.task("notes", "ready");
+    f.task("merge", "ready");
+    f.sql()
+        .execute_batch(&format!(
+            "INSERT INTO merge_train_ends_v1(entry_id,task_id,project_id,state,reason) VALUES
+                ('land-notes','notes','{PROJECT}','landed',NULL),
+                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed')"
+        ))
+        .unwrap();
+
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    for line in [
+        r#"- Task notes "Title of notes" in project source landed: its pull request merged on the verified head. Its worktree is cleaned up while Away is off."#,
+        r#"- Task merge "Title of merge" in project source has a landing outcome that could not be confirmed: "the merge outcome could not be confirmed". Nothing is retried, and its project's merge train holds until the owner inspects and removes the entry."#,
+    ] {
+        assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
+    }
+}
+
+#[tokio::test]
 async fn a_goblins_question_to_the_owner_wakes_the_ceo_once() {
     let f = Fixture::started().await;
     f.tick().await;

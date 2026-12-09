@@ -59,7 +59,7 @@ use std::{
 use tokio::{process::Command, sync::Mutex};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunGate {
     pub id: String,

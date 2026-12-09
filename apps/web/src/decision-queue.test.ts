@@ -158,7 +158,14 @@ test("a prompt splits into the question, short notes and its evidence", () => {
   const copy = questionCopy(["## Fix the race now, or ship?", "", "- The test fails 1 run in 12.", "- **Fixing it holds the release.**", "```goblin-ui", chart, "```"].join("\n"));
   assert.equal(copy.question, "Fix the race now, or ship?");
   assert.deepEqual(copy.notes, [{ text: "The test fails 1 run in 12." }, { text: "Fixing it holds the release.", isStrong: true }]);
-  assert.deepEqual(copy.evidence.map((widget) => widget.title), ["Evidence"]);
+  assert.deepEqual(copy.evidence, [{ kind: "widget", widget: JSON.parse(chart) }]);
+});
+
+test("a question's evidence keeps its components and unreadable parts in the order they were written", () => {
+  const surface = '{"version":"v0.9.1","createSurface":{"surfaceId":"s","catalogId":"https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json"}}';
+  const drawing = JSON.stringify({ version: 1, kind: "drawing", title: "Sketch", strokes: [{ tone: "accent", points: [{ x: 0, y: 0 }, { x: 100, y: 100 }] }] });
+  const prompt = ["Which layout?", "```a2ui", surface, "```", "```goblin-ui", "<svg onload=alert(1)>", "```", "```goblin-ui", drawing, "```"].join("\n");
+  assert.deepEqual(questionCopy(prompt).evidence, [{ kind: "a2ui", raw: surface }, { kind: "invalid" }, { kind: "widget", widget: JSON.parse(drawing) }]);
 });
 
 test("a one-line prompt has no notes and no evidence", () => {
