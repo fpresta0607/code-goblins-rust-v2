@@ -143,7 +143,7 @@ try {
   await expect(pip.locator("[data-feature='message-foot']"), "a turn that still runs has no foot").toHaveCount(0);
   await resetClipboard();
   await ceoFoot.getByRole("button", { name: "Copy", exact: true }).click();
-  await expectCopied(/^The workshop is open\.$/, "Copy on a finished message copies its words and says so");
+  await expectCopied(/^The workshop is open\.$/, "Copy on a finished message copies its words and says so", ceo.getByText("The workshop is open.", { exact: true }));
 
   await pip.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
@@ -186,7 +186,7 @@ try {
   await expect(pipFoot.getByRole("img", { name: "Pip", exact: true })).toBeVisible();
   await resetClipboard();
   await pipFoot.getByRole("button", { name: "Copy", exact: true }).click();
-  await expectCopied(/^The refresh timer starts after the token has expired\.$/, "a goblin's finished message is copied the same way");
+  await expectCopied(/^The refresh timer starts after the token has expired\.$/, "a goblin's finished message is copied the same way, not the terminal's selection", pip.getByText("The refresh timer starts after the token has expired.", { exact: true }));
 
   assert.deepEqual(errors, []);
   console.log(`Copy browser check passed in ${engine} against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, and Copy on a finished message copies its words, with one quiet line that leaves on its own in both themes and with reduced motion, inside the release itself so a later refused write does not matter, and a copy the browser refuses says Not copied; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.`);

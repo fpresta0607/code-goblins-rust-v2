@@ -14,6 +14,7 @@ function copyInsideTheRelease(text: string): boolean {
     if (!event.clipboardData) return;
     event.clipboardData.setData("text/plain", text);
     event.preventDefault();
+    event.stopImmediatePropagation();
     isWritten = true;
   };
   document.addEventListener("copy", write, true);
