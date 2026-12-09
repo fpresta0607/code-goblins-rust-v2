@@ -117,6 +117,10 @@ pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
     is_engine_page(url, connected)
 }
 
+pub fn is_kept_page(live: Option<&Url>, connected: Option<&Url>) -> bool {
+    live.is_some_and(|live| allowed_navigation(live, connected))
+}
+
 pub fn is_engine_page(url: &Url, connected: Option<&Url>) -> bool {
     connected.is_some_and(|base| url.scheme() == "http" && url.origin() == base.origin())
 }
@@ -370,6 +374,30 @@ mod tests {
             navigation(&opening, Some(&packaged), Some(&opening), None),
             Navigation::Refuse
         );
+    }
+
+    #[test]
+    fn a_page_the_window_shows_is_kept_only_when_it_is_the_engines_or_the_packaged_page() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let page = |address: &str| Url::parse(address).unwrap();
+        for (live, connected, expected) in [
+            (Some(home.join("#shell").unwrap()), Some(&home), true),
+            (Some(reloaded(offline_at("setup-plan"))), Some(&home), true),
+            (Some(offline()), None, true),
+            (Some(home.join("#shell").unwrap()), None, false),
+            (Some(page("http://127.0.0.1:4730/")), Some(&home), false),
+            (Some(page("https://example.com/")), Some(&home), false),
+            (
+                Some(page("http://name@127.0.0.1:4729/")),
+                Some(&home),
+                false,
+            ),
+            (Some(offline().join("other").unwrap()), Some(&home), false),
+            (Some(page("about:blank")), Some(&home), false),
+            (None, Some(&home), false),
+        ] {
+            assert_eq!(is_kept_page(live.as_ref(), connected), expected, "{live:?}");
+        }
     }
 
     #[test]

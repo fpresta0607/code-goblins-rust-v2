@@ -204,6 +204,7 @@ fn main() {
             let opening = Arc::new(Mutex::new(None));
             let navigation = origin.clone();
             let engine_origin = origin.clone();
+            let loaded_origin = origin.clone();
             let shell_opening = opening.clone();
             let proving = engine.clone();
             app.manage(Shell {
@@ -236,6 +237,7 @@ fn main() {
                     .build(app);
             }
             let retry = app.handle().clone();
+            let leaving = app.handle().clone();
             let shown: Arc<OnceLock<WebviewWindow>> = Arc::new(OnceLock::new());
             let navigating = shown.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
@@ -276,6 +278,13 @@ fn main() {
                             }
                             false
                         }
+                    }
+                })
+                .on_page_load(move |window, _| {
+                    let connected = loaded_origin.lock().ok().and_then(|origin| origin.clone());
+                    if !connection::is_kept_page(window.url().ok().as_ref(), connected.as_ref()) {
+                        let _ = window.navigate(connection::offline());
+                        refresh(&leaving, false);
                     }
                 })
                 .on_new_window(|url, _| {
