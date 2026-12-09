@@ -124,7 +124,6 @@
     "apps/web/src/ui/panel-body.tsx": 1,
     "apps/web/src/ui/pick.tsx": 1,
     "apps/web/src/ui/pips.tsx": 1,
-    "apps/web/src/ui/playbook-view.ts": 1,
     "apps/web/src/ui/provider-name.ts": 2,
     "apps/web/src/ui/remove-button.tsx": 1,
     "apps/web/src/ui/secret-field.tsx": 3,

@@ -7,6 +7,7 @@ import {
   type Session,
 } from "./client";
 import { consumeJournalSse } from "./agui-observation";
+import { planGraphSchema, type PlanGraph } from "./plan-graph";
 import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
 
 export interface SshProfile {
@@ -128,7 +129,7 @@ export interface PortfolioSpec {
   not_before_ms?: number;
   deadline_ms?: number;
   repeat?: { runs: number; interval_seconds: number };
-  nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+  nodes: { id: string; priority?: number; depends_on?: string[]; follows?: string; task: Omit<TaskRequest, "id"> }[];
   questions?: unknown;
 }
 const proposalAnswerFields = {
@@ -156,6 +157,13 @@ export interface PortfolioProposal {
   chat_id: string;
   created_at_ms: number;
   spec: PortfolioSpec;
+  revision?: number;
+}
+export type ShownProposal = { proposal: PortfolioProposal; graph: PlanGraph | null };
+const savedPlaybookSchema = z.object({ playbook: z.object({ id: z.string().min(1), title: z.string().min(1) }) });
+function shownProposal(value: unknown): ShownProposal {
+  const { graph } = object(value);
+  return { proposal: record<PortfolioProposal>(value, "proposal"), graph: graph === undefined ? null : checked(planGraphSchema, graph) };
 }
 export interface MobileDevice {
   id: string;
@@ -553,10 +561,18 @@ export function createWorkspaceClient(token: string) {
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
       checked(z.object({ proposals: z.array(proposalSummarySchema) }), await request("/portfolio/proposals", undefined, signal)).proposals,
-    approveProposal: async (id: string) =>
-      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, {})).proposal,
-    declineProposal: async (id: string, note: string | null) =>
-      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/decline`, note === null ? {} : { note })).proposal,
+    approveProposal: async (id: string, revision?: number) =>
+      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, revision === undefined ? {} : { revision })).proposal,
+    declineProposal: async (id: string, note: string | null, revision?: number) =>
+      checked(
+        z.object({ proposal: proposalAnswerSchema }),
+        await request(`/portfolio/proposals/${segment(id)}/decline`, { ...(note === null ? {} : { note }), ...(revision === undefined ? {} : { revision }) }),
+      ).proposal,
+    shownProposal: async (id: string) => shownProposal(await request(`/portfolio/proposals/${segment(id)}`)),
+    editProposalGraph: async (id: string, revision: number, graph: PlanGraph) =>
+      shownProposal(await request(`/portfolio/proposals/${segment(id)}/graph`, { revision, graph })),
+    savePlaybook: async (name: string, proposalId: string, revision: number) =>
+      checked(savedPlaybookSchema, await request("/playbooks", { name, proposal_id: proposalId, revision })).playbook,
     reviseProposal: async (id: string, input: ReviseInput) =>
       checked(reviseReplySchema, await request(`/portfolio/proposals/${segment(id)}/revise`, reviseInputSchema.parse(input))).proposal,
     portfolioProposal: async (id: string) =>

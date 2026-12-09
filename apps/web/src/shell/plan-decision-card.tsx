@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { projectOfChat } from "../chat-session";
 import type { Decision } from "../decision-queue";
 import { FIELD_PANE } from "../dictation";
+import { CHANGED_AND_READ_AGAIN, isSameGraph, PLAYBOOK_NAME_MAX_BYTES, type PlanGraph } from "../plan-graph";
 import {
   isAnsweredOnly,
   isTooLong,
@@ -25,12 +26,15 @@ import {
 } from "../plan-notes";
 import { CardPager } from "../ui/cards/card-pager";
 import type { PlanAnswer } from "../ui/cards/plan-answer-line";
+import { PlanEditor } from "../ui/cards/plan-editor";
 import { PlanQuestion } from "../ui/cards/plan-question";
 import { PlanReview } from "../ui/cards/plan-review";
 import { PlanStage } from "../ui/cards/plan-stage";
 import { PlanText } from "../ui/cards/plan-text";
 import { StageGraph } from "../ui/stage-graph";
 import { stageLayers } from "../ui/stage-layers";
+import { TextButton } from "../ui/text-button";
+import { TextField } from "../ui/text-field";
 import { errorMessage } from "../use-polled";
 import { DECLINE_NOTE_MAX_BYTES, type PortfolioProposal } from "../workspace-api";
 import { Artifact } from "./artifact";
@@ -56,7 +60,15 @@ const anchorKey = (anchor: NoteAnchor) => {
 export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardProps) {
   const { api, decisions, crewSources, ceoChat, projects, dictation } = useShell();
   const { proposal: summaryRow } = decision;
-  const [plan, setPlan] = useState<{ proposal: PortfolioProposal; questions: readonly Question[] } | null>(null);
+  const [plan, setPlan] = useState<{ proposal: PortfolioProposal; graph: PlanGraph | null; questions: readonly Question[] } | null>(null);
+  const [readCount, setReadCount] = useState(0);
+  const [wasReadAgain, setWasReadAgain] = useState(false);
+  const { editDrafts } = decisions;
+  const [editing, setEditing] = useState<PlanGraph | null>(() => editDrafts.get(decision.id)?.graph ?? null);
+  const [playbookName, setPlaybookName] = useState<string | null>(() => editDrafts.get(decision.id)?.playbookName ?? null);
+  const [savedAs, setSavedAs] = useState("");
+  const [namingReturn, setNamingReturn] = useState(0);
+  const savePlaybookRef = useRef<HTMLButtonElement>(null);
   const [loadError, setLoadError] = useState("");
   const { reviewDrafts } = decisions;
   const [draftKey] = useState(() => `${decision.id}:${summaryRow.revision}`);
@@ -84,11 +96,14 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   useEffect(() => {
     let isCurrent = true;
     api
-      .portfolioProposal(summaryRow.id)
-      .then((loaded) => ({ proposal: loaded, questions: planQuestions(loaded.spec.questions, loaded.spec.nodes.map((node) => node.id)) }))
+      .shownProposal(summaryRow.id)
+      .then(({ proposal: loaded, graph }) => ({ proposal: loaded, graph, questions: planQuestions(loaded.spec.questions, loaded.spec.nodes.map((node) => node.id)) }))
       .then(
         (loaded) => {
-          if (isCurrent) setPlan(loaded);
+          if (!isCurrent) return;
+          const { revision } = loaded.proposal;
+          setPlan(loaded);
+          if (revision !== undefined) setReview((current) => (current.notes.length > 0 || current.revision === revision ? current : { ...current, revision }));
         },
         (error: unknown) => {
           if (isCurrent) setLoadError(errorMessage(error));
@@ -97,11 +112,15 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
     return () => {
       isCurrent = false;
     };
-  }, [api, summaryRow.id]);
+  }, [api, summaryRow.id, readCount]);
 
   useEffect(() => {
     if (fieldRequest > 0) fieldRef.current?.focus();
   }, [fieldRequest]);
+
+  useEffect(() => {
+    if (namingReturn > 0) savePlaybookRef.current?.focus();
+  }, [namingReturn]);
 
   useEffect(() => {
     if (returnRequest > 0) markOriginRef.current?.focus();
@@ -110,6 +129,10 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   useEffect(() => {
     reviewDrafts.set(draftKey, review);
   }, [reviewDrafts, draftKey, review]);
+
+  useEffect(() => {
+    editDrafts.set(decision.id, { graph: editing, playbookName });
+  }, [editDrafts, decision.id, editing, playbookName]);
 
   const proposal = plan?.proposal ?? null;
   const questions = plan?.questions ?? [];
@@ -129,8 +152,13 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   const proposer = summary.persona === "ceo" ? "CEO" : "goblin";
   const answer: PlanAnswer | undefined =
     summaryRow.state === "pending" ? undefined : summaryRow.state === "revising" ? { state: "revising", proposer } : { state: summaryRow.state, note: summaryRow.note };
-  const boundary = notesBoundary(shownRevision, summaryRow.revision, refusal);
+  const reportedRevision = shownRevision !== undefined && summaryRow.revision !== undefined && summaryRow.revision < shownRevision ? shownRevision : summaryRow.revision;
+  const boundary = notesBoundary(shownRevision, reportedRevision, refusal);
   const canPick = !answer && boundary === null && proposal !== null;
+  const graph = plan?.graph ?? null;
+  const canSavePlaybook = canPick && graph !== null;
+  const canEdit = canSavePlaybook && notes.length === 0 && !proposal.spec.nodes.some((node) => node.follows !== undefined);
+  const status = wasReadAgain ? CHANGED_AND_READ_AGAIN : savedAs ? `Saved as ${savedAs}` : "";
   const marks = planMarks(notes, canPick ? (pending?.anchor ?? null) : null, focusedId);
   const marksWhere = (isHere: (anchor: NoteAnchor) => boolean): PlanMark[] => marks.filter((mark) => isHere(mark.anchor));
   const isDeclineTooLong = declineNote !== null && isTooLong(declineNote.trim(), DECLINE_NOTE_MAX_BYTES);
@@ -170,6 +198,70 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
     const outcome = await decisions.revisePlan(decision.id, summaryRow, shownRevision, notes);
     if (outcome === "unserved" || outcome === "changed") setReview((current) => ({ ...current, refusal: outcome }));
   };
+  const readAgain = () => {
+    setEditing(null);
+    setPlaybookName(null);
+    setSavedAs("");
+    if (notes.length > 0) {
+      setReview((current) => ({ ...current, refusal: "changed" }));
+      return;
+    }
+    setWasReadAgain(true);
+    setReadCount((count) => count + 1);
+  };
+  const closeNaming = () => {
+    setPlaybookName(null);
+    decisions.clearFailure();
+    setNamingReturn((count) => count + 1);
+  };
+  const saveEdit = async () => {
+    if (!editing || shownRevision === undefined) return;
+    const outcome = await decisions.editPlan(decision.id, summaryRow, shownRevision, editing);
+    if (outcome === "changed") readAgain();
+    if (outcome === null || outcome === "changed") return;
+    const { proposal: edited } = outcome;
+    setPlan({ ...outcome, questions: planQuestions(edited.spec.questions, edited.spec.nodes.map((node) => node.id)) });
+    setReview((current) => ({ ...current, revision: edited.revision ?? current.revision }));
+    setEditing(null);
+    setWasReadAgain(false);
+  };
+  const savePlaybook = async () => {
+    if (playbookName === null || !playbookName.trim() || shownRevision === undefined) return;
+    const outcome = await decisions.savePlaybook(decision.id, summaryRow, shownRevision, playbookName);
+    if (outcome === "changed") readAgain();
+    if (outcome === null || outcome === "changed") return;
+    setSavedAs(outcome.title);
+    setWasReadAgain(false);
+    setPlaybookName(null);
+    setNamingReturn((count) => count + 1);
+  };
+  const answerAtRevision = async (sent: Promise<unknown>) => {
+    if ((await sent) === "changed") readAgain();
+  };
+
+  if (editing && graph) {
+    return (
+      <div data-feature="plan-card" className="flex h-full min-h-0 flex-col">
+        <div className="min-h-0 flex-1">
+          <PlanEditor
+            title={summaryRow.title}
+            graph={editing}
+            storedStageIds={graph.stages.map((stage) => stage.id)}
+            projects={crewSources.projects}
+            isBusy={decisions.busyId !== null}
+            isChanged={!isSameGraph(editing, graph)}
+            failure={failure}
+            onChange={setEditing}
+            onCancel={() => {
+              setEditing(null);
+              decisions.clearFailure();
+            }}
+            onSave={() => void saveEdit()}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div data-feature="plan-card" className="flex h-full min-h-0 flex-col">
@@ -179,6 +271,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
         </div>
       )}
       {notice && <StatusLine tone="danger" text={notice} className="flex-none px-6 pt-2" />}
+      {status && <StatusLine text={status} className="flex-none px-6 pt-2" />}
       <div className="min-h-0 flex-1">
         <PlanReview
           persona={summary.persona}
@@ -188,6 +281,43 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
           document={
             <div ref={documentRef} className="grid gap-4">
               {!proposal && <StatusLine text={loadError || "Opening the plan"} tone={loadError ? "danger" : "muted"} />}
+              {canSavePlaybook && playbookName === null && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {canEdit && (
+                    <TextButton
+                      onClick={() => {
+                        setReview((current) => ({ ...current, pending: null, draft: "" }));
+                        setEditing(graph);
+                      }}
+                    >
+                      Edit
+                    </TextButton>
+                  )}
+                  <TextButton ref={savePlaybookRef} onClick={() => setPlaybookName("")}>
+                    Save playbook
+                  </TextButton>
+                </div>
+              )}
+              {canSavePlaybook && playbookName !== null && (
+                <div data-feature="plan-save" className="flex flex-wrap items-center gap-1">
+                  <div className="min-w-0 flex-1">
+                    <TextField
+                      icon="list"
+                      label="Playbook name"
+                      maxLength={PLAYBOOK_NAME_MAX_BYTES}
+                      autoFocus
+                      value={playbookName}
+                      onChange={setPlaybookName}
+                      onEnter={() => void savePlaybook()}
+                      onEscape={closeNaming}
+                    />
+                  </div>
+                  <TextButton onClick={closeNaming}>Cancel</TextButton>
+                  <TextButton disabled={decisions.busyId !== null || !playbookName.trim()} onClick={() => void savePlaybook()}>
+                    Save
+                  </TextButton>
+                </div>
+              )}
               {proposal && (
                 <StageGraph
                   rows={stageLayers(stages)}
@@ -310,10 +440,10 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
             note: declineNote,
             onNoteChange: setDeclineNote,
             onConfirm: () => {
-              if (declineNote !== null && !isDeclineTooLong) void decisions.declinePlan(decision.id, summaryRow, declineNote);
+              if (declineNote !== null && !isDeclineTooLong) void answerAtRevision(decisions.declinePlan(decision.id, summaryRow, declineNote, shownRevision));
             },
           }}
-          onApprove={() => void decisions.approvePlan(decision.id, summaryRow)}
+          onApprove={() => void answerAtRevision(decisions.approvePlan(decision.id, summaryRow, shownRevision))}
         />
       </div>
     </div>

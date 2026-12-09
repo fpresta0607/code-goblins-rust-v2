@@ -147,6 +147,26 @@ export function addRevisablePlan(fixture) {
   fixture.isServingRevisions = true;
 }
 
+export function addEditablePlan(fixture) {
+  proposePlan(fixture, addCeo(fixture).id);
+  fixture.proposals.at(-1).revision = 1;
+  fixture.isServingRevisions = true;
+  fixture.proposalGraphs.set("retry", {
+    rules: ["Keep the change small."],
+    stages: fixture.proposalSpecs.get("retry").nodes.map((node) => ({
+      id: node.id,
+      title: node.task.title,
+      role: node.id === "banner" ? "review" : "implement",
+      depends_on: node.depends_on ?? [],
+      project_id: node.task.project_id,
+      instruction: node.task.instruction,
+    })),
+  });
+  fixture.playbooks = [
+    { id: "bug-fix", title: "Bug fix", when_to_use: "Something is broken.", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }], is_builtin: true },
+  ];
+}
+
 const WORDMARK = readFileSync(new URL("../src/assets/roster/brand/code-goblins-wordmark.png", import.meta.url));
 const widget = (title, path, bytes) => `\`\`\`goblin-ui\n${JSON.stringify({ version: 1, kind: "image", title, path, sha256: createHash("sha256").update(bytes).digest("hex") })}\n\`\`\``;
 const LONG_PLAN_STAGES = [
@@ -1055,6 +1075,7 @@ const FIXTURE_STATES = {
     proposePlan(fixture, addCeo(fixture).id);
   },
   "reviewing-plan": addRevisablePlan,
+  "editing-plan": addEditablePlan,
   "reviewing-long-plan": addLongPlan,
   quests: (fixture) => {
     addCeo(fixture);

@@ -20,6 +20,7 @@ export type FixtureState =
   | "waiting-approval"
   | "waiting-plan"
   | "reviewing-plan"
+  | "editing-plan"
   | "reviewing-long-plan"
   | "quests"
   | "overlaps"
@@ -142,6 +143,8 @@ export type FeatureId =
   | "plan-notes"
   | "plan-numbers"
   | "plan-picture"
+  | "plan-edit"
+  | "plan-save"
   | "plan-questions"
   | "first-run"
   | `first-run-${FirstRunStep}`
@@ -434,6 +437,8 @@ export const FEATURES = {
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
   "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },
   "plan-picture": { name: "Point on a picture", mark: "plan-picture", state: "reviewing-plan", reach: inWaitingCard(press("Point on App icon", { within: "plan-card" })) },
+  "plan-edit": { name: "Plan editor", mark: "plan-edit", state: "editing-plan", reach: inWaitingCard(press("Edit", { within: "plan-card" })) },
+  "plan-save": { name: "Save a playbook", mark: "plan-save", state: "editing-plan", reach: inWaitingCard(press("Save playbook", { within: "plan-card" })) },
   "plan-questions": {
     name: "Long plan with questions",
     mark: "plan-questions",

@@ -2,11 +2,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
 import type { LandingNeed } from "./shell/merge-train-model";
+import { isChangedSinceShown, type PlanEditDraft, type PlanGraph } from "./plan-graph";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { errorMessage, usePolled } from "./use-polled";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
 
 const POLL_INTERVAL_MS = 2500;
+
+const orChanged = <Result>(sent: Promise<Result>): Promise<Result | "changed"> =>
+  sent.catch((error: unknown) => {
+    if (isChangedSinceShown(error)) return "changed" as const;
+    throw error;
+  });
 const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
 
 /** Everything waiting on the owner, read from the controller, and the calls
@@ -25,6 +32,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, la
   }, POLL_INTERVAL_MS);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
+  const [editDrafts] = useState(() => new Map<string, PlanEditDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
@@ -70,11 +78,18 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, la
     busyId,
     failure,
     reviewDrafts,
+    editDrafts,
+    clearFailure: () => setFailure(null),
     answerQuestion: (id: string, question: OwnerQuestion, decision: OwnerDecision) => answer(id, () => api.answerQuestion(question, decision)),
     decidePermission: (id: string, permission: AcpPermission, optionIndex: number | null) => answer(id, () => api.decideAcpPermission(permission, optionIndex)),
     decideApproval: (id: string, approval: Approval, isApproved: boolean) => answer(id, () => api.decideApproval(approval, isApproved)),
-    approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),
-    declinePlan: (id: string, proposal: PortfolioProposalSummary, note: string) => answer(id, () => api.declineProposal(proposal.id, note.trim() || null)),
+    approvePlan: (id: string, proposal: PortfolioProposalSummary, revision?: number) => answer(id, () => orChanged(api.approveProposal(proposal.id, revision))),
+    declinePlan: (id: string, proposal: PortfolioProposalSummary, note: string, revision?: number) =>
+      answer(id, () => orChanged(api.declineProposal(proposal.id, note.trim() || null, revision))),
+    editPlan: (id: string, proposal: PortfolioProposalSummary, revision: number, graph: PlanGraph) =>
+      answer(id, () => orChanged(api.editProposalGraph(proposal.id, revision, graph))),
+    savePlaybook: (id: string, proposal: PortfolioProposalSummary, revision: number, name: string) =>
+      answer(id, () => orChanged(api.savePlaybook(name.trim(), proposal.id, revision))),
     revisePlan: (id: string, proposal: PortfolioProposalSummary, revision: number, notes: readonly PlanNote[]) =>
       answer(id, async (): Promise<NotesRefusal | "sent"> => {
         const scope = `revise:${proposal.id}`;
