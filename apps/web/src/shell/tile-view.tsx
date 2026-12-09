@@ -1,6 +1,7 @@
 import { BrowserTile } from "./browser-tile";
 import { CommandCenterTile } from "./command-center-tile";
 import { ConnectionsTile } from "./connections-tile";
+import { CrewTile } from "./crew-tile";
 import { FilesTile } from "./files-tile";
 import { GitTile } from "./git-tile";
 import { GoblinTile } from "./goblin-tile";
@@ -18,6 +19,8 @@ export function TileView({ tile }: { tile: Tile }) {
   switch (content.kind) {
     case "goblin":
       return <GoblinTile tileId={tile.id} chatId={content.chatId} />;
+    case "crew":
+      return <CrewTile tileId={tile.id} />;
     case "command-center":
       return <CommandCenterTile tileId={tile.id} />;
     case "settings":

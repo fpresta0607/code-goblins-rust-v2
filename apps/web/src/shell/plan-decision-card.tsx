@@ -215,7 +215,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                           onTakeNote={canPick ? takeNote : undefined}
                         />
                       )}
-                      {component.kind === "widget" && <Artifact widget={component.widget} />}
+                      {component.kind === "widget" && <Artifact widget={component.widget} projectId={stage.projectId} />}
                     </div>
                   ))}
                   {questions

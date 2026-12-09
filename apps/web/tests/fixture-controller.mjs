@@ -26,6 +26,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
   /^\/v2\/projects\/[^/]+\/notes$/,
+  /^\/v2\/shows(\/|$)/,
   /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
 ];
@@ -34,6 +35,27 @@ const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", impor
 const PAGE_SIZE = { width: 800, height: 500 };
 const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=";
 const digestOf = (content) => createHash("sha256").update(content).digest("hex");
+const JPEG_SIZE_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
+
+function pictureOf(bytes) {
+  if (bytes.subarray(1, 4).toString("latin1") === "PNG") return { type: "image/png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  for (let offset = 2; offset < bytes.length; offset += 2 + bytes.readUInt16BE(offset + 2)) {
+    if (JPEG_SIZE_MARKERS.has(bytes[offset + 1])) return { type: "image/jpeg", width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
+  }
+  throw new Error("fixture pictures are PNG or JPEG");
+}
+
+export function serveShows(fixture) {
+  fixture.shows = { records: [], pictures: new Map(), quiet: false };
+  return fixture.shows;
+}
+
+export function addShowPicture(fixture, bytes) {
+  const sha256 = digestOf(bytes);
+  fixture.shows.pictures.set(sha256, bytes);
+  const { width, height } = pictureOf(bytes);
+  return { sha256, width, height };
+}
 
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
 const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
@@ -43,27 +65,56 @@ export function awayStretch(id, sinceMs = Date.now()) {
   return { id, since_ms: sinceMs, turned_on_by: { by: "owner_api" } };
 }
 
-export function sampleAwayReport() {
-  const decision = (seq, question, decided, options, evidence, subject, taskId) => ({
+function awayDecision(seq, question, decided, options, evidence, subject, taskId) {
+  return {
     seq,
     stretch_id: "away-sample",
     request_id: `decision-${seq}`,
     recorded_at_ms: Date.now(),
     record: { outcome: "decided", question, options, decided, evidence, subject, task_id: taskId },
     change: `/v2/away/decisions/${seq}/change`,
-  });
+  };
+}
+
+export function sampleAwayReport() {
+  const at = Date.now();
   return {
-    finished: [{ task_id: "login-quest", title: "Login tests", project_id: "atlas", state: "ready" }],
-    decided_for_owner: [decision(4, "Which schema?", "v2", ["v1", "v2"], "v2 keeps the old readers working.", { kind: "choice" }, null)],
-    decided_for_goblins: [
-      decision(5, "Retry the flaky checkout test?", "retry twice", ["retry twice", "quarantine"], "It failed 1 run in 12.", { kind: "goblin_question", project_id: "atlas", question_id: "retry" }, "login-quest"),
+    finished: [
+      { task_id: "login-quest", title: "Login tests", project_id: "atlas", state: "ready", merge: "merged", goblin: "Pip" },
+      { task_id: "export-quest", title: "Export speed", project_id: "atlas", state: "ready", merge: "head_changed", goblin: null },
     ],
-    done_through_owner_api: [{ kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" }],
+    decided_for_owner: [awayDecision(4, "Which schema?", "v2", ["v1", "v2"], "v2 keeps the old readers working.", { kind: "choice" }, null)],
+    decided_for_goblins: [
+      awayDecision(5, "Retry the flaky checkout test?", "retry twice", ["retry twice", "quarantine"], "It failed 1 run in 12.", { kind: "goblin_question", project_id: "atlas", question_id: "retry" }, "login-quest"),
+    ],
+    done_through_owner_api: [
+      { at_ms: at, kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" },
+      { at_ms: at, kind: "answered_permission", chat_id: "pip-chat", turn_id: "pip-turn", request_id: "run-tests", option_index: 0 },
+      { at_ms: at, kind: "decided_connector_call", project_id: "atlas", server_id: "github", operation_id: "search-1", approved: true },
+      { at_ms: at, kind: "message_to_ceo", chat_id: "ceo-chat", turn_id: "owner-6", text: "Ship it once the checks pass." },
+      { at_ms: at, kind: "rotated_key", provider: "lantern" },
+    ],
     needs_owner: [
       { kind: "step", seq: 6, what: "Sign in to the registry", why: "sign_in", card: { project_id: "atlas", question_id: "away-6" } },
-      { kind: "landing", task_id: "login-quest", title: "Login tests", project_id: "atlas" },
+      { kind: "landing", task_id: "export-quest", title: "Export speed", project_id: "atlas" },
     ],
-    under_way: [{ task_id: "docs-update", title: "Docs update", project_id: "studio", state: "implementing" }],
+    under_way: [{ task_id: "docs-update", title: "Docs update", project_id: "studio", state: "implementing", merge: null, goblin: "Wren" }],
+  };
+}
+
+export function longAwayReport(count) {
+  const at = Date.now();
+  return {
+    ...sampleAwayReport(),
+    decided_for_owner: Array.from({ length: count }, (_, index) =>
+      awayDecision(1000 + index, `Which retry limit for batch ${index + 1}?`, "two", ["one", "two"], "Two retries cover the slow runs.", { kind: "choice" }, null),
+    ),
+    decided_for_goblins: [],
+    done_through_owner_api: Array.from({ length: count }, (_, index) => ({ at_ms: at, kind: "answered_question", project_id: "atlas", question_id: `batch-${index}` })),
+    notes: [
+      `this stretch reached the ${count} decisions and steps one stretch keeps, so the CEO's later ones were refused and are not here`,
+      `12 more of what was done through the owner's API in this stretch is not listed, past the first ${count}`,
+    ],
   };
 }
 
@@ -436,6 +487,7 @@ export function createFixtureController() {
     commitDiffs: new Map(),
     editing: new Map(),
     notes: new Map(),
+    shows: null,
     speech: { isReady: false, heard: "Check the test suite" },
     speechUploads: [],
     browsers: null,
@@ -524,7 +576,7 @@ export function createFixtureController() {
         assert.equal(request.headers()["x-goblins-token"], "browser-test-token");
         assert.ok(!url.search.includes("token"));
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
-        const body = method === "POST" && !isSpeechUpload ? request.postDataJSON() : undefined;
+        const body = (method === "POST" && !isSpeechUpload) || method === "PUT" ? request.postDataJSON() : undefined;
         if (body) requests.push({ path: url.pathname, body });
         let value;
         const parts = url.pathname.split("/");
@@ -565,6 +617,20 @@ export function createFixtureController() {
               }
             }
           }
+        }
+        else if (url.pathname === "/v2/shows" && method === "GET" && fixture.shows) {
+          const after = Number(url.searchParams.get("after_seq"));
+          const shown = fixture.shows.records.filter((show) => show.seq > after);
+          value = { shows: shown.map((show) => ({ ...show, in_chat: show.in_chat && fixture.away.switch.state === "off" })), quiet: fixture.shows.quiet };
+        } else if (url.pathname === "/v2/shows/quiet" && method === "PUT" && fixture.shows) {
+          assert.deepEqual(Object.keys(body), ["quiet"]);
+          fixture.shows.quiet = body.quiet;
+          value = { quiet: fixture.shows.quiet };
+        } else if (parts[2] === "shows" && parts[3] === "pictures" && parts.length === 5 && method === "GET" && fixture.shows?.pictures.has(parts[4])) {
+          const bytes = fixture.shows.pictures.get(parts[4]);
+          const picture = pictureOf(bytes);
+          await route.fulfill({ status: 200, body: bytes, headers: { "content-type": picture.type, "x-goblins-sha256": parts[4], "x-goblins-image-width": String(picture.width), "x-goblins-image-height": String(picture.height) } });
+          return;
         }
         else if (url.pathname === "/v2/acp/permissions") value = { permissions: fixture.permissions };
         else if (parts[2] === "chats" && parts[4] === "turns" && parts[6] === "permissions" && method === "POST") {

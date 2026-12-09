@@ -1002,7 +1002,7 @@ async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_t
     database
         .execute_batch(
             "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.mode','disabled','$.spec.options.sandbox.runtime_readonly_paths',json('[\"/opt/tool\"]'),'$.spec.options.sandbox.credential_mounts',json('[]'));
-             UPDATE harness_schema SET version=3;",
+             CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
         )
         .unwrap();
 
@@ -1937,7 +1937,7 @@ async fn an_old_goblin_holds_its_name_while_it_has_open_work_or_its_last_turn_fa
         .map(|number| format!("probe-{number}"))
         .filter(|id| choose_goblin_name(goblin_names(), id, &BTreeSet::new()) == name);
     let pending = json!({"record":{"state":"pending"}}).to_string();
-    let open = json!({"record":{"state":"running"}}).to_string();
+    let open = json!({"record":{"state":"running","updated_at_ms":0}}).to_string();
 
     for (case, turn_state, work, is_held) in [
         ("a completed last turn", "completed", None, false),
@@ -1990,7 +1990,7 @@ async fn steps_to_create_a_goblin_after(finished: usize) -> u64 {
     for number in 0..finished {
         let id = format!("finished-{number}");
         let chat = json!({"name":"Pip","created_at_ms":number,"updated_at_ms":0});
-        let turn = json!({"record":{"state":"completed"}});
+        let turn = json!({"record":{"state":"completed","updated_at_ms":0}});
         history
             .execute(
                 "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
@@ -2010,6 +2010,51 @@ async fn steps_to_create_a_goblin_after(finished: usize) -> u64 {
     let before = sessions.store.steps();
     create_goblin(&chats, root.path(), "measured").await;
     sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn a_tick_rewrites_no_turn_that_did_not_change() {
+    for (case, is_receipt_for_another_turn, settled_state) in [
+        ("a running turn", false, TurnState::Running),
+        (
+            "an uncertain turn whose receipt names another turn",
+            true,
+            TurnState::Uncertain,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        create(&chats, root.path()).await;
+        let request = TurnRequest {
+            id: "first".into(),
+            text: "Work".into(),
+        };
+        chats.turn("chat-one", request).await.unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        if is_receipt_for_another_turn {
+            let terminals: Value =
+                serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap())
+                    .unwrap();
+            let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+            write_json(
+                &launch.with_file_name("result.json"),
+                &json!({"version":1,"turn_id":"another","state":"completed","provider_session_id":null,"exit_code":0,"error":null}),
+            )
+            .unwrap();
+            finish(root.path());
+            sessions.tick().await.unwrap();
+        }
+        chats.tick().await.unwrap();
+        let settled = chats.status("chat-one").await.unwrap().turns.remove(0);
+
+        let before = sessions.store.rows_written();
+        chats.tick().await.unwrap();
+        let written = sessions.store.rows_written() - before;
+
+        assert_eq!(settled.state, settled_state, "{case}");
+        assert_eq!(written, 0, "{case}");
+    }
 }
 
 #[tokio::test]

@@ -27,7 +27,8 @@ export type FixtureState =
   | "away-saving"
   | "away-unreadable"
   | "away-report"
-  | "browsers";
+  | "browsers"
+  | "shows";
 
 export type FeatureId =
   | "home"
@@ -73,6 +74,7 @@ export type FeatureId =
   | "file-search"
   | "launcher-file"
   | "stream-picture"
+  | "show"
   | "git-diff"
   | "git-new-file"
   | "git-history"
@@ -134,6 +136,7 @@ const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { with
 const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launcher" })];
 const IN_ATLAS_FILES: readonly Step[] = [...OPEN_FILES, press("Atlas", { isNamePrefix: true, within: "files" })];
 const OPEN_GIT: readonly Step[] = [NEW_TILE, press("Git", { within: "launcher" })];
+const OPEN_CREW: readonly Step[] = [NEW_TILE, press("Goblin", { within: "launcher" })];
 const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", { isNamePrefix: true, within: "git" })];
 const OPEN_BROWSER: readonly Step[] = [NEW_TILE, press("Browser", { within: "launcher" })];
 const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(project, { isNamePrefix: true, within: "browser" })];
@@ -255,6 +258,7 @@ export const FEATURES = {
   "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
   "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
   "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  show: { name: "Show", mark: "show", state: "shows", reach: OPEN_CEO },
   git: { name: "Git", mark: "git", state: "git", reach: everywhere(IN_QUEST_GIT) },
   "git-diff": { name: "Diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("session.rs", { isNamePrefix: true, within: "git" })]) },
   "git-new-file": { name: "New file diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("refresh.rs", { isNamePrefix: true, within: "git" })]) },
@@ -273,7 +277,8 @@ export const FEATURES = {
   "browser-stopped": { name: "No browser running", mark: "browser", state: "browsers", reach: everywhere(browserOf("Studio")) },
   "browser-unserved": { name: "Browser not served", mark: "browser", state: "ready", reach: everywhere(browserOf("Atlas")) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
-  "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
+  "launcher-goblin": { name: "Goblin tool", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },
+  crew: { name: "Crew tile", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
   "launcher-usage": { name: "Usage tool", mark: "usage", state: "ready", reach: everywhere([NEW_TILE, press("Usage", { within: "launcher" })]) },
   "launcher-quests": { name: "Quests tool", mark: "quests", state: "quests", reach: everywhere(OPEN_QUESTS) },

@@ -19,7 +19,7 @@ use crate::{
     },
     rules::{self, FEATURE_PREFIX, RULES_PATH, RuleDecisions},
     session::{SessionError, SessionService},
-    state::{StateError, StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
     task_checks::{self, CheckStore, PassedGate, QuestChecks},
     workspace::Repo,
 };
@@ -35,7 +35,20 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const SANDBOX_SCHEMA: i64 = 3;
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "tasks",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS autonomous_tasks_v1(id TEXT PRIMARY KEY,stored TEXT NOT NULL CHECK(json_valid(stored)));
+                CREATE TABLE IF NOT EXISTS autonomous_task_events_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at_ms INTEGER NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS task_events_no_update BEFORE UPDATE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS task_events_no_delete BEFORE DELETE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
+                CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';",
+        "CREATE TABLE autonomous_tasks_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
+    ],
+};
+
 const MAX_STAGE_TEXT: usize = 64 * 1024;
 const MAX_FRESHNESS_RESTARTS: u32 = 3;
 const MAX_STAGES: usize = 48;
@@ -414,24 +427,17 @@ impl TaskService {
         bridge: Arc<BridgeService>,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
-        store.call(|db,_| {
-            let tx=db.transaction()?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS tasks_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL); INSERT OR IGNORE INTO tasks_schema VALUES(1,1);")?;
-            let version:i64=tx.query_row("SELECT version FROM tasks_schema WHERE singleton=1",[],|r|r.get(0))?;
-            if !(1..=SANDBOX_SCHEMA).contains(&version) { return Err(StateError::InvalidInput("unsupported autonomous task schema".into())); }
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS autonomous_tasks_v1(id TEXT PRIMARY KEY,stored TEXT NOT NULL CHECK(json_valid(stored)));
-                CREATE TABLE IF NOT EXISTS autonomous_task_events_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at_ms INTEGER NOT NULL);
-                CREATE TRIGGER IF NOT EXISTS task_events_no_update BEFORE UPDATE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
-                CREATE TRIGGER IF NOT EXISTS task_events_no_delete BEFORE DELETE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
-                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
-                CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
-                CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';")?;
-            if version < SANDBOX_SCHEMA {
-                crate::harness::upgrade_stored_sandboxes(&tx, "autonomous_tasks_v1")?;
-                tx.execute("UPDATE tasks_schema SET version=?1 WHERE singleton=1", [SANDBOX_SCHEMA])?;
-            }
-            tx.commit()?;Ok(())
-        }).await?;
+        store
+            .call(|db, _| {
+                let tx = db.transaction()?;
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomous_tasks_sandbox_upgrade_v1')", [], |r| r.get(0))? {
+                    crate::harness::upgrade_stored_sandboxes(&tx, "autonomous_tasks_v1")?;
+                    tx.execute_batch("DROP TABLE autonomous_tasks_sandbox_upgrade_v1")?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
         let check_store = CheckStore::open(store.clone()).await?;
         let rule_decisions = RuleDecisions::open(store.clone()).await?;
         let service = Arc::new(Self {

@@ -47,11 +47,15 @@ const PIP = { persona: "builder", name: "Pip" };
 const MOSS = { persona: "reviewer", name: "Moss" };
 const CEO = { persona: "ceo", name: "CEO" };
 
-export const AWAY_PROBLEMS: readonly CardFact[] = [{ icon: "warning", tone: "danger", text: "Saved when Away was reset" }];
+export const AWAY_PROBLEMS: readonly CardFact[] = [
+  { icon: "warning", tone: "danger", text: "Saved when Away was reset" },
+  { icon: "alert", text: "12 more of what was done through the owner's API in this stretch is not listed, past the first 500" },
+];
 
 export const AWAY_FINISHED: readonly ReportLine[] = [
-  { id: "login", icon: "check", title: "Login tests", detail: "Pip, Atlas, done", goblin: PIP },
-  { id: "export", icon: "close", title: "Old export", detail: "Studio, cancelled", goblin: null },
+  { id: "login", icon: "merge", title: "Login tests", detail: "Pip, Atlas, merged", goblin: PIP },
+  { id: "export", icon: "warning", title: "Export speed", detail: "Atlas, the branch changed after it was checked", goblin: null },
+  { id: "old", icon: "close", title: "Old export", detail: "Studio, cancelled", goblin: null },
 ];
 
 export const AWAY_DECISIONS: readonly DecisionLine[] = [
@@ -60,7 +64,13 @@ export const AWAY_DECISIONS: readonly DecisionLine[] = [
   { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it.", changedTo: "Remove it after the next release", goblin: CEO },
 ];
 
-export const AWAY_ACTS: readonly ReportLine[] = [{ id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name", goblin: null }];
+export const AWAY_ACTS: readonly ReportLine[] = [
+  { id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name", goblin: null },
+  { id: "permission", icon: "shield", title: "Answered a permission request", detail: "Moss, in your name", goblin: MOSS },
+  { id: "connector", icon: "plug", title: "Declined a connector call", detail: "Github, Atlas, in your name", goblin: null },
+  { id: "message", icon: "comment", title: "Message to the CEO", detail: "Ship it once the checks pass.", goblin: CEO },
+  { id: "unknown", icon: "question", title: "An action this screen does not know", detail: "in your name", goblin: null },
+];
 
 export const AWAY_NEEDS: readonly ReportLine[] = [
   { id: "sign-in", icon: "key", title: "Sign in to the registry", detail: "CEO, needs your sign-in", goblin: CEO },

@@ -44,7 +44,6 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     ownProjects.map((project) => project.id).join(),
   );
   const files = isFileSearch(query) && fileLists.state.status === "ready" ? fileResults(query, fileLists.state.data) : [];
-  const [isListingAll, setIsListingAll] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     frameRef.current?.querySelector("input")?.focus();
@@ -59,10 +58,10 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
     }
     return [...members.values()];
   }, [chats, crewSources]);
-  const results = launcherResults(query, crew, everyone, isListingAll, files, away.hasLatestReport);
+  const results = launcherResults(query, crew, everyone, files, away.hasLatestReport);
 
   const openTool = (toolId: LauncherToolId) => {
-    if (toolId === "goblin") setIsListingAll(true);
+    if (toolId === "goblin") tiles.choose(tile.id, { kind: "crew" });
     if (toolId === "command-center") tiles.choose(tile.id, { kind: "command-center" });
     if (toolId === "usage") tiles.choose(tile.id, TOOL_RESULTS.usage.content);
     if (toolId === "quests") tiles.choose(tile.id, TOOL_RESULTS.quests.content);

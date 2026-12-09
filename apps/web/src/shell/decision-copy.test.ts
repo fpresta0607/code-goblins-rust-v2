@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Decision } from "../decision-queue.ts";
 import type { Chat } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
-import { summarizeDecision } from "./decision-copy.ts";
+import { askedLine, summarizeDecision } from "./decision-copy.ts";
 
 const chat = (id: string, title: string): Chat => ({ id, title, kind: "codex", cwd: "/projects/atlas", created_at_ms: 0, updated_at_ms: 0, turns: [] });
 const SOURCES: CrewSources = {
@@ -54,5 +54,18 @@ const CASES: readonly { name: string; decision: Decision; expected: ReturnType<t
 for (const { name, decision, expected } of CASES) {
   test(name, () => {
     assert.deepEqual(summarizeDecision(decision, SOURCES), expected);
+  });
+}
+
+const ASKED_CASES: readonly (readonly [string, Decision, string])[] = [
+  ["a question by its first line", question("atlas"), "Which first?"],
+  ["a permission request by what it would run", permission("pip"), "Run Run scoped tests"],
+  ["a tool approval by its tool", approval, "Browser navigate"],
+  ["a plan by its title", plan("ceo-chat"), "Plan: Checkout hardening"],
+];
+
+for (const [name, decision, expected] of ASKED_CASES) {
+  test(`the CEO's log names ${name}`, () => {
+    assert.equal(askedLine(decision), expected);
   });
 }

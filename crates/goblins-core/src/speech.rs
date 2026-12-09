@@ -1,7 +1,10 @@
 //! Optional local dictation using the maintained sherpa-onnx offline CLI.
 //! The owner configures trusted model files and an executable before startup.
 //! Audio and history never enter an agent prompt, shared context, or Redis.
-use crate::{controller::private_dir, state::StateStore};
+use crate::{
+    controller::private_dir,
+    state::{Schema, StateStore},
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
@@ -12,6 +15,14 @@ use std::{
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "speech",
+    migrations: &["CREATE TABLE IF NOT EXISTS speech_history_v1 (
+              project_id TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL,
+              created_at_ms INTEGER NOT NULL, PRIMARY KEY(project_id,id)
+            ); CREATE INDEX IF NOT EXISTS speech_history_order ON speech_history_v1(project_id,created_at_ms DESC,id);"],
+};
 
 pub const MAX_WAV_BYTES: usize = 44 + 60 * 16_000 * 2;
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -189,13 +200,6 @@ impl SpeechService {
     pub async fn open(store: StateStore, state_dir: &Path) -> Result<Self> {
         let scratch = state_dir.join("speech-tmp");
         private_dir(&scratch)?;
-        store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS speech_history_v1 (
-              project_id TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL,
-              created_at_ms INTEGER NOT NULL, PRIMARY KEY(project_id,id)
-            ); CREATE INDEX IF NOT EXISTS speech_history_order ON speech_history_v1(project_id,created_at_ms DESC,id);")?;
-            Ok(())
-        }).await?;
         Ok(Self {
             store,
             engine: Engine::from_environment(),

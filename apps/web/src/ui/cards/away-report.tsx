@@ -24,6 +24,7 @@ type AwayReportProps = {
   decisions: readonly DecisionLine[];
   acts: readonly ReportLine[];
   underWay: readonly ReportLine[];
+  heldShows: number | null;
   changes: DecisionChanges;
   onOpenNeeds: () => void;
   onClose: () => void;
@@ -31,7 +32,7 @@ type AwayReportProps = {
 
 type Section = { key: string; icon: IconName; label: string; count: number };
 
-export function AwayReport({ duration, problems, needsYou, finished, decisions, acts, underWay, changes, onOpenNeeds, onClose }: AwayReportProps) {
+export function AwayReport({ duration, problems, needsYou, finished, decisions, acts, underWay, heldShows, changes, onOpenNeeds, onClose }: AwayReportProps) {
   const headingId = useId();
   const sections: readonly Section[] = [
     { key: "finished", icon: "check-double", label: "Finished", count: finished.length },
@@ -107,6 +108,12 @@ export function AwayReport({ duration, problems, needsYou, finished, decisions, 
               <ul className="grid gap-3">{rows(section.key)}</ul>
             </section>
           ))}
+        {heldShows !== null && (
+          <p className="flex items-center gap-2 text-sm text-muted">
+            <Icon name="images" />
+            {heldShows === 1 ? "1 show held" : `${heldShows} shows held`}
+          </p>
+        )}
         <section aria-labelledby={`${headingId}-spent`} className="grid gap-2">
           <h3 id={`${headingId}-spent`} className="flex items-center gap-2 text-sm text-muted">
             <Icon name="gauge" />

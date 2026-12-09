@@ -334,19 +334,25 @@ pub struct TurnRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnPosition {
+    pub updated_at_ms: i64,
+    pub chat_id: String,
+    pub ordinal: i64,
+}
+
 /// A finished turn that failed for a stated reason, with the program it ran.
 #[derive(Debug, Clone)]
 pub struct FinishedTurn {
-    pub chat_id: String,
+    pub position: TurnPosition,
     pub turn_id: String,
     pub executable: PathBuf,
     pub failure: Option<crate::agents::AgentFailure>,
-    pub finished_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct TurnRow {
-    pub chat_id: String,
+    pub position: TurnPosition,
     pub record: TurnRecord,
     pub program: PathBuf,
 }

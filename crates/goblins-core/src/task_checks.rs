@@ -7,7 +7,7 @@ use crate::{
         self, ChangedFile, DecisionNeeded, FileState, MAX_CHECKED_FILE_BYTES,
         MAX_CHECKED_TOTAL_BYTES, MAX_RULE_MATCH_WORK, RULES_EDIT_CHECK, RULES_PATH, RuleVerdict,
     },
-    state::{StateError, StateStore, migrate},
+    state::{Schema, StateError, StateStore},
     tasks::{ReviewVerdict, TaskStepKind, TaskStepRecord, TaskStepState, parse_review},
     workspace::Repo,
 };
@@ -37,7 +37,9 @@ const TIER_CHECKS: [(CheckStage, &str, &str); 5] = [
         "Owner approval before merge",
     ),
 ];
-const MIGRATIONS: [&str; 1] = ["CREATE TABLE task_checks_v1(
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "task_checks",
+    migrations: &["CREATE TABLE task_checks_v1(
         written_order INTEGER PRIMARY KEY,
         task_id TEXT NOT NULL,
         step_id TEXT NOT NULL,
@@ -46,7 +48,8 @@ const MIGRATIONS: [&str; 1] = ["CREATE TABLE task_checks_v1(
         record TEXT NOT NULL CHECK(json_valid(record)),
         recorded_at_ms INTEGER NOT NULL,
         UNIQUE(task_id,receipt_id,check_id));
-     CREATE INDEX task_checks_by_step_v1 ON task_checks_v1(task_id,step_id,written_order);"];
+     CREATE INDEX task_checks_by_step_v1 ON task_checks_v1(task_id,step_id,written_order);"],
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CheckSource<'a> {
@@ -134,14 +137,6 @@ pub(crate) struct CheckStore(StateStore);
 
 impl CheckStore {
     pub(crate) async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                let tx = db.transaction()?;
-                migrate(&tx, "task_checks_schema", &MIGRATIONS)?;
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
         Ok(Self(store))
     }
 

@@ -44,13 +44,13 @@ pub use sign_in::{PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_lin
 use crate::{
     controller::private_dir,
     environment::{EnvironmentError, EnvironmentService},
-    harness::{ChatService, HarnessError},
+    harness::{ChatService, HarnessError, TurnPosition},
     integrations::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
         host_platform, parse_registry, seeded_agents,
     },
     session::{SessionError, SessionService},
-    state::{StateError, StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -58,7 +58,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicI64},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -68,7 +68,17 @@ use uuid::Uuid;
 const AGENT_VARIABLES: &str = include_str!("../../catalog/agent-variables.json");
 pub const REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const MODULE_VERSION: i64 = 1;
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "agent",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS agent_installs(agent_id TEXT NOT NULL,version TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,version));
+                         CREATE TABLE IF NOT EXISTS agent_status(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));
+                         CREATE TABLE IF NOT EXISTS agent_operations(operation_id TEXT PRIMARY KEY NOT NULL,agent_id TEXT NOT NULL,kind TEXT NOT NULL,request TEXT NOT NULL CHECK(json_valid(request)),state TEXT NOT NULL CHECK(state IN ('running','succeeded','failed','uncertain')),outcome TEXT NOT NULL CHECK(json_valid(outcome)),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
+                         CREATE TABLE IF NOT EXISTS agent_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,version TEXT,kind TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
+                         CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
+                         CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
+    ],
+};
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(15);
 const REGISTRY_RETRY: Duration = Duration::from_secs(60);
@@ -90,8 +100,6 @@ pub enum AgentError {
     /// The recorded failure of an earlier operation, in its own words.
     #[error("{0}")]
     Failed(String),
-    #[error("unsupported agent schema {0}")]
-    UnsupportedSchema(i64),
     #[error(transparent)]
     Integration(#[from] IntegrationError),
     #[error(transparent)]
@@ -264,8 +272,8 @@ pub struct AgentService {
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
-    /// The finish time of the newest failed turn the controller has looked at.
-    turns_seen_until: AtomicI64,
+    /// The position of the newest finished turn the controller has looked at.
+    turns_seen_until: Mutex<TurnPosition>,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -332,38 +340,18 @@ impl AgentService {
         let directory = sessions.state_dir.join("agents");
         private_dir(&directory)?;
         let directory = directory.canonicalize()?;
-        let version = store
+        store
             .call(|connection, _| {
-                let tx = connection.transaction()?;
-                tx.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS agent_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);
-                     INSERT INTO agent_schema(singleton,version) SELECT 1,1 WHERE NOT EXISTS(SELECT 1 FROM agent_schema);",
+                // One controller owns a state directory, so an operation
+                // still marked running here belongs to a process that is
+                // gone. What it did is not known, and it is not resumed.
+                connection.execute(
+                    "UPDATE agent_operations SET state='uncertain' WHERE state='running'",
+                    [],
                 )?;
-                let version: i64 =
-                    tx.query_row("SELECT version FROM agent_schema WHERE singleton=1", [], |row| {
-                        row.get(0)
-                    })?;
-                if version == MODULE_VERSION {
-                    // One controller owns a state directory, so an operation
-                    // still marked running here belongs to a process that is
-                    // gone. What it did is not known, and it is not resumed.
-                    tx.execute_batch(
-                        "CREATE TABLE IF NOT EXISTS agent_installs(agent_id TEXT NOT NULL,version TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,version));
-                         CREATE TABLE IF NOT EXISTS agent_status(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));
-                         CREATE TABLE IF NOT EXISTS agent_operations(operation_id TEXT PRIMARY KEY NOT NULL,agent_id TEXT NOT NULL,kind TEXT NOT NULL,request TEXT NOT NULL CHECK(json_valid(request)),state TEXT NOT NULL CHECK(state IN ('running','succeeded','failed','uncertain')),outcome TEXT NOT NULL CHECK(json_valid(outcome)),created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
-                         UPDATE agent_operations SET state='uncertain' WHERE state='running';
-                         CREATE TABLE IF NOT EXISTS agent_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,version TEXT,kind TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
-                         CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
-                         CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
-                    )?;
-                }
-                tx.commit()?;
-                Ok(version)
+                Ok(())
             })
             .await?;
-        if version != MODULE_VERSION {
-            return Err(AgentError::UnsupportedSchema(version));
-        }
         let variables_read: BTreeMap<String, BTreeSet<String>> =
             serde_json::from_str(&config.agent_variables).map_err(|error| {
                 AgentError::Invalid(format!("the agent variable catalog: {error}"))
@@ -379,12 +367,10 @@ impl AgentService {
             config,
             mutations: Mutex::new(()),
             registry: Mutex::new(None),
-            turns_seen_until: AtomicI64::new(0),
+            turns_seen_until: Mutex::new(TurnPosition::default()),
         };
-        let seen = service.journaled_turns_until().await?;
-        service
-            .turns_seen_until
-            .store(seen, std::sync::atomic::Ordering::Release);
+        service.turns_seen_until.lock().await.updated_at_ms =
+            service.journaled_turns_until().await?;
         service.fail_interrupted_installs().await?;
         for status in service.statuses().await? {
             service

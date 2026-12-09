@@ -18,7 +18,7 @@ use crate::{
     ceo_wake::{CEO_STARTUP_TURN_ID, WAKE_ID_PREFIX},
     portfolio_queue::ProposalDecision,
     questions::{Answer, Question},
-    state::{Clock, Result as StateResult, StateError, StateStore},
+    state::{Clock, Result as StateResult, Schema, StateError, StateStore},
 };
 use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
@@ -157,9 +157,10 @@ struct Silence {
     since_ms: i64,
 }
 
-pub(crate) fn create_schema(db: &Connection) -> StateResult<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS away_switch_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stored TEXT NOT NULL);
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "away",
+    migrations: &[
+        r#"CREATE TABLE IF NOT EXISTS away_switch_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stored TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS away_switch_log_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,stretch_id TEXT,entry TEXT NOT NULL CHECK(json_valid(entry)),at_ms INTEGER NOT NULL,turns_seen INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS away_owner_messages_v1(chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,stretch_id TEXT NOT NULL,used_at_ms INTEGER NOT NULL,PRIMARY KEY(chat_id,turn_id));
          CREATE TABLE IF NOT EXISTS away_routed_v1(kind TEXT NOT NULL CHECK(kind IN ('question','proposal','held')),project_id TEXT NOT NULL,item_id TEXT NOT NULL,silence_id TEXT NOT NULL,task_id TEXT,PRIMARY KEY(kind,project_id,item_id));
@@ -169,15 +170,11 @@ pub(crate) fn create_schema(db: &Connection) -> StateResult<()> {
          CREATE TABLE IF NOT EXISTS away_changes_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,record_seq INTEGER NOT NULL UNIQUE REFERENCES away_records_v1(seq),text TEXT NOT NULL,changed_at_ms INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS away_acts_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,silence_id TEXT NOT NULL,act TEXT NOT NULL CHECK(json_valid(act)),at_ms INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS away_acts_by_silence_v1 ON away_acts_v1(silence_id);
-         CREATE TABLE IF NOT EXISTS away_held_permissions_v1(chat_id TEXT NOT NULL,request_id TEXT NOT NULL,silence_id TEXT NOT NULL,held TEXT NOT NULL CHECK(json_valid(held)),PRIMARY KEY(chat_id,request_id));",
-    )?;
-    db.execute(
-        "INSERT OR IGNORE INTO away_switch_v1(singleton,stored)
-         SELECT 1,?1 WHERE NOT EXISTS(SELECT 1 FROM away_switch_log_v1)",
-        [Switch::Off.encode()?],
-    )?;
-    Ok(())
-}
+         CREATE TABLE IF NOT EXISTS away_held_permissions_v1(chat_id TEXT NOT NULL,request_id TEXT NOT NULL,silence_id TEXT NOT NULL,held TEXT NOT NULL CHECK(json_valid(held)),PRIMARY KEY(chat_id,request_id));
+         INSERT OR IGNORE INTO away_switch_v1(singleton,stored)
+         SELECT 1,'{"state":"off"}' WHERE NOT EXISTS(SELECT 1 FROM away_switch_log_v1);"#,
+    ],
+};
 
 pub(crate) fn read_switch(db: &Connection) -> StateResult<Switch> {
     let stored: Option<SqlValue> = db
@@ -763,7 +760,6 @@ pub struct Away(StateStore);
 
 impl Away {
     pub async fn open(store: StateStore) -> StateResult<Self> {
-        store.call(|db, _| create_schema(db)).await?;
         Ok(Self(store))
     }
 

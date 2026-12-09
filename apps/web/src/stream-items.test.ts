@@ -24,6 +24,20 @@ test("a turn always opens with what the owner asked", () => {
   assert.deepEqual(first, { kind: "user", id: "turn:user", text: "Fix the login tests" });
 });
 
+test("a wake the engine sends the CEO opens with a quiet note, never as the owner's words", () => {
+  const wake: StreamTurn = { ...TURN, id: "ceo-wake-1f2e", text: "Goblins wake notice. The controller wrote this report automatically." };
+  const items = turnStreamItems(wake, journal([{ kind: "message", text: "Pip finished." }]));
+  assert.deepEqual(items[0], { kind: "note", id: "ceo-wake-1f2e:wake", tone: "muted", text: "Wake report" });
+  assert.ok(!items.some((item) => item.kind === "user"));
+  assert.deepEqual(kinds(reply(items)), ["text"]);
+});
+
+test("only a turn whose id starts with the wake prefix is a wake", () => {
+  for (const id of ["wake-ceo-1", "ceo-wakes", "owner-ceo-wake-1"]) {
+    assert.equal(turnStreamItems({ ...TURN, id }, [])[0].kind, "user", id);
+  }
+});
+
 test("a final message replaces its own draft deltas", () => {
   const items = turnStreamItems(TURN, journal([{ kind: "text_delta", text: "Here is the " }, { kind: "text_delta", text: "chan" }, { kind: "message", text: "Here is the change." }]));
   assert.deepEqual(reply(items), [{ kind: "text", id: "turn:1:0", text: "Here is the change." }]);

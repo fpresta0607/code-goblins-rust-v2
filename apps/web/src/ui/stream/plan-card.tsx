@@ -1,5 +1,6 @@
 import { Icon } from "../../Icon";
 import { joinClasses } from "../join-classes";
+import { BlockMeter } from "./block-meter";
 
 export type PlanStep = { label: string; status: "done" | "current" | "pending"; priority?: "high" | "medium" | "low" };
 
@@ -9,11 +10,7 @@ export function PlanCard({ title, steps }: { title: string; steps: readonly Plan
     <div className="grid gap-1">
       <div className="flex items-center gap-3">
         <span className="leading-snug font-semibold">{title}</span>
-        <span role="img" aria-label={`${doneCount} of ${steps.length} done`} className="flex gap-1">
-          {steps.map((step, index) => (
-            <i key={index} className={joinClasses("h-2 w-3", step.status === "done" ? "bg-action" : "bg-tint")} />
-          ))}
-        </span>
+        <BlockMeter lit={steps.map((step) => step.status === "done")} label={`${doneCount} of ${steps.length} done`} />
         <span className="text-xs text-muted">{`${doneCount} of ${steps.length}`}</span>
       </div>
       <ul className="grid gap-1">

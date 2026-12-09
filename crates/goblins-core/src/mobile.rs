@@ -2,13 +2,29 @@
 //! The public gateway never receives the controller's owner token.
 use crate::{
     projects::validate_id,
-    state::{Result, StateError, StateStore},
+    state::{Result, Schema, StateError, StateStore},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use uuid::Uuid;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "mobile",
+    migrations: &["CREATE TABLE IF NOT EXISTS mobile_devices_v1 (
+                id TEXT PRIMARY KEY, label TEXT NOT NULL, scope TEXT NOT NULL CHECK(json_valid(scope)),
+                created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('pending','paired','revoked')),
+                pair_hash TEXT UNIQUE, token_hash TEXT UNIQUE,
+                CHECK((status='pending' AND pair_hash IS NOT NULL AND token_hash IS NULL) OR
+                      (status='paired' AND pair_hash IS NULL AND token_hash IS NOT NULL) OR
+                      (status='revoked' AND pair_hash IS NULL AND token_hash IS NULL))
+            );
+            CREATE TABLE IF NOT EXISTS mobile_ceo_grants_v1 (
+                device_id TEXT PRIMARY KEY REFERENCES mobile_devices_v1(id) ON DELETE CASCADE
+            );"],
+};
 
 const PAIR_LIFETIME_MS: i64 = 10 * 60 * 1000;
 const DEVICE_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -90,21 +106,6 @@ fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<Device>> {
 
 impl MobileService {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS mobile_devices_v1 (
-                id TEXT PRIMARY KEY, label TEXT NOT NULL, scope TEXT NOT NULL CHECK(json_valid(scope)),
-                created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('pending','paired','revoked')),
-                pair_hash TEXT UNIQUE, token_hash TEXT UNIQUE,
-                CHECK((status='pending' AND pair_hash IS NOT NULL AND token_hash IS NULL) OR
-                      (status='paired' AND pair_hash IS NULL AND token_hash IS NOT NULL) OR
-                      (status='revoked' AND pair_hash IS NULL AND token_hash IS NULL))
-            );
-            CREATE TABLE IF NOT EXISTS mobile_ceo_grants_v1 (
-                device_id TEXT PRIMARY KEY REFERENCES mobile_devices_v1(id) ON DELETE CASCADE
-            );")?;
-            Ok(())
-        }).await?;
         Ok(Self(store))
     }
 

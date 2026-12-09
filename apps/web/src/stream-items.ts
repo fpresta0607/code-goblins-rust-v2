@@ -46,6 +46,7 @@ export type StreamBlock = Exclude<StreamItem, ToolItem> | { kind: "tools"; id: s
 // A settled turn folds a run of this many finished actions into one line.
 export const FOLD_MIN_TOOLS = 3;
 const MAX_UNKNOWN_TEXT = 2000;
+const WAKE_TURN_PREFIX = "ceo-wake-";
 const ACTIVE_TURN_STATES: readonly string[] = ["queued", "running", "cancelling"];
 const SILENT_KINDS: readonly string[] = [
   "session",
@@ -647,7 +648,10 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[]):
     }
   });
 
-  const items: StreamItem[] = [{ kind: "user", id: `${turn.id}:user`, text: turn.text }, ...(isActive ? reply : foldFinishedRuns(reply))];
+  const opening: StreamItem = turn.id.startsWith(WAKE_TURN_PREFIX)
+    ? { kind: "note", id: `${turn.id}:wake`, tone: "muted", text: "Wake report" }
+    : { kind: "user", id: `${turn.id}:user`, text: turn.text };
+  const items: StreamItem[] = [opening, ...(isActive ? reply : foldFinishedRuns(reply))];
   const hasNote = (text: string) => reply.some((item) => item.kind === "note" && item.text === text);
   if (turn.state === "failed") {
     const failure = turn.error || "Turn failed";

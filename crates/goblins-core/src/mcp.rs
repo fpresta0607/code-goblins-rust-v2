@@ -8,9 +8,16 @@ use crate::{
         McpServerDefinition, McpTransport, SecretReference,
     },
     projects::{ProjectService, bounded_text, validate_id},
-    state::{StateError, StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
 };
 use anyhow::{Context, Result, bail, ensure};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "mcp",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS mcp_operations_v1(project_id TEXT NOT NULL,server_id TEXT NOT NULL,operation_id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,server_id,operation_id));",
+    ],
+};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, Tool},
@@ -87,7 +94,6 @@ impl McpService {
         catalog: Arc<IntegrationService>,
         projects: Arc<ProjectService>,
     ) -> Result<Arc<Self>> {
-        store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS mcp_operations_v1(project_id TEXT NOT NULL,server_id TEXT NOT NULL,operation_id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,server_id,operation_id));")?;crate::away::create_schema(db)}).await?;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM mcp_operations_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;

@@ -23,6 +23,7 @@ pub use tool_stores::{ToolStore, ToolStoreSource};
 mod types;
 mod wrapper;
 pub use service::ChatService;
+pub(crate) use service::SCHEMA;
 pub use types::*;
 pub(crate) use wrapper::acp::config_snapshot as acp_config_snapshot;
 pub(crate) use wrapper::read_private_bytes;
