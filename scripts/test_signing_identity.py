@@ -59,6 +59,15 @@ class SigningIdentityTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("Signing identity refused", errors.getvalue())
 
+    def test_command_never_repeats_the_identity_or_the_name(self):
+        person = "Avery Placeholder"
+        for value in (identity(person), f"Developer ID Application: {person}", identity(person) + " "):
+            with self.subTest(value):
+                output, errors = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors), contextlib.suppress(SystemExit):
+                    IDENTITY.main(["--identity", value, "--publisher", COMPANY])
+                self.assertNotIn(person, output.getvalue() + errors.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
