@@ -89,14 +89,16 @@ pub(crate) struct WakeNews {
 }
 
 fn running_in_project(db: &Connection, project_id: &str) -> StateResult<Vec<String>> {
-    Ok(db
+    let mut running: Vec<String> = db
         .prepare(&format!(
             "SELECT id FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({})
-               AND json_extract(stored,'$.record.project_id')=?1 ORDER BY id",
+               AND json_extract(stored,'$.record.project_id')=?1",
             state_list(&RUNNING)?
         ))?
         .query_map([project_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<rusqlite::Result<_>>()?;
+    running.sort();
+    Ok(running)
 }
 
 fn is_running(db: &Connection, task_id: &str) -> StateResult<bool> {

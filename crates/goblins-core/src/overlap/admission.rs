@@ -30,7 +30,7 @@ impl Admission {
             .prepare(&format!(
                 "SELECT id,json_extract(stored,'$.record.project_id'),json_extract(stored,'$.record.title'),
                     json_extract(stored,'$.spec.tiering.touches')
-                 FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({}) ORDER BY id",
+                 FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({})",
                 state_list(&ACTIVE)?
             ))?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
@@ -66,6 +66,9 @@ impl Admission {
                 task_id,
                 title,
             });
+        }
+        for project in quests.values_mut() {
+            project.sort_by(|left, right| left.task_id.cmp(&right.task_id));
         }
         Ok(Self { quests })
     }
