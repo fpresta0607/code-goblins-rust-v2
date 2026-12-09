@@ -338,3 +338,37 @@ async fn test_bridge_capability_mints_no_screen_ticket() {
         assert!(reply.get("ticket").is_none(), "{reply}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_picture_that_made_room_is_gone_and_an_unknown_one_is_not_found() {
+    let f = Fixture::new().await;
+    let looked = f.goblin_looks("look-1").await;
+    let sha256 = looked["picture"]["sha256"].as_str().unwrap().to_owned();
+    let state = f._root.path().join("state");
+    rusqlite::Connection::open(state.join("state.sqlite3"))
+        .unwrap()
+        .execute(
+            "DELETE FROM tool_pictures_v1 WHERE project_id='quest-1' AND sha256=?1",
+            [&sha256],
+        )
+        .unwrap();
+    fs::remove_file(state.join("computer/quest-1").join(&sha256)).unwrap();
+    let fetch = |sha256: String| {
+        f.client
+            .get(format!(
+                "{}/v2/computer/quest-1/pictures/{sha256}",
+                f.origin()
+            ))
+            .header("Origin", f.origin())
+            .header("X-Goblins-Token", OWNER_TOKEN)
+            .send()
+    };
+
+    let made_room = fetch(sha256).await.unwrap();
+    let unknown = fetch("0".repeat(64)).await.unwrap();
+
+    assert_eq!(made_room.status().as_u16(), 410);
+    let said: Value = made_room.json().await.unwrap();
+    assert_eq!(said["error"], goblins_core::shows::MADE_ROOM);
+    assert_eq!(unknown.status().as_u16(), 404);
+}

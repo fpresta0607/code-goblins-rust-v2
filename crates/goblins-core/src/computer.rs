@@ -27,6 +27,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 };
 
 pub const ACTIONS_PER_SECOND: i64 = 5;
+pub const ACTIONS_KEPT_PER_PROJECT: i64 = 5_000;
 pub const ACTION_RETENTION_MS: i64 = PICTURE_RETENTION_MS;
 pub const MAX_TYPED_CHARACTERS: usize = 2048;
 const MAX_KEYS: usize = 128;
@@ -378,6 +379,10 @@ impl ComputerService {
                     "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,'pending',?6,?6)",
                     params![project, operation, chat, digest, action, now],
                 )?;
+                db.execute(
+                    "DELETE FROM computer_actions_v1 WHERE rowid IN (SELECT rowid FROM computer_actions_v1 WHERE project_id=?1 AND state='complete' ORDER BY created_at_ms,rowid LIMIT max(0,(SELECT COUNT(*) FROM computer_actions_v1 WHERE project_id=?1)-?2))",
+                    params![project, ACTIONS_KEPT_PER_PROJECT],
+                )?;
                 Ok(true)
             })
             .await?)
@@ -496,6 +501,20 @@ impl ComputerService {
         sha256: &str,
     ) -> Result<Option<(PictureRef, Vec<u8>)>> {
         self.pictures.read(project_id, sha256).await
+    }
+
+    pub async fn made_room(&self, project_id: &str, sha256: &str) -> Result<bool> {
+        let (project, sha256) = (project_id.to_owned(), sha256.to_owned());
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM computer_actions_v1 WHERE project_id=?1 AND json_extract(picture,'$.sha256')=?2)",
+                    params![project, sha256],
+                    |row| row.get(0),
+                )?)
+            })
+            .await?)
     }
 
     pub async fn takes_tool_pictures(&self, chat_id: &str) -> Result<bool> {

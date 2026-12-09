@@ -277,3 +277,89 @@ async fn test_uncertain_action_is_never_resent() {
     assert_eq!(reply["state"], "uncertain", "{reply}");
     assert_eq!(f.acts_seen(), 1);
 }
+
+#[tokio::test]
+async fn a_project_keeps_its_newest_action_records_and_every_uncertain_one() {
+    let f = Fixture::new().await;
+    let kept = goblins_core::computer::ACTIONS_KEPT_PER_PROJECT;
+    let mut database = rusqlite::Connection::open(f.root.path().join("state.sqlite3")).unwrap();
+    let rows = database.transaction().unwrap();
+    rows.execute(
+        "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES('quest-1','lost-0','chat-1','-','{}','uncertain',1,1)",
+        [],
+    )
+    .unwrap();
+    for index in 0..kept - 2 {
+        rows.execute(
+            "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES('quest-1',?1,'chat-1','-','{}','complete',?2,?2)",
+            rusqlite::params![format!("old-{index}"), 2 + index],
+        )
+        .unwrap();
+    }
+    for index in 0..10 {
+        rows.execute(
+            "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES('quest-2',?1,'chat-2','-','{}','complete',1,1)",
+            rusqlite::params![format!("other-{index}")],
+        )
+        .unwrap();
+    }
+    rows.commit().unwrap();
+    let count = |project: &str| -> i64 {
+        database
+            .query_row(
+                "SELECT COUNT(*) FROM computer_actions_v1 WHERE project_id=?1",
+                [project],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let exists = |operation: &str| -> bool {
+        database
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM computer_actions_v1 WHERE operation_id=?1)",
+                [operation],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    f.act("at-the-limit", json!({"action": "screenshot"})).await;
+    let at_the_limit = count("quest-1");
+    f.pass(1000);
+    f.act("over-the-limit", json!({"action": "screenshot"}))
+        .await;
+
+    assert_eq!(at_the_limit, kept);
+    assert_eq!(count("quest-1"), kept);
+    assert!(!exists("old-0"), "the oldest complete record stayed");
+    assert!(exists("old-1"));
+    assert!(exists("lost-0"), "an uncertain record made room");
+    assert!(exists("over-the-limit"));
+    assert_eq!(count("quest-2"), 10);
+}
+
+#[tokio::test]
+async fn an_action_whose_picture_made_room_answers_that_it_is_no_longer_kept() {
+    let f = Fixture::new().await;
+    let first = f.act("first", json!({"action": "screenshot"})).await;
+    let database = rusqlite::Connection::open(f.root.path().join("state.sqlite3")).unwrap();
+    for index in 0..goblins_core::pictures::PICTURE_LIMITS.files {
+        database
+            .execute(
+                "INSERT INTO tool_pictures_v1 VALUES('quest-1',?1,'image/png',1,1,10,?2)",
+                rusqlite::params![format!("{index:064x}"), 1_800_000_000_001_i64 + index],
+            )
+            .unwrap();
+    }
+    f.pass(1000);
+
+    f.act("second", json!({"action": "screenshot"})).await;
+    let replayed = f.act("first", json!({"action": "screenshot"})).await;
+
+    assert!(!f.picture_file(&first).exists());
+    assert_eq!(
+        replayed["pictures_not_kept"][0]["note"],
+        goblins_core::shows::MADE_ROOM
+    );
+    assert!(replayed.get("goblins_pictures").is_none(), "{replayed}");
+}

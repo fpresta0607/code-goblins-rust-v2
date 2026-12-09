@@ -110,7 +110,11 @@ async fn picture(
     Path((project_id, sha256)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let Some((picture, bytes)) = c.app.computer.picture(&project_id, &sha256).await? else {
-        return Ok(answer(StatusCode::NOT_FOUND, "this picture is not kept"));
+        return Ok(if c.app.computer.made_room(&project_id, &sha256).await? {
+            answer(StatusCode::GONE, goblins_core::shows::MADE_ROOM)
+        } else {
+            answer(StatusCode::NOT_FOUND, "this picture is not kept")
+        });
     };
     Ok(([(header::CONTENT_TYPE, picture.media_type)], bytes).into_response())
 }

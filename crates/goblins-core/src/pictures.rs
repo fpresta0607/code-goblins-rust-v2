@@ -1,6 +1,7 @@
 use crate::{
     controller::{private_dir, write_private},
     projects::{raster, validate_id},
+    shows::MADE_ROOM,
     state::{Schema, StateStore},
 };
 use anyhow::{Context, Result, ensure};
@@ -29,7 +30,17 @@ pub const MAX_PICTURE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_RETURNED_PICTURE_TEXT: usize = 3 * 1024 * 1024;
 pub const SWEPT_PER_PASS: usize = 64;
 pub const REPLY_PICTURES: &str = "goblins_pictures";
+pub const PICTURE_LIMITS: PictureLimits = PictureLimits {
+    files: 1_000,
+    bytes: 256 * 1024 * 1024,
+};
 const PICTURE_FOLDER: &str = "computer";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureLimits {
+    pub files: i64,
+    pub bytes: i64,
+}
 
 static KEEPING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -45,13 +56,19 @@ pub struct PictureRef {
 pub struct PictureStore {
     store: StateStore,
     root: PathBuf,
+    limits: PictureLimits,
 }
 
 impl PictureStore {
     pub fn new(store: StateStore, state_dir: &Path) -> Self {
+        Self::with_limits(store, state_dir, PICTURE_LIMITS)
+    }
+
+    pub fn with_limits(store: StateStore, state_dir: &Path, limits: PictureLimits) -> Self {
         Self {
             store,
             root: state_dir.join(PICTURE_FOLDER),
+            limits,
         }
     }
 
@@ -78,12 +95,64 @@ impl PictureStore {
         private_dir(&self.root)?;
         private_dir(&folder)?;
         let path = folder.join(&picture.sha256);
+        let (project, kept, size, limits) = (
+            project_id.to_owned(),
+            picture.clone(),
+            i64::try_from(bytes.len())?,
+            self.limits,
+        );
+        let making_room = self
+            .store
+            .call(move |db, _| {
+                let is_kept: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tool_pictures_v1 WHERE project_id=?1 AND sha256=?2)",
+                    params![project, kept.sha256],
+                    |row| row.get(0),
+                )?;
+                if is_kept {
+                    return Ok(Vec::new());
+                }
+                let (files, used): (i64, i64) = db.query_row(
+                    "SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM tool_pictures_v1 WHERE project_id=?1",
+                    [&project],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let mut statement = db.prepare(
+                    "SELECT sha256,bytes FROM tool_pictures_v1 WHERE project_id=?1 ORDER BY kept_at_ms,rowid",
+                )?;
+                let mut oldest = statement.query_map([&project], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                let (mut files, mut used, mut leaving) = (files, used, Vec::new());
+                while files + 1 > limits.files || used + size > limits.bytes {
+                    let Some(next) = oldest.next() else { break };
+                    let (sha256, bytes) = next?;
+                    files -= 1;
+                    used -= bytes;
+                    leaving.push(sha256);
+                }
+                Ok(leaving)
+            })
+            .await?;
+        for sha256 in &making_room {
+            match std::fs::remove_file(folder.join(sha256)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         if !path.is_file() {
             write_private(&path, bytes)?;
         }
-        let (project, kept, size) = (project_id.to_owned(), picture.clone(), bytes.len() as i64);
+        let (project, kept) = (project_id.to_owned(), picture.clone());
         self.store
             .call(move |db, clock| {
+                for sha256 in making_room {
+                    db.execute(
+                        "DELETE FROM tool_pictures_v1 WHERE project_id=?1 AND sha256=?2",
+                        params![project, sha256],
+                    )?;
+                }
                 db.execute(
                     "INSERT INTO tool_pictures_v1 VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(project_id,sha256) DO UPDATE SET kept_at_ms=excluded.kept_at_ms",
                     params![project, kept.sha256, kept.media_type, kept.width, kept.height, size, clock.now_ms()],
@@ -160,9 +229,11 @@ impl PictureStore {
         named: &[PictureRef],
     ) -> Result<Value> {
         let mut returned = Vec::new();
+        let mut not_kept = Vec::new();
         let mut used = 0;
         for picture in named {
             let Some((picture, bytes)) = self.read(project_id, &picture.sha256).await? else {
+                not_kept.push(json!({"sha256": picture.sha256, "note": MADE_ROOM}));
                 continue;
             };
             let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -172,11 +243,14 @@ impl PictureStore {
             used += data.len();
             returned.push(json!({"media_type":picture.media_type,"data":data}));
         }
+        let object = value
+            .as_object_mut()
+            .context("a tool reply with pictures must be an object")?;
         if !returned.is_empty() {
-            value
-                .as_object_mut()
-                .context("a tool reply with pictures must be an object")?
-                .insert(REPLY_PICTURES.into(), Value::Array(returned));
+            object.insert(REPLY_PICTURES.into(), Value::Array(returned));
+        }
+        if !not_kept.is_empty() {
+            object.insert("pictures_not_kept".into(), Value::Array(not_kept));
         }
         Ok(value)
     }
@@ -329,4 +403,111 @@ pub fn tool_result(mut value: Value) -> CallToolResult {
         }
     }
     CallToolResult::success(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(seed: u8) -> Vec<u8> {
+        png(4, 4, &[seed; 48]).unwrap()
+    }
+
+    fn pictures(limits: PictureLimits) -> (tempfile::TempDir, PictureStore) {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
+        let pictures = PictureStore::with_limits(store, &root.path().join("state"), limits);
+        (root, pictures)
+    }
+
+    async fn is_kept(pictures: &PictureStore, project_id: &str, picture: &PictureRef) -> bool {
+        pictures
+            .read(project_id, &picture.sha256)
+            .await
+            .unwrap()
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn a_project_keeps_its_number_of_pictures_and_makes_room_oldest_first() {
+        let (_root, pictures) = pictures(PictureLimits {
+            files: 3,
+            bytes: i64::MAX,
+        });
+        let mut kept = Vec::new();
+        for seed in 1..=3 {
+            kept.push(pictures.keep("quest-1", &picture(seed)).await.unwrap());
+        }
+        for each in &kept {
+            assert!(is_kept(&pictures, "quest-1", each).await, "{each:?}");
+        }
+
+        let fourth = pictures.keep("quest-1", &picture(4)).await.unwrap();
+
+        assert!(!is_kept(&pictures, "quest-1", &kept[0]).await);
+        for each in [&kept[1], &kept[2], &fourth] {
+            assert!(is_kept(&pictures, "quest-1", each).await, "{each:?}");
+        }
+        let answered = pictures
+            .attach("quest-1", json!({}), std::slice::from_ref(&kept[0]))
+            .await
+            .unwrap();
+        assert_eq!(answered["pictures_not_kept"][0]["note"], MADE_ROOM);
+        assert!(answered.get(REPLY_PICTURES).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_project_keeps_its_number_of_bytes_and_makes_room_oldest_first() {
+        let all_three =
+            i64::try_from((1..=3).map(|seed| picture(seed).len()).sum::<usize>()).unwrap();
+        for (bytes, is_first_kept) in [(all_three, true), (all_three - 1, false)] {
+            let (_root, pictures) = pictures(PictureLimits { files: 100, bytes });
+            let first = pictures.keep("quest-1", &picture(1)).await.unwrap();
+            let second = pictures.keep("quest-1", &picture(2)).await.unwrap();
+
+            let third = pictures.keep("quest-1", &picture(3)).await.unwrap();
+
+            assert_eq!(
+                is_kept(&pictures, "quest-1", &first).await,
+                is_first_kept,
+                "{bytes}"
+            );
+            assert!(is_kept(&pictures, "quest-1", &second).await, "{bytes}");
+            assert!(is_kept(&pictures, "quest-1", &third).await, "{bytes}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_projects_flood_never_drops_another_projects_pictures() {
+        let (_root, pictures) = pictures(PictureLimits {
+            files: 2,
+            bytes: i64::MAX,
+        });
+        let other = pictures.keep("quest-2", &picture(200)).await.unwrap();
+
+        for seed in 1..=10 {
+            pictures.keep("quest-1", &picture(seed)).await.unwrap();
+        }
+
+        assert!(is_kept(&pictures, "quest-2", &other).await);
+        let flooded = std::fs::read_dir(pictures.folder("quest-1"))
+            .unwrap()
+            .count();
+        assert_eq!(flooded, 2);
+    }
+
+    #[tokio::test]
+    async fn keeping_a_kept_picture_again_makes_no_room() {
+        let (_root, pictures) = pictures(PictureLimits {
+            files: 2,
+            bytes: i64::MAX,
+        });
+        let first = pictures.keep("quest-1", &picture(1)).await.unwrap();
+        let second = pictures.keep("quest-1", &picture(2)).await.unwrap();
+
+        pictures.keep("quest-1", &picture(1)).await.unwrap();
+
+        assert!(is_kept(&pictures, "quest-1", &first).await);
+        assert!(is_kept(&pictures, "quest-1", &second).await);
+    }
 }
