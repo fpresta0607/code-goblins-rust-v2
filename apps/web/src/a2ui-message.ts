@@ -49,6 +49,10 @@ function checkLocalValue(value: unknown, depth = 0): void {
   }
 }
 
+export function drawnSurfaces(processor: MessageProcessor<ReactCatalogComponent>) {
+  return Array.from(processor.model.surfacesMap.values()).filter((surface) => surface.componentsModel.has(surface.rootId));
+}
+
 export function loadA2ui(raw: string, readOnly: boolean, catalogs: CatalogList = [basicCatalog]) {
   if (new TextEncoder().encode(raw).length > MAX_BYTES) throw Error("A2UI surface exceeds the limit");
   const lines = raw.split("\n").filter(line => line.trim());

@@ -114,7 +114,12 @@ test("a stage's instruction is split into its text and its pictures, each with a
 
 test("blank text is left out and other widgets are shown as they were sent", () => {
   const chart = { version: 1, kind: "bar", title: "Retries", unit: "orders", items: [{ label: "Monday", value: 3 }] };
-  assert.deepEqual(planComponents("charge", `\`\`\`goblin-ui\n${JSON.stringify(chart)}\n\`\`\`\n   `), [{ kind: "widget", id: "charge:0", widget: { ...chart, kind: "bar" } }]);
+  assert.deepEqual(planComponents("charge", `\`\`\`goblin-ui\n${JSON.stringify(chart)}\n\`\`\`\n   `), [{ kind: "artifact", id: "charge:0", part: { kind: "widget", widget: { ...chart, kind: "bar" } } }]);
+});
+
+test("a component in a stage is drawn through the catalog, not shown as its words", () => {
+  const surface = '{"version":"v0.9.1","createSurface":{"surfaceId":"s","catalogId":"https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json"}}';
+  assert.deepEqual(planComponents("charge", `\`\`\`a2ui\n${surface}\n\`\`\``), [{ kind: "artifact", id: "charge:0", part: { kind: "a2ui", raw: surface } }]);
 });
 
 test("a fence the renderer cannot draw keeps its words as text", () => {

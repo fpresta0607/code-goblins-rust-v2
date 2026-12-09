@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ApiError } from "./client.ts";
 import { loadableFromError } from "./ui/loadable.ts";
-import { visualParts, type Widget } from "./visual-schema.ts";
+import { visualParts, type ProducedPart, type Widget } from "./visual-schema.ts";
 
 export const MAX_PLAN_NOTES = 16;
 export const MAX_PLAN_QUESTIONS = 8;
@@ -161,12 +161,13 @@ export type PlanReviewDraft = {
 export type PlanComponent =
   | { kind: "text"; id: string; text: string }
   | { kind: "picture"; id: string; picture: Extract<Widget, { kind: "image" }> }
-  | { kind: "widget"; id: string; widget: Widget };
+  | { kind: "artifact"; id: string; part: Exclude<ProducedPart, { kind: "invalid" }> };
 
 export function planComponents(nodeId: string, instruction: string): PlanComponent[] {
   return visualParts(instruction, false).flatMap((part, index): PlanComponent[] => {
     const id = `${nodeId}:${index}`;
-    if (part.kind === "widget") return [part.widget.kind === "image" ? { kind: "picture", id, picture: part.widget } : { kind: "widget", id, widget: part.widget }];
+    if (part.kind === "widget") return [part.widget.kind === "image" ? { kind: "picture", id, picture: part.widget } : { kind: "artifact", id, part: { kind: "widget", widget: part.widget } }];
+    if (part.kind === "a2ui") return [{ kind: "artifact", id, part: { kind: "a2ui", raw: part.raw } }];
     const text = part.kind === "markdown" ? part.text : part.kind === "pending" ? "" : part.raw;
     return text.trim() ? [{ kind: "text", id, text }] : [];
   });

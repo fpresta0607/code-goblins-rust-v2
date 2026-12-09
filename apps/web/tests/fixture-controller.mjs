@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 
 const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
@@ -44,6 +45,23 @@ function pictureOf(bytes) {
     if (JPEG_SIZE_MARKERS.has(bytes[offset + 1])) return { type: "image/jpeg", width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
   }
   throw new Error("fixture pictures are PNG or JPEG");
+}
+
+export function plainPng(width, height) {
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "latin1"), data])));
+    return Buffer.concat([length, Buffer.from(type, "latin1"), data, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 0, 0, 0, 0], 8);
+  const rows = Buffer.alloc((width + 1) * height, 0x9c);
+  for (let row = 0; row < height; row++) rows[row * (width + 1)] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 
 export function serveShows(fixture) {
@@ -1017,9 +1035,10 @@ export function createFixtureController() {
           return;
         } else if (parts[2] === "projects" && parts[4] === "image") {
           const bytes = fixture.pictures.get(url.searchParams.get("path")) ?? Buffer.from(PIXEL_PNG, "base64");
+          const picture = pictureOf(bytes);
           await route.fulfill({ status:200, body:bytes, headers: {
-            "content-type":"image/png", "x-goblins-sha256":digestOf(bytes),
-            "x-goblins-image-width":String(bytes.readUInt32BE(16)),"x-goblins-image-height":String(bytes.readUInt32BE(20)),
+            "content-type":picture.type, "x-goblins-sha256":digestOf(bytes),
+            "x-goblins-image-width":String(picture.width),"x-goblins-image-height":String(picture.height),
           }});
           return;
         }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { baseName, countOf, fileKind, fileListView, fileRefusal, folderEntries, folderOf, lineCount, searchPaths, SEARCH_LIMIT, shownDetail } from "./files-model.ts";
+import { baseName, countOf, fileKind, fileListView, fileRefusal, folderEntries, folderOf, lineCount, projectFile, searchPaths, SEARCH_LIMIT, shownDetail } from "./files-model.ts";
 
 const PATHS = ["README.md", "Cargo.toml", "src/main.rs", "src/auth/session.rs", "src/auth/token.rs", "docs/diagram.png", ".github/workflows/check.yml"];
 
@@ -154,5 +154,24 @@ const REFUSAL_CASES:readonly (readonly [string, string | null])[] = [
 for (const [message, words] of REFUSAL_CASES) {
   test(`the engine's ${JSON.stringify(message)} reads ${JSON.stringify(words)}`, () => {
     assert.equal(fileRefusal(message), words);
+  });
+}
+
+const PROJECT_FILES: readonly (readonly [string, string, string | null])[] = [
+  ["/projects/atlas", "/projects/atlas/docs/report.md", "docs/report.md"],
+  ["/projects/atlas/", "/projects/atlas/report.md", "report.md"],
+  ["/projects/atlas", "/projects/atlas-old/report.md", null],
+  ["/projects/atlas", "/projects/atlas/../secrets/key", null],
+  ["/projects/atlas", "/projects/atlas/docs/./report.md", null],
+  ["/projects/atlas", "/projects/atlas//report.md", null],
+  ["/projects/atlas", "/projects/atlas/", null],
+  ["/projects/atlas", "/projects/atlas", null],
+  ["/projects/atlas", "/etc/passwd", null],
+  ["/projects/atlas", "/projects/atlas/docs\\report.md", null],
+];
+
+for (const [cwd, path, inside] of PROJECT_FILES) {
+  test(`${path} in a project at ${cwd} is ${inside === null ? "not one of its files" : inside}`, () => {
+    assert.equal(projectFile(cwd, path), inside);
   });
 }

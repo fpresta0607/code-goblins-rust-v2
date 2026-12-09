@@ -30,8 +30,8 @@ export function QuestionDecisionCard({ decision, pager }: QuestionDecisionCardPr
       evidence={
         copy.evidence.length > 0 && (
           <div className="grid grid-cols-1 gap-3">
-            {copy.evidence.map((widget, index) => (
-              <Artifact key={index} widget={widget} projectId={question.project_id} />
+            {copy.evidence.map((part, index) => (
+              <Artifact key={index} part={part} projectId={question.project_id} />
             ))}
           </div>
         )
