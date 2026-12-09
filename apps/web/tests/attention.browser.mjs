@@ -122,11 +122,11 @@ function smallTargets() {
     .map(({ button, box }) => `${button.getAttribute("aria-label") ?? button.textContent} ${Math.round(box.width)}x${Math.round(box.height)}`);
 }
 
-async function pictureNote(on, note) {
+async function pictureNote(on, note, name) {
   await on.mouse.move(0, 0);
   for (const theme of ["night", "light"]) {
     for (const width of ["desktop", "phone"]) {
-      const where = `whats-new ${theme} ${width}`;
+      const where = `${name} ${theme} ${width}`;
       await on.setViewportSize(VIEWPORTS[width]);
       await expect(on.getByRole("complementary", { name: "Crew" }), where).toHaveCount(width === "phone" ? 0 : 1);
       await setTheme(theme, on);
@@ -136,7 +136,7 @@ async function pictureNote(on, note) {
       if (width === "phone") assert.deepEqual(await on.evaluate(smallTargets), [], `${where}: touch targets are 44px`);
       if (output) {
         await mkdir(output, { recursive: true });
-        await on.screenshot({ path: path.join(output, `whats-new-${theme}-${width}.png`) });
+        await on.screenshot({ path: path.join(output, `${name}-${theme}-${width}.png`) });
       }
     }
   }
@@ -250,15 +250,44 @@ try {
   }
 
   assert.ok(RUNNING_NOTE, `What's New has a note for the running version ${packageJson.version} in src/ui/help/help-content.ts`);
+  const { changes } = RUNNING_NOTE;
+  const last = changes.length - 1;
   const updated = await openAfterUpdate("2.0.0-0");
   const note = updated.getByRole("dialog", { name: "What's new", exact: true });
+  const press = (name) => note.getByRole("button", { name, exact: true });
+  const showsChange = async (at, label) => {
+    await expect(note.getByRole("heading", { level: 3 }), label).toHaveText(changes[at].title);
+    await expect(note.getByText(changes[at].line, { exact: true }), label).toBeVisible();
+    await expect(note.getByText(`${at + 1} of ${changes.length}`, { exact: true }), label).toBeVisible();
+  };
   await expect(note, "after an update the note for the running version opens by itself").toBeVisible();
   await expect(note.getByText(`Goblins ${RUNNING_NOTE.version}`, { exact: true })).toBeVisible();
-  await expect(note.getByRole("listitem")).toHaveText([...RUNNING_NOTE.lines]);
+  await showsChange(0, "the first change comes first");
+  await expect(note.getByRole("heading", { level: 3 }), "one change at a time").toHaveCount(1);
   assert.ok(await note.evaluate((panel) => panel.contains(document.activeElement)), "the note takes focus when it opens");
-  await pictureNote(updated, note);
-  await note.getByRole("button", { name: "Close", exact: true }).click();
+  await pictureNote(updated, note, "whats-new");
+
+  await updated.keyboard.press("ArrowRight");
+  await showsChange(1, "Right moves to the next change");
+  await updated.keyboard.press(String(changes.length));
+  await showsChange(last, "a number goes to that change");
+  await updated.keyboard.press("ArrowLeft");
+  await showsChange(last - 1, "Left moves to the previous change");
+  await press("Next").click();
+  await showsChange(last, "Next moves on");
+  await expect(press("Done"), "the last change closes with one action, where Next was").toBeFocused();
+  await press("Previous card").click();
+  await showsChange(last - 1, "the pager moves back");
+  await press("Next card").click();
+  await showsChange(last, "the pager moves on");
+  await updated.keyboard.press("ArrowRight");
+  await showsChange(last, "Right stays on the last change");
+  await expect(press("Next")).toHaveCount(0);
+  await expect(press("Close"), "Close is there on every change").toBeVisible();
+  await pictureNote(updated, note, "whats-new-last");
+  await press("Done").click();
   await expect(note).toHaveCount(0);
+
   await updated.reload();
   await updated.getByRole("complementary", { name: "Crew" }).waitFor();
   await expect(note, "the note is shown once per version").toHaveCount(0);
@@ -266,7 +295,13 @@ try {
   const again = updated.getByRole("region", { name: "Settings", exact: true }).getByRole("button", { name: /^What's new/ });
   await expect(again).toHaveText(`What's newGoblins ${RUNNING_NOTE.version}`);
   await again.click();
-  await expect(note, "Settings opens the note again").toBeVisible();
+  await showsChange(0, "Settings opens the note again from its first change");
+  await updated.keyboard.press("2");
+  await showsChange(1, "a number moves there");
+  await press("Close").click();
+  await expect(note, "Close closes from any change").toHaveCount(0);
+  await again.click();
+  await showsChange(0, "opened again, it starts over");
   await updated.keyboard.press("Escape");
   await expect(note).toHaveCount(0);
   await expect(again).toBeFocused();
@@ -277,7 +312,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "Attention browser check passed against the fixture controller: the title carries the waiting count, none while Away is on or unreadable, and is plain at zero; notifications are asked for only from the Settings row, each new card raises one notification naming who asks and the card's title, never again after a reload, never while Away is on or unreadable or while the owner looks at the window, a press focuses the app and opens the Command Center on that card, and a refused or missing platform is said plainly in the row; What's New opens once after an update with the running version's note, in both themes at desktop and phone width, never on a first launch, and again from Settings.",
+    "Attention browser check passed against the fixture controller: the title carries the waiting count, none while Away is on or unreadable, and is plain at zero; notifications are asked for only from the Settings row, each new card raises one notification naming who asks and the card's title, never again after a reload, never while Away is on or unreadable or while the owner looks at the window, a press focuses the app and opens the Command Center on that card, and a refused or missing platform is said plainly in the row; What's New opens once after an update with the running version's changes one at a time, paged by the card pager, arrows and number keys, closing from the last change or at any time, in both themes at desktop and phone width, never on a first launch, and again from Settings.",
   );
 } catch (error) {
   if (output) {
