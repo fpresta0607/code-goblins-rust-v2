@@ -69,6 +69,8 @@ RELEASE_WORKFLOWS =(RELEASE_WORKFLOW, ".github/workflows/sign-windows-file.yml",
 JOB_PRIVILEGE = re.compile(r"^    environment:|^    permissions: write-all$|^      [\w-]+: write$", re.M)
 REPOSITORY_CODE = re.compile(r"actions/checkout@|uses: \./|\bscripts/|[\w.-]+\.(?:py|sh|ps1|mjs|js)\b")
 PRIVILEGED_REPOSITORY_CODE_ALLOWED = {(MAC_SIGNING_JOB, "signing-identity.py")}
+ISOLATED_RELEASE_SCRIPTS = ("scripts/update-manifest.py",)
+PYTHON_SCRIPT_RUN = re.compile(r"^ *python3?((?: -\S+)*) (\S+\.py)\b", re.M)
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -368,6 +370,11 @@ def privileged_repository_code(workflow: str) -> list[str]:
             problems += [f"{job}: holds a write permission or a secret and runs repository code: {code}"
                          for code in found if (job, code) not in PRIVILEGED_REPOSITORY_CODE_ALLOWED]
     return problems
+
+
+def unisolated_release_script_runs(workflow: str) -> list[str]:
+    return [match.group().strip() for match in PYTHON_SCRIPT_RUN.finditer(without_comments(workflow))
+            if match.group(2) in ISOLATED_RELEASE_SCRIPTS and "-I" not in match.group(1).split()]
 
 
 def step_field(step: str, field: str) -> str | None:
@@ -881,6 +888,25 @@ class RepositoryRuleTests(unittest.TestCase):
             "run repository scripts in a job with read access alone and hand its result over with a SHA-256. The one "
             f"recorded exception is the Mac identity check that {MAC_SIGNING_JOB} receives from the gate with its SHA-256."
             for path in RELEASE_WORKFLOWS for problem in privileged_repository_code(tracked_text()[path])])
+
+    def test_unisolated_release_script_matching(self):
+        workflow = ("          python3 -I scripts/update-manifest.py check --folder release\n"
+                    "          python3 scripts/update-manifest.py write --folder bundles\n"
+                    "          python3 -B scripts/update-manifest.py write\n"
+                    "          python -I scripts/update-manifest.py check\n"
+                    "          # python3 scripts/update-manifest.py write\n"
+                    "          python3 scripts/production-preflight.py --require-complete\n")
+
+        self.assertEqual(unisolated_release_script_runs(workflow), [
+            "python3 scripts/update-manifest.py",
+            "python3 -B scripts/update-manifest.py",
+        ])
+
+    def test_release_scripts_run_isolated_from_the_environment(self):
+        self.assert_no_problems([
+            f"{RELEASE_WORKFLOW}: runs {run} without -I, so PYTHONPATH, user site packages or a module beside the script "
+            "could change what checks the release files. Run it as python3 -I."
+            for run in unisolated_release_script_runs(tracked_text()[RELEASE_WORKFLOW])])
 
     def test_mac_microphone_matching(self):
         pinned = plistlib.dumps(PINNED_MAC_ENTITLEMENTS).decode()
