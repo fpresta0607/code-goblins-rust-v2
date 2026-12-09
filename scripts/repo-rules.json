@@ -294,6 +294,7 @@
     "scripts/check-mobile-ui.py": 2,
     "scripts/dispatch-policy.py": 6,
     "scripts/install-development.py": 4,
+    "scripts/macos-sandbox-facts.sh": 4,
     "scripts/native-desktop-smoke-macos.sh": 4,
     "scripts/native-desktop-smoke.sh": 2,
     "scripts/package-dev.sh": 9,
