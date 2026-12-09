@@ -2,7 +2,7 @@
 //! download and the registry are local fixtures, and the agent is the shared
 //! fake ACP agent: no test here reaches npm, the registry, a real adapter or
 //! an account.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 mod failures;
 mod install;
@@ -48,6 +48,48 @@ const ARCHIVE_URL: &str = "https://downloads.fixture.invalid/agent.tar.gz";
 /// interpreter line cannot carry.
 fn script(source: &str) -> String {
     source.replace("\r\n", "\n")
+}
+
+#[derive(Default)]
+struct NpmChannel {
+    calls: Mutex<Vec<Value>>,
+    answer: Mutex<Value>,
+}
+
+fn npm_channel() -> (String, Arc<NpmChannel>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    let name = format!("goblins-fake-npm-{}", uuid::Uuid::new_v4());
+    let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    let listener = UnixListener::bind_addr(&address).unwrap();
+    let channel = Arc::new(NpmChannel::default());
+    *channel.answer.lock().unwrap() = json!({"behaviour": "install", "version": null});
+    let serving = channel.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            serving
+                .calls
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&line).unwrap());
+            let answer = serving.answer.lock().unwrap().to_string();
+            writeln!(stream, "{answer}").unwrap();
+        }
+    });
+    (name, channel)
+}
+
+fn fake_npm(channel: Option<&str>) -> String {
+    let prelude = format!(
+        "#!/usr/bin/python3\nCHANNEL = {}\nAGENT = {}\n",
+        channel.map_or("None".into(), |name| json!(name).to_string()),
+        json!(script(FAKE_AGENT))
+    );
+    script(FAKE_NPM).replacen("#!/usr/bin/python3\n", &prelude, 1)
 }
 
 /// A fresh owner request: each press of a button carries its own ID.
@@ -119,6 +161,7 @@ impl Fetch for LocalFetch {
 struct Fixture {
     root: TempDir,
     fetch: Arc<LocalFetch>,
+    npm: Arc<NpmChannel>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
@@ -170,11 +213,14 @@ impl Fixture {
         let root = TempDir::new().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        for (name, source) in [("npm", FAKE_NPM), ("hc", FAKE_HERDR)] {
-            fs::write(tools.join(name), script(source)).unwrap();
+        let (channel, npm) = npm_channel();
+        for (name, source) in [
+            ("npm", fake_npm(Some(&channel))),
+            ("hc", script(FAKE_HERDR)),
+        ] {
+            fs::write(tools.join(name), source).unwrap();
             fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
         }
-        fs::write(tools.join("agent.py"), script(FAKE_AGENT)).unwrap();
         let sessions = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),
@@ -235,6 +281,7 @@ impl Fixture {
         Self {
             root,
             fetch,
+            npm,
             sessions,
             chats,
             catalog,
@@ -455,11 +502,17 @@ impl Fixture {
     }
 
     fn npm_calls(&self) -> Vec<Vec<String>> {
-        fs::read_to_string(self.path("tools/npm.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+        self.npm
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| serde_json::from_value(call["args"].clone()).unwrap())
             .collect()
+    }
+
+    fn npm_answers(&self, behaviour: &str, version: Option<&str>) {
+        *self.npm.answer.lock().unwrap() = json!({"behaviour": behaviour, "version": version});
     }
 
     fn folder(&self, id: &str, version: &str) -> PathBuf {

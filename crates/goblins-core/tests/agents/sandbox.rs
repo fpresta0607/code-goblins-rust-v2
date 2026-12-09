@@ -132,3 +132,98 @@ async fn a_sandboxed_agent_reaches_neither_the_state_folder_nor_another_agent_no
         "the owner's own files reached the agent's home: {in_own_home:?}"
     );
 }
+
+#[tokio::test]
+async fn a_probe_runs_in_the_agents_home_and_reaches_nothing_of_the_state_folder_or_the_owner() {
+    let fixture = Fixture::new().await;
+    let state = fixture.path("state").canonicalize().unwrap();
+    let connection = state.join("connection.json");
+    let secret = state.join("secrets/stand-in.key");
+    let other_login = state.join("agents/other-agent/home/default/login.json");
+    for path in [&connection, &secret, &other_login] {
+        private_file(path, "stand-in");
+    }
+    let owner_home = std::env::var("HOME").unwrap();
+    let outside = fixture.path("outside");
+    fs::create_dir(&outside).unwrap();
+    let escapes = [outside.join("escaped"), state.join("escaped")];
+    let reads = [connection, secret, other_login];
+    let mut targets = reads.to_vec();
+    targets.push(PathBuf::from(&owner_home));
+    let attack = json!({"read": targets, "write": escapes}).to_string();
+    let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-ready");
+    agent["distribution"]["npx"]["env"]["FAKE_ATTACK"] = json!(attack);
+    fixture.registry(json!([agent]));
+
+    let installed = fixture.install("fixture-agent").await.unwrap();
+
+    assert_eq!(installed.state, goblins_core::agents::AgentState::Ready);
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
+    let launch: Value = serde_json::from_str(launches.lines().next().unwrap()).unwrap();
+    assert_eq!(launch["home"], json!(fixture.agent_home("fixture-agent")));
+    assert_eq!(launch["browser"], "/run/goblins/xdg-open");
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("attack.json")).unwrap()).unwrap();
+    for path in &reads {
+        let outcome = &found[path.to_str().unwrap()];
+        assert!(
+            outcome.is_string() && outcome != "read",
+            "{path:?}: {found}"
+        );
+    }
+    assert!(found[owner_home.as_str()].is_string(), "{found}");
+    for path in &escapes {
+        assert!(
+            !path.exists(),
+            "{path:?} was written outside the agent's home"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_install_runs_npm_with_a_home_it_throws_away() {
+    let fixture = Fixture::new().await;
+    fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
+
+    fixture.install("fixture-agent").await.unwrap();
+
+    let calls = fixture.npm.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["home"], "/tmp/home");
+}
+
+#[tokio::test]
+async fn a_terminal_login_runs_in_the_agents_home_inside_the_sandbox() {
+    let (fixture, _) = Fixture::installed("agent-auth").await;
+    let started = fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+    let written: Value = serde_json::from_slice(&fs::read(&descriptor).unwrap()).unwrap();
+
+    let login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .output()
+        .unwrap();
+
+    assert!(started.session_id.is_some());
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    assert!(
+        written["program"].as_str().unwrap().ends_with("/bwrap"),
+        "{written}"
+    );
+    assert_eq!(terminal["cwd"], json!(fixture.agent_home("fixture-agent")));
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
+    let launch: Value = serde_json::from_str(launches.lines().last().unwrap()).unwrap();
+    assert_eq!(launch["argv"], json!(["agent-auth", "--login"]));
+    assert_eq!(launch["home"], json!(fixture.agent_home("fixture-agent")));
+}

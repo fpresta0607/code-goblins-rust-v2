@@ -330,6 +330,13 @@ At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, or the session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
 On macOS the same field says that sessions there are not sandboxed yet.
 
+Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
+An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.
+npm must therefore live under `/usr` or `/usr/local`; an npm under your home, such as one from nvm, cannot run there.
+An agent that opens a sign-in page calls `xdg-open` or `$BROWSER`, which inside the sandbox is `goblinsd internal-open-link`.
+It accepts only an https address to a public host and leaves it for your browser; any other address, such as `file:`, `http:`, `javascript:` or a loopback host, is refused and the agent sees the open fail.
+`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started, and Home does not show it yet.
+
 ### Provider logins
 
 Each installed agent keeps its logins in its own home, so the owner signs each agent in once more after the sandbox is turned on; a login made outside the sandbox is not copied into that home and is not visible there, and no request can mount a login folder into it.

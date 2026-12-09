@@ -41,7 +41,27 @@ if mode.startswith('agent-'):
     note('launches.jsonl', {'argv': sys.argv[1:], 'hint': os.environ.get('FAKE_LOGIN_HINT'), 'key': key,
                             'variable': os.environ.get('FIXTURE_VARIABLE'),
                             'token': os.environ.get('REGISTRY_TOKEN'),
-                            'engine': os.environ.get('CARGO_MANIFEST_DIR')})
+                            'engine': os.environ.get('CARGO_MANIFEST_DIR'),
+                            'home': os.environ.get('HOME'), 'browser': os.environ.get('BROWSER')})
+    if 'FAKE_ATTACK' in os.environ:
+        targets = json.loads(os.environ['FAKE_ATTACK'])
+        found = {}
+        for path in targets['read']:
+            try:
+                if os.path.isdir(path):
+                    found[path] = sorted(os.listdir(path))
+                else:
+                    Path(path).read_bytes()
+                    found[path] = 'read'
+            except OSError as error:
+                found[path] = error.strerror
+        for path in targets['write']:
+            try:
+                Path(path).write_text('escaped')
+                found[path] = 'written'
+            except OSError as error:
+                found[path] = error.strerror
+        (state / 'attack.json').write_text(json.dumps(found))
     if '--login' in sys.argv:
         # The terminal sign-in method: the agent's own interactive login.
         (state / 'signed-in').write_text('terminal')
@@ -76,6 +96,10 @@ if mode.startswith('agent-'):
             elif mode == 'agent-auth-refused':
                 fail(request, -32000, 'Authentication required', 'The fixture account was refused')
             else:
+                import subprocess
+                opened = [[link, subprocess.run(['xdg-open', link]).returncode]
+                          for link in json.loads(os.environ.get('FAKE_OPEN_LINKS', '[]'))]
+                (state / 'opened.json').write_text(json.dumps(opened))
                 (state / 'signed-in').write_text('agent')
                 reply(request)
         elif method == 'session/new':

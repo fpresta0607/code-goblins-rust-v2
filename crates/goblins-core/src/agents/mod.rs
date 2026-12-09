@@ -39,7 +39,7 @@ pub use probe::{
 };
 pub(crate) use probe::{agent_process, async_agent_process};
 pub(crate) use programs::{CurrentProgram, current_program};
-pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
+pub use sign_in::{PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link};
 
 use crate::{
     controller::private_dir,
@@ -582,16 +582,23 @@ impl AgentService {
                 "the installed files are not the ones that were installed; install the agent again",
             ));
         }
-        let cwd = self.directory.join(&record.agent_id).join("probe");
-        private_dir(&cwd)?;
+        let launch = self.chats.sandbox().agent_launch(
+            &self.directory,
+            &record.agent_id,
+            &record.directory,
+            self.chats.wrapper_program(),
+            program,
+            &record.arguments,
+        )?;
+        let cwd = crate::harness::agent_home(&self.directory, &record.agent_id);
         let owner = self
             .environment
             .agent_environment(&record.agent_id, candidate_key)
             .await?;
         let mut negotiation = probe::negotiate(
             &probe::Launch {
-                program,
-                arguments: &record.arguments,
+                program: &launch.executable,
+                arguments: &launch.args,
                 environment: &record.environment,
                 owner: &owner,
                 cwd: &cwd,
@@ -920,7 +927,15 @@ impl AgentService {
         let staging = home.join(format!(".staging-{}", Uuid::new_v4()));
         private_dir(&staging)?;
         let deadline = tokio::time::Instant::now() + self.config.install_timeout;
-        let fetched = install::fetch(&self.config, &plan, &agent.version, &staging, deadline).await;
+        let fetched = install::fetch(
+            &self.config,
+            self.chats.sandbox(),
+            &plan,
+            &agent.version,
+            &staging,
+            deadline,
+        )
+        .await;
         let placed = fetched.and_then(|fetched| {
             // A folder left here was never recorded as installed, or its program is gone.
             install::remove(&directory)?;

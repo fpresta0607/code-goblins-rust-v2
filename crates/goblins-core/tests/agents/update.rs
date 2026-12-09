@@ -332,7 +332,7 @@ async fn a_newer_version_that_asks_for_a_fresh_sign_in_waits_while_the_running_o
 #[tokio::test]
 async fn a_newer_version_that_cannot_be_fetched_leaves_the_agent_as_it_was() {
     let fixture = Fixture::with_update("agent-ready").await;
-    fs::write(fixture.path("tools/npm-fail"), "").unwrap();
+    fixture.npm_answers("fail", None);
 
     let status = fixture.update().await.unwrap();
 

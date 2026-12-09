@@ -71,7 +71,7 @@ async fn agents_that_can_be_installed_are_listed_in_the_registrys_own_order() {
 async fn an_agent_whose_install_failed_is_offered_again_with_the_reason() {
     let fixture = Fixture::new().await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-fail"), "").unwrap();
+    fixture.npm_answers("fail", None);
     fixture.install("fixture-agent").await.unwrap_err();
 
     let overview = fixture.service.overview().await.unwrap();

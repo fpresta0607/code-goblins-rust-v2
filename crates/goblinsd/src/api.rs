@@ -62,6 +62,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/probe", post(probe_agent))
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
+        .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
@@ -429,6 +430,10 @@ async fn sign_in_agent(
         },
         "methods": signed.methods
     })))
+}
+
+async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"link": c.app.agents.sign_in_link(&id).await?})))
 }
 
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {

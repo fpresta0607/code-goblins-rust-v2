@@ -19,6 +19,10 @@ const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
 const ENGINE_FOLDERS: [&str; 3] = ["agents", "bridges", "worktrees"];
 const ACCOUNT: &str = "default";
+const SHIMS: &str = "/run/goblins";
+const OPENER: &str = "/run/goblins/xdg-open";
+const INSTALL_HOME: &str = "/tmp/home";
+pub(crate) const LINK_OUTBOX: &str = "/run/goblins/links";
 const OWNER_VARIABLES: [&str; 6] = [
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -163,9 +167,108 @@ fn said(printed: &[u8]) -> String {
     }
 }
 
-pub(super) struct SandboxedCommand {
+pub(crate) struct SandboxedCommand {
     pub executable: PathBuf,
     pub args: Vec<String>,
+}
+
+impl Sandbox {
+    pub(crate) fn agent_launch(
+        &self,
+        agents: &Path,
+        agent: &str,
+        version: &Path,
+        opener: &Path,
+        program: &Path,
+        arguments: &[String],
+    ) -> Result<SandboxedCommand> {
+        let home = agent_home(agents, agent);
+        let links = agents.join(agent).join("links");
+        for folder in [&home, &links] {
+            crate::controller::private_dir(folder)?;
+        }
+        if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
+            return Ok(SandboxedCommand {
+                executable: program.to_owned(),
+                args: arguments.to_vec(),
+            });
+        }
+        let executable = self.program()?;
+        let mut args = base_arguments(SandboxNetwork::Shared);
+        bind(&mut args, version, version, false);
+        bind(&mut args, &home, &home, true);
+        if !opener.starts_with("/usr") && !opener.starts_with("/bin") {
+            bind(&mut args, opener, opener, false);
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        args.extend([
+            "--bind".into(),
+            links.to_string_lossy().into_owned(),
+            LINK_OUTBOX.into(),
+            "--symlink".into(),
+            opener.to_string_lossy().into_owned(),
+            OPENER.into(),
+            "--setenv".into(),
+            "BROWSER".into(),
+            OPENER.into(),
+            "--setenv".into(),
+            "PATH".into(),
+            format!("{SHIMS}:{path}"),
+        ]);
+        home_arguments(&mut args, &home);
+        args.extend([
+            "--chdir".into(),
+            home.to_string_lossy().into_owned(),
+            "--".into(),
+            program.to_string_lossy().into_owned(),
+        ]);
+        args.extend(arguments.iter().cloned());
+        Ok(SandboxedCommand { executable, args })
+    }
+
+    pub(crate) fn install_launch(
+        &self,
+        staging: &Path,
+        npm: &Path,
+        arguments: Vec<String>,
+    ) -> Result<SandboxedCommand> {
+        if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
+            return Ok(SandboxedCommand {
+                executable: npm.to_owned(),
+                args: arguments,
+            });
+        }
+        let executable = self.program()?;
+        let mut args = base_arguments(SandboxNetwork::Shared);
+        bind(&mut args, staging, staging, true);
+        if !npm.starts_with("/usr") && !npm.starts_with("/bin") {
+            bind(&mut args, npm, npm, false);
+        }
+        args.extend(["--dir".into(), INSTALL_HOME.into()]);
+        home_arguments(&mut args, Path::new(INSTALL_HOME));
+        args.extend([
+            "--chdir".into(),
+            staging.to_string_lossy().into_owned(),
+            "--".into(),
+            npm.to_string_lossy().into_owned(),
+        ]);
+        args.extend(arguments);
+        Ok(SandboxedCommand { executable, args })
+    }
+}
+
+fn home_arguments(args: &mut Vec<String>, home: &Path) {
+    args.extend([
+        "--setenv".into(),
+        "HOME".into(),
+        home.to_string_lossy().into_owned(),
+        "--setenv".into(),
+        "TMPDIR".into(),
+        "/tmp".into(),
+    ]);
+    for name in OWNER_VARIABLES {
+        args.extend(["--unsetenv".into(), name.into()]);
+    }
 }
 
 pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
@@ -339,17 +442,7 @@ pub(super) fn prepare(
             home
         }
     };
-    args.extend([
-        "--setenv".into(),
-        "HOME".into(),
-        home.to_string_lossy().into_owned(),
-        "--setenv".into(),
-        "TMPDIR".into(),
-        "/tmp".into(),
-    ]);
-    for name in OWNER_VARIABLES {
-        args.extend(["--unsetenv".into(), name.into()]);
-    }
+    home_arguments(&mut args, &home);
     bind(
         &mut args,
         &d.cwd,

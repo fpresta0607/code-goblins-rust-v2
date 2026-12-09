@@ -101,6 +101,7 @@ The engine unpacks it itself and accepts only `.tar.gz` and `.zip`, the formats 
 One reader checks and writes each entry: only plain files and folders inside the install folder are made, links, special files, escaping names, duplicates, zip64, encryption and unknown compression are refused, every entry and byte is counted against a limit, and permissions are set by the engine.
 The unpacking stops when the install's ten minutes run out, and the staging folder is removed only after it has stopped.
 Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts --no-audit --no-fund`, and the installed package must report the registry's version.
+npm runs in the Bubblewrap profile with only the staging folder writable, the shared network, and a throwaway `HOME` under `/tmp`, so it reads neither the owner's npm settings nor the state folder.
 Once installed, the version's folder is made read-only, and its files' digest is recorded.
 A probe refuses to run a version whose files no longer match that digest or cannot be read.
 A version installed before digests were recorded has its digest taken at its first probe and is trusted from then on; this is left as it is on purpose.
@@ -122,6 +123,9 @@ A routing decision that cannot select an ACP profile marks it so and does not to
 An installed agent is probed before it gets work: after an install, and on demand with `POST /v2/agents/{id}/probe` or `goblinsd agent probe <id>`.
 A probe starts the installed program, sends `initialize` and sets a session up; it never sends a prompt, so it uses no provider allowance.
 Each step is given fifteen seconds, and the agent runs as a short-lived child of the controller, not as a Herdr session.
+A probe, an `agent` sign-in and a login terminal run the program in the Bubblewrap profile, with the version folder read-only and the agent's home under `agents/<id>/home/default` as `HOME` and working folder.
+In that profile `xdg-open` and `$BROWSER` run `goblinsd internal-open-link`, which writes an https address to a public host into the agent's `links` folder and refuses every other address with a failed exit.
+`GET /v2/agents/{id}/sign-in-link` checks that address again and returns it; starting a sign-in clears it.
 The engine keeps, per agent and version, what the agent reported: the protocol version, its name and version, its capabilities, its sign-in methods and, when the session setup returned them, its model, mode and effort options.
 A sign-in method is kept with its ID, type, and its name and arguments with anything that looks like a credential replaced; a variable it sets is kept by name only.
 A method whose ID looks like a credential is not kept, and the report says that a method was left out and why, without its ID.
