@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 type Rgba = { red: number; green: number; blue: number; alpha: number };
 type Theme = "night" | "light";
-type Use = { foreground: string; background: string; over?: string; minimum: number };
+type Use = { foreground: string; background: string; share?: number; over?: string; minimum: number };
 
 const TEXT = 4.5;
 const LARGE_TEXT_OR_MARK = 3;
@@ -112,10 +112,11 @@ const USES: readonly Use[] = [
   ...everySurface("--color-focus", LARGE_TEXT_OR_MARK),
   { foreground: "--color-focus", background: "--color-tint", over: "--wall-tile", minimum: LARGE_TEXT_OR_MARK },
   ...everySurface("--color-edge", LARGE_TEXT_OR_MARK),
+  ...SURFACES.flatMap((surface) => [0.3, 0.4].map((share) => ({ foreground: "--color-text", background: "--color-waiting", share, over: surface, minimum: TEXT }))),
 ];
 
 function backgrounds(use: Use, theme: Theme): Rgba[] {
-  const own = colorsOf(use.background, theme);
+  const own = colorsOf(use.background, theme).map((color) => (use.share === undefined ? color : mix(color, use.share, TRANSPARENT)));
   if (!use.over) return own;
   return colorsOf(use.over, theme).flatMap((base) => own.map((top) => over(top, base)));
 }
@@ -143,7 +144,7 @@ test("a tile's surface is never a flat fill, and each stop of its gradient is ch
 for (const theme of ["night", "light"] as const) {
   for (const use of USES) {
     const ratio = lowestRatio(use, theme);
-    const pair = `${use.foreground} on ${use.background}${use.over ? ` over ${use.over}` : ""} in ${theme}`;
+    const pair = `${use.foreground} on ${use.background}${use.share === undefined ? "" : ` at ${use.share * 100}%`}${use.over ? ` over ${use.over}` : ""} in ${theme}`;
     test(`${pair} has a contrast of ${ratio.toFixed(2)}, at least ${use.minimum}`, () => {
       assert.ok(ratio >= use.minimum, `${pair} has a contrast of ${ratio.toFixed(2)}, under ${use.minimum}`);
     });

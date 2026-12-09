@@ -9,12 +9,14 @@ import {
   notesBoundary,
   phraseAnchor,
   planComponents,
+  planMarks,
   planQuestions,
   pointAt,
   pointWords,
   QUOTE_MAX_BYTES,
   STAGES_COMPONENT,
   type NoteAnchor,
+  type PlanMark,
   type PlanNote,
   type PlanQuestion as Question,
   type PlanReviewDraft,
@@ -64,8 +66,12 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   const [isPhraseTooLong, setIsPhraseTooLong] = useState(false);
   const [declineNote, setDeclineNote] = useState<string | null>(null);
   const [fieldRequest, setFieldRequest] = useState(0);
+  const [returnRequest, setReturnRequest] = useState(0);
   const fieldRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const markOriginRef = useRef<HTMLElement | null>(null);
+  const isGoingToNote = useRef(false);
   const voice = useComposerDictation(dictation, {
     key: `plan-notes:${decision.id}`,
     pane: FIELD_PANE,
@@ -98,6 +104,10 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   }, [fieldRequest]);
 
   useEffect(() => {
+    if (returnRequest > 0) markOriginRef.current?.focus();
+  }, [returnRequest]);
+
+  useEffect(() => {
     reviewDrafts.set(draftKey, review);
   }, [reviewDrafts, draftKey, review]);
 
@@ -121,12 +131,21 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
     summaryRow.state === "pending" ? undefined : summaryRow.state === "revising" ? { state: "revising", proposer } : { state: summaryRow.state, note: summaryRow.note };
   const boundary = notesBoundary(shownRevision, summaryRow.revision, refusal);
   const canPick = !answer && boundary === null && proposal !== null;
-  const marked = notes.find((note) => note.id === focusedId)?.anchor ?? (canPick ? pending?.anchor : null) ?? null;
+  const marks = planMarks(notes, canPick ? (pending?.anchor ?? null) : null, focusedId);
+  const marksWhere = (isHere: (anchor: NoteAnchor) => boolean): PlanMark[] => marks.filter((mark) => isHere(mark.anchor));
   const isDeclineTooLong = declineNote !== null && isTooLong(declineNote.trim(), DECLINE_NOTE_MAX_BYTES);
   const notice = failure || (isDeclineTooLong ? "That note is too long to send with a decline" : "") || (isPhraseTooLong ? "That phrase is too long" : "");
 
   const changeNotes = (update: (current: readonly PlanNote[]) => readonly PlanNote[]) => setReview((current) => ({ ...current, notes: update(current.notes) }));
-  const takeNote = () => setFieldRequest((count) => count + 1);
+  const takeNote = () => {
+    markOriginRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setFieldRequest((count) => count + 1);
+  };
+  const goToNote = (number: number) => {
+    isGoingToNote.current = true;
+    listRef.current?.children.item(number - 1)?.querySelector("button")?.focus();
+    isGoingToNote.current = false;
+  };
   const pick = (anchor: NoteAnchor, target: string) => {
     setIsPhraseTooLong(false);
     setReview((current) => ({ ...current, pending: { anchor, target } }));
@@ -178,7 +197,8 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                       <PlanStage
                         title={stage.title}
                         detail={projectName(stage.projectId)}
-                        isMarked={marked?.kind === "part" && marked.part_id === stage.id}
+                        marks={marksWhere((anchor) => anchor.kind === "part" && anchor.part_id === stage.id)}
+                        onGoToNote={goToNote}
                         onTakeNote={
                           canPick
                             ? () => {
@@ -201,7 +221,10 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                         <PlanText
                           label={`${stage.title} instruction`}
                           text={component.text}
-                          mark={marked?.kind === "phrase" && marked.component_id === component.id ? marked : null}
+                          marks={marks.flatMap((mark) =>
+                            mark.anchor.kind === "phrase" && mark.anchor.component_id === component.id ? [{ ...mark, start: mark.anchor.start, end: mark.anchor.end }] : [],
+                          )}
+                          onGoToNote={goToNote}
                           onPick={canPick ? (start, end) => pickPhrase(component.id, component.text, start, end) : undefined}
                           onTakeNote={canPick ? takeNote : undefined}
                         />
@@ -210,7 +233,11 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                         <PlanPicture
                           projectId={stage.projectId}
                           picture={component.picture}
-                          point={marked?.kind === "point" && marked.component_id === component.id ? marked : null}
+                          point={canPick && pending?.anchor.kind === "point" && pending.anchor.component_id === component.id ? pending.anchor : null}
+                          marks={marks.flatMap((mark) =>
+                            mark.anchor.kind === "point" && mark.anchor.component_id === component.id ? [{ ...mark, x: mark.anchor.x, y: mark.anchor.y }] : [],
+                          )}
+                          onGoToNote={goToNote}
                           onPlace={canPick ? (point) => pickPoint(component.id, component.picture.title, point) : undefined}
                           onTakeNote={canPick ? takeNote : undefined}
                         />
@@ -227,7 +254,8 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                           <PlanQuestion
                             question={question}
                             answerId={chosen?.kind === "question" ? chosen.option_id : null}
-                            isMarked={marked?.kind === "question" && marked.question_id === question.id}
+                            mark={marksWhere((anchor) => anchor.kind === "question" && anchor.question_id === question.id).at(0) ?? null}
+                            onGoToNote={goToNote}
                             onAnswer={canPick ? (option) => changeNotes((current) => withAnswer(current, question, option)) : undefined}
                           />
                         </div>
@@ -245,23 +273,27 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
             hasPictures: stages.some((stage) => stage.components.some((component) => component.kind === "picture")),
             isAnsweredOnly: isAnsweredOnly(questions, notes),
             fieldRef,
+            listRef,
             onDictate: voice.onDictate ?? null,
             onDraftChange: (next) => setReview((current) => ({ ...current, draft: next })),
-            onAdd: () =>
+            onAdd: () => {
               setReview((current) =>
                 current.pending
                   ? {
                       ...current,
                       notes: [...current.notes, { id: (current.notes.at(-1)?.id ?? 0) + 1, anchor: current.pending.anchor, target: current.pending.target, text: current.draft.trim() }],
+                      pending: null,
                       draft: "",
                     }
                   : current,
-              ),
+              );
+              setReturnRequest((count) => count + 1);
+            },
             dictationPhase: voice.phase,
             dictationLine: <DictationLine voice={voice} />,
             onFocus: (id) => {
               setFocusedId(id);
-              if (id !== null) show(id);
+              if (id !== null && !isGoingToNote.current) show(id);
             },
             onShow: show,
             onEdit: (id, text) => changeNotes((current) => current.map((note) => (note.id === id ? { ...note, text } : note))),

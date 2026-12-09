@@ -101,13 +101,48 @@ export function withAnswer(notes: readonly PlanNote[], question: PlanQuestion, o
   return [...notes, { id: (notes.at(-1)?.id ?? 0) + 1, ...answer }];
 }
 
-const counted = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+export type PlanMark = { number: number; anchor: NoteAnchor; isWriting: boolean; isFocused: boolean };
 
-export function sendLabel(notes: readonly PlanNote[], proposer: string): string {
-  const answers = notes.filter((note) => note.anchor.kind === "question").length;
-  const remarks = notes.length - answers;
-  const parts = [remarks > 0 ? counted(remarks, "note") : "", answers > 0 ? counted(answers, "answer") : ""].filter(Boolean);
-  return `Send ${parts.join(" and ")} to the ${proposer}`;
+export function planMarks(notes: readonly PlanNote[], writing: NoteAnchor | null, focusedId: number | null): PlanMark[] {
+  const saved = notes.map((note, index) => ({ number: index + 1, anchor: note.anchor, isWriting: false, isFocused: note.id === focusedId }));
+  return writing ? [...saved, { number: notes.length + 1, anchor: writing, isWriting: true, isFocused: false }] : saved;
+}
+
+export const MARK_SPACER = "   ";
+
+export type TextRange = { number: number; start: number; end: number; isWriting: boolean; isFocused: boolean };
+export type MarkedPiece = { kind: "text"; start: number; text: string; depth: number } | { kind: "number"; at: number; range: TextRange };
+
+export function markedPieces(text: string, ranges: readonly TextRange[]): MarkedPiece[] {
+  const clamp = (offset: number) => Math.min(Math.max(offset, 0), text.length);
+  const kept = ranges.map((range) => ({ ...range, start: clamp(range.start), end: clamp(range.end) })).filter((range) => range.start < range.end);
+  const edges = [...new Set([0, text.length, ...kept.flatMap((range) => [range.start, range.end])])].sort((first, second) => first - second);
+  const pieces: MarkedPiece[] = [];
+  for (const [index, start] of edges.entries()) {
+    const ending = kept.filter((range) => range.end === start).sort((first, second) => first.number - second.number);
+    pieces.push(...ending.map((range) => ({ kind: "number", at: start, range }) as const));
+    const end = edges.at(index + 1);
+    if (end === undefined) break;
+    pieces.push({ kind: "text", start, text: text.slice(start, end), depth: kept.filter((range) => range.start <= start && range.end >= end).length });
+  }
+  return pieces;
+}
+
+export function shownText(piece: MarkedPiece): string {
+  if (piece.kind === "text") return piece.text;
+  return piece.range.isWriting ? "" : MARK_SPACER;
+}
+
+export function sourceOffset(pieces: readonly MarkedPiece[], shownOffset: number): number {
+  let passed = 0;
+  for (const piece of pieces) {
+    const length = shownText(piece).length;
+    if (shownOffset <= passed + length) return piece.kind === "text" ? piece.start + Math.max(0, shownOffset - passed) : piece.at;
+    passed += length;
+  }
+  const last = pieces.at(-1);
+  if (!last) return 0;
+  return last.kind === "text" ? last.start + last.text.length : last.at;
 }
 
 export function isAnsweredOnly(questions: readonly PlanQuestion[], notes: readonly PlanNote[]): boolean {
