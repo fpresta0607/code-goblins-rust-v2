@@ -37,6 +37,30 @@ pub enum Act {
         project_id: String,
         operation_id: String,
     },
+    AnsweredPermission {
+        chat_id: String,
+        turn_id: String,
+        request_id: String,
+        option_index: Option<usize>,
+    },
+    DecidedConnectorCall {
+        project_id: String,
+        server_id: String,
+        operation_id: String,
+        approved: bool,
+    },
+    MessageToCeo {
+        chat_id: String,
+        turn_id: String,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActLine {
+    pub at_ms: i64,
+    #[serde(flatten)]
+    pub act: Act,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +111,7 @@ pub struct ReturnReport {
     pub finished: Vec<TaskLine>,
     pub decided_for_owner: Vec<DecisionLine>,
     pub decided_for_goblins: Vec<DecisionLine>,
-    pub done_through_owner_api: Vec<Act>,
+    pub done_through_owner_api: Vec<ActLine>,
     pub spent: String,
     pub needs_owner: Vec<NeedsOwner>,
     pub under_way: Vec<TaskLine>,
@@ -183,13 +207,19 @@ fn under_way(db: &Connection) -> Result<Vec<TaskLine>, AwayError> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn acts(db: &Connection, stretch: &Stretch) -> Result<Vec<Act>, AwayError> {
+fn acts(db: &Connection, stretch: &Stretch) -> Result<Vec<ActLine>, AwayError> {
     let mut statement =
-        db.prepare("SELECT act FROM away_acts_v1 WHERE silence_id=?1 ORDER BY seq")?;
-    let rows = statement.query_map([&stretch.id], |row| row.get::<_, String>(0))?;
+        db.prepare("SELECT act,at_ms FROM away_acts_v1 WHERE silence_id=?1 ORDER BY seq")?;
+    let rows = statement.query_map([&stretch.id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
     let mut acts = Vec::new();
     for row in rows {
-        acts.push(serde_json::from_str(&row?)?);
+        let (act, at_ms) = row?;
+        acts.push(ActLine {
+            at_ms,
+            act: serde_json::from_str(&act)?,
+        });
     }
     Ok(acts)
 }
@@ -234,8 +264,13 @@ fn waiting_proposals(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
 }
 
 fn held_permissions(db: &Connection, stretch: &Stretch) -> Result<Vec<NeedsOwner>, AwayError> {
-    let mut statement =
-        db.prepare("SELECT held FROM away_held_permissions_v1 WHERE silence_id=?1 ORDER BY rowid")?;
+    let mut statement = db.prepare(
+        "SELECT h.held FROM away_held_permissions_v1 h WHERE h.silence_id=?1
+           AND NOT EXISTS(SELECT 1 FROM away_acts_v1 a WHERE a.silence_id=h.silence_id
+               AND json_extract(a.act,'$.kind')='answered_permission'
+               AND json_extract(a.act,'$.chat_id')=h.chat_id AND json_extract(a.act,'$.request_id')=h.request_id)
+         ORDER BY h.rowid",
+    )?;
     let rows = statement.query_map([&stretch.id], |row| row.get::<_, String>(0))?;
     let mut held = Vec::new();
     for row in rows {

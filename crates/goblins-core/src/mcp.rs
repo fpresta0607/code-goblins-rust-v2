@@ -264,6 +264,15 @@ impl McpService {
             stored.record.state == "awaiting_approval",
             "approval is already resolved or operation is uncertain"
         );
+        let act = crate::away::Act::DecidedConnectorCall {
+            project_id: project_id.into(),
+            server_id: server_id.into(),
+            operation_id: operation_id.into(),
+            approved: approve,
+        };
+        self.store
+            .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
+            .await?;
         if !approve {
             let _guard = self.operations.lock().await;
             stored = self
