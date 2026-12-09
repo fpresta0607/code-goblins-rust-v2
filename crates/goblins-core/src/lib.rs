@@ -12,6 +12,7 @@ pub mod environment;
 pub mod gates;
 pub mod harness;
 pub mod herdr;
+pub mod housekeeping;
 pub mod integrations;
 pub mod mcp;
 pub mod mobile;

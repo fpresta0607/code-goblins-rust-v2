@@ -36,7 +36,7 @@ const CONTRACT_KINDS: [&str; 6] = [
 ];
 
 struct Fixture {
-    _root: TempDir,
+    root: TempDir,
     application: Arc<Application>,
     app: Router,
     address: SocketAddr,
@@ -90,7 +90,7 @@ impl Fixture {
             ui_dist: None,
         });
         Self {
-            _root: root,
+            root,
             application,
             app,
             address,
@@ -251,9 +251,87 @@ async fn storage_routes_refuse_a_caller_without_the_owner_token() {
             Some(json!({"regenerable_limit_bytes": 50_000_000_000u64})),
         ),
         ("GET", "/v2/storage/retention", None),
+        (
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "clear-without-token"})),
+        ),
     ] {
         let (status, _) = fixture.send(method, path, body, None).await;
 
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
+}
+
+#[tokio::test]
+async fn clearing_starts_a_pass_and_an_operation_that_is_not_an_identifier_is_refused() {
+    let fixture = Fixture::new().await;
+    fixture.measured().await;
+
+    let (cleared, report) = fixture
+        .call(
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "clear-one"})),
+        )
+        .await;
+    let (repeated, _) = fixture
+        .call(
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "clear-one"})),
+        )
+        .await;
+    let (outside, refused) = fixture
+        .call(
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "../outside"})),
+        )
+        .await;
+
+    assert_eq!(cleared, StatusCode::OK, "{report}");
+    assert_web_contract(&report);
+    assert_eq!(repeated, StatusCode::OK);
+    assert_eq!(outside, StatusCode::BAD_REQUEST, "{refused}");
+}
+
+fn aged(path: &std::path::Path, days: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+    for entry in [path.to_path_buf(), path.join("clip.wav")] {
+        fs::File::open(&entry).unwrap().set_modified(then).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_pass_clears_a_day_old_leftover_and_keeps_a_fresh_one() {
+    let fixture = Fixture::new().await;
+    let state = fixture.root.path().join("state");
+    for scratch in ["old-scratch", "new-scratch"] {
+        fs::create_dir_all(state.join("speech-tmp").join(scratch)).unwrap();
+        fs::write(state.join("speech-tmp").join(scratch).join("clip.wav"), "x").unwrap();
+    }
+    aged(&state.join("speech-tmp/old-scratch"), 2);
+    fixture.measured().await;
+    fixture
+        .call(
+            "POST",
+            "/v2/storage/clear",
+            Some(json!({"operation_id": "clear-leftovers"})),
+        )
+        .await;
+
+    for _ in 0..40 {
+        fixture
+            .application
+            .housekeeping
+            .tick(now_ms())
+            .await
+            .unwrap();
+    }
+
+    assert!(!state.join("speech-tmp/old-scratch").exists());
+    assert!(state.join("speech-tmp/new-scratch/clip.wav").exists());
+    let trash = state.join(".trash");
+    assert!(!trash.exists() || fs::read_dir(&trash).unwrap().next().is_none());
 }

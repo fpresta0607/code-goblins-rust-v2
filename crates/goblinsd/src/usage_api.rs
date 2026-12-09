@@ -7,6 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::{
+    housekeeping::HousekeepingError,
     retention::{Retention, RetentionChange, RetentionError},
     storage::StorageError,
 };
@@ -17,6 +18,7 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/storage", get(storage))
         .route("/v2/storage/limit", post(set_limit))
+        .route("/v2/storage/clear", post(clear))
         .route(
             "/v2/storage/retention",
             get(retention).post(change_retention),
@@ -26,6 +28,13 @@ pub fn routes() -> Router<Control> {
 pub(crate) enum Failure {
     Storage(StorageError),
     Retention(RetentionError),
+    Housekeeping(HousekeepingError),
+}
+
+impl From<HousekeepingError> for Failure {
+    fn from(error: HousekeepingError) -> Self {
+        Self::Housekeeping(error)
+    }
 }
 
 impl From<StorageError> for Failure {
@@ -57,7 +66,12 @@ impl IntoResponse for Failure {
             Failure::Storage(StorageError::Retention(error)) | Failure::Retention(error) => {
                 (retention_status(error), self.message())
             }
-            Failure::Storage(_) => (StatusCode::INTERNAL_SERVER_ERROR, self.message()),
+            Failure::Housekeeping(HousekeepingError::Invalid(_)) => {
+                (StatusCode::BAD_REQUEST, self.message())
+            }
+            Failure::Storage(_) | Failure::Housekeeping(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, self.message())
+            }
         };
         (status, Json(json!({ "error": message }))).into_response()
     }
@@ -68,6 +82,7 @@ impl Failure {
         match self {
             Failure::Storage(error) => error.to_string(),
             Failure::Retention(error) => error.to_string(),
+            Failure::Housekeeping(error) => error.to_string(),
         }
     }
 }
@@ -99,6 +114,18 @@ async fn set_limit(State(control): State<Control>, Json(limit): Json<Limit>) -> 
     retention_of(&control)
         .set_limit(limit.regenerable_limit_bytes)
         .await?;
+    report(&control).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Clear {
+    operation_id: String,
+}
+
+async fn clear(State(control): State<Control>, Json(clear): Json<Clear>) -> Reply {
+    control.app.housekeeping.clear(&clear.operation_id).await?;
+    control.app.storage.measure_soon();
     report(&control).await
 }
 

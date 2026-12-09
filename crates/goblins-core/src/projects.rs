@@ -852,6 +852,36 @@ impl ProjectService {
         Ok(record)
     }
 
+    pub(crate) async fn ignored_folders(
+        &self,
+        project_id: &str,
+        id: &str,
+        names: &[&str],
+    ) -> Result<Vec<String>> {
+        let record = self
+            .worktrees(project_id)
+            .await?
+            .into_iter()
+            .find(|w| w.id == id)
+            .context("managed worktree not found")?;
+        let repo = self.worktree_repo(&record).await?;
+        let folders: Vec<String> = names.iter().map(|name| format!("{name}/")).collect();
+        let mut args = vec!["check-ignore", "-z", "--"];
+        args.extend(folders.iter().map(String::as_str));
+        let output = git_read(&repo, &args, 64 * 1024).await?;
+        if output.status == 1 {
+            return Ok(Vec::new());
+        }
+        Ok(output
+            .checked()?
+            .split(|byte| *byte == 0)
+            .filter_map(|name| std::str::from_utf8(name).ok())
+            .map(|name| name.trim_end_matches('/'))
+            .filter(|name| names.contains(name))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(crate) async fn worktree_repo(&self, record: &ManagedWorktree) -> Result<Repo> {
         let source = self.get(&record.project_id).await?;
         let git_dir = match &record.git_dir {

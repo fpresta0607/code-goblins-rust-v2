@@ -733,7 +733,7 @@ fn report(db: &Connection, root: &Path, now_ms: i64) -> Result<StorageReport, St
     {
         agents.regenerable_bytes = removable(UnitKind::AgentVersions).min(agents.bytes);
     }
-    let held = judged
+    let mut held: Vec<Held> = judged
         .iter()
         .filter_map(|(unit, verdict)| match verdict {
             Verdict::Hold(why) => Some(Held {
@@ -742,8 +742,26 @@ fn report(db: &Connection, root: &Path, now_ms: i64) -> Result<StorageReport, St
             }),
             Verdict::Remove | Verdict::Keep => None,
         })
-        .take(LISTED_HELD)
         .collect();
+    let mut statement = db.prepare(
+        "SELECT h.unit,h.why FROM housekeeping_log_v1 h WHERE h.outcome='held'
+           AND h.seq=(SELECT MAX(seq) FROM housekeeping_log_v1 WHERE unit=h.unit)
+         ORDER BY h.seq DESC LIMIT ?1",
+    )?;
+    let logged = statement
+        .query_map([LISTED_HELD as i64], |row| {
+            Ok(Held {
+                what: row.get(0)?,
+                why: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for entry in logged {
+        if !held.iter().any(|known| known.what == entry.what) {
+            held.push(entry);
+        }
+    }
+    held.truncate(LISTED_HELD);
     Ok(StorageReport {
         reclaimable_bytes: judged
             .iter()
