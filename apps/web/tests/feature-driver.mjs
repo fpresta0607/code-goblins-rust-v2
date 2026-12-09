@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport } from "./fixture-controller.mjs";
+import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -410,6 +410,210 @@ export function addQuestHistory(fixture) {
   fixture.commitDiffs.set(QUEST_HEAD, ["diff --git a/src/auth/token.rs b/src/auth/token.rs", "--- a/src/auth/token.rs", "+++ b/src/auth/token.rs", "@@ -3,2 +3,2 @@", " pub fn expiry(token: &Token) -> u64 {", "-    token.claims().exp", "+    token.expiry"].join("\n"));
 }
 
+const SHOW_PICTURES = Object.fromEntries(
+  ["login-mockup.png", "checkout-before.png", "checkout-after.jpg"].map((name) => [name, readFileSync(new URL(`../src/assets/shows/${name}`, import.meta.url))]),
+);
+const CREW_NAMES = ["Pip", "Moss", "Fern", "Iris", "Rollo", "Hazel", "Otis", "Wren", "Fig", "Bramble", "Juniper", "Sorrel", "Tansy", "Rook", "Briar", "Clover", "Nettle", "Thistle", "Basil", "Sage"];
+const CREW_QUESTS = [
+  "Login timeout fix",
+  "Session cleanup",
+  "Export speed",
+  "Dark mode",
+  "Checkout retry",
+  "Upload limits",
+  "Billing emails",
+  "Audit log",
+  "Onboarding tour",
+  "Rate limiter",
+  "Image resize",
+  "Search ranking",
+  "Webhook retries",
+  "Profile page",
+  "Cache warmup",
+  "Report export",
+  "Invite flow",
+  "Settings polish",
+  "Mobile nav",
+  "Error pages",
+];
+const STAGE_NAMES = { plan: "Plan", implement: "Build", review: "Review", verify: "Test", finish: "Finish" };
+const CREW_STAGES = ["implement", "review", "verify", "plan", "implement", "finish", "implement"];
+const CREW_STEPS = ["Running cargo test login", "Reading src/auth/session.rs", "Comparing the checkout screenshots", "Writing the retry queue", "Searching for slow exports"];
+export const WAITING_CREW = [3, 9, 15];
+const DONE_CREW = [6, 13];
+const SUITE_CHART = { version: 1, kind: "bar", title: "Suite time", unit: "s", items: [{ label: "before", value: 41 }, { label: "after", value: 12 }] };
+const SESSION_CHANGE = {
+  path: "src/auth/session.rs",
+  added: 2,
+  removed: 1,
+  lines: [
+    { tone: "context", text: "pub fn new(token: Token) -> Self {" },
+    { tone: "remove", text: "    let refresh_at = token.expiry();" },
+    { tone: "add", text: "    let refresh_at = token.expiry().saturating_sub(60);" },
+    { tone: "add", text: "    tracing::debug!(refresh_at, \"session refresh scheduled\");" },
+    { tone: "context", text: "    Self { token, refresh_at }" },
+  ],
+};
+const RETRY_DIAGRAM = {
+  version: 1,
+  kind: "diagram",
+  title: "Checkout retry",
+  nodes: [
+    { id: "cart", label: "Cart", x: 0, y: 0 },
+    { id: "charge", label: "Charge", x: 50, y: 0 },
+    { id: "receipt", label: "Receipt", x: 100, y: 0 },
+    { id: "retry", label: "Retry table", x: 50, y: 100 },
+    { id: "support", label: "Support", x: 100, y: 100 },
+  ],
+  edges: [
+    { from: "cart", to: "charge" },
+    { from: "charge", to: "receipt" },
+    { from: "charge", to: "retry" },
+    { from: "retry", to: "support" },
+  ],
+};
+const RESTART_DIAGRAM = {
+  version: 1,
+  kind: "diagram",
+  title: "Retry table",
+  nodes: [
+    { id: "charge", label: "Failed charge", x: 0, y: 0 },
+    { id: "table", label: "Retry table on disk", x: 50, y: 0 },
+    { id: "retry", label: "Try again", x: 100, y: 0 },
+    { id: "restart", label: "Server restart", x: 50, y: 100 },
+  ],
+  edges: [
+    { from: "charge", to: "table" },
+    { from: "table", to: "retry" },
+    { from: "restart", to: "table" },
+  ],
+};
+export const RETRY_EXPLAIN = {
+  title: "Why the retry table must survive a restart",
+  body: "A retry table is a list the app keeps of payments that failed and should be tried again. It used to live only in the server's memory, so a restart wiped it and those customers were never charged or told.\nNow it is saved on disk, so a restart only pauses the retries. For you this means no order is silently lost after a deploy.",
+};
+const SESSION_EXPLAIN = {
+  title: "What a session refresh is",
+  body: "A session is the app remembering that you signed in. It ends after an hour to keep your account safe. A refresh quietly gets a new one before the old one runs out, so nobody is sent back to the sign-in page in the middle of their work. The bug was that the refresh started only after the session had already ended.",
+};
+const PROGRESS_STEPS = [
+  { steps_done: 1, steps_total: 5, happened: "The plan is written", next: "Build the change" },
+  { steps_done: 2, steps_total: 5, happened: "The change builds", next: "Run the unit tests" },
+  { steps_done: 3, steps_total: 5, happened: "Unit tests passed", next: "Review by Moss" },
+  { steps_done: null, steps_total: null, happened: "Moved to review", next: "Moss reads the change" },
+];
+const SHOW_LINES = {
+  picture: "Look at this, Overlord.",
+  pair: "Before and after, fresh from the workshop.",
+  diagram: "Here is how it fits together.",
+  chart: "The numbers moved.",
+  change: "A change worth a look.",
+  route: "A goblin chose a route.",
+  explain: "Here is the why, in plain words.",
+  progress: "An update from the crew.",
+};
+
+export function addCrew(fixture) {
+  return CREW_NAMES.map((name, index) => {
+    const chatId = `crew-${index}`;
+    const isDone = DONE_CREW.includes(index);
+    const turn = { id: `${chatId}-turn`, session_id: `${chatId}-session`, state: isDone ? "completed" : "running", text: `Work on ${CREW_QUESTS[index]}`, created_at_ms: 100 + index, updated_at_ms: 100 + index };
+    const activity = isDone || index % 4 === 3 ? {} : { activity: { turn_id: turn.id, label: CREW_STEPS[index % CREW_STEPS.length], reported_at_ms: Date.now() } };
+    fixture.chats.push({ id: chatId, name, title: CREW_QUESTS[index], kind: ["codex", "claude_code", "pi"][index % 3], cwd: "/projects/atlas", model: null, created_at_ms: 100 + index, updated_at_ms: Date.now(), turns: [turn], takeovers: [], ...activity });
+    fixture.turnEvents.set(turn.id, [row(turn, 1, "message", `Working on ${CREW_QUESTS[index].toLowerCase()}.`)]);
+    const kind = CREW_STAGES[index % CREW_STAGES.length];
+    fixture.tasks.push({
+      id: `quest-${index}`,
+      project_id: "atlas",
+      title: CREW_QUESTS[index],
+      state: isDone ? "ready" : "implementing",
+      worktree: null,
+      worktree_project_id: "atlas-worktree",
+      steps: [{ id: kind, kind, state: isDone ? "completed" : "running", chat_id: chatId }],
+      repairs_used: 0,
+      repairs_by_signature: {},
+      freshness_restarts: 0,
+      cleanup: "retained",
+      created_at_ms: 100 + index,
+      updated_at_ms: 100 + index,
+    });
+    if (WAITING_CREW.includes(index)) {
+      fixture.permissions.push({
+        id: `${String(index).padStart(8, "0")}-2222-4222-8222-222222222222`,
+        chat_id: chatId,
+        turn_id: turn.id,
+        title: `cargo test ${CREW_QUESTS[index].toLowerCase()}`,
+        tool_kind: "execute",
+        options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
+        created_at_ms: Date.now(),
+        expires_at_ms: Date.now() + 300_000,
+      });
+    }
+    return { chatId, name, quest: CREW_QUESTS[index], questId: `quest-${index}`, stage: STAGE_NAMES[kind] };
+  });
+}
+
+export function showRecord(member, seq, at, kind, caption, parts = {}) {
+  return { seq, chat_id: member.chatId, quest_id: member.questId, stage: member.stage, goblin: member.name, origin: "goblin", kind, line: SHOW_LINES[kind], caption, pictures: [], widget: null, change: null, explain: null, progress: null, in_chat: true, created_at_ms: at, ...parts };
+}
+
+function progressRecord(member, seq, at, step) {
+  return showRecord(member, seq, at, "progress", null, { origin: "progress", stage: step.steps_done === null ? "Review" : member.stage, progress: step, in_chat: false });
+}
+
+export const CEO_LINES = {
+  pair: "Rollo fixed checkout. Where customers used to hit a 502 they now see the retry banner, and their cart is kept.",
+  route: "Moss kept the sessions table and added one column. A new table would have meant a migration on every install.",
+  chart: "Fern cut the test suite from 41 to 12 seconds, so every goblin hears back three times sooner.",
+  diagram: "Here is the retry Rollo built. A failed charge now waits in a table and reaches support instead of vanishing.",
+  explain: "Rollo wrote down why the retry table lives on disk, because it decides whether a deploy can lose an order.",
+};
+
+export function addShowsWork(fixture) {
+  const ceo = addCeo(fixture);
+  const crew = addCrew(fixture);
+  serveShows(fixture);
+  const pictures = {
+    login: addShowPicture(fixture, SHOW_PICTURES["login-mockup.png"]),
+    before: addShowPicture(fixture, SHOW_PICTURES["checkout-before.png"]),
+    after: addShowPicture(fixture, SHOW_PICTURES["checkout-after.jpg"]),
+  };
+  const ceoTurn = (id, at, text, reply) => {
+    const turn = { id, session_id: "api-cleanup", state: "completed", text, created_at_ms: at, updated_at_ms: at };
+    ceo.turns.push(turn);
+    fixture.turnEvents.set(id, [row(turn, 1, "message", reply)]);
+  };
+  const wake = "Goblins wake notice. The controller wrote this report automatically.";
+  ceoTurn("owner-login", 1000, "Fix the login timeout and the checkout retry, and show me how they look.", "Pip has the login fix and Rollo the checkout retry. I will show you what matters as it lands.");
+  ceoTurn("ceo-wake-a1", 2000, wake, "Pip finished the login fix and Moss is reviewing it. Nothing needs you yet.");
+  ceoTurn("owner-export", 3000, "How is the export speed going?", "Fern made the test suite and the exports about three times faster.");
+  ceoTurn("ceo-wake-b2", 4000, wake, "Three quests finished and two are in review.");
+  ceoTurn("ceo-wake-c3", 5000, wake, "The crew is busy on twenty quests and every square in the Crew tile shows where each one stands.");
+  ceoTurn("owner-map", 6000, "Show me how the checkout retry fits together.", "Rollo drew it and explained why the retry table matters.");
+  const [pip, moss, fern, , rollo] = crew;
+  const records = fixture.shows.records;
+  const add = (record) => records.push({ ...record, seq: records.length + 1 });
+  const offChat = { in_chat: false };
+  add(showRecord(pip, 0, 1050, "picture", "The sign-in page with the new error state", { pictures: [pictures.login], ...offChat }));
+  add(showRecord(rollo, 0, 1100, "pair", "The retry banner replaces the 502 on checkout", { pictures: [pictures.before, pictures.after], line: CEO_LINES.pair }));
+  add(showRecord(moss, 0, 2100, "route", "Kept the sessions table and added one column instead of a new table", { line: CEO_LINES.route }));
+  PROGRESS_STEPS.forEach((step, index) => add(progressRecord(moss, 0, 2110 + index * 10, step)));
+  add(showRecord(pip, 0, 2150, "change", "Refresh now starts a minute before the token expires", { change: SESSION_CHANGE, ...offChat }));
+  add(showRecord(fern, 0, 3100, "chart", "The suite now runs in 12 seconds", { widget: SUITE_CHART, line: CEO_LINES.chart }));
+  add(showRecord(pip, 0, 3120, "explain", "So the login bug makes sense", { explain: SESSION_EXPLAIN, ...offChat }));
+  const busy = crew.filter((_, index) => index > 4);
+  for (let index = 0; index < 30; index++) {
+    add(progressRecord(busy[(index * 7) % busy.length], 0, 4100 + index * 10, PROGRESS_STEPS[index % PROGRESS_STEPS.length]));
+  }
+  for (let index = 0; index < 4; index++) {
+    const member = busy[index * 4 + 2];
+    add(showRecord(member, 0, 5100 + index * 10, "picture", `${member.quest}: the page as it looks now`, { pictures: [[pictures.login, pictures.before, pictures.after][index % 3]], ...offChat }));
+  }
+  add(showRecord(rollo, 0, 6100, "diagram", "How a failed charge now reaches support", { widget: RETRY_DIAGRAM, line: CEO_LINES.diagram }));
+  add(showRecord(rollo, 0, 6120, "explain", "Why I kept the retry table on disk", { explain: RETRY_EXPLAIN, widget: RESTART_DIAGRAM, line: CEO_LINES.explain }));
+  return { ceo, crew, records, pictures };
+}
+
 const FIXTURE_STATES = {
   "first-run": (fixture) => {
     fixture.agents = {
@@ -517,6 +721,9 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addGoblin(fixture);
     addBrowsers(fixture);
+  },
+  shows: (fixture) => {
+    addShowsWork(fixture);
   },
 };
 

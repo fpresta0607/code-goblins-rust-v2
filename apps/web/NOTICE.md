@@ -41,6 +41,14 @@ The package's sprite sheets and the original V1 sheets stay on the asset branch 
 The owner chose this roster for V2 on December 8, 2026.
 A goblin plays a loop only for a state the controller reports, and reduced-motion preferences show the still portraits.
 
+## Show pictures
+
+`src/assets/shows` holds the pictures the gallery and the browser tests use as goblin shows.
+They are original mock-ups drawn for this repository on December 8, 2026 as plain HTML and captured with the test browser, under the repository's license, with no external image, font or service.
+
+- `login-mockup.png`: a sign-in page, 640x400.
+- `checkout-before.png` and `checkout-after.jpg`: a checkout page before and after a retry fix, 520x360 each, the second as JPEG.
+
 ## Workshop V1 typography restoration
 
 Restored Nunito and JetBrains Mono Latin WOFF2 fonts, unmodified, with their respective original SIL OFL 1.1 license files. Donor: `fpresta0607/code-goblins` at `c6c3449e321b7509906d52c9c83b48bb6b7c21e8`. Copyright 2014 The Nunito Project Authors and Copyright 2020 The JetBrains Mono Project Authors. Keep the donor's MIT attribution.

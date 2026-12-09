@@ -31,13 +31,12 @@ export function launcherResults(
   query: string,
   crew: readonly CrewMember[],
   everyone: readonly CrewMember[],
-  isListingAll: boolean,
   files: readonly FileResult[] = [],
   hasAwayReport = false,
 ): LauncherResult[] {
   const search = query.trim().toLowerCase();
   const goblin = (member: CrewMember & { chatId: string }): LauncherResult => ({ kind: "goblin", member });
-  if (!search) return (isListingAll ? everyone : crew.slice(0, SUGGESTION_COUNT)).filter(hasSession).map(goblin);
+  if (!search) return crew.slice(0, SUGGESTION_COUNT).filter(hasSession).map(goblin);
   const found: LauncherResult[] = [
     ...everyone
       .filter(hasSession)

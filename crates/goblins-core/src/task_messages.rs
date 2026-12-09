@@ -2,10 +2,24 @@
 use crate::{
     bridge::BridgeScope,
     projects::{bounded_text, validate_id},
-    state::{Result, StateError, StateStore},
+    state::{Result, Schema, StateError, StateStore},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "task_messages",
+    migrations: &["CREATE TABLE IF NOT EXISTS task_messages_v1 (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                    chat_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                    sender TEXT NOT NULL CHECK(sender IN ('ceo','worker')),
+                    body TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
+                    UNIQUE(chat_id,request_id));
+                CREATE INDEX IF NOT EXISTS task_messages_by_task_v1 ON task_messages_v1(task_id,seq);
+                CREATE TABLE IF NOT EXISTS task_message_receipts_v1 (
+                    seq INTEGER PRIMARY KEY REFERENCES task_messages_v1(seq),
+                    acknowledged_by TEXT NOT NULL, acknowledged_at_ms INTEGER NOT NULL);"],
+};
 
 const PAGE: usize = 32;
 const MAX_TEXT: usize = 4096;
@@ -54,21 +68,6 @@ pub(crate) struct TaskMessages(StateStore);
 
 impl TaskMessages {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store.call(|db, _| {
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS task_messages_v1 (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
-                    chat_id TEXT NOT NULL, request_id TEXT NOT NULL,
-                    sender TEXT NOT NULL CHECK(sender IN ('ceo','worker')),
-                    body TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
-                    UNIQUE(chat_id,request_id));
-                CREATE INDEX IF NOT EXISTS task_messages_by_task_v1 ON task_messages_v1(task_id,seq);
-                CREATE TABLE IF NOT EXISTS task_message_receipts_v1 (
-                    seq INTEGER PRIMARY KEY REFERENCES task_messages_v1(seq),
-                    acknowledged_by TEXT NOT NULL, acknowledged_at_ms INTEGER NOT NULL);",
-            )?;
-            Ok(())
-        }).await?;
         Ok(Self(store))
     }
 

@@ -10,7 +10,7 @@ use crate::{
     session::{
         SessionActionRequest, SessionError, SessionRecord, SessionService, SessionStartRequest,
     },
-    state::{StateError, StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,19 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const MODULE_VERSION: i64 = 1;
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "workflow",
+    migrations: &["CREATE TABLE IF NOT EXISTS workflows (
+            id TEXT PRIMARY KEY NOT NULL,digest TEXT NOT NULL,instance_id TEXT UNIQUE NOT NULL,
+            spec TEXT NOT NULL CHECK(json_valid(spec)),record TEXT NOT NULL CHECK(json_valid(record)),
+            cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
+            created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workflow_nodes (
+            workflow_id TEXT NOT NULL REFERENCES workflows(id),node_id TEXT NOT NULL,
+            session_id TEXT UNIQUE,PRIMARY KEY(workflow_id,node_id)
+        );"],
+};
 const MAX_NODES: usize = 128;
 const MAX_EDGES: usize = 4096;
 const MAX_SPEC_BYTES: usize = 2 * 1024 * 1024;
@@ -170,7 +182,6 @@ pub struct WorkflowService {
 impl WorkflowService {
     pub async fn open(sessions: Arc<SessionService>) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
-        initialize(&store).await?;
         Ok(Arc::new(Self {
             sessions,
             store,
@@ -745,29 +756,6 @@ fn digest(value: &impl Serialize) -> Result<String> {
     Ok(hex::encode(Sha256::digest(
         serde_json::to_vec(value).map_err(|error| WorkflowError::Invalid(error.to_string()))?,
     )))
-}
-
-async fn initialize(store: &StateStore) -> Result<()> {
-    store.call(|connection, _| {
-        let tx = connection.transaction()?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS workflow_schema (singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);")?;
-        let version = tx.query_row("SELECT version FROM workflow_schema WHERE singleton=1", [], |row| row.get::<_, i64>(0)).optional()?;
-        if let Some(version) = version && version != MODULE_VERSION { return Err(StateError::InvalidInput(format!("unsupported workflow schema {version}"))); }
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS workflows (
-            id TEXT PRIMARY KEY NOT NULL,digest TEXT NOT NULL,instance_id TEXT UNIQUE NOT NULL,
-            spec TEXT NOT NULL CHECK(json_valid(spec)),record TEXT NOT NULL CHECK(json_valid(record)),
-            cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0,1)),
-            created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS workflow_nodes (
-            workflow_id TEXT NOT NULL REFERENCES workflows(id),node_id TEXT NOT NULL,
-            session_id TEXT UNIQUE,PRIMARY KEY(workflow_id,node_id)
-        );")?;
-        if version.is_none() { tx.execute("INSERT INTO workflow_schema(singleton,version) VALUES(1,?1)", [MODULE_VERSION])?; }
-        tx.commit()?;
-        Ok(())
-    }).await?;
-    Ok(())
 }
 
 async fn insert(store: &StateStore, value: &StoredWorkflow) -> Result<()> {

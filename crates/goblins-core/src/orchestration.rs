@@ -3,7 +3,7 @@
 use crate::{
     projects::{ProjectService, validate_id},
     redis_cache::Redis,
-    state::StateStore,
+    state::{Schema, StateStore},
 };
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -107,17 +107,13 @@ pub struct Orchestration {
     counters: Counters,
 }
 
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "orchestration",
+    migrations: &[include_str!("orchestration.sql")],
+};
+
 impl Orchestration {
-    /// Call after all existing domain tables have been opened.
     pub async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                let tx = db.transaction()?;
-                tx.execute_batch(include_str!("orchestration.sql"))?;
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
         Ok(Self {
             store,
             redis: Redis::configured(),
@@ -328,19 +324,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // The actual production migration runs after these domain services open.
-        store
-            .call(|db, _| {
-                db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS autonomous_tasks_v1(id TEXT PRIMARY KEY,stored TEXT NOT NULL);
-                    CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY,stored TEXT NOT NULL);
-                    CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT,id TEXT,stored TEXT,PRIMARY KEY(chat_id,id));
-                    CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT,id TEXT,stored TEXT,PRIMARY KEY(chat_id,id));",
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
         projects
     }
 
@@ -382,8 +365,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(history.observations.len(), 2);
-        assert!(history.observations[0].baseline);
-        assert!(!history.observations[1].baseline);
+        assert!(
+            history
+                .observations
+                .iter()
+                .all(|observation| !observation.baseline)
+        );
         assert_eq!(history.next, a.snapshot.cursor);
         let all = observations.current(&projects, None).await.unwrap();
         assert_eq!(all.snapshot.observations.len(), 2);

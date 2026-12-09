@@ -41,7 +41,7 @@ export type Permissions = z.infer<typeof permissionsSchema>;
 
 const errorSchema = z.object({ error: z.string().min(1) });
 
-export type Picture = { blob: Blob; width: number; height: number };
+export type Picture = { blob: Blob; width: number; height: number; sha256: string };
 export type CommitInput = { operation_id: string; branch: string; message: string; expected_fingerprint: string };
 export type ShipInput = { operation_id: string; gate_id: string; title: string };
 export type MergeInput = { operation_id: string; ship_operation_id: string; gate_id: string; expected_head: string };
@@ -60,6 +60,28 @@ async function hexDigest(bytes: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+export function isPictureSize(width: number, height: number): boolean {
+  return Number.isInteger(width) && Number.isInteger(height) && width >= 1 && height >= 1 && width <= MAX_PICTURE_SIDE && height <= MAX_PICTURE_SIDE && width * height <= MAX_PICTURE_AREA;
+}
+
+export async function readPicture(token: string, path: string, signal?: AbortSignal): Promise<Picture> {
+  if (!token) throw new Error("Open Home from the running Goblins controller.");
+  const response = await fetch(`/v2${path}`, { signal, cache: "no-store", redirect: "error", headers: { "X-Goblins-Token": token } });
+  if (!response.ok) {
+    const refusal = errorSchema.safeParse(await response.json().catch(() => null));
+    throw new ApiError(refusal.success ? refusal.data.error : `Request failed (${response.status}).`, response.status);
+  }
+  const width = Number(response.headers.get("x-goblins-image-width"));
+  const height = Number(response.headers.get("x-goblins-image-height"));
+  const digest = response.headers.get("x-goblins-sha256") ?? "";
+  if (!PICTURE_TYPES.includes(response.headers.get("content-type") ?? "") || !sha256.safeParse(digest).success || !isPictureSize(width, height)) {
+    throw new Error("The controller returned a picture this screen does not understand.");
+  }
+  const blob = await response.blob();
+  if (blob.size < 1 || blob.size > MAX_PICTURE_BYTES || (await hexDigest(await blob.arrayBuffer())) !== digest) throw new Error("The picture changed on its way here.");
+  return { blob, width, height, sha256: digest };
+}
+
 export function createProjectClient(token: string) {
   const request = createRequester(token);
   const read = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, signal?: AbortSignal) => checked(schema, await request(path, undefined, signal));
@@ -68,24 +90,7 @@ export function createProjectClient(token: string) {
 
   return {
     file: (projectId: string, path: string, signal?: AbortSignal) => read(fileContentSchema, `${project(projectId)}/file?path=${segment(path)}`, signal),
-    picture: async (projectId: string, path: string, signal?: AbortSignal): Promise<Picture> => {
-      if (!token) throw new Error("Open Home from the running Goblins controller.");
-      const response = await fetch(`/v2${project(projectId)}/image?path=${segment(path)}`, { signal, cache: "no-store", redirect: "error", headers: { "X-Goblins-Token": token } });
-      if (!response.ok) {
-        const refusal = errorSchema.safeParse(await response.json().catch(() => null));
-        throw new ApiError(refusal.success ? refusal.data.error : `Request failed (${response.status}).`, response.status);
-      }
-      const width = Number(response.headers.get("x-goblins-image-width"));
-      const height = Number(response.headers.get("x-goblins-image-height"));
-      const digest = response.headers.get("x-goblins-sha256") ?? "";
-      const isSized = Number.isInteger(width) && Number.isInteger(height) && width >= 1 && height >= 1 && width <= MAX_PICTURE_SIDE && height <= MAX_PICTURE_SIDE && width * height <= MAX_PICTURE_AREA;
-      if (!PICTURE_TYPES.includes(response.headers.get("content-type") ?? "") || !sha256.safeParse(digest).success || !isSized) {
-        throw new Error("The controller returned a picture this screen does not understand.");
-      }
-      const blob = await response.blob();
-      if (blob.size < 1 || blob.size > MAX_PICTURE_BYTES || (await hexDigest(await blob.arrayBuffer())) !== digest) throw new Error("The picture changed on its way here.");
-      return { blob, width, height };
-    },
+    picture: (projectId: string, path: string, signal?: AbortSignal) => readPicture(token, `${project(projectId)}/image?path=${segment(path)}`, signal),
     changes: (projectId: string, signal?: AbortSignal) => read(changesSchema, `${project(projectId)}/changes`, signal),
     gates: async (projectId: string, signal?: AbortSignal) => (await read(z.object({ gates: z.array(gateSchema) }), `${project(projectId)}/gates`, signal)).gates,
     commit: async (projectId: string, input: CommitInput) => (await write(z.object({ commit: commitRecordSchema }), `${project(projectId)}/commit`, input)).commit,

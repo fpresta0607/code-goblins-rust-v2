@@ -3,7 +3,7 @@
 //! The bounded writer actor is adopted from the Goblins Rust prototype.
 //! This separate database deliberately rejects the prototype's schema.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -18,19 +18,87 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
 const APPLICATION_ID: i64 = 0x47424832;
-const SCHEMA_VERSION: i64 = 2;
-const ACKNOWLEDGEMENT_SCHEMA: &str = "
-    CREATE TABLE session_operation_acknowledgements (
-      session_id TEXT NOT NULL,
-      operation_id TEXT NOT NULL,
-      note TEXT NOT NULL CHECK(length(trim(note)) > 0 AND length(CAST(note AS BLOB)) <= 2048),
-      acknowledged_at_ms INTEGER NOT NULL,
-      PRIMARY KEY(session_id,operation_id),
-      FOREIGN KEY(session_id,operation_id) REFERENCES session_operations(session_id,operation_id)
-    );
-    CREATE TRIGGER session_acknowledgements_no_update BEFORE UPDATE ON session_operation_acknowledgements BEGIN SELECT RAISE(ABORT,'acknowledgements are append-only'); END;
-    CREATE TRIGGER session_acknowledgements_no_delete BEFORE DELETE ON session_operation_acknowledgements BEGIN SELECT RAISE(ABORT,'acknowledgements are append-only'); END;
-";
+
+pub(crate) struct Schema {
+    pub(crate) module: &'static str,
+    pub(crate) migrations: &'static [&'static str],
+}
+
+const SESSIONS: Schema = Schema {
+    module: "sessions",
+    migrations: &[
+        "CREATE TABLE sessions (
+          id TEXT PRIMARY KEY NOT NULL,
+          request_digest TEXT NOT NULL,
+          priority INTEGER NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          data TEXT NOT NULL CHECK(json_valid(data))
+        );
+        CREATE INDEX session_queue ON sessions(priority DESC,created_at_ms,id);
+        CREATE TABLE session_operations (
+          session_id TEXT NOT NULL REFERENCES sessions(id),
+          operation_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          digest TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('pending','complete','uncertain')),
+          result TEXT CHECK(result IS NULL OR json_valid(result)),
+          PRIMARY KEY(session_id,operation_id)
+        );
+        CREATE TABLE session_events (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id TEXT NOT NULL REFERENCES sessions(id),
+          kind TEXT NOT NULL,
+          payload TEXT NOT NULL CHECK(json_valid(payload)),
+          created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX session_events_session ON session_events(session_id,seq);
+        CREATE TRIGGER session_events_no_update BEFORE UPDATE ON session_events BEGIN SELECT RAISE(ABORT,'events are append-only'); END;
+        CREATE TRIGGER session_events_no_delete BEFORE DELETE ON session_events BEGIN SELECT RAISE(ABORT,'events are append-only'); END;",
+        "CREATE TABLE session_operation_acknowledgements (
+          session_id TEXT NOT NULL,
+          operation_id TEXT NOT NULL,
+          note TEXT NOT NULL CHECK(length(trim(note)) > 0 AND length(CAST(note AS BLOB)) <= 2048),
+          acknowledged_at_ms INTEGER NOT NULL,
+          PRIMARY KEY(session_id,operation_id),
+          FOREIGN KEY(session_id,operation_id) REFERENCES session_operations(session_id,operation_id)
+        );
+        CREATE TRIGGER session_acknowledgements_no_update BEFORE UPDATE ON session_operation_acknowledgements BEGIN SELECT RAISE(ABORT,'acknowledgements are append-only'); END;
+        CREATE TRIGGER session_acknowledgements_no_delete BEFORE DELETE ON session_operation_acknowledgements BEGIN SELECT RAISE(ABORT,'acknowledgements are append-only'); END;
+        CREATE INDEX IF NOT EXISTS session_unsettled ON sessions(priority DESC,created_at_ms,id)
+          WHERE json_extract(data,'$.record.reservation_held') OR json_extract(data,'$.record.launch_state')='queued';",
+    ],
+};
+
+const SCHEMAS: [&Schema; 27] = [
+    &crate::projects::SCHEMA,
+    &crate::repository_index::SCHEMA,
+    &crate::semantic_index::SCHEMA,
+    &crate::integrations::SCHEMA,
+    &crate::integrations::ssh::SCHEMA,
+    &crate::worker_ledger::SCHEMA,
+    &crate::harness::SCHEMA,
+    &crate::away::SCHEMA,
+    &crate::environment::SCHEMA,
+    &crate::agents::SCHEMA,
+    &crate::gates::SCHEMA,
+    &crate::gates::DELIVERY_SCHEMA,
+    &crate::mcp::SCHEMA,
+    &crate::bridge::SCHEMA,
+    &crate::portfolio::SCHEMA,
+    &crate::questions::SCHEMA,
+    &crate::mobile::SCHEMA,
+    &crate::portfolio_queue::SCHEMA,
+    &crate::decision_model::SCHEMA,
+    &crate::tasks::SCHEMA,
+    &crate::task_checks::SCHEMA,
+    &crate::rules::SCHEMA,
+    &crate::task_messages::SCHEMA,
+    &crate::orchestration::SCHEMA,
+    &crate::ceo_wake::SCHEMA,
+    &crate::speech::SCHEMA,
+    &crate::workflow::SCHEMA,
+];
+
 pub type Result<T> = std::result::Result<T, StateError>;
 
 #[derive(Debug, Error)]
@@ -49,8 +117,14 @@ pub enum StateError {
     WorkerAuthentication,
     #[error("refusing an unrelated database")]
     ForeignDatabase,
-    #[error("unsupported database schema {0}")]
-    UnsupportedSchema(i64),
+    #[error(
+        "the state's {module} tables are at version {recorded}, and this build knows versions up to {known}; open the state with the build that wrote it or a newer one"
+    )]
+    NewerSchema {
+        module: &'static str,
+        recorded: i64,
+        known: usize,
+    },
 }
 
 pub trait Clock: Send + Sync + 'static {
@@ -73,6 +147,7 @@ type Job = Box<dyn FnOnce(&mut Connection, &dyn Clock) + Send>;
 pub struct StateStore {
     sender: mpsc::Sender<Job>,
     steps: Arc<AtomicU64>,
+    rows_written: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +170,8 @@ impl StateStore {
         let (send_ready, receive_ready) = std::sync::mpsc::sync_channel(1);
         let steps = Arc::new(AtomicU64::new(0));
         let counted = steps.clone();
+        let rows_written = Arc::new(AtomicU64::new(0));
+        let written = rows_written.clone();
         std::thread::Builder::new()
             .name("goblins-state-writer".into())
             .spawn(move || {
@@ -122,14 +199,23 @@ impl StateStore {
                 };
                 while let Some(job) = receiver.blocking_recv() {
                     job(&mut connection, clock.as_ref());
+                    written.store(connection.total_changes(), Ordering::Relaxed);
                 }
             })?;
         receive_ready.recv().map_err(|_| StateError::Closed)??;
-        Ok(Self { sender, steps })
+        Ok(Self {
+            sender,
+            steps,
+            rows_written,
+        })
     }
 
     pub fn steps(&self) -> u64 {
         self.steps.load(Ordering::Relaxed)
+    }
+
+    pub fn rows_written(&self) -> u64 {
+        self.rows_written.load(Ordering::Relaxed)
     }
 
     pub(crate) async fn call<T, F>(&self, operation: F) -> Result<T>
@@ -166,34 +252,39 @@ impl StateStore {
     }
 }
 
-pub(crate) fn migrate(
-    tx: &rusqlite::Transaction<'_>,
-    schema_table: &str,
-    migrations: &[&str],
-) -> Result<()> {
+fn pending(schema: &Schema, recorded: i64) -> Result<&'static [&'static str]> {
+    usize::try_from(recorded)
+        .ok()
+        .and_then(|applied| schema.migrations.get(applied..))
+        .ok_or(StateError::NewerSchema {
+            module: schema.module,
+            recorded,
+            known: schema.migrations.len(),
+        })
+}
+
+fn migrate(tx: &rusqlite::Transaction<'_>, schema: &Schema) -> Result<()> {
+    let table = format!("{}_schema", schema.module);
     tx.execute_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS {schema_table}(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS {table}(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL)"
     ))?;
-    let version: i64 = tx
+    let recorded: Option<i64> = tx
         .query_row(
-            &format!("SELECT version FROM {schema_table} WHERE singleton=1"),
+            &format!("SELECT version FROM {table} WHERE singleton=1"),
             [],
             |row| row.get(0),
         )
-        .or_else(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => Ok(0),
-            error => Err(error),
-        })?;
-    let applied = usize::try_from(version)
-        .ok()
-        .filter(|applied| *applied <= migrations.len())
-        .ok_or(StateError::UnsupportedSchema(version))?;
-    for migration in &migrations[applied..] {
+        .optional()?;
+    let pending = pending(schema, recorded.unwrap_or(0))?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for migration in pending {
         tx.execute_batch(migration)?;
     }
     tx.execute(
-        &format!("INSERT INTO {schema_table}(singleton,version) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET version=excluded.version"),
-        [migrations.len() as i64],
+        &format!("INSERT INTO {table}(singleton,version) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET version=excluded.version"),
+        [schema.migrations.len() as i64],
     )?;
     Ok(())
 }
@@ -222,9 +313,7 @@ fn initialize(path: &Path) -> Result<Connection> {
     if application_id != 0 && application_id != APPLICATION_ID {
         return Err(StateError::ForeignDatabase);
     }
-    if !matches!(version, 0 | 1 | SCHEMA_VERSION) {
-        return Err(StateError::UnsupportedSchema(version));
-    }
+    let pending = pending(&SESSIONS, version)?;
     if application_id == 0 {
         let tables: i64 = connection.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -244,49 +333,18 @@ fn initialize(path: &Path) -> Result<Connection> {
     }
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.pragma_update(None, "synchronous", "FULL")?;
-    if version == 0 {
-        let tx = connection.transaction()?;
-        tx.execute_batch("CREATE TABLE sessions (
-          id TEXT PRIMARY KEY NOT NULL,
-          request_digest TEXT NOT NULL,
-          priority INTEGER NOT NULL,
-          created_at_ms INTEGER NOT NULL,
-          data TEXT NOT NULL CHECK(json_valid(data))
-        );
-        CREATE INDEX session_queue ON sessions(priority DESC,created_at_ms,id);
-        CREATE TABLE session_operations (
-          session_id TEXT NOT NULL REFERENCES sessions(id),
-          operation_id TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          digest TEXT NOT NULL,
-          state TEXT NOT NULL CHECK(state IN ('pending','complete','uncertain')),
-          result TEXT CHECK(result IS NULL OR json_valid(result)),
-          PRIMARY KEY(session_id,operation_id)
-        );
-        CREATE TABLE session_events (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT,
-          session_id TEXT NOT NULL REFERENCES sessions(id),
-          kind TEXT NOT NULL,
-          payload TEXT NOT NULL CHECK(json_valid(payload)),
-          created_at_ms INTEGER NOT NULL
-        );
-        CREATE INDEX session_events_session ON session_events(session_id,seq);
-        CREATE TRIGGER session_events_no_update BEFORE UPDATE ON session_events BEGIN SELECT RAISE(ABORT,'events are append-only'); END;
-        CREATE TRIGGER session_events_no_delete BEFORE DELETE ON session_events BEGIN SELECT RAISE(ABORT,'events are append-only'); END;")?;
-        tx.execute_batch(ACKNOWLEDGEMENT_SCHEMA)?;
+    let tx = connection.transaction()?;
+    if !pending.is_empty() {
+        for migration in pending {
+            tx.execute_batch(migration)?;
+        }
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
-    } else if version == 1 {
-        let tx = connection.transaction()?;
-        tx.execute_batch(ACKNOWLEDGEMENT_SCHEMA)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
+        tx.pragma_update(None, "user_version", SESSIONS.migrations.len() as i64)?;
     }
-    connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS session_unsettled ON sessions(priority DESC,created_at_ms,id)
-         WHERE json_extract(data,'$.record.reservation_held') OR json_extract(data,'$.record.launch_state')='queued';",
-    )?;
+    for schema in SCHEMAS {
+        migrate(&tx, schema)?;
+    }
+    tx.commit()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -306,41 +364,241 @@ fn initialize(path: &Path) -> Result<Connection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
-    const MIGRATIONS: [&str; 2] = [
-        "CREATE TABLE first_v1(id INTEGER PRIMARY KEY)",
-        "CREATE TABLE second_v1(id INTEGER PRIMARY KEY)",
+    const FIXTURE: Schema = Schema {
+        module: "fixture",
+        migrations: &[
+            "CREATE TABLE first_v1(id INTEGER PRIMARY KEY)",
+            "CREATE TABLE second_v1(id INTEGER PRIMARY KEY)",
+        ],
+    };
+    const FIXTURE_AT_ITS_FIRST_VERSION: Schema = Schema {
+        module: "fixture",
+        migrations: &["CREATE TABLE first_v1(id INTEGER PRIMARY KEY)"],
+    };
+    const VERSIONED_BEFORE_THE_REGISTRY: [&str; 7] = [
+        "agent",
+        "environment",
+        "integration",
+        "tasks",
+        "workflow",
+        "rule_changes",
+        "task_checks",
     ];
+    const TABLES_MIGRATE_CREATES_FOR_VERSIONS: usize = 1;
 
-    fn version(connection: &Connection) -> i64 {
+    fn every_schema() -> impl Iterator<Item = &'static Schema> {
+        std::iter::once(&SESSIONS).chain(SCHEMAS)
+    }
+
+    fn recorded_version(connection: &Connection, schema: &Schema) -> i64 {
+        if schema.module == SESSIONS.module {
+            return connection
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+        }
         connection
-            .query_row("SELECT version FROM fixture_schema", [], |row| row.get(0))
+            .query_row(
+                &format!("SELECT version FROM {}_schema", schema.module),
+                [],
+                |row| row.get(0),
+            )
             .unwrap()
+    }
+
+    fn row_counts(connection: &Connection) -> BTreeMap<String, i64> {
+        let tables: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_schema'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        tables
+            .into_iter()
+            .map(|table| {
+                let count = connection
+                    .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                (table, count)
+            })
+            .collect()
+    }
+
+    fn tables_created(sql: &str) -> usize {
+        sql.matches("CREATE TABLE").count() + sql.matches("CREATE VIRTUAL TABLE").count()
+    }
+
+    fn production_part(source: &str) -> &str {
+        let test_module = source.match_indices("#[cfg(").find(|(at, _)| {
+            let attribute = &source[*at..];
+            attribute.find(']').is_some_and(|end| {
+                attribute[..end].contains("test")
+                    && attribute[end + 1..].trim_start().starts_with("mod ")
+            })
+        });
+        test_module.map_or(source, |(at, _)| &source[..at])
+    }
+
+    fn read_engine_source(folder: &Path, text: &mut String) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read_engine_source(&path, text);
+            } else if matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("rs" | "sql")
+            ) {
+                text.push_str(production_part(&std::fs::read_to_string(&path).unwrap()));
+            }
+        }
     }
 
     #[test]
     fn migrations_apply_in_order_once_and_a_newer_schema_is_refused() {
         let mut connection = Connection::open_in_memory().unwrap();
         let tx = connection.transaction().unwrap();
-        migrate(&tx, "fixture_schema", &MIGRATIONS[..1]).unwrap();
+        migrate(&tx, &FIXTURE_AT_ITS_FIRST_VERSION).unwrap();
         tx.commit().unwrap();
-        assert_eq!(version(&connection), 1);
+        assert_eq!(recorded_version(&connection, &FIXTURE), 1);
 
         for _ in 0..2 {
             let tx = connection.transaction().unwrap();
-            migrate(&tx, "fixture_schema", &MIGRATIONS).unwrap();
+            migrate(&tx, &FIXTURE).unwrap();
             tx.commit().unwrap();
         }
-        assert_eq!(version(&connection), 2);
+        assert_eq!(recorded_version(&connection, &FIXTURE), 2);
         connection
             .execute("INSERT INTO second_v1(id) VALUES(1)", [])
             .unwrap();
 
         let tx = connection.transaction().unwrap();
-        let refused = migrate(&tx, "fixture_schema", &MIGRATIONS[..1]).unwrap_err();
+        let refused = migrate(&tx, &FIXTURE_AT_ITS_FIRST_VERSION).unwrap_err();
         assert!(
-            matches!(refused, StateError::UnsupportedSchema(2)),
+            matches!(
+                refused,
+                StateError::NewerSchema {
+                    module: "fixture",
+                    recorded: 2,
+                    known: 1
+                }
+            ),
             "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_state_a_newer_build_wrote_is_refused_for_every_module_and_left_as_it_was() {
+        for schema in every_schema() {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("state.sqlite3");
+            drop(StateStore::open(&path).unwrap());
+            let known = schema.migrations.len();
+            let newer = known as i64 + 1;
+            let state = Connection::open(&path).unwrap();
+            if schema.module == SESSIONS.module {
+                state.pragma_update(None, "user_version", newer).unwrap();
+            } else {
+                state
+                    .execute(
+                        &format!("UPDATE {}_schema SET version=?1", schema.module),
+                        [newer],
+                    )
+                    .unwrap();
+            }
+
+            let refused = StateStore::open(&path).err().map(|error| error.to_string());
+
+            assert_eq!(
+                refused,
+                Some(format!(
+                    "the state's {} tables are at version {newer}, and this build knows versions up to {known}; open the state with the build that wrote it or a newer one",
+                    schema.module
+                ))
+            );
+            assert_eq!(recorded_version(&state, schema), newer, "{}", schema.module);
+        }
+    }
+
+    #[test]
+    fn a_state_made_before_module_versions_is_adopted_at_version_one_with_every_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let made_the_old_way = Connection::open(&path).unwrap();
+        for migration in SESSIONS.migrations {
+            made_the_old_way.execute_batch(migration).unwrap();
+        }
+        made_the_old_way
+            .pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        made_the_old_way
+            .pragma_update(None, "user_version", SESSIONS.migrations.len() as i64)
+            .unwrap();
+        for schema in SCHEMAS {
+            made_the_old_way
+                .execute_batch(schema.migrations[0])
+                .unwrap();
+        }
+        for module in VERSIONED_BEFORE_THE_REGISTRY {
+            made_the_old_way
+                .execute_batch(&format!(
+                    "CREATE TABLE {module}_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);
+                     INSERT INTO {module}_schema VALUES(1,1);"
+                ))
+                .unwrap();
+        }
+        made_the_old_way
+            .execute_batch(
+                r#"CREATE TABLE harness_schema(version INTEGER NOT NULL);
+                   INSERT INTO harness_schema VALUES(3);
+                   INSERT INTO projects_v1 VALUES('alpha','Alpha','/work/alpha',1);
+                   INSERT INTO harness_chats VALUES('chat','{}');
+                   INSERT INTO harness_turns VALUES('chat','turn',0,'{"record":{"state":"completed","updated_at_ms":2}}');
+                   INSERT INTO autonomous_tasks_v1 VALUES('task','{"record":{"project_id":"alpha","state":"ready","updated_at_ms":3}}');
+                   INSERT INTO owner_questions VALUES('alpha','question','{}',4,NULL,NULL);"#,
+            )
+            .unwrap();
+        let made = row_counts(&made_the_old_way);
+
+        drop(StateStore::open(&path).unwrap());
+        let adopted = row_counts(&made_the_old_way);
+        drop(StateStore::open(&path).unwrap());
+        let reopened = row_counts(&made_the_old_way);
+
+        for schema in every_schema() {
+            assert_eq!(
+                recorded_version(&made_the_old_way, schema),
+                schema.migrations.len() as i64,
+                "{}",
+                schema.module
+            );
+        }
+        assert_eq!(adopted, made);
+        assert_eq!(reopened, made);
+    }
+
+    #[test]
+    fn every_table_the_engine_creates_comes_from_a_registered_migration() {
+        let in_migrations: usize = every_schema()
+            .flat_map(|schema| schema.migrations)
+            .map(|sql| tables_created(sql))
+            .sum();
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut source = String::new();
+        for entry in std::fs::read_dir(crates).unwrap() {
+            let folder = entry.unwrap().path().join("src");
+            if folder.is_dir() {
+                read_engine_source(&folder, &mut source);
+            }
+        }
+
+        assert_eq!(
+            tables_created(&source),
+            in_migrations + TABLES_MIGRATE_CREATES_FOR_VERSIONS,
+            "a table is created outside a migration: give its module a Schema and list it in SCHEMAS in crates/goblins-core/src/state.rs"
         );
     }
 }

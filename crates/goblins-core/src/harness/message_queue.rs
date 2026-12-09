@@ -10,18 +10,6 @@ use crate::{
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 
-pub(super) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS harness_message_queue_v1 (
-    chat_id TEXT NOT NULL REFERENCES harness_chats(id),
-    id TEXT NOT NULL,
-    ordinal INTEGER NOT NULL,
-    stored TEXT NOT NULL,
-    PRIMARY KEY(chat_id,id),
-    UNIQUE(chat_id,ordinal)
-);
-CREATE INDEX IF NOT EXISTS harness_pending_messages_v1 ON harness_message_queue_v1(chat_id,ordinal) WHERE json_extract(stored,'$.record.state')='pending';
-";
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct StoredMessage {
     pub(super) record: QueuedMessage,

@@ -25,6 +25,7 @@ export type ReportView = {
   decisions: readonly DecisionLine[];
   acts: readonly ReportLine[];
   underWay: readonly ReportLine[];
+  heldShows: number | null;
 };
 
 const CEO_GOBLIN: ReportGoblin = { persona: "ceo", name: "CEO" };
@@ -185,6 +186,7 @@ export function reportView(report: AwayReport, names: ReportNames): ReportView {
     ],
     acts: report.done_through_owner_api.map((act, index) => actLine(act, index, names)),
     underWay: report.under_way.map((task) => taskLine(task, "task", lowerWords(task.state), names)),
+    heldShows: report.shows_withheld ?? null,
   };
 }
 

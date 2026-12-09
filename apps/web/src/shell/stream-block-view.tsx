@@ -23,11 +23,11 @@ type StreamBlockViewProps = {
   block: StreamBlock;
   pointsToCards: boolean;
   onPickChoice?: (option: string) => void;
-  onOpenFile?: (path: string) => void;
+  projectId: string | null;
 };
 
 /** One block of the stream, for the CEO and every goblin alike. */
-export function StreamBlockView({ block, pointsToCards, onPickChoice, onOpenFile }: StreamBlockViewProps) {
+export function StreamBlockView({ block, pointsToCards, projectId, onPickChoice }: StreamBlockViewProps) {
   const { waitingCount, openCommandCenter } = useShell();
   switch (block.kind) {
     case "user":
@@ -39,7 +39,7 @@ export function StreamBlockView({ block, pointsToCards, onPickChoice, onOpenFile
     case "attachment":
       return <StreamNote icon={block.attachment.icon} text={block.attachment.label} detail={block.attachment.detail || undefined} />;
     case "artifact":
-      return <Artifact widget={block.widget} onPickChoice={onPickChoice} onOpenFile={onOpenFile} />;
+      return <Artifact widget={block.widget} projectId={projectId} onPickChoice={onPickChoice} />;
     case "tools":
       return (
         <div className="grid grid-cols-1 gap-1">

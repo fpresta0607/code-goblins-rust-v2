@@ -2,7 +2,7 @@
 //! proves a remote process stopped.
 use crate::{
     projects::validate_id,
-    state::{Result, StateError, StateStore},
+    state::{Result, Schema, StateError, StateStore},
 };
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,10 @@ pub use pairing::{
 };
 use serde::{Deserialize, Serialize};
 
-const SCHEMA: &str = include_str!("worker_ledger.sql");
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "worker_ledger",
+    migrations: &[include_str!("worker_ledger.sql")],
+};
 const FRESH_MS: i64 = 30_000;
 const LEASE_MS: i64 = 60_000;
 const ACTIVE: &str = "state IN ('reserved','dispatched','uncertain')";
@@ -94,12 +97,6 @@ fn expire(db: &Connection, now: i64) -> Result<()> {
 
 impl WorkerLedger {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                db.execute_batch(SCHEMA)?;
-                Ok(())
-            })
-            .await?;
         Ok(Self(store))
     }
     /// Owner-only configuration for trusted in-process callers.

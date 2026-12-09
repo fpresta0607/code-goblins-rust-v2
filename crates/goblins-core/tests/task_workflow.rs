@@ -2364,7 +2364,8 @@ async fn goblins_from_before_names_are_named_in_order_by_the_same_rule_and_ceos_
         .execute_batch(
             "UPDATE harness_chats SET stored=json_remove(stored,'$.name');
              UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0) WHERE id='retired';
-             UPDATE harness_schema SET version=2;",
+             CREATE TABLE harness_schema(version INTEGER NOT NULL);
+             INSERT INTO harness_schema VALUES(2);",
         )
         .unwrap();
 
@@ -2400,7 +2401,8 @@ async fn a_goblin_named_on_a_state_without_ceo_tables_loses_its_name_when_bound_
         .unwrap()
         .execute_batch(
             "UPDATE harness_chats SET stored=json_remove(stored,'$.name');
-             UPDATE harness_schema SET version=2;",
+             CREATE TABLE harness_schema(version INTEGER NOT NULL);
+             INSERT INTO harness_schema VALUES(2);",
         )
         .unwrap();
     let migrated = fixture.names().await;

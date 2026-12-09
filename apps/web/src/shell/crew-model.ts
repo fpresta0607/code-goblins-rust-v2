@@ -1,7 +1,9 @@
+import { currentStep } from "../chat-activity.ts";
 import { projectForChat, roleForChat, roleForStage, ROLE_LABEL, sessionActivity, type CrewRole } from "../session-identity.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
 import type { MentionGoblin } from "../ui/goblin-mentions.ts";
 import type { Chat, CeoBinding, Project, TaskRecord } from "../workspace-api";
+import type { SquareFace } from "./shows-model.ts";
 
 export type CrewMember = {
   id: string;
@@ -144,6 +146,15 @@ export function memberForChat(chatId: string, sources: CrewSources): CrewMember 
   if (!chat) return null;
   const quest = sources.tasks.find((task) => task.state !== "cancelled" && latestGoblinStep(task)?.chat_id === chatId);
   return quest ? questMember(quest, sources, stageRole(latestGoblinStep(quest))) : goblinMember(chat, sources);
+}
+
+export type CrewSquare = { member: CrewMember; face: SquareFace | null; step: string | null };
+
+export function crewSquares(crew: readonly CrewMember[], chats: readonly Chat[], faces: ReadonlyMap<string, SquareFace | null>): CrewSquare[] {
+  return [...crew].reverse().map((member) => {
+    const chat = chats.find((candidate) => candidate.id === member.chatId);
+    return { member, face: (member.chatId && faces.get(member.chatId)) || null, step: chat ? currentStep(chat) : null };
+  });
 }
 
 export function mentionGoblins(crew: readonly CrewMember[]): MentionGoblin[] {

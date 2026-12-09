@@ -9,6 +9,7 @@ use std::{
 
 mod decisions;
 mod repository;
+pub(crate) use decisions::SCHEMA;
 pub use decisions::{RuleDecision, RuleDecisions};
 pub use repository::{RuleCount, rule_counts};
 pub(crate) use repository::{changed_since, files_at, read_at, read_worktree};

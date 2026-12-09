@@ -16,13 +16,14 @@ import { DictationLine } from "./dictation-line";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
+import { goblinShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 import { useComposerDictation } from "./use-composer-dictation";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage, dictation } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
@@ -31,6 +32,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
   const pane = useMemo<DictationPane>(() => ({ kind: "tile", tileId }), [tileId]);
   const voice = useComposerDictation(dictation, { key: chat?.id, pane, projectId, draft: session.draft, setDraft: session.setDraft });
+  const ownShows = useMemo(() => goblinShows(shows, chatId), [shows, chatId]);
 
   if (!chat || !member) {
     return (
@@ -85,6 +87,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         isDense
         chat={chat}
         emptyText="Nothing yet"
+        shows={ownShows}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
         trailing={session.queued.map((message) => (
           <QueuedRow
