@@ -660,12 +660,17 @@ impl ShowsService {
         Ok(self
             .store
             .call(move |db, _| {
+                let is_away = crate::away::silence_id(db)?.is_some();
                 let mut statement = db.prepare(
                     "SELECT seq,chat_id,body,in_chat,created_at_ms FROM shows_v1 WHERE seq>?1 ORDER BY seq LIMIT ?2",
                 )?;
                 let shows = statement
                     .query_map(params![after_seq, POLICY.page as i64], show_row)?
-                    .map(|row| row?)
+                    .map(|row| {
+                        let mut show = row??;
+                        show.in_chat &= !is_away;
+                        Ok(show)
+                    })
                     .collect::<StateResult<Vec<_>>>()?;
                 Ok(ShowsPage {
                     shows,

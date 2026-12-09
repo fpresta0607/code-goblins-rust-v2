@@ -74,6 +74,7 @@ One show a goblin makes takes at most 64 KiB stored, which holds the largest wid
 The engine alone decides whether a show is placed in the CEO's chat, through `in_chat`, with one pure function over the show's kind, the quiet switch, Away and two limits kept as policy data in `shows::POLICY`.
 A picture, a pair, a diagram, an explanation and a route are placed, at most one per goblin in three minutes and two in ten, and at most six of the goblins' in the chat in ten minutes, because the last two of the chat's eight places in ten minutes are kept for the CEO's presentations; a chart, a change and a progress update stay on the goblin's square in the Crew tile and in its own tile.
 Nothing is placed while Away is on or its switch cannot be read, and each show held back that way is counted in that stretch's return report as `shows_withheld`; with the quiet switch on, nothing is placed and nothing is counted.
+While Away is on or its switch cannot be read, the page also answers `in_chat: false` for a show placed before, so no client draws a show in the chat while the owner is away, and the stored placement returns when Away ends.
 Indexes on the shows placed in the chat keep both limits to two bounded counts, and no tick reads the shows table.
 A show never starts a CEO turn and never causes a wake.
 Each project keeps at most 64 MiB of show pictures, and each chat a quarter of that, 16 MiB, which holds two pairs at the 4 MiB maximum so a goblin's newest before and after always fit, and which takes four goblins at their share to fill the project's pool.
