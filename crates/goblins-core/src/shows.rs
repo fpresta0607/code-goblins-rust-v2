@@ -59,8 +59,9 @@ pub struct Window {
 
 pub struct ShowPolicy {
     pub placed_kinds: [ShowKind; 5],
-    pub per_goblin: Window,
+    pub per_goblin: [Window; 2],
     pub in_chat: Window,
+    pub kept_for_ceo: i64,
     pub made_by_goblin: Window,
     pub picture_bytes: usize,
     pub turn_pictures: usize,
@@ -79,14 +80,21 @@ pub const POLICY: ShowPolicy = ShowPolicy {
         ShowKind::Explain,
         ShowKind::Route,
     ],
-    per_goblin: Window {
-        shows: 1,
-        within_ms: 3 * 60 * 1000,
-    },
+    per_goblin: [
+        Window {
+            shows: 1,
+            within_ms: 3 * 60 * 1000,
+        },
+        Window {
+            shows: 2,
+            within_ms: 10 * 60 * 1000,
+        },
+    ],
     in_chat: Window {
         shows: 8,
         within_ms: 10 * 60 * 1000,
     },
+    kept_for_ceo: 2,
     made_by_goblin: Window {
         shows: 60,
         within_ms: 60 * 60 * 1000,
@@ -401,8 +409,8 @@ enum Placer {
 enum Unplaced {
     Kind,
     Quiet,
-    Goblin,
-    Chat,
+    Goblin { shows: i64, minutes: i64 },
+    Chat { shows: i64, minutes: i64 },
 }
 
 impl Unplaced {
@@ -410,14 +418,16 @@ impl Unplaced {
         match self {
             Self::Kind => "this kind of show stays on the goblin's square".into(),
             Self::Quiet => "the owner has quieted shows, so nothing is placed in his chat".into(),
-            Self::Goblin => format!(
-                "{goblin} already has a show in the owner's chat from the last {} minutes; present it later",
-                POLICY.per_goblin.within_ms / 60_000
+            Self::Goblin { shows, minutes } => format!(
+                "{goblin} already has {} in the owner's chat from the last {minutes} minutes; present it later",
+                if shows == 1 {
+                    "a show".to_owned()
+                } else {
+                    format!("{shows} shows")
+                }
             ),
-            Self::Chat => format!(
-                "the owner's chat already holds {} shows from the last {} minutes; present it later",
-                POLICY.in_chat.shows,
-                POLICY.in_chat.within_ms / 60_000
+            Self::Chat { shows, minutes } => format!(
+                "the owner's chat already holds {shows} shows from the last {minutes} minutes; present it later"
             ),
         }
     }
@@ -432,7 +442,7 @@ enum Placement {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Recent {
-    by_goblin: i64,
+    by_goblin: [i64; 2],
     in_chat: i64,
 }
 
@@ -444,28 +454,47 @@ fn placement(
     recent: Recent,
     policy: &ShowPolicy,
 ) -> Placement {
+    let places = match placer {
+        Placer::Ceo => policy.in_chat.shows,
+        Placer::Kind => policy.in_chat.shows - policy.kept_for_ceo,
+    };
+    let crowded = policy
+        .per_goblin
+        .iter()
+        .zip(recent.by_goblin)
+        .find(|(window, shown)| *shown >= window.shows);
     if placer == Placer::Kind && !policy.placed_kinds.contains(&kind) {
         Placement::Unplaced(Unplaced::Kind)
     } else if is_quiet {
         Placement::Unplaced(Unplaced::Quiet)
     } else if is_away {
         Placement::Withheld
-    } else if recent.by_goblin >= policy.per_goblin.shows {
-        Placement::Unplaced(Unplaced::Goblin)
-    } else if recent.in_chat >= policy.in_chat.shows {
-        Placement::Unplaced(Unplaced::Chat)
+    } else if let Some((window, _)) = crowded {
+        Placement::Unplaced(Unplaced::Goblin {
+            shows: window.shows,
+            minutes: window.within_ms / 60_000,
+        })
+    } else if recent.in_chat >= places {
+        Placement::Unplaced(Unplaced::Chat {
+            shows: places,
+            minutes: policy.in_chat.within_ms / 60_000,
+        })
     } else {
         Placement::Placed
     }
 }
 
 fn recent(db: &Connection, chat_id: &str, now: i64) -> StateResult<Recent> {
-    Ok(Recent {
-        by_goblin: db.query_row(
+    let mut by_goblin = [0; 2];
+    for (shown, window) in by_goblin.iter_mut().zip(&POLICY.per_goblin) {
+        *shown = db.query_row(
             "SELECT COUNT(*) FROM shows_v1 WHERE in_chat=1 AND chat_id=?1 AND created_at_ms>?2",
-            params![chat_id, now - POLICY.per_goblin.within_ms],
+            params![chat_id, now - window.within_ms],
             |row| row.get(0),
-        )?,
+        )?;
+    }
+    Ok(Recent {
+        by_goblin,
         in_chat: db.query_row(
             "SELECT COUNT(*) FROM shows_v1 WHERE in_chat=1 AND created_at_ms>?1",
             [now - POLICY.in_chat.within_ms],
@@ -1509,46 +1538,79 @@ mod tests {
     ];
 
     #[test]
-    fn placement_follows_kind_quiet_away_and_both_limits_in_every_combination() {
+    fn placement_follows_kind_quiet_away_both_goblin_windows_and_the_places_kept_for_the_ceo() {
         let mut placed = 0;
         for (kind, is_important) in KINDS {
             for placer in [Placer::Kind, Placer::Ceo] {
                 for is_quiet in [false, true] {
                     for is_away in [false, true] {
-                        for by_goblin in [0, 1, 2] {
-                            for in_chat in [0, 7, 8, 9] {
-                                let expected = match () {
-                                    _ if placer == Placer::Kind && !is_important => {
-                                        Placement::Unplaced(Unplaced::Kind)
+                        for in_three_minutes in [0, 1, 2] {
+                            for in_ten_minutes in [0, 1, 2, 3] {
+                                for in_chat in [0, 5, 6, 7, 8, 9] {
+                                    let places = if placer == Placer::Ceo { 8 } else { 6 };
+                                    let expected = match () {
+                                        _ if placer == Placer::Kind && !is_important => {
+                                            Placement::Unplaced(Unplaced::Kind)
+                                        }
+                                        _ if is_quiet => Placement::Unplaced(Unplaced::Quiet),
+                                        _ if is_away => Placement::Withheld,
+                                        _ if in_three_minutes >= 1 => {
+                                            Placement::Unplaced(Unplaced::Goblin {
+                                                shows: 1,
+                                                minutes: 3,
+                                            })
+                                        }
+                                        _ if in_ten_minutes >= 2 => {
+                                            Placement::Unplaced(Unplaced::Goblin {
+                                                shows: 2,
+                                                minutes: 10,
+                                            })
+                                        }
+                                        _ if in_chat >= places => {
+                                            Placement::Unplaced(Unplaced::Chat {
+                                                shows: places,
+                                                minutes: 10,
+                                            })
+                                        }
+                                        _ => Placement::Placed,
+                                    };
+
+                                    let found = placement(
+                                        kind,
+                                        placer,
+                                        is_quiet,
+                                        is_away,
+                                        Recent {
+                                            by_goblin: [in_three_minutes, in_ten_minutes],
+                                            in_chat,
+                                        },
+                                        &POLICY,
+                                    );
+
+                                    let case = format!(
+                                        "{kind:?} {placer:?} quiet={is_quiet} away={is_away} goblin={in_three_minutes}/{in_ten_minutes} chat={in_chat}"
+                                    );
+                                    assert_eq!(found, expected, "{case}");
+                                    if found == Placement::Placed {
+                                        placed += 1;
+                                        assert!(in_chat < 8, "the chat passes eight: {case}");
+                                        assert!(
+                                            in_ten_minutes < 2,
+                                            "a goblin passes two in ten minutes: {case}"
+                                        );
+                                        assert!(
+                                            placer == Placer::Ceo || in_chat < 6,
+                                            "a goblin takes a place kept for the CEO: {case}"
+                                        );
                                     }
-                                    _ if is_quiet => Placement::Unplaced(Unplaced::Quiet),
-                                    _ if is_away => Placement::Withheld,
-                                    _ if by_goblin >= 1 => Placement::Unplaced(Unplaced::Goblin),
-                                    _ if in_chat >= 8 => Placement::Unplaced(Unplaced::Chat),
-                                    _ => Placement::Placed,
-                                };
-
-                                let found = placement(
-                                    kind,
-                                    placer,
-                                    is_quiet,
-                                    is_away,
-                                    Recent { by_goblin, in_chat },
-                                    &POLICY,
-                                );
-
-                                assert_eq!(
-                                    found, expected,
-                                    "{kind:?} {placer:?} quiet={is_quiet} away={is_away} goblin={by_goblin} chat={in_chat}"
-                                );
-                                placed += usize::from(found == Placement::Placed);
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        assert_eq!(placed, 5 * 2 + 8 * 2);
+        assert_eq!(placed, 5 * 2 * 2 + 8 * 2 * 4);
     }
 
     #[test]
@@ -1638,11 +1700,24 @@ mod tests {
         for (unplaced, reason) in [
             (Unplaced::Quiet, "the owner has quieted shows"),
             (
-                Unplaced::Goblin,
+                Unplaced::Goblin {
+                    shows: 1,
+                    minutes: 3,
+                },
                 "Moss already has a show in the owner's chat from the last 3 minutes",
             ),
             (
-                Unplaced::Chat,
+                Unplaced::Goblin {
+                    shows: 2,
+                    minutes: 10,
+                },
+                "Moss already has 2 shows in the owner's chat from the last 10 minutes",
+            ),
+            (
+                Unplaced::Chat {
+                    shows: 8,
+                    minutes: 10,
+                },
                 "the owner's chat already holds 8 shows from the last 10 minutes",
             ),
         ] {

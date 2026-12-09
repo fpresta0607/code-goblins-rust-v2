@@ -946,24 +946,30 @@ async fn visuals_decisions_and_explanations_reach_the_chat_and_routine_work_stay
 }
 
 #[tokio::test]
-async fn a_goblin_places_one_show_in_three_minutes() {
+async fn a_goblin_places_one_show_in_three_minutes_and_two_in_ten() {
     let fixture = Fixture::new().await;
 
     let mut placed = Vec::new();
-    for (number, at_ms) in [0, 60_000, 179_999, 180_000, 200_000]
-        .into_iter()
-        .enumerate()
+    for (number, at_ms) in [
+        0, 60_000, 179_999, 180_000, 200_000, 360_000, 599_999, 600_000,
+    ]
+    .into_iter()
+    .enumerate()
     {
         fixture.at(1_000_000 + at_ms);
         placed.push(fixture.placed(PIP, route(&format!("route-{number}"))).await);
     }
 
-    assert_eq!(placed, [true, false, false, true, false]);
+    assert_eq!(
+        placed,
+        [true, false, false, true, false, false, false, true]
+    );
 }
 
 #[tokio::test]
-async fn twenty_goblins_place_at_most_eight_shows_in_any_ten_minutes() {
+async fn twenty_goblins_place_at_most_six_in_ten_minutes_and_the_ceo_the_last_two_of_eight() {
     let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
     fixture.write("one.png", &png(20, 20));
     let crew = fixture.crew(20);
 
@@ -976,22 +982,91 @@ async fn twenty_goblins_place_at_most_eight_shows_in_any_ten_minutes() {
                 .unwrap();
         }
     }
+    let waiting_from = |shows: &[Value], chat: &str| {
+        shows
+            .iter()
+            .rfind(|show| show["chat_id"] == chat && show["in_chat"] == false)
+            .unwrap()["seq"]
+            .as_i64()
+            .unwrap()
+    };
+    let before = fixture.shows().await;
+    fixture.at(1_000_000 + 5 * 240_000 + 100_000);
+    let mut presented = Vec::new();
+    for chat in &crew[6..9] {
+        presented.push(
+            fixture
+                .present(waiting_from(&before, chat), "Worth a look.")
+                .await
+                .map_err(|error| error.to_string()),
+        );
+    }
 
     let shows = fixture.shows().await;
-    let placed: Vec<i64> = shows
+    let placed: Vec<(&str, &str, i64)> = shows
         .iter()
         .filter(|show| show["in_chat"] == true)
-        .map(|show| show["created_at_ms"].as_i64().unwrap())
+        .map(|show| {
+            (
+                show["chat_id"].as_str().unwrap(),
+                show["line"].as_str().unwrap(),
+                show["created_at_ms"].as_i64().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(shows.len(), 120);
-    assert_eq!(placed.len(), 16);
-    for at in &placed {
-        let window = placed
+    assert_eq!(before.len(), 120);
+    assert_eq!(placed.len(), 14);
+    assert!(
+        presented[0].is_ok() && presented[1].is_ok(),
+        "{presented:?}"
+    );
+    assert!(
+        presented[2]
+            .as_ref()
+            .unwrap_err()
+            .contains("the owner's chat already holds 8 shows from the last 10 minutes"),
+        "{presented:?}"
+    );
+    for (chat, _, at) in &placed {
+        let in_window = |other: &&(&str, &str, i64)| (at - 600_000 + 1..=*at).contains(&other.2);
+        let all = placed.iter().filter(in_window).count();
+        let by_goblins = placed
             .iter()
-            .filter(|other| (at - 600_000 + 1..=*at).contains(*other))
+            .filter(in_window)
+            .filter(|other| other.1 != "Worth a look.")
             .count();
-        assert!(window <= 8, "{window} shows in the ten minutes up to {at}");
+        let by_this_goblin = placed
+            .iter()
+            .filter(in_window)
+            .filter(|other| other.0 == *chat)
+            .count();
+        assert!(all <= 8, "{all} shows in the ten minutes up to {at}");
+        assert!(by_goblins <= 6, "{by_goblins} goblin shows up to {at}");
+        assert!(
+            by_this_goblin <= 2,
+            "{by_this_goblin} shows of {chat} up to {at}"
+        );
     }
+}
+
+#[tokio::test]
+async fn one_goblin_cannot_take_more_than_two_places_in_ten_minutes() {
+    let fixture = Fixture::new().await;
+
+    let mut placed = Vec::new();
+    for minute in 0..10 {
+        fixture.at(1_000_000 + minute * 60_000);
+        placed.push(
+            fixture
+                .placed(PIP, route(&format!("minute-{minute}")))
+                .await,
+        );
+    }
+    fixture.at(1_000_000 + 9 * 60_000 + 30_000);
+    let other_goblin = fixture.placed(MOSS, route("moss")).await;
+
+    assert_eq!(placed.iter().filter(|is_placed| **is_placed).count(), 2);
+    assert!(other_goblin);
 }
 
 #[tokio::test]

@@ -71,7 +71,7 @@ A changed line that holds one shows it as a visible escape such as `\u{202E}`, b
 Everything in a show is stored and served as plain text, and the same request ID from the same chat and the same maker, the goblin, the engine or the CEO, is the same show, so a goblin cannot take an ID the engine or the CEO gives a show.
 A goblin makes at most sixty shows in an hour; the next is refused with that reason, and a repeat, an engine show or a presentation by the CEO does not count.
 The engine alone decides whether a show is placed in the CEO's chat, through `in_chat`, with one pure function over the show's kind, the quiet switch, Away and two limits kept as policy data in `shows::POLICY`.
-A picture, a pair, a diagram, an explanation and a route are placed, at most one per goblin in three minutes and eight in the chat in ten minutes; a chart, a change and a progress update stay on the goblin's square in the Crew tile and in its own tile.
+A picture, a pair, a diagram, an explanation and a route are placed, at most one per goblin in three minutes and two in ten, and at most six of the goblins' in the chat in ten minutes, because the last two of the chat's eight places in ten minutes are kept for the CEO's presentations; a chart, a change and a progress update stay on the goblin's square in the Crew tile and in its own tile.
 Nothing is placed while Away is on or its switch cannot be read, and each show held back that way is counted in that stretch's return report as `shows_withheld`; with the quiet switch on, nothing is placed and nothing is counted.
 Indexes on the shows placed in the chat keep both limits to two bounded counts, and no tick reads the shows table.
 A show never starts a CEO turn and never causes a wake.
