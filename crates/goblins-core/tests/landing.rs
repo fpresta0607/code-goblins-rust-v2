@@ -64,7 +64,9 @@ state_file=root/'github.json'
 state=json.loads(state_file.read_text())
 prs=state.setdefault('prs',{})
 args=sys.argv[1:]
-with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps({'argv':args,'cwd':os.getcwd()})+'\n')
+call={'argv':args,'cwd':os.getcwd()}
+if '--body-file' in args: call['body']=Path(args[args.index('--body-file')+1]).read_text()
+with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps(call)+'\n')
 def option(name): return args[args.index(name)+1]
 def save(): state_file.write_text(json.dumps(state))
 def fail(message):
@@ -108,7 +110,9 @@ elif args[:2]==['pr','merge']:
  merged=subprocess.run(['/usr/bin/git',*origin,'merge-tree','--write-tree','refs/heads/main',pr['headRefOid']],capture_output=True,text=True)
  if merged.returncode!=0: fail('fixture: the pull request does not merge cleanly')
  identity={**os.environ,'GIT_AUTHOR_NAME':'Host','GIT_AUTHOR_EMAIL':'host@example.invalid','GIT_COMMITTER_NAME':'Host','GIT_COMMITTER_EMAIL':'host@example.invalid'}
- squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',pr['title']],text=True,env=identity).strip()
+ subject=next((arg.split('=',1)[1] for arg in args if arg.startswith('--subject=')),pr['title'])
+ message=subject+('\n\n'+call['body'] if 'body' in call else '')
+ squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',message],text=True,env=identity).strip()
  git(*origin,'update-ref','refs/heads/main',squash)
  pr['state']='MERGED'
  save()
@@ -200,6 +204,7 @@ fn resources() -> ResourceRequest {
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
+    goblin_commit: Option<(&'static str, &'static str)>,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
@@ -315,6 +320,7 @@ impl Fixture {
         Self {
             root,
             source,
+            goblin_commit: None,
             projects,
             sessions,
             chats,
@@ -499,11 +505,13 @@ impl Fixture {
             .unwrap();
         self.finish_chat(task_id, TaskStepKind::Plan, plan).await;
         let implementing = self.running(task_id, TaskStepKind::Implement).await;
-        fs::write(
-            implementing.worktree.unwrap().path.join("notes.txt"),
-            "the line\n",
-        )
-        .unwrap();
+        let worktree = implementing.worktree.unwrap().path;
+        fs::write(worktree.join("notes.txt"), "the line\n").unwrap();
+        if let Some((name, message)) = self.goblin_commit {
+            fs::write(worktree.join(name), "the goblin's own commit\n").unwrap();
+            git(&worktree, &["add", name]);
+            git(&worktree, &["commit", "--quiet", "-m", message]);
+        }
         self.finish_chat(task_id, TaskStepKind::Implement, "Wrote the notes.")
             .await;
         self.finish_gate(task_id).await;
@@ -645,9 +653,22 @@ async fn run_case(name: &str, root: PathBuf) {
                 .find(|call| call["argv"][1] == "merge")
                 .unwrap();
             assert_eq!(
-                merge["argv"],
-                json!(["pr", "merge", URL, "--squash", "--match-head-commit", head])
+                merge["argv"].as_array().unwrap()[..8],
+                json!([
+                    "pr",
+                    "merge",
+                    URL,
+                    "--squash",
+                    "--match-head-commit",
+                    head,
+                    "--subject=Write the notes",
+                    "--body-file"
+                ])
+                .as_array()
+                .unwrap()[..]
             );
+            assert_eq!(merge["argv"].as_array().unwrap().len(), 9);
+            assert_eq!(merge["body"], json!(entry.body));
             assert_eq!(
                 fixture.ends(),
                 [("land-notes".to_owned(), "landed".to_owned())]
@@ -1003,6 +1024,47 @@ async fn run_case(name: &str, root: PathBuf) {
             );
             assert_eq!(fixture.gh_calls("merge"), 0);
         }
+        "test_the_squash_carries_only_the_engines_text_whatever_the_goblin_committed" => {
+            let mut fixture = fixture;
+            fixture.goblin_commit = Some((
+                "extra.txt",
+                "Fixes #7 and resolves https://github.com/acme/project/issues/8 for @someone",
+            ));
+            fixture.ready(PLANNED).await;
+            fixture.land("task", "land-notes").await;
+
+            let landed = fixture.settle("land-notes").await;
+
+            assert_eq!(landed, EntryState::Landed);
+            let entry = fixture.tasks.landing("land-notes").await.unwrap();
+            let merge = fs::read_to_string(fixture.root.join("gh-calls.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|call| call["argv"][1] == "merge")
+                .unwrap();
+            assert_eq!(merge["argv"][6], format!("--subject={}", entry.title));
+            assert_eq!(merge["body"], json!(entry.body));
+            let squashed = git(
+                &fixture.root.join("origin.git"),
+                &["log", "-1", "--format=%B", "main"],
+            );
+            for engine_text in [merge.to_string(), squashed] {
+                assert!(
+                    !engine_text.contains("Fixes #7")
+                        && !engine_text.contains("issues/8")
+                        && !engine_text.contains("@someone"),
+                    "{engine_text}"
+                );
+            }
+            assert_eq!(
+                git(
+                    &fixture.root.join("origin.git"),
+                    &["cat-file", "-p", "main:extra.txt"]
+                ),
+                "the goblin's own commit"
+            );
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             fixture.ready(PLANNED).await;
             let land = |id: &str| LandRequest {
@@ -1061,6 +1123,11 @@ fn test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train() {
 #[test]
 fn test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it() {
     isolated_case("test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it");
+}
+
+#[test]
+fn test_the_squash_carries_only_the_engines_text_whatever_the_goblin_committed() {
+    isolated_case("test_the_squash_carries_only_the_engines_text_whatever_the_goblin_committed");
 }
 
 #[test]

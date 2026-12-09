@@ -1225,6 +1225,8 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
                 expected_head: "0123456789abcdef".into(),
                 auto: false,
                 ready: false,
+                subject: None,
+                body: None,
             },
         )
         .await;

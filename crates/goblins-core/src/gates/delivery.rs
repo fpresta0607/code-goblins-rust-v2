@@ -39,6 +39,10 @@ pub struct MergeRequest {
     pub auto: bool,
     #[serde(default)]
     pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MergeRecord {
@@ -242,6 +246,12 @@ impl GateService {
     pub async fn merge(&self, project_id: &str, request: MergeRequest) -> Result<MergeRecord> {
         validate_id(&request.operation_id)?;
         validate_id(&request.ship_operation_id)?;
+        if let Some(subject) = &request.subject {
+            bounded_text(subject, 256, false)?;
+        }
+        if let Some(body) = &request.body {
+            bounded_text(body, 64 * 1024, true)?;
+        }
         ensure!(
             !request.auto,
             "Goblins does not arm auto-merge for future unverified commits; request a merge of the verified HEAD with auto=false"
@@ -380,12 +390,28 @@ impl GateService {
                 "--match-head-commit",
                 &record.head,
             ]);
+            if let Some(subject) = &request.subject {
+                command.arg(format!("--subject={subject}"));
+            }
+            let body = match &request.body {
+                Some(body) => {
+                    let directory = self.sessions.state_dir.join("shipping");
+                    crate::controller::private_dir(&directory)?;
+                    Some(private_text(&directory, body)?)
+                }
+                None => None,
+            };
+            if let Some(body) = &body {
+                command.arg("--body-file").arg(body);
+            }
             if request.auto {
                 command.arg("--auto");
             }
-            run_read(&mut command, 64 * 1024, Duration::from_secs(120))
-                .await?
-                .checked()?;
+            let merged = run_read(&mut command, 64 * 1024, Duration::from_secs(120)).await;
+            if let Some(body) = body {
+                let _ = std::fs::remove_file(body);
+            }
+            merged?.checked()?;
             let observed = pr_snapshot(source, &record.url).await?;
             ensure!(
                 observed["headRefOid"].as_str() == Some(record.head.as_str()),

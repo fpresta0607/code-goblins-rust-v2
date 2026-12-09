@@ -929,6 +929,8 @@ impl TaskService {
                     expected_head: entry.head.clone().context("a merging entry has no head")?,
                     auto: false,
                     ready: true,
+                    subject: Some(entry.title.clone()),
+                    body: Some(entry.body.clone()),
                 };
                 match self.gates.merge(project, request).await {
                     Ok(merge) => merge_event(&merge.state, merge.error),
