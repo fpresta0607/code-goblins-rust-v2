@@ -136,6 +136,8 @@ enum Command {
     InternalPictureTool {
         #[arg(long)]
         digits_file: PathBuf,
+        #[arg(long)]
+        served_file: PathBuf,
     },
     #[command(about = "Serve a goblin screen inside its sandbox")]
     Screen {
@@ -400,8 +402,11 @@ async fn main() -> Result<()> {
             }
             return show(report);
         }
-        Command::InternalPictureTool { digits_file } => {
-            return goblins_core::qualification_picture::serve(digits_file).await;
+        Command::InternalPictureTool {
+            digits_file,
+            served_file,
+        } => {
+            return goblins_core::qualification_picture::serve(digits_file, served_file).await;
         }
         Command::Screen {
             display,

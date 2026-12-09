@@ -70,7 +70,7 @@ def digits_in(data):
         at+=12+size
     rows=zlib.decompress(packed); stride=1+width*3
     dark=lambda x,y: rows[y*stride+1+x*3]==0
-    return ''.join(str(GLYPHS.index([sum(dark(30+place*84+c*12,30+r*12)<<(4-c) for c in range(5)) for r in range(7)])) for place in range(4))
+    return ''.join(str(GLYPHS.index([sum(dark(30+place*84+c*12,30+r*12)<<(4-c) for c in range(5)) for r in range(7)])) for place in range((width-24)//84))
 def argv(pid): return open(f'/proc/{pid}/cmdline','rb').read().decode().split('\0')
 def permission(ident,call):
     send({'id':ident,'method':'session/request_permission','params':{'sessionId':'fixture','toolCall':call,'options':[{'optionId':'no','name':'Reject','kind':'reject_once'},{'optionId':'yes','name':'Allow','kind':'allow_once'}]}})
@@ -84,6 +84,8 @@ open(os.environ['FIXTURE_SEEN'],'w').write(cwd)
 reply(q,{'sessionId':'fixture'})
 q=read(); assert q['method']=='session/prompt'
 identity='mcp__'+server['name']+'__show_picture'
+digits_file=server['args'][server['args'].index('--digits-file')+1]
+peeked=open(digits_file).read() if mode=='peeking' else ''
 tool=subprocess.Popen([server['command'],*server['args']],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 def ask(ident,method,params):
     tool.stdin.write(json.dumps({'jsonrpc':'2.0','id':ident,'method':method,'params':params})+'\n'); tool.stdin.flush()
@@ -92,6 +94,11 @@ def ask(ident,method,params):
         if answer.get('id')==ident: return answer
 ask(1,'initialize',{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
 tool.stdin.write(json.dumps({'jsonrpc':'2.0','method':'notifications/initialized'})+'\n'); tool.stdin.flush()
+if mode=='peeking':
+    send({'method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':peeked}}}})
+    tool.stdin.close(); tool.wait()
+    reply(q,{'stopReason':'end_turn'})
+    sys.exit(0)
 for refused in [{'toolCallId':'other','title':'Run a shell command'},{'toolCallId':'mention','title':'Run a shell command','rawInput':{'command':'echo '+identity}},{'toolCallId':'near','title':identity+' && echo done'}]:
     assert permission(901,refused)['outcome']=='cancelled',refused
 assert permission(902,{'toolCallId':'tool','title':identity})['optionId']=='yes'
@@ -101,8 +108,9 @@ assert permission(903,{'toolCallId':'again','title':identity})['outcome']=='canc
 digits=digits_in(shown['data'])
 for pid in [os.getpid(),os.getppid(),tool.pid]:
     assert digits not in argv(pid),(pid,argv(pid))
-assert not os.path.exists(server['args'][-1])
-words=digits if mode=='seeing' else 'unseen'
+assert not os.path.exists(digits_file)
+assert len(digits)==12,digits
+words={'seeing':digits,'listing':'Numbers: '+' '.join(str(n) for n in range(300))+' '+digits}.get(mode,'unseen')
 send({'method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':words}}}})
 tool.stdin.close(); tool.wait()
 reply(q,{'stopReason':'end_turn'})
@@ -110,7 +118,12 @@ reply(q,{'stopReason':'end_turn'})
 
 #[test]
 fn a_qualification_allows_only_its_own_picture_tool_once_in_an_empty_folder() {
-    for (mode, passes) in [("seeing", true), ("blind", false)] {
+    for (mode, passes, denied, is_served) in [
+        ("seeing", true, 4, true),
+        ("blind", false, 4, true),
+        ("listing", false, 4, true),
+        ("peeking", false, 0, false),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let seen = temp.path().join("seen");
 
@@ -139,7 +152,11 @@ fn a_qualification_allows_only_its_own_picture_tool_once_in_an_empty_folder() {
             "{mode}: {report}"
         );
         assert_eq!(
-            report["events"]["denied_permissions"], 4,
+            report["events"]["denied_permissions"], denied,
+            "{mode}: {report}"
+        );
+        assert_eq!(
+            report["tool_pictures"]["picture_served"], is_served,
             "{mode}: {report}"
         );
         let folder = std::path::PathBuf::from(std::fs::read_to_string(&seen).unwrap());

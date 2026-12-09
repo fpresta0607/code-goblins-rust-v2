@@ -32,7 +32,8 @@ use std::{
 const MAX_PROMPT: u64 = 256 * 1024;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_EVENTS: usize = 4096;
-const PICTURE_PROMPT: &str = "Call the show_picture tool of the goblins-qualification server once. It returns a picture of four digits. Reply with only those four digits, or with the word unseen if you cannot see the picture.";
+const PICTURE_PROMPT: &str = "Call the show_picture tool of the goblins-qualification server once. It returns a picture of twelve digits. Reply with only those twelve digits, or with the word unseen if you cannot see the picture.";
+const MAX_PICTURE_REPLY: usize = 200;
 
 #[derive(Default, Serialize)]
 struct Projection {
@@ -118,7 +119,7 @@ pub async fn qualify(
         !prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'),
         "invalid or oversized prompt"
     );
-    let (stop_reason, events, _) =
+    let (stop_reason, events, _, _) =
         exchange(argv, cwd, prompt, Vec::new(), None, timeout_seconds).await?;
     Ok(serde_json::json!({
         "protocol": "acp-v1",
@@ -156,6 +157,7 @@ async fn qualify_in(argv: &[String], scratch: &Path, timeout_seconds: u64) -> Re
         .map(|byte| char::from(b'0' + byte % 10))
         .collect::<String>();
     let digits_file = scratch.join("digits");
+    let served_file = scratch.join("served");
     goblins_core::controller::write_private(&digits_file, digits.as_bytes())?;
     let server_name = format!(
         "{PICTURE_SERVER}-{}",
@@ -167,9 +169,11 @@ async fn qualify_in(argv: &[String], scratch: &Path, timeout_seconds: u64) -> Re
             "internal-picture-tool".into(),
             "--digits-file".into(),
             digits_file.to_string_lossy().into_owned(),
+            "--served-file".into(),
+            served_file.to_string_lossy().into_owned(),
         ]),
     );
-    let (stop_reason, events, assistant_text) = exchange(
+    let (stop_reason, events, assistant_text, is_granted) = exchange(
         argv,
         work.canonicalize()?,
         PICTURE_PROMPT.into(),
@@ -178,14 +182,22 @@ async fn qualify_in(argv: &[String], scratch: &Path, timeout_seconds: u64) -> Re
         timeout_seconds,
     )
     .await?;
-    let is_picture_served = !digits_file.exists();
+    let is_picture_served = served_file.exists();
+    let reply = assistant_text.trim();
+    let is_reply_short = reply.chars().count() <= MAX_PICTURE_REPLY;
+    let read = reply
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>();
     Ok(serde_json::json!({
         "protocol": "acp-v1",
         "stop_reason": stop_reason,
         "events": events,
         "tool_pictures": {
-            "passes": is_picture_served && assistant_text.contains(&digits),
+            "passes": is_granted && is_picture_served && is_reply_short && read == digits,
             "picture_served": is_picture_served,
+            "permission_granted": is_granted,
+            "reply_within_bound": is_reply_short,
         },
         "permission_policy": "allow_the_picture_tool_once",
         "scope": "whether this agent passes a picture a tool returned to its model; not a sandbox or provider certification"
@@ -199,8 +211,9 @@ async fn exchange(
     servers: Vec<McpServer>,
     allowed_tool: Option<String>,
     timeout_seconds: u64,
-) -> Result<(Value, Value, String)> {
+) -> Result<(Value, Value, String, bool)> {
     let granted = Arc::new(AtomicBool::new(false));
+    let was_granted = granted.clone();
     let agent = AcpAgent::from_args(argv)?;
     let projection = Arc::new(Mutex::new(Projection::default()));
     let messages = projection.clone();
@@ -289,6 +302,7 @@ async fn exchange(
         stop_reason,
         serde_json::to_value(&*result)?,
         result.assistant_text.clone(),
+        was_granted.load(Ordering::SeqCst),
     ))
 }
 
