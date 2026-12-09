@@ -431,7 +431,13 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
 
 ## Design for the owner session
 
-Made from the code at `99d5732` on December 8 by a read-only design pass; none of it is built.
+Made from the code at `99d5732` on December 8 by a read-only design pass.
+Steps 1 and 2 are built and merged as `3bcd5b6`: `LaunchCodes` beside the terminal tickets, `POST /v2/launch-code` and `POST /v2/launch`, `goblinsd open [--print]`, one `open_in_browser` in `child_process.rs` for every address the engine opens, and the shell opening Home with a code on all three platforms; a code was redeemed once from Windows by hand and its second use was refused.
+They are inert while the page still carries the token, which step 3 removes.
+A security review of the two commits found nothing critical or high and judged them sound to merge.
+For step 3 and before a release it left: the code is 244 random bits and not the 256 the text says, because it is made from two UUIDs; expired codes are never purged and the cap of eight drops live ones; on Windows nothing proves that the program on the forwarded port is the engine, so a program that took the port first would be shown in the trusted window and handed the code, which a nonce answered with a keyed digest computed inside WSL would close; and `open_in_browser` accepts any https address, which matters once sandboxed sign-in links use it.
+Step 3 must strip the fragment with `history.replaceState` before any render or fetch, keep the token only in `sessionStorage`, treat a 403 on redeem as final and never fall back to the tag, remove the tag in the same commit, and prove that no unauthenticated response carries a credential.
+Because script in the app's origin could then read the token from `sessionStorage`, everything that origin renders from goblins (markdown, pictures, previews, the Browser tile) must stay inert, and previews must stay on other origins.
 It closes the finding that the page carries the instance token to anything that can open the loopback port.
 It rests on these facts.
 `crates/goblinsd/src/control.rs` writes the instance token into `index.html` (lines 461 to 472), and `authorize` (132 to 163) serves `/` without a credential and accepts that token on every owner route.
