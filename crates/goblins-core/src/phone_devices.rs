@@ -1,5 +1,8 @@
 use crate::state::{Result, StateError, StateStore};
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::{
+    constant_time::verify_slices_are_equal,
+    rand::{SecureRandom, SystemRandom},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -7,12 +10,13 @@ use uuid::Uuid;
 
 pub const PAIRING_CODE_SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const PAIRING_CODE_LENGTH: usize = 12;
+pub const PAIRING_SELECTOR_LENGTH: usize = 4;
 const MAX_ENTERED_CODE_CHARS: usize = 64;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const CODE_LIFETIME_MS: i64 = 10 * 60 * 1000;
-const WRONG_CODES_THAT_VOID_A_CODE: i64 = 5;
-const FAILED_PAIRINGS_THAT_VOID_EVERY_CODE: i64 = 20;
-const FAILED_PAIRING_WINDOW_MS: i64 = 10 * 60 * 1000;
+const WRONG_TRIES_THAT_VOID_A_CODE: i64 = 5;
+const BLIND_FAILURES_THAT_SLOW_PAIRING: i64 = 20;
+const BLIND_FAILURE_WINDOW_MS: i64 = 10 * 60 * 1000;
 const IDLE_LIFETIME_MS: i64 = 7 * DAY_MS;
 const ABSOLUTE_LIFETIME_MS: i64 = 30 * DAY_MS;
 const LAST_SEEN_RESOLUTION_MS: i64 = 60 * 1000;
@@ -59,6 +63,13 @@ pub struct PairedPhone {
     pub device: PhoneDevice,
     pub cookie: String,
     pub key: String,
+}
+
+#[derive(Debug)]
+pub enum Pairing {
+    Paired(PairedPhone),
+    Refused,
+    Slowed { retry_after_ms: i64 },
 }
 
 pub struct PhoneDevices(StateStore);
@@ -171,43 +182,53 @@ fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<PhoneDevice
     .transpose()
 }
 
-fn void_live_codes(db: &Connection, now: i64, also: &str) -> Result<()> {
+fn void_every_pending_code(db: &Connection, now: i64) -> Result<()> {
     db.execute(
-        &format!(
-            "UPDATE mobile_devices_v1 SET expires_at_ms=?1
-             WHERE kind='owner_phone' AND status='pending' AND expires_at_ms>?1{also}"
-        ),
+        "UPDATE mobile_devices_v1 SET expires_at_ms=min(expires_at_ms,?1),pair_selector=NULL
+         WHERE kind='owner_phone' AND status='pending'",
         [now],
     )?;
     Ok(())
 }
 
-fn refuse_attempt(db: &Connection, now: i64) -> Result<()> {
+fn wrong_try(db: &Connection, id: &str, now: i64) -> Result<()> {
     db.execute(
-        "UPDATE mobile_devices_v1 SET failures=failures+1
-         WHERE kind='owner_phone' AND status='pending' AND expires_at_ms>?1",
-        [now],
+        &format!(
+            "UPDATE mobile_devices_v1 SET failures=failures+1,
+                 expires_at_ms=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
+                     THEN min(expires_at_ms,?2) ELSE expires_at_ms END,
+                 pair_selector=CASE WHEN failures+1>={WRONG_TRIES_THAT_VOID_A_CODE}
+                     THEN NULL ELSE pair_selector END
+             WHERE id=?1"
+        ),
+        params![id, now],
     )?;
-    void_live_codes(
-        db,
-        now,
-        &format!(" AND failures>={WRONG_CODES_THAT_VOID_A_CODE}"),
+    Ok(())
+}
+
+fn blind_failure(db: &Connection, now: i64) -> Result<Pairing> {
+    db.execute(
+        "DELETE FROM phone_pairing_failures_v1 WHERE at_ms<=?1",
+        [now.saturating_sub(BLIND_FAILURE_WINDOW_MS)],
     )?;
+    let (recent, oldest): (i64, Option<i64>) = db.query_row(
+        "SELECT count(*),min(at_ms) FROM phone_pairing_failures_v1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if let (true, Some(oldest)) = (recent >= BLIND_FAILURES_THAT_SLOW_PAIRING, oldest) {
+        return Ok(Pairing::Slowed {
+            retry_after_ms: oldest
+                .saturating_add(BLIND_FAILURE_WINDOW_MS)
+                .saturating_sub(now)
+                .max(1),
+        });
+    }
     db.execute(
         "INSERT INTO phone_pairing_failures_v1(at_ms) VALUES(?1)",
         [now],
     )?;
-    db.execute(
-        "DELETE FROM phone_pairing_failures_v1 WHERE at_ms<=?1",
-        [now.saturating_sub(FAILED_PAIRING_WINDOW_MS)],
-    )?;
-    let recent: i64 = db.query_row("SELECT count(*) FROM phone_pairing_failures_v1", [], |r| {
-        r.get(0)
-    })?;
-    if recent >= FAILED_PAIRINGS_THAT_VOID_EVERY_CODE {
-        void_live_codes(db, now, "")?;
-    }
-    Ok(())
+    Ok(Pairing::Refused)
 }
 
 impl PhoneDevices {
@@ -239,12 +260,19 @@ impl PhoneDevices {
                         "the phone history is full; revoke or let old phones expire first",
                     ));
                 }
-                void_live_codes(&tx, now, "")?;
+                void_every_pending_code(&tx, now)?;
                 let id = Uuid::new_v4().to_string();
                 tx.execute(
-                    "INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,pair_hash,kind)
-                     VALUES(?1,?2,'[]',?3,?4,'pending',?5,'owner_phone')",
-                    params![id, label, now, now.saturating_add(CODE_LIFETIME_MS), digest(&code)],
+                    "INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,pair_hash,pair_selector,kind)
+                     VALUES(?1,?2,'[]',?3,?4,'pending',?5,?6,'owner_phone')",
+                    params![
+                        id,
+                        label,
+                        now,
+                        now.saturating_add(CODE_LIFETIME_MS),
+                        digest(&code),
+                        &code[..PAIRING_SELECTOR_LENGTH]
+                    ],
                 )?;
                 let device =
                     read_device(&tx, &id, now)?.ok_or_else(|| invalid("the pairing was not recorded"))?;
@@ -254,33 +282,38 @@ impl PhoneDevices {
             .await
     }
 
-    pub async fn pair(&self, entered: String) -> Result<Option<PairedPhone>> {
+    pub async fn pair(&self, entered: String) -> Result<Pairing> {
         let code = entered_code(&entered);
         let (cookie, key) = (secret()?, secret()?);
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
-                let matched: Option<String> = match &code {
+                let live: Option<(String, String)> = match &code {
                     Some(code) => tx
                         .query_row(
-                            "SELECT id FROM mobile_devices_v1
-                             WHERE kind='owner_phone' AND status='pending' AND pair_hash=?1
-                               AND expires_at_ms>?2 AND failures<?3",
-                            params![digest(code), now, WRONG_CODES_THAT_VOID_A_CODE],
-                            |r| r.get(0),
+                            "SELECT id,pair_hash FROM mobile_devices_v1
+                             WHERE kind='owner_phone' AND status='pending' AND pair_selector=?1
+                               AND expires_at_ms>?2",
+                            params![&code[..PAIRING_SELECTOR_LENGTH], now],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
                         )
                         .optional()?,
                     None => None,
                 };
-                let Some(id) = matched else {
-                    refuse_attempt(&tx, now)?;
+                let (Some(code), Some((id, kept))) = (&code, live) else {
+                    let outcome = blind_failure(&tx, now)?;
                     tx.commit()?;
-                    return Ok(None);
+                    return Ok(outcome);
                 };
+                if verify_slices_are_equal(digest(code).as_bytes(), kept.as_bytes()).is_err() {
+                    wrong_try(&tx, &id, now)?;
+                    tx.commit()?;
+                    return Ok(Pairing::Refused);
+                }
                 tx.execute(
-                    "UPDATE mobile_devices_v1 SET status='paired',pair_hash=NULL,token_hash=?2,key_hash=?3,
-                         expires_at_ms=?4,last_seen_at_ms=?5,failures=0
+                    "UPDATE mobile_devices_v1 SET status='paired',pair_hash=NULL,pair_selector=NULL,
+                         token_hash=?2,key_hash=?3,expires_at_ms=?4,last_seen_at_ms=?5,failures=0
                      WHERE id=?1",
                     params![
                         id,
@@ -293,7 +326,7 @@ impl PhoneDevices {
                 let device = read_device(&tx, &id, now)?
                     .ok_or_else(|| invalid("the phone is missing after pairing"))?;
                 tx.commit()?;
-                Ok(Some(PairedPhone {
+                Ok(Pairing::Paired(PairedPhone {
                     device,
                     cookie,
                     key,

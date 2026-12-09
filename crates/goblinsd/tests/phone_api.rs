@@ -816,7 +816,7 @@ async fn a_paired_device_never_counts_against_the_unpaired_limit() {
     assert_eq!(sixtieth, StatusCode::OK);
     assert_eq!(sixty_first.0, StatusCode::TOO_MANY_REQUESTS);
     assert!(json_of(&sixty_first.2)["error"].is_string());
-    assert_eq!(pairing_refused, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(pairing_refused, StatusCode::UNAUTHORIZED);
     assert_eq!(paired_after, StatusCode::OK);
     assert_eq!(issuing, StatusCode::OK, "{issued}");
     f.application.phone.stop().await;
@@ -832,8 +832,8 @@ async fn five_wrong_codes_through_the_listener_void_the_code() {
     let code = issued["pairing"]["code"].as_str().unwrap().to_owned();
     let wrong = format!(
         "{}{}",
-        if code.starts_with('Z') { 'Y' } else { 'Z' },
-        &code[1..]
+        &code[..code.len() - 1],
+        if code.ends_with('Z') { 'Y' } else { 'Z' }
     );
 
     let mut refusals = Vec::new();
@@ -1467,5 +1467,94 @@ async fn a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once() {
         answered["decided_by"],
         json!({"client":"phone","device_id":phone.id})
     );
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_through_funnel_is_refused() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let funnel = [("Tailscale-Funnel-Request", "?1")];
+
+    let mut refusals = Vec::new();
+    for (method, path, body) in [
+        ("GET", "/v2/health", None),
+        ("GET", "/", None),
+        (
+            "POST",
+            "/v2/device/pair",
+            Some(json!({"code": "0".repeat(12)})),
+        ),
+    ] {
+        let (status, _, reply) = f.phone(method, path, &funnel, body).await;
+        refusals.push((path, status, reply));
+    }
+    let (inside, _, _) = f.phone("GET", "/v2/health", &[], None).await;
+
+    for (path, status, reply) in refusals {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        assert!(is_refusal(status, &reply), "{path}");
+    }
+    assert_eq!(inside, StatusCode::OK);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn junk_elsewhere_cannot_refuse_a_pairing_attempt_and_pairing_has_its_own_budget() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let (_, issued) = f
+        .owner("POST", "/v2/phone/pairing", Some(json!({"label": "Pixel"})))
+        .await;
+    let code = issued["pairing"]["code"].as_str().unwrap().to_owned();
+    let listener = goblinsd::phone::router(f.control.clone());
+    let junk_code = format!("{}{}", if code.starts_with('Z') { 'Y' } else { 'Z' }, &code[1..]);
+
+    for _ in 0..60 {
+        through(&listener, "GET", "/v2/health", &[], None).await;
+    }
+    let (elsewhere_refused, elsewhere_headers, elsewhere_body) =
+        through(&listener, "GET", "/v2/health", &[], None).await;
+    let (paired, _, _) = through(
+        &listener,
+        "POST",
+        "/v2/device/pair",
+        &[],
+        Some(json!({"code": code})),
+    )
+    .await;
+    let budget = goblinsd::phone::router(f.control.clone());
+    let mut junk = Vec::new();
+    for _ in 0..10 {
+        junk.push(
+            through(
+                &budget,
+                "POST",
+                "/v2/device/pair",
+                &[],
+                Some(json!({"code": junk_code.clone()})),
+            )
+            .await
+            .0,
+        );
+    }
+    let (over_budget, budget_headers, budget_body) = through(
+        &budget,
+        "POST",
+        "/v2/device/pair",
+        &[],
+        Some(json!({"code": junk_code})),
+    )
+    .await;
+
+    assert_eq!(elsewhere_refused, StatusCode::TOO_MANY_REQUESTS);
+    assert!(elsewhere_headers.contains_key("retry-after"));
+    assert!(json_of(&elsewhere_body)["retry_after_seconds"].is_u64());
+    assert_eq!(paired, StatusCode::OK);
+    assert!(junk.iter().all(|status| *status == StatusCode::UNAUTHORIZED));
+    assert_eq!(over_budget, StatusCode::TOO_MANY_REQUESTS);
+    let wait: u64 = budget_headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+    assert_eq!(json_of(&budget_body)["retry_after_seconds"], wait);
     f.application.phone.stop().await;
 }

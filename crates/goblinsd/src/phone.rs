@@ -1,4 +1,7 @@
-use crate::{control::Control, phone_limit::UnpairedLimit};
+use crate::{
+    control::Control,
+    phone_limit::{PAIRING_REQUESTS_PER_MINUTE, RequestBudget, UNPAIRED_REQUESTS_PER_MINUTE},
+};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -10,16 +13,21 @@ use axum::{
 };
 use futures_util::StreamExt;
 use goblins_core::{
-    decided_by::Client, phone::PhoneSettings, phone_devices::PhoneDevice, state::SystemClock,
+    decided_by::Client,
+    phone::PhoneSettings,
+    phone_devices::{Pairing, PhoneDevice},
+    state::SystemClock,
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 const DEVICE_COOKIE: &str = "__Host-goblins-device";
 const DEVICE_KEY_HEADER: &str = "x-goblins-device";
 const DEVICE_COOKIE_MAX_AGE_SECONDS: u32 = 30 * 24 * 60 * 60;
 const EVENT_STREAM: &str = "text/event-stream";
+const FUNNEL_MARKER: &str = "tailscale-funnel-request";
+const PAIRING_PATH: &str = "/v2/device/pair";
 
 #[derive(Clone)]
 pub struct PhoneCaller(pub PhoneDevice);
@@ -286,19 +294,27 @@ pub fn reach(method: &str, path: &str) -> Reach {
 #[derive(Clone)]
 struct Gate {
     control: Control,
-    unpaired: Arc<UnpairedLimit>,
+    unpaired: Arc<RequestBudget>,
+    pairing: Arc<RequestBudget>,
 }
 
 pub fn router(control: Control) -> Router {
     let gate = Gate {
         control: control.clone(),
-        unpaired: Arc::new(UnpairedLimit::new(Arc::new(SystemClock))),
+        unpaired: Arc::new(RequestBudget::new(
+            Arc::new(SystemClock),
+            UNPAIRED_REQUESTS_PER_MINUTE,
+        )),
+        pairing: Arc::new(RequestBudget::new(
+            Arc::new(SystemClock),
+            PAIRING_REQUESTS_PER_MINUTE,
+        )),
     };
     crate::control::owner_routes()
         .route_layer(middleware::from_fn(classify))
         .merge(crate::mobile::routes())
         .route("/v2/device", get(device))
-        .route("/v2/device/pair", post(pair))
+        .route(PAIRING_PATH, post(pair))
         .route("/v2/device/forget", post(forget))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(crate::control::MAX_BODY_BYTES))
@@ -324,6 +340,24 @@ fn refused(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
+fn slowed(wait: Duration) -> Response {
+    let seconds = u64::try_from(wait.as_millis().div_ceil(1000))
+        .unwrap_or(u64::MAX)
+        .max(1);
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": format!("too many attempts; try again in {seconds} seconds"),
+            "retry_after_seconds": seconds,
+        })),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    response
+}
+
 fn unpaired() -> Response {
     refused(
         StatusCode::UNAUTHORIZED,
@@ -343,6 +377,12 @@ async fn guard(State(gate): State<Gate>, request: Request, next: Next) -> Respon
 
 async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
     let app = &gate.control.app;
+    if request.headers().contains_key(FUNNEL_MARKER) {
+        return refused(
+            StatusCode::FORBIDDEN,
+            "the phone listener answers only inside the tailnet; requests through Tailscale Funnel are refused",
+        );
+    }
     match app.phone.settings() {
         Some(settings) if is_pinned(&settings, &request) => {}
         _ => return refused(StatusCode::FORBIDDEN, "unexpected phone Host or Origin"),
@@ -377,11 +417,15 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         },
         (None, None) => false,
     };
-    if !is_a_paired_phone && !gate.unpaired.admits() {
-        return refused(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many requests from unpaired phones; wait a minute",
-        );
+    let budget = if request.uri().path() == PAIRING_PATH {
+        Some(&gate.pairing)
+    } else if is_a_paired_phone {
+        None
+    } else {
+        Some(&gate.unpaired)
+    };
+    if let Some(Err(wait)) = budget.map(|budget| budget.admit()) {
+        return slowed(wait);
     }
     request.extensions_mut().insert(ArrivedOnPhone);
     let Some(device) = caller else {
@@ -466,22 +510,25 @@ fn secure(headers: &mut HeaderMap) {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pairing {
+struct PairingRequest {
     code: String,
 }
 
-async fn pair(State(c): State<Control>, Json(pairing): Json<Pairing>) -> Response {
+async fn pair(State(c): State<Control>, Json(pairing): Json<PairingRequest>) -> Response {
     match c.app.phone_devices.pair(pairing.code).await {
-        Ok(Some(paired)) => {
+        Ok(Pairing::Paired(paired)) => {
             let mut response =
                 Json(json!({ "device": paired.device, "key": paired.key })).into_response();
             set_device_cookie(&mut response, &paired.cookie, DEVICE_COOKIE_MAX_AGE_SECONDS);
             response
         }
-        Ok(None) => refused(
+        Ok(Pairing::Refused) => refused(
             StatusCode::UNAUTHORIZED,
             "the pairing code is wrong, used or expired",
         ),
+        Ok(Pairing::Slowed { retry_after_ms }) => slowed(Duration::from_millis(
+            u64::try_from(retry_after_ms).unwrap_or(1),
+        )),
         Err(_) => refused(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the pairing could not be recorded",
