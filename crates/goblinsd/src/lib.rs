@@ -9,6 +9,9 @@ pub mod acp_registry;
 pub mod setup;
 
 pub mod mobile;
+pub mod phone;
+pub mod phone_api;
+pub mod phone_listener;
 pub mod worker;
 
 pub mod acp_qualification;

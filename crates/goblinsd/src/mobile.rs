@@ -1,12 +1,8 @@
-//! Optional separate loopback listener for an operator-managed HTTPS reverse
-//! proxy. Never proxy the main controller. No forwarded headers are trusted.
-use crate::application::Application;
-use anyhow::{Context, Result, ensure};
+use crate::{application::Application, control::Control};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
-    middleware::{self, Next},
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -17,44 +13,12 @@ use goblins_core::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::Arc};
 
 const COOKIE: &str = "__Host-goblins-mobile";
 const MAX_MOBILE_MESSAGE_BYTES: usize = 32 * 1024;
 
-#[derive(Clone)]
-pub struct Gateway {
-    app: Arc<Application>,
-    origin: String,
-    host: String,
-}
-
-pub fn validate_config(address: SocketAddr, origin: &str) -> Result<String> {
-    ensure!(
-        address.ip().is_loopback(),
-        "mobile gateway must bind to loopback behind an HTTPS proxy"
-    );
-    let url = url::Url::parse(origin).context("invalid mobile HTTPS origin")?;
-    ensure!(
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "mobile origin must be an HTTPS origin without credentials, path, query, or fragment"
-    );
-    Ok(url.origin().ascii_serialization())
-}
-
-pub fn router(app: Arc<Application>, origin: String) -> Result<Router> {
-    let host = origin
-        .strip_prefix("https://")
-        .context("invalid mobile origin")?
-        .to_owned();
-    let state = Gateway { app, origin, host };
-    Ok(Router::new()
+pub fn routes() -> Router<Control> {
+    Router::new()
         .route(
             "/",
             get(|| async {
@@ -123,9 +87,6 @@ pub fn router(app: Arc<Application>, origin: String) -> Result<Router> {
             "/api/projects/{project}/questions/{id}/answer",
             post(answer),
         )
-        .layer(DefaultBodyLimit::max(128 * 1024))
-        .layer(middleware::from_fn_with_state(state.clone(), guard))
-        .with_state(state))
 }
 
 fn asset(mime: &'static str, body: &'static str) -> Response {
@@ -147,37 +108,6 @@ fn unauthenticated() -> Response {
     )
 }
 
-async fn guard(State(state): State<Gateway>, request: Request, next: Next) -> Response {
-    let mut response = if !allowed(&state, &request) {
-        error(StatusCode::FORBIDDEN, "unexpected mobile Host or Origin")
-    } else {
-        next.run(request).await
-    };
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
-    response
-}
-fn allowed(state: &Gateway, request: &Request) -> bool {
-    let value = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
-    if value("host") != Some(state.host.as_str()) || value("sec-fetch-site") == Some("cross-site") {
-        return false;
-    }
-    let origin = value("origin");
-    if origin.is_some_and(|v| v != state.origin.as_str()) {
-        return false;
-    }
-    let read = request.method() == Method::GET || request.method() == Method::HEAD;
-    read || origin == Some(state.origin.as_str())
-}
 fn token(headers: &HeaderMap) -> Option<String> {
     let cookies = headers.get_all(header::COOKIE);
     let mut matches = cookies
@@ -193,11 +123,9 @@ fn token(headers: &HeaderMap) -> Option<String> {
     }
     Some(result)
 }
-async fn device(state: &Gateway, headers: &HeaderMap) -> std::result::Result<Device, Response> {
+async fn device(app: &Application, headers: &HeaderMap) -> std::result::Result<Device, Response> {
     let token = token(headers).ok_or_else(unauthenticated)?;
-    state
-        .app
-        .mobile
+    app.mobile
         .authenticate(token)
         .await
         .map_err(|_| internal())?
@@ -214,8 +142,8 @@ fn cookie(token: &str, age: u32) -> HeaderValue {
 struct Redeem {
     code: String,
 }
-async fn pair(State(state): State<Gateway>, Json(request): Json<Redeem>) -> Response {
-    match state.app.mobile.redeem(request.code).await {
+async fn pair(State(c): State<Control>, Json(request): Json<Redeem>) -> Response {
+    match c.app.mobile.redeem(request.code).await {
         Ok(Some((device, token))) => {
             let mut response = Json(json!({"device":device})).into_response();
             response
@@ -230,14 +158,14 @@ async fn pair(State(state): State<Gateway>, Json(request): Json<Redeem>) -> Resp
         Err(_) => internal(),
     }
 }
-async fn status(State(state): State<Gateway>, headers: HeaderMap) -> Response {
-    let device = match device(&state, &headers).await {
+async fn status(State(c): State<Control>, headers: HeaderMap) -> Response {
+    let device = match device(&c.app, &headers).await {
         Ok(device) => device,
         Err(response) => return response,
     };
     // Explicit projections avoid exposing local paths, account profiles,
     // task prompts, command output, repository contents or bridge descriptors.
-    let projects = match state.app.projects.list().await {
+    let projects = match c.app.projects.list().await {
         Ok(projects) => projects
             .into_iter()
             .filter(|p| device.permits(&p.id))
@@ -246,11 +174,11 @@ async fn status(State(state): State<Gateway>, headers: HeaderMap) -> Response {
         Err(_) => return internal(),
     };
     let active = |id: &str| projects.iter().any(|p| p["id"].as_str() == Some(id));
-    let tasks = match state.app.tasks.list().await {
+    let tasks = match c.app.tasks.list().await {
         Ok(tasks) => tasks.into_iter().filter(|t| active(&t.project_id)).map(|t| json!({"id":t.id,"project_id":t.project_id,"title":t.title,"state":t.state,"updated_at_ms":t.updated_at_ms})).collect::<Vec<_>>(),
         Err(_) => return internal(),
     };
-    let questions = match state.app.questions.cards().await {
+    let questions = match c.app.questions.cards().await {
         Ok(cards) => cards
             .into_iter()
             .filter(|c| active(&c.question.project_id))
@@ -263,16 +191,15 @@ async fn status(State(state): State<Gateway>, headers: HeaderMap) -> Response {
 // A project grant alone cannot reveal a portfolio coordinator's conversation.
 // Existing devices remain limited to the original task/decision projection.
 async fn authorized_ceo(
-    state: &Gateway,
+    app: &Application,
     headers: &HeaderMap,
 ) -> std::result::Result<ChatRecord, Response> {
-    let device = device(state, headers).await?;
+    let device = device(app, headers).await?;
     let forbidden = || error(StatusCode::FORBIDDEN, "explicit CEO access is required");
     if !device.portfolio_ceo {
         return Err(forbidden());
     }
-    let binding = state
-        .app
+    let binding = app
         .portfolio
         .ceo()
         .await
@@ -281,14 +208,12 @@ async fn authorized_ceo(
     if !device.permits(&binding.project_id) {
         return Err(forbidden());
     }
-    let project = state
-        .app
+    let project = app
         .projects
         .get(&binding.project_id)
         .await
         .map_err(|_| forbidden())?;
-    let chat = state
-        .app
+    let chat = app
         .chats
         .status(&binding.chat_id)
         .await
@@ -299,8 +224,8 @@ async fn authorized_ceo(
     Ok(chat)
 }
 
-async fn ceo_status(State(state): State<Gateway>, headers: HeaderMap) -> Response {
-    let chat = match authorized_ceo(&state, &headers).await {
+async fn ceo_status(State(c): State<Control>, headers: HeaderMap) -> Response {
+    let chat = match authorized_ceo(&c.app, &headers).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -339,11 +264,11 @@ async fn ceo_status(State(state): State<Gateway>, headers: HeaderMap) -> Respons
 }
 
 async fn ceo_messages(
-    State(state): State<Gateway>,
+    State(c): State<Control>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let chat = match authorized_ceo(&state, &headers).await {
+    let chat = match authorized_ceo(&c.app, &headers).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -358,7 +283,7 @@ async fn ceo_messages(
     let mut truncated = false;
     // Bounded replay of normalized public text; never return the raw journal.
     for page in 0..8 {
-        let rows = match state.app.chats.events(&chat.id, &id, cursor, 500).await {
+        let rows = match c.app.chats.events(&chat.id, &id, cursor, 500).await {
             Ok(rows) => rows,
             Err(_) => return internal(),
         };
@@ -388,18 +313,18 @@ async fn ceo_messages(
         }
     }
     // Recheck revocation before returning private conversation data.
-    if let Err(response) = authorized_ceo(&state, &headers).await {
+    if let Err(response) = authorized_ceo(&c.app, &headers).await {
         return response;
     }
     Json(json!({"text":text,"truncated":truncated,"cursor":cursor})).into_response()
 }
 
 async fn ceo_turn(
-    State(state): State<Gateway>,
+    State(c): State<Control>,
     headers: HeaderMap,
     Json(request): Json<TurnRequest>,
 ) -> Response {
-    let chat = match authorized_ceo(&state, &headers).await {
+    let chat = match authorized_ceo(&c.app, &headers).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -411,7 +336,7 @@ async fn ceo_turn(
     }
     // ChatService owns durable idempotency, admission and conflict detection.
     // The remote device does not acquire arbitrary tool or delivery authority.
-    match state.app.chats.turn(&chat.id, request).await {
+    match c.app.chats.turn(&chat.id, request).await {
         Ok(turn) => (
             StatusCode::ACCEPTED,
             Json(json!({"id":turn.id,"state":turn.state})),
@@ -425,11 +350,11 @@ async fn ceo_turn(
 }
 
 async fn ceo_enqueue(
-    State(state): State<Gateway>,
+    State(c): State<Control>,
     headers: HeaderMap,
     Json(request): Json<TurnRequest>,
 ) -> Response {
-    let chat = match authorized_ceo(&state, &headers).await {
+    let chat = match authorized_ceo(&c.app, &headers).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -439,7 +364,7 @@ async fn ceo_enqueue(
             "invalid mobile turn identity or message size",
         );
     }
-    match state.app.chats.enqueue(&chat.id, request).await {
+    match c.app.chats.enqueue(&chat.id, request).await {
         Ok(message) => (
             StatusCode::ACCEPTED,
             Json(json!({
@@ -452,12 +377,12 @@ async fn ceo_enqueue(
 }
 
 async fn ceo_queue_action(
-    State(state): State<Gateway>,
+    State(c): State<Control>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(action): Json<QueueAction>,
 ) -> Response {
-    let chat = match authorized_ceo(&state, &headers).await {
+    let chat = match authorized_ceo(&c.app, &headers).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -467,7 +392,7 @@ async fn ceo_queue_action(
             "message is too large to edit on mobile",
         );
     }
-    match state.app.chats.queue_action(&chat.id, &id, action).await {
+    match c.app.chats.queue_action(&chat.id, &id, action).await {
         Ok(message) => Json(json!({
             "id": message.id, "state": message.state, "revision": message.revision
         }))
@@ -477,12 +402,12 @@ async fn ceo_queue_action(
 }
 
 async fn ceo_steer(
-    State(state): State<Gateway>,
+    State(c): State<Control>,
     headers: HeaderMap,
     Path(turn): Path<String>,
     Json(request): Json<TurnRequest>,
 ) -> Response {
-    let chat = match authorized_ceo(&state, &headers).await {
+    let chat = match authorized_ceo(&c.app, &headers).await {
         Ok(chat) => chat,
         Err(response) => return response,
     };
@@ -492,7 +417,7 @@ async fn ceo_steer(
             "invalid mobile steering identity or message size",
         );
     }
-    match state.app.chats.steer(&chat.id, &turn, request).await {
+    match c.app.chats.steer(&chat.id, &turn, request).await {
         Ok(record) => (StatusCode::ACCEPTED, Json(record)).into_response(),
         Err(HarnessError::Conflict(_)) => error(
             StatusCode::CONFLICT,
@@ -527,12 +452,12 @@ fn queue_error(cause: HarnessError) -> Response {
 }
 
 async fn answer(
-    State(state): State<Gateway>,
+    State(c): State<Control>,
     headers: HeaderMap,
     Path((project, id)): Path<(String, String)>,
     Json(answer): Json<Answer>,
 ) -> Response {
-    let device = match device(&state, &headers).await {
+    let device = match device(&c.app, &headers).await {
         Ok(device) => device,
         Err(response) => return response,
     };
@@ -542,12 +467,12 @@ async fn answer(
             "project is not granted to this device",
         );
     }
-    match state.app.projects.list().await {
+    match c.app.projects.list().await {
         Ok(projects) if projects.iter().any(|p| p.id == project) => {}
         Ok(_) => return error(StatusCode::FORBIDDEN, "project is no longer active"),
         Err(_) => return internal(),
     }
-    match state.app.questions.answer(project, id, answer).await {
+    match c.app.questions.answer(project, id, answer).await {
         Ok(()) => Json(json!({"recorded":true})).into_response(),
         Err(_) => error(
             StatusCode::CONFLICT,
@@ -555,13 +480,13 @@ async fn answer(
         ),
     }
 }
-async fn logout(State(state): State<Gateway>, headers: HeaderMap) -> Response {
+async fn logout(State(c): State<Control>, headers: HeaderMap) -> Response {
     // A successful logout revokes the persistent server credential as well as
     // removing the cookie. A failed revocation does not claim success.
     if let Some(token) = token(&headers) {
-        match state.app.mobile.authenticate(token).await {
+        match c.app.mobile.authenticate(token).await {
             Ok(Some(device)) => {
-                if state.app.mobile.revoke(device.id).await.is_err() {
+                if c.app.mobile.revoke(device.id).await.is_err() {
                     return internal();
                 }
             }

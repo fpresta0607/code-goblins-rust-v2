@@ -1,0 +1,190 @@
+use crate::control::Control;
+use goblins_core::{
+    phone::{DEFAULT_PORT, PhoneSettings, PhoneSettingsStore},
+    state::{StateError, StateStore},
+};
+use serde::Serialize;
+use std::{
+    fmt,
+    sync::{
+        PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
+
+#[derive(Debug, Serialize)]
+pub struct ListenerReport {
+    pub port: u16,
+    pub origin: Option<String>,
+    pub running: bool,
+}
+
+#[derive(Debug)]
+pub enum SetUpError {
+    Invalid(String),
+    SetByFlags,
+    PortUnavailable(String),
+    State(StateError),
+}
+
+impl fmt::Display for SetUpError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::PortUnavailable(message) => formatter.write_str(message),
+            Self::SetByFlags => formatter
+                .write_str("the phone listener is set by the serve command's flags for this run"),
+            Self::State(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SetUpError {}
+
+impl From<StateError> for SetUpError {
+    fn from(error: StateError) -> Self {
+        match error {
+            StateError::InvalidInput(message) => Self::Invalid(message),
+            other => Self::State(other),
+        }
+    }
+}
+
+pub struct PhoneListener {
+    store: PhoneSettingsStore,
+    current: RwLock<Option<PhoneSettings>>,
+    is_set_by_flags: AtomicBool,
+    server: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl PhoneListener {
+    pub fn new(store: StateStore) -> Self {
+        Self {
+            store: PhoneSettingsStore::new(store),
+            current: RwLock::new(None),
+            is_set_by_flags: AtomicBool::new(false),
+            server: Mutex::new(None),
+        }
+    }
+
+    pub fn settings(&self) -> Option<PhoneSettings> {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn adopt(&self, settings: PhoneSettings) {
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(settings);
+    }
+
+    pub async fn start(
+        &self,
+        control: &Control,
+        flags: Option<PhoneSettings>,
+    ) -> anyhow::Result<()> {
+        let mut server = self.server.lock().await;
+        let is_set_by_flags = flags.is_some();
+        let Some(settings) = flags.or(self.store.saved().await?) else {
+            return Ok(());
+        };
+        self.is_set_by_flags
+            .store(is_set_by_flags, Ordering::SeqCst);
+        self.adopt(settings.clone());
+        match TcpListener::bind(settings.address()).await {
+            Ok(listener) => {
+                *server = Some(serve(control, listener));
+                Ok(())
+            }
+            Err(error) if is_set_by_flags => Err(anyhow::Error::new(error)
+                .context(format!("open the phone listener on {}", settings.address()))),
+            Err(error) => {
+                eprintln!(
+                    "phone listener: port {} could not be opened: {error}",
+                    settings.address().port()
+                );
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn set_up(
+        &self,
+        control: &Control,
+        origin: &str,
+        port: u16,
+    ) -> Result<PhoneSettings, SetUpError> {
+        let mut server = self.server.lock().await;
+        if self.is_set_by_flags.load(Ordering::SeqCst) {
+            return Err(SetUpError::SetByFlags);
+        }
+        let settings = PhoneSettings::on_port(origin, port)?;
+        let is_serving_the_port = server.as_ref().is_some_and(|task| !task.is_finished())
+            && self
+                .settings()
+                .is_some_and(|running| running.address() == settings.address());
+        let listener = if is_serving_the_port {
+            None
+        } else {
+            Some(
+                TcpListener::bind(settings.address())
+                    .await
+                    .map_err(|error| {
+                        SetUpError::PortUnavailable(format!(
+                            "port {port} could not be opened: {error}"
+                        ))
+                    })?,
+            )
+        };
+        self.store.save(&settings).await?;
+        self.adopt(settings.clone());
+        if let Some(listener) = listener
+            && let Some(previous) = server.replace(serve(control, listener))
+        {
+            previous.abort();
+            let _ = previous.await;
+        }
+        Ok(settings)
+    }
+
+    pub async fn report(&self) -> ListenerReport {
+        let running = self
+            .server
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|task| !task.is_finished());
+        match self.settings() {
+            Some(settings) => ListenerReport {
+                port: settings.address().port(),
+                origin: Some(settings.origin().to_owned()),
+                running,
+            },
+            None => ListenerReport {
+                port: DEFAULT_PORT,
+                origin: None,
+                running: false,
+            },
+        }
+    }
+
+    pub async fn is_running(&self) -> bool {
+        self.report().await.running
+    }
+
+    pub async fn stop(&self) {
+        if let Some(task) = self.server.lock().await.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+fn serve(control: &Control, listener: TcpListener) -> JoinHandle<()> {
+    let router = crate::phone::router(control.clone());
+    tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, router).await {
+            eprintln!("phone listener: {error}");
+        }
+    })
+}

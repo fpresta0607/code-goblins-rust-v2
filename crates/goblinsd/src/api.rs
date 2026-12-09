@@ -713,7 +713,7 @@ async fn revoke_worker(
 
 async fn mobile_devices(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"origin": c.app.mobile_origin.get(), "devices": c.app.mobile.list().await?}),
+        json!({"origin": c.app.phone.settings().map(|settings| settings.origin().to_owned()), "devices": c.app.mobile.list().await?}),
     ))
 }
 async fn mobile_pairing(
@@ -723,9 +723,11 @@ async fn mobile_pairing(
     c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
-        .mobile_origin
-        .get()
-        .context("mobile gateway is not configured")?;
+        .phone
+        .settings()
+        .context("mobile gateway is not configured")?
+        .origin()
+        .to_owned();
     for project in &request.project_ids {
         c.app.projects.get(project).await?;
     }
@@ -740,9 +742,11 @@ async fn mobile_ceo_pairing(
     c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
-        .mobile_origin
-        .get()
-        .context("mobile gateway is not configured")?;
+        .phone
+        .settings()
+        .context("mobile gateway is not configured")?
+        .origin()
+        .to_owned();
     let ceo = c.app.portfolio.ceo().await?.context("assign a CEO first")?;
     if !request.project_ids.contains(&ceo.project_id) {
         return Err(anyhow::anyhow!("include the CEO home project in the device grants").into());
