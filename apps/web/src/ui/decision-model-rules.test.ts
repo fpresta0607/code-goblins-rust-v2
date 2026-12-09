@@ -12,12 +12,14 @@ import {
   failureMoment,
   grantedDetail,
   grantedIds,
-  grantedNames,
+  briefsSent,
+  briefsStopped,
+  grantedProjects,
   nextCap,
   nextCeiling,
   priceWords,
-  providerOf,
-  sentLine,
+  projectNames,
+  providerName,
   settingsChange,
 } from "./decision-model-rules.ts";
 
@@ -125,11 +127,31 @@ for (const [name, projectId, isGranted, expected] of GRANTS) {
   });
 }
 
-test("what is sent and to whom is said in plain words", () => {
-  assert.equal(sentLine([ATLAS.name], PROVIDER), `Briefs from ${ATLAS.name} will be sent to ${PROVIDER}`);
-  assert.equal(sentLine([ATLAS.name, LEDGER.name], PROVIDER), `Briefs from ${ATLAS.name} and ${LEDGER.name} will be sent to ${PROVIDER}`);
-  assert.deepEqual(grantedNames(MODEL), [ATLAS.name]);
-  assert.equal(providerOf(withModel({ provider: null })), "its provider");
+const ATLAS_NAME = { name: ATLAS.name };
+const LEDGER_NAME = { name: LEDGER.name };
+const PROVIDER_NAME = { name: PROVIDER };
+
+test("one project's briefs are named in the line, and several are named one to a line", () => {
+  assert.deepEqual(briefsSent([ATLAS_NAME], PROVIDER_NAME), { phrase: ["Briefs from ", ATLAS_NAME, " will be sent to ", PROVIDER_NAME], list: [] });
+  assert.deepEqual(briefsSent([ATLAS_NAME, LEDGER_NAME], PROVIDER_NAME), { phrase: ["Briefs will be sent to ", PROVIDER_NAME, " from"], list: [ATLAS_NAME, LEDGER_NAME] });
+  assert.deepEqual(briefsStopped([ATLAS_NAME]), { phrase: ["Briefs from ", ATLAS_NAME, " will no longer be sent"], list: [] });
+  assert.deepEqual(briefsStopped([ATLAS_NAME, LEDGER_NAME]), { phrase: ["Briefs will no longer be sent from"], list: [ATLAS_NAME, LEDGER_NAME] });
+});
+
+test("a name holding a comma stays one name", () => {
+  const joined = { name: `${ATLAS.name}, ${LEDGER.name}` };
+  assert.deepEqual(briefsSent([joined, LEDGER_NAME], PROVIDER_NAME).list, [joined, LEDGER_NAME]);
+});
+
+test("the provider and the granted projects are named as the engine gives them", () => {
+  assert.deepEqual(providerName(MODEL), PROVIDER_NAME);
+  assert.equal(providerName(withModel({ provider: null })), null);
+  assert.deepEqual(grantedProjects(MODEL), [ATLAS_NAME]);
+});
+
+test("two projects whose names differ only by zero-width characters each show their id", () => {
+  const twins = withModel({ projects: [ATLAS, { ...LEDGER, name: `At\u200b${ATLAS.name.slice(2)}` }, { id: "orbit", name: "Orbit", may_send: false }] });
+  assert.deepEqual([...projectNames(twins.projects).values()], [{ name: ATLAS.name, tell: ATLAS.id }, { name: `At\u200b${ATLAS.name.slice(2)}`, tell: LEDGER.id }, { name: "Orbit" }]);
 });
 
 test("a change carries the whole of the settings and keeps the automatic model automatic", () => {
@@ -162,23 +184,31 @@ test("the last failure says when", () => {
 
 test("a card names each change against the settings now", () => {
   assert.deepEqual(cardChanges(card({ model_id: PRICED_OVER.id, daily_cap: 100, project_ids: [ATLAS.id, LEDGER.id] }), MODEL), [
-    { kind: "model", text: `${PRICED_OVER.name} in place of ${CHEAP.name}`, isOverCeiling: true },
-    { kind: "cap", text: "At most 100 calls in 24 hours, now 200" },
-    { kind: "sent", text: `Briefs from ${LEDGER.name} will be sent to ${PROVIDER}` },
+    { kind: "model", phrase: [{ name: PRICED_OVER.name }, " in place of ", { name: CHEAP.name }], list: [], isOverCeiling: true },
+    { kind: "cap", phrase: ["At most 100 calls in 24 hours, now 200"], list: [] },
+    { kind: "sent", phrase: ["Briefs from ", LEDGER_NAME, " will be sent to ", PROVIDER_NAME], list: [] },
   ]);
 });
 
 test("a card that stops a project's briefs says so", () => {
-  assert.deepEqual(cardChanges(card({ project_ids: [] }), MODEL), [{ kind: "stopped", text: `Briefs from ${ATLAS.name} will no longer be sent` }]);
+  assert.deepEqual(cardChanges(card({ project_ids: [] }), MODEL), [{ kind: "stopped", phrase: ["Briefs from ", ATLAS_NAME, " will no longer be sent"], list: [] }]);
+});
+
+test("a card that sends several projects' briefs names them one to a line", () => {
+  const none = withModel({ projects: MODEL.projects.map((project) => ({ id: project.id, name: project.name, may_send: false })) });
+  assert.deepEqual(cardChanges(card({ project_ids: [ATLAS.id, LEDGER.id] }), none), [{ kind: "sent", phrase: ["Briefs will be sent to ", PROVIDER_NAME, " from"], list: [ATLAS_NAME, LEDGER_NAME] }]);
 });
 
 test("a card that changes nothing says so", () => {
-  assert.deepEqual(cardChanges(card({ model_id: CHEAP.id, daily_cap: MODEL.daily_cap, project_ids: [ATLAS.id] }), MODEL), [{ kind: "none", text: "Nothing would change" }]);
+  assert.deepEqual(cardChanges(card({ model_id: CHEAP.id, daily_cap: MODEL.daily_cap, project_ids: [ATLAS.id] }), MODEL), [{ kind: "none", phrase: ["Nothing would change"], list: [] }]);
 });
 
 test("a card naming a model or project the settings do not list shows its id", () => {
   assert.deepEqual(
-    cardChanges(card({ model_id: "lab/unlisted", project_ids: [ATLAS.id, "orbit"] }), MODEL).map((change) => change.text),
-    [`lab/unlisted in place of ${CHEAP.name}`, `Briefs from orbit will be sent to ${PROVIDER}`],
+    cardChanges(card({ model_id: "lab/unlisted", project_ids: [ATLAS.id, "orbit"] }), MODEL).map((change) => change.phrase),
+    [
+      [{ name: "lab/unlisted" }, " in place of ", { name: CHEAP.name }],
+      ["Briefs from ", { name: "orbit" }, " will be sent to ", PROVIDER_NAME],
+    ],
   );
 });

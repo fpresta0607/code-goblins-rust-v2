@@ -149,7 +149,7 @@ try {
   await expect(crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }), "a proposal from the CEO waits in the Command Center").toBeVisible();
   await openCommandCenter();
   const proposal = fixture.decisionModel.cards[0];
-  await expect(card.locator("bdi"), "the card shows exactly the engine's text").toHaveText(proposal.text);
+  await expect(card.locator("p > bdi"), "the card shows exactly the engine's text").toHaveText(proposal.text);
   await expect(card).toContainText(`${PRICED_OVER.name} in place of ${CHEAP.name}, over the ceiling`);
   await expect(card).toContainText("At most 100 calls in 24 hours, now 200");
   await expect(card).toContainText(`Briefs from ${LEDGER.name} will be sent to ${PROVIDER}`);
@@ -245,7 +245,9 @@ try {
 
   sent = writes().length;
   await pressSwitchOn();
-  await expect(confirm, "turning it on says plainly whose briefs go where").toContainText(`Briefs from ${ATLAS.name} and ${LEDGER.name} will be sent to ${PROVIDER}`);
+  await expect(confirm, "turning it on says plainly whose briefs go where").toContainText(`Briefs will be sent to ${PROVIDER} from`);
+  await expect(confirm.getByRole("listitem"), "one project to a line").toHaveText([ATLAS.name, LEDGER.name]);
+  await expect(confirm.locator("bdi").filter({ hasText: PROVIDER }), "each name the engine gives is isolated as written").toHaveCount(1);
   assert.equal(writes().length, sent, "nothing is sent before the owner confirms");
   await review("decision-model-confirm", '[data-feature="settings"]', confirm, () => showConfirm(pressSwitchOn));
   await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -424,6 +426,29 @@ try {
   await expect(section.locator("b")).toHaveCount(0);
   assert.notEqual(await page.title(), "owned");
   await review("decision-model-hostile", '[data-feature="settings"]', section.getByText(MARKUP, { exact: true }), openSettings);
+
+  const lookalike = `At${String.fromCharCode(0x200b)}${ATLAS.name.slice(2)}`;
+  const joined = `${ATLAS.name}, ${LEDGER.name}`;
+  await readAfter((now) => {
+    now.projects = [now.projects[0], { id: LEDGER.id, name: joined, may_send: true }, { id: "orbit", name: lookalike, may_send: false }];
+  });
+  const boxes = section.getByRole("checkbox");
+  await expect(boxes.nth(1).locator("bdi").first(), "a name holding a comma is one name").toHaveText(joined);
+  await expect(boxes.nth(0), "two names that read alike show what tells them apart").toContainText(ATLAS.id);
+  await expect(boxes.nth(2)).toContainText("orbit");
+  await expect(boxes.nth(1)).not.toContainText(LEDGER.id);
+  await sectionButton("Turn off decision model").click();
+  await showConfirm(pressSwitchOn);
+  await expect(confirm.getByRole("listitem")).toHaveCount(2);
+  await expect(confirm.getByRole("listitem").nth(0)).toContainText(ATLAS.id);
+  await expect(confirm.getByRole("listitem").nth(1).locator("bdi"), "and a comma never splits it in two").toHaveText(joined);
+  await review("decision-model-lookalike", '[data-feature="settings"]', confirm, () => showConfirm(pressSwitchOn));
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  settingsOf().projects[1] = { ...settingsOf().projects[1], name: `Led${String.fromCharCode(0x00ad)}ger` };
+  await reopenSettings();
+  await expect(section.getByRole("alert"), "a project name with a soft hyphen refuses the whole reply").toContainText(SETTINGS_NOT_UNDERSTOOD);
+  await expect(section.getByRole("checkbox")).toHaveCount(0);
 
   settingsOf().projects[1] = { ...settingsOf().projects[1], name: `${LEDGER.name}${LINE_BREAK}Forged` };
   await reopenSettings();

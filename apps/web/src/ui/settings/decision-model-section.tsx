@@ -3,11 +3,12 @@ import { Icon } from "../../Icon";
 import type { Ceiling, Decision, DecisionModel } from "../../decision-model-api";
 import { AccountLine } from "../cards/account-line";
 import { CheckOption } from "../cards/check-option";
-import { failureMoment, grantedDetail, grantedNames, providerOf, sentLine } from "../decision-model-rules";
+import { briefsSent, failureMoment, grantedDetail, grantedProjects, projectNames, providerName } from "../decision-model-rules";
 import { reasonName } from "../decision-reasons";
 import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
+import { NameText } from "../name-text";
 import { StateLine } from "../state-line";
 import { ModelCapRow } from "./model-cap-row";
 import { ModelCeilingRow } from "./model-ceiling-row";
@@ -48,8 +49,9 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
     );
   }
   const settings = model.data;
-  const provider = providerOf(settings);
-  const granted = grantedNames(settings);
+  const provider = providerName(settings);
+  const names = projectNames(settings.projects);
+  const granted = grantedProjects(settings);
   const grantedSeen = JSON.stringify([settings.enabled, settings.provider?.name ?? null, settings.projects.filter((project) => project.may_send).map((project) => [project.id, project.name])]);
   const projectSeen = (projectId: string) => {
     const project = settings.projects.find((candidate) => candidate.id === projectId);
@@ -72,7 +74,7 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
       {staleError && <StateLine kind="error" text={staleError} onRetry={actions.onRetry} />}
       <ModelSwitchRow model={settings} isBusy={isBusy} onPress={pressSwitch} />
       {confirming?.kind === "on" && (
-        <SendConfirm text={sentLine(granted, provider)} confirmLabel="Turn on" isBusy={isBusy} onConfirm={confirm(() => actions.onSetEnabled(true))} onCancel={() => setConfirming(null)} />
+        <SendConfirm line={briefsSent(granted, provider)} confirmLabel="Turn on" isBusy={isBusy} onConfirm={confirm(() => actions.onSetEnabled(true))} onCancel={() => setConfirming(null)} />
       )}
       <ModelChoiceRow model={settings} isBusy={isBusy} onChoose={actions.onChooseModel} />
       <ModelCapRow model={settings} isBusy={isBusy} timeZone={timeZone} onSetCap={actions.onSetCap} />
@@ -91,14 +93,14 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
           {settings.projects.map((project) => (
             <div key={project.id} className="grid gap-1">
               <CheckOption
-                label={project.name}
+                label={<NameText name={names.get(project.id) ?? { name: project.name }} />}
                 hint={grantedDetail(project, timeZone)}
                 isChecked={project.may_send}
                 onToggle={() => (project.may_send ? actions.onSetGranted(project.id, false) : setConfirming({ kind: "grant", projectId: project.id, seen: projectSeen(project.id) ?? "" }))}
               />
               {confirming?.kind === "grant" && confirming.projectId === project.id && (
                 <SendConfirm
-                  text={sentLine([project.name], provider)}
+                  line={briefsSent([names.get(project.id) ?? { name: project.name }], provider)}
                   confirmLabel="Grant"
                   isBusy={isBusy}
                   onConfirm={confirm(() => actions.onSetGranted(project.id, true))}

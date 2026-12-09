@@ -138,7 +138,7 @@ try {
   await expect(radar, "a stage shows what it needs against the model it was routed to").toBeVisible();
   await expect(radar).toHaveAccessibleName(/coding needs 0\.7, model not known;.*tools needs 0\.8, model 1$/);
   await expect(stageNeeds.getByText("what this stage needs", { exact: true })).toBeVisible();
-  await expect(stageNeeds.getByText(PLAN.model, { exact: true })).toBeVisible();
+  await expect(stageNeeds.locator("bdi").filter({ hasText: PLAN.model }), "the model is named in the legend and in what is not known, each isolated").toHaveCount(2);
   await expect(stageNeeds.getByText(PLAN.agent, { exact: true })).toBeVisible();
   await expect(stageNeeds.getByText("then alternate and deep", { exact: true }), "the fallback").toBeVisible();
   await expect(stageNeeds.getByText(PLAN.reason, { exact: true }), "the engine's reason").toBeVisible();

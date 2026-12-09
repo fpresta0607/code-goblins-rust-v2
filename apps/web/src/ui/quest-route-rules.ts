@@ -1,5 +1,6 @@
 import type { QuestRoute, StageRoute } from "../decision-model-api.ts";
 import { classWord, lowerClassWord, outcomeWord, reasonWords } from "./decision-reasons.ts";
+import { namesPhrase, type Name, type Phrase } from "./phrase.ts";
 
 const STAGE_NAMES: Readonly<Record<StageRoute["stage"], string>> = { plan: "Plan", implement: "Build", repair: "Repair", review: "Review" };
 const CLASSED_BY: Readonly<Record<QuestRoute["class_by"], string>> = { rules: "by the rules", decision_model: "by the decision model", playbook: "by the playbook" };
@@ -11,14 +12,14 @@ export type RouteLine = { name: string; detail: string };
 export type StageRouteView = {
   id: StageRoute["stage"];
   name: string;
-  detail: string;
+  detail: Phrase;
   model: string;
-  agent: string;
-  fallback: string;
+  agent: Name;
+  fallback: Phrase;
   reason: string | null;
   radar: { label: string; axes: readonly string[]; need: readonly number[]; fit: readonly (number | null)[] } | null;
   needs: string;
-  unknown: string | null;
+  unknown: Phrase | null;
 };
 
 export type QuestRouteView = { classLine: RouteLine; decisionLine: RouteLine | null; stages: readonly StageRouteView[] };
@@ -49,23 +50,23 @@ function share(value: number): string {
 
 export function stageView(stage: StageRoute): StageRouteView {
   const name = STAGE_NAMES[stage.stage];
-  const lane = stage.lane === stage.lane_wanted ? `${stage.lane} lane` : `${stage.lane} lane for ${stage.lane_wanted}`;
+  const lane: Phrase = stage.lane === stage.lane_wanted ? [{ name: stage.lane }, " lane, "] : [{ name: stage.lane }, " lane for ", { name: stage.lane_wanted }, ", "];
   const unknown = stage.needs.filter((need) => need.model === null).map((need) => need.axis);
   const needs = stage.needs.map((need) => `${need.axis} needs ${share(need.need)}, model ${need.model === null ? "not known" : share(need.model)}`).join("; ");
   return {
     id: stage.stage,
     name,
-    detail: [lane, stage.model, stage.effort === undefined ? null : `${stage.effort} effort`].filter((part) => part !== null).join(", "),
+    detail: [...lane, { name: stage.model }, ...(stage.effort === undefined ? [] : [`, ${stage.effort} effort`])],
     model: stage.model,
-    agent: stage.agent,
-    fallback: stage.fallback.length > 0 ? `then ${LIST.format(stage.fallback)}` : "no fallback",
+    agent: { name: stage.agent },
+    fallback: stage.fallback.length > 0 ? ["then ", ...namesPhrase(stage.fallback.map((fallback) => ({ name: fallback })))] : ["no fallback"],
     reason: stage.reason === "" ? null : stage.reason,
     radar:
       stage.needs.length < MINIMUM_RADAR_AXES
         ? null
         : { label: `What ${name} needs against ${stage.model}: ${needs}`, axes: stage.needs.map((need) => need.axis), need: stage.needs.map((need) => need.need), fit: stage.needs.map((need) => need.model) },
     needs,
-    unknown: unknown.length > 0 ? `Not known for ${stage.model}: ${LIST.format(unknown)}` : null,
+    unknown: unknown.length > 0 ? ["Not known for ", { name: stage.model }, `: ${LIST.format(unknown)}`] : null,
   };
 }
 

@@ -7,6 +7,7 @@ import { TextButton } from "../text-button";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
 import { CardPager } from "./card-pager";
+import { ListedPhrase } from "../listed-phrase";
 import { FactList } from "./fact-list";
 
 const CHANGE_ICONS: Readonly<Record<CardChange["kind"], IconName>> = { model: "spark", cap: "gauge", sent: "send", stopped: "close", none: "check" };
@@ -31,7 +32,7 @@ export function ModelChangeCard({ age, text, changes, pager, isBusy = false, onD
       <FactList
         facts={changes.map((change) => ({
           icon: CHANGE_ICONS[change.kind],
-          text: <span className="wrap-anywhere">{change.isOverCeiling ? `${change.text}, over the ceiling` : change.text}</span>,
+          text: <ListedPhrase phrase={change.isOverCeiling ? [...change.phrase, ", over the ceiling"] : change.phrase} list={change.list} />,
           tone: change.kind === "sent" || change.isOverCeiling ? "waiting" : undefined,
         }))}
       />

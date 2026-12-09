@@ -7,7 +7,7 @@ export function RadarLegend({ modelName }: { modelName: string }) {
       </li>
       <li className="flex items-center gap-2">
         <i className="w-4 border-t-2 border-working" />
-        <span className="min-w-0 wrap-anywhere">{modelName}</span>
+        <bdi className="min-w-0 wrap-anywhere">{modelName}</bdi>
       </li>
     </ul>
   );

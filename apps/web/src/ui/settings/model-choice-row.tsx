@@ -20,7 +20,7 @@ export function ModelChoiceRow({ model, isBusy, onChoose }: ModelChoiceRowProps)
     <>
       <AccountLine
         lead={<Icon name="spark" className="mx-1 size-icon-lg text-muted" />}
-        name={current?.name ?? "No model"}
+        name={current ? <bdi>{current.name}</bdi> : "No model"}
         detail={detail}
         onSelect={canChoose ? () => setIsOpen((open) => !open) : undefined}
         isOpen={canChoose ? isOpen : undefined}
@@ -31,7 +31,7 @@ export function ModelChoiceRow({ model, isBusy, onChoose }: ModelChoiceRowProps)
           {model.choices.map((choice) => (
             <RadioOption
               key={choice.id}
-              label={choice.name}
+              label={<bdi>{choice.name}</bdi>}
               hint={choice.is_over_ceiling ? `${priceWords(choice, currency)}, over the ceiling` : priceWords(choice, currency)}
               isChecked={choice.is_owner_choice}
               disabled={isBusy}

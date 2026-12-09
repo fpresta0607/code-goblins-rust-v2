@@ -136,6 +136,30 @@ test(`a card text of ${MAX_CARD_TEXT_BYTES} bytes is read`, () => {
   assert.equal(readCards(withCard({ text: "t".repeat(MAX_CARD_TEXT_BYTES) }))[0].text.length, MAX_CARD_TEXT_BYTES);
 });
 
+const NAME_HIDING = [0x061c, 0x00ad, 0x180e, 0x2028, 0x2029, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xfeff];
+
+for (const code of NAME_HIDING) {
+  const hidden = String.fromCharCode(code);
+  const label = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+  const PLACES: readonly (readonly [string, () => unknown])[] = [
+    ["a project name", () => readDecisionModel(withProject({ name: `At${hidden}las` }))],
+    ["a provider name", () => readDecisionModel(withModel({ provider: { ...model.provider, name: `${model.provider.name}${hidden}` } }))],
+    ["a model name", () => readDecisionModel(withChoice({ name: `${model.choices[0].name}${hidden}` }))],
+    ["a model id", () => readDecisionModel(withChoice({ id: `${model.choices[0].id}${hidden}` }))],
+    ["a card's model id", () => readCards(withCard({ changes: { ...CARD.changes, model_id: `lab/model${hidden}` } }))],
+    ["a stage's model", () => readQuestRoute(withStage({ model: `lead${hidden}model` }), ROUTED_TASK)],
+  ];
+  for (const [place, read] of PLACES) {
+    test(`${place} holding ${label}, which hides or reorders, is refused whole`, () => {
+      assert.throws(read);
+    });
+  }
+}
+
+test("a zero-width space in a project name is read, as the engine writes them into titles", () => {
+  assert.equal(readDecisionModel(withProject({ name: "At\u200blas" })).projects[0].name, "At\u200blas");
+});
+
 const REFUSED_CARDS: readonly (readonly [string, unknown])[] = [
   ["an unknown field", withCard({ revision: 7 })],
   ["an unknown change", withCard({ changes: { ...CARD.changes, ceiling: 2 } })],

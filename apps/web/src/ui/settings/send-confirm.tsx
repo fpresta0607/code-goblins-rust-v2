@@ -1,21 +1,23 @@
 import { Icon } from "../../Icon";
+import type { ListedLine } from "../decision-model-rules";
+import { ListedPhrase } from "../listed-phrase";
 import { TextButton } from "../text-button";
 
 type SendConfirmProps = {
-  text: string;
+  line: ListedLine;
   confirmLabel: string;
   isBusy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 };
 
-export function SendConfirm({ text, confirmLabel, isBusy, onConfirm, onCancel }: SendConfirmProps) {
+export function SendConfirm({ line, confirmLabel, isBusy, onConfirm, onCancel }: SendConfirmProps) {
   return (
     <div role="group" aria-label="Confirm" data-feature="settings-decision-model-confirm" className="grid gap-2 px-2 pb-2">
-      <p className="flex items-start gap-2">
+      <div className="flex items-start gap-2">
         <Icon name="send" className="mt-1 flex-none text-waiting" />
-        <span className="min-w-0 wrap-anywhere">{text}</span>
-      </p>
+        <ListedPhrase phrase={line.phrase} list={line.list} />
+      </div>
       <div className="flex justify-end gap-1">
         <TextButton onClick={onCancel}>Cancel</TextButton>
         <TextButton disabled={isBusy} onClick={onConfirm}>

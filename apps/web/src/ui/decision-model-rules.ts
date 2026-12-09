@@ -1,14 +1,16 @@
 import type { Ceiling, DecisionModel, ModelCard, ModelView, ProjectGrant, SettingsChange } from "../decision-model-api.ts";
 import { formatDay, formatFinished } from "./figure-format.ts";
+import type { Name, Phrase } from "./phrase.ts";
 
 export const CAP_STEPS: readonly number[] = [0, 10, 25, 50, 100, 200, 500, 1000];
 export const CEILING_STEPS: readonly number[] = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1000];
 
 export type Direction = "down" | "up";
 
-export type CardChange = { kind: "model" | "cap" | "sent" | "stopped" | "none"; text: string; isOverCeiling?: boolean };
+export type ListedLine = { phrase: Phrase; list: readonly Name[] };
+export type CardChange = ListedLine & { kind: "model" | "cap" | "sent" | "stopped" | "none"; isOverCeiling?: boolean };
 
-const LIST = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+const ZERO_WIDTH = /[\u200b-\u200d]/g;
 
 function stepFrom(steps: readonly number[], value: number, direction: Direction): number | undefined {
   return direction === "down" ? steps.filter((step) => step < value).at(-1) : steps.find((step) => step > value);
@@ -80,16 +82,39 @@ export function grantedIds(model: DecisionModel, projectId: string, isGranted: b
   return isGranted ? model.projects.filter((project) => project.id === projectId || granted.includes(project.id)).map((project) => project.id) : granted;
 }
 
-export function providerOf(model: DecisionModel): string {
-  return model.provider?.name ?? "its provider";
+export function providerName(model: DecisionModel): Name | null {
+  return model.provider ? { name: model.provider.name } : null;
 }
 
-export function sentLine(projectNames: readonly string[], provider: string): string {
-  return `Briefs from ${LIST.format(projectNames)} will be sent to ${provider}`;
+export function projectNames(projects: readonly ProjectGrant[]): ReadonlyMap<string, Name> {
+  const bare = (name: string) => name.replace(ZERO_WIDTH, "");
+  return new Map(
+    projects.map((project) => {
+      const isAlike = projects.some((other) => other.id !== project.id && bare(other.name) === bare(project.name));
+      return [project.id, isAlike ? { name: project.name, tell: project.id } : { name: project.name }];
+    }),
+  );
 }
 
-export function grantedNames(model: DecisionModel): string[] {
-  return model.projects.filter((project) => project.may_send).map((project) => project.name);
+export function grantedProjects(model: DecisionModel): Name[] {
+  const names = projectNames(model.projects);
+  return model.projects.flatMap((project) => {
+    const name = names.get(project.id);
+    return project.may_send && name ? [name] : [];
+  });
+}
+
+export function briefsSent(projects: readonly Name[], provider: Name | null): ListedLine {
+  const to = provider ?? "its provider";
+  const [only] = projects;
+  if (projects.length === 1 && only) return { phrase: ["Briefs from ", only, " will be sent to ", to], list: [] };
+  return { phrase: ["Briefs will be sent to ", to, " from"], list: projects };
+}
+
+export function briefsStopped(projects: readonly Name[]): ListedLine {
+  const [only] = projects;
+  if (projects.length === 1 && only) return { phrase: ["Briefs from ", only, " will no longer be sent"], list: [] };
+  return { phrase: ["Briefs will no longer be sent from"], list: projects };
 }
 
 export function settingsChange(model: DecisionModel, patch: Partial<Pick<SettingsChange, "enabled" | "model_id" | "daily_cap">>): SettingsChange {
@@ -115,15 +140,16 @@ export function cardChanges(card: ModelCard, model: DecisionModel): CardChange[]
   const { model_id: modelId, daily_cap: cap, project_ids: projectIds } = card.changes;
   if (modelId !== undefined && modelId !== model.model?.id) {
     const proposed = model.choices.find((choice) => choice.id === modelId);
-    const current = model.model?.name ?? "no model";
-    changes.push({ kind: "model", text: `${proposed?.name ?? modelId} in place of ${current}`, isOverCeiling: proposed?.is_over_ceiling ?? false });
+    const current: Name | string = model.model ? { name: model.model.name } : "no model";
+    changes.push({ kind: "model", phrase: [{ name: proposed?.name ?? modelId }, " in place of ", current], list: [], isOverCeiling: proposed?.is_over_ceiling ?? false });
   }
-  if (cap !== undefined && cap !== model.daily_cap) changes.push({ kind: "cap", text: `At most ${cap} calls in 24 hours, now ${model.daily_cap}` });
-  const nameOf = (id: string) => model.projects.find((project) => project.id === id)?.name ?? id;
+  if (cap !== undefined && cap !== model.daily_cap) changes.push({ kind: "cap", phrase: [`At most ${cap} calls in 24 hours, now ${model.daily_cap}`], list: [] });
+  const names = projectNames(model.projects);
+  const nameOf = (id: string): Name => names.get(id) ?? { name: id };
   const granted = model.projects.filter((project) => project.may_send).map((project) => project.id);
   const added = projectIds.filter((id) => !granted.includes(id)).map(nameOf);
   const removed = granted.filter((id) => !projectIds.includes(id)).map(nameOf);
-  if (added.length > 0) changes.push({ kind: "sent", text: sentLine(added, providerOf(model)) });
-  if (removed.length > 0) changes.push({ kind: "stopped", text: `Briefs from ${LIST.format(removed)} will no longer be sent` });
-  return changes.length > 0 ? changes : [{ kind: "none", text: "Nothing would change" }];
+  if (added.length > 0) changes.push({ kind: "sent", ...briefsSent(added, providerName(model)) });
+  if (removed.length > 0) changes.push({ kind: "stopped", ...briefsStopped(removed) });
+  return changes.length > 0 ? changes : [{ kind: "none", phrase: ["Nothing would change"], list: [] }];
 }

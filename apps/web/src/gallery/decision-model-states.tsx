@@ -1,4 +1,4 @@
-import { sentLine } from "../ui/decision-model-rules";
+import { briefsSent, grantedProjects, providerName } from "../ui/decision-model-rules";
 import { DecisionModelSection } from "../ui/settings/decision-model-section";
 import { SendConfirm } from "../ui/settings/send-confirm";
 import { DECISION_MODEL, DECISIONS, GALLERY_TIME_ZONE, IDLE_ACTIONS, NEEDS_KEY_MODEL, UNPRICED_MODEL } from "./decision-model-fixtures";
@@ -9,8 +9,6 @@ import { StateTile } from "./state-tile";
 const ready = <Data,>(data: Data) => ({ status: "ready", data }) as const;
 
 export function DecisionModelStates() {
-  const provider = DECISION_MODEL.provider?.name ?? "its provider";
-  const [first, second] = DECISION_MODEL.projects;
   return (
     <StateGrid title="Decision model">
       <StateTile icon="settings" name="Settings" detail="decision model on">
@@ -44,7 +42,7 @@ export function DecisionModelStates() {
         />
       </StateTile>
       <StateTile icon="settings" name="Settings" detail="briefs about to be sent">
-        <SendConfirm text={sentLine([first?.name ?? "", second?.name ?? ""], provider)} confirmLabel="Turn on" isBusy={false} onConfirm={noop} onCancel={noop} />
+        <SendConfirm line={briefsSent(grantedProjects({ ...DECISION_MODEL, projects: DECISION_MODEL.projects.map((project) => ({ ...project, may_send: true })) }), providerName(DECISION_MODEL))} confirmLabel="Turn on" isBusy={false} onConfirm={noop} onCancel={noop} />
       </StateTile>
     </StateGrid>
   );
