@@ -30,7 +30,12 @@ export type FixtureState =
   | "away-unreadable"
   | "away-report"
   | "browsers"
-  | "shows";
+  | "shows"
+  | "artifacts"
+  | "waiting-evidence"
+  | "phone-not-set-up"
+  | "phone-running"
+  | "phone-not-running";
 
 export type FeatureId =
   | "home"
@@ -66,6 +71,11 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | "settings-notifications"
+  | "phone-pairing"
+  | "phone-not-set-up"
+  | "phone-setup"
+  | "phone-not-running"
+  | "phone-unserved"
   | "whats-new"
   | "whats-new-change"
   | TileContent["kind"]
@@ -83,6 +93,10 @@ export type FeatureId =
   | "file-search"
   | "launcher-file"
   | "stream-picture"
+  | "drawing"
+  | "component"
+  | "stream-file"
+  | "question-evidence"
   | "show"
   | "git-diff"
   | "git-new-file"
@@ -94,6 +108,12 @@ export type FeatureId =
   | "browser-closed"
   | "browser-stopped"
   | "browser-unserved"
+  | "browser-address"
+  | "browser-tabs"
+  | "browser-own-tab"
+  | "browser-menu"
+  | "browser-sites"
+  | "browser-site-open"
   | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
   | "plan-notes"
@@ -115,7 +135,7 @@ export type FeatureId =
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
-export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string } | { kind: "drag"; tile: string; over: string } | { kind: "select"; text: string };
+export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string; isSent?: boolean } | { kind: "drag"; tile: string; over: string } | { kind: "select"; text: string };
 
 export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
 
@@ -150,6 +170,7 @@ const inSettings = (...steps: readonly Step[]): Reach => ({
   phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
 });
 const IN_HELP = everywhere(OPEN_HELP);
+const OPEN_PHONE = press("Phone", { isNamePrefix: true, within: "settings" });
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -166,6 +187,8 @@ const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", {
 const OPEN_BROWSER: readonly Step[] = [NEW_TILE, press("Browser", { within: "launcher" })];
 const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(project, { isNamePrefix: true, within: "browser" })];
 const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
+const OPEN_TABS: readonly Step[] = [...browserOf("Atlas"), press("2 tabs", { within: "browser-address" })];
+const IN_MY_TAB: readonly Step[] = [...OPEN_TABS, press("Vite app", { isNamePrefix: true, within: "browser-tabs" })];
 const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
@@ -249,6 +272,12 @@ export const FEATURES = {
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
   settings: { name: "Settings", mark: "settings", state: "ready", reach: inSettings() },
   "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSettings() },
+  phone: { name: "Phone", mark: "phone", state: "phone-running", reach: inSettings(OPEN_PHONE) },
+  "phone-pairing": { name: "Pairing code", mark: "phone-pairing", state: "phone-running", reach: inSettings(OPEN_PHONE, press("Pair phone", { within: "phone" })) },
+  "phone-not-set-up": { name: "Phone not set up", mark: "phone", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE) },
+  "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
+  "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
+  "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
   "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
   "whats-new-change": {
     name: "What's New next change",
@@ -290,6 +319,10 @@ export const FEATURES = {
   "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
   "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
   "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  drawing: { name: "Drawing in the stream", mark: "drawing", state: "artifacts", reach: OPEN_CEO },
+  component: { name: "Component in the stream", mark: "component", state: "artifacts", reach: OPEN_CEO },
+  "stream-file": { name: "File in the stream", mark: "stream-file", state: "artifacts", reach: OPEN_CEO },
+  "question-evidence": { name: "Question with evidence", mark: "component", state: "waiting-evidence", reach: WAITING_CARD },
   show: { name: "Show", mark: "show", state: "shows", reach: OPEN_CEO },
   git: { name: "Git", mark: "git", state: "git", reach: everywhere(IN_QUEST_GIT) },
   "git-diff": { name: "Diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("session.rs", { isNamePrefix: true, within: "git" })]) },
@@ -303,11 +336,17 @@ export const FEATURES = {
     name: "Refused address",
     mark: "browser-control",
     state: "browsers",
-    reach: { desktop: [...IN_CONTROL, { kind: "type", field: "Address", text: "file:///etc/hosts" }, press("Open", { within: "browser" })] },
+    reach: { desktop: [...IN_CONTROL, { kind: "type", field: "Address", text: "file:///etc/hosts", isSent: true }] },
   },
   "browser-closed": { name: "Closed browser", mark: "browser", state: "browsers", reach: everywhere(browserOf("Shop")) },
   "browser-stopped": { name: "No browser running", mark: "browser", state: "browsers", reach: everywhere(browserOf("Studio")) },
   "browser-unserved": { name: "Browser not served", mark: "browser", state: "ready", reach: everywhere(browserOf("Atlas")) },
+  "browser-address": { name: "Address line", mark: "browser-address", state: "browsers", reach: everywhere(browserOf("Atlas")) },
+  "browser-tabs": { name: "Tab list", mark: "browser-tabs", state: "browsers", reach: everywhere(OPEN_TABS) },
+  "browser-own-tab": { name: "Your tab", mark: "browser-address", state: "browsers", reach: everywhere(IN_MY_TAB) },
+  "browser-menu": { name: "Back and forward", mark: "browser-address", state: "browsers", reach: { phone: [...IN_MY_TAB, press("Back and forward", { within: "browser-address" })] } },
+  "browser-sites": { name: "Site cards", mark: "browser-sites", state: "browsers", reach: everywhere(OPEN_BROWSER) },
+  "browser-site-open": { name: "Opened site", mark: "browser-address", state: "browsers", reach: everywhere([...OPEN_BROWSER, press("Maple Lane Bakery", { isNamePrefix: true, within: "browser-sites" })]) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },
   crew: { name: "Crew tile", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },

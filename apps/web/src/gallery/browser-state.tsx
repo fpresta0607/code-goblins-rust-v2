@@ -1,20 +1,33 @@
 import { useEffect, useRef } from "react";
 import { pageLabel } from "../shell/browser-model";
+import { AddressLine } from "../ui/browser/address-line";
 import { BrowserLine } from "../ui/browser/browser-line";
-import type { ActingView, BrowserLineView, Control } from "../ui/browser/browser-types";
+import type { ActingView, BrowserLineView, Control, TabOwnerView, TabRowView } from "../ui/browser/browser-types";
 import { LivePage } from "../ui/browser/live-page";
-import { SAMPLE_ADDRESS } from "./browser-fixtures";
+import { TabActions } from "../ui/browser/tab-actions";
+import { TabList } from "../ui/browser/tab-list";
 import { noop } from "./fixtures";
 import samplePage from "./sample-page.jpg";
 import { StateTile } from "./state-tile";
 
-type ShownPage = { acting: ActingView; control: Control; canControl: boolean; draft: string; refusal: string | null };
+export type ShownTab = {
+  owner: TabOwnerView | null;
+  address: string;
+  acting: ActingView | null;
+  control: Control;
+  canControl: boolean;
+  draft?: string;
+  refusal?: string;
+  mark?: string | null;
+  tabs?: readonly TabRowView[];
+  isTabListOpen?: boolean;
+  isMenuOpen?: boolean;
+};
 
-type BrowserStateProps = { detail: string } & ({ line: BrowserLineView; page?: never } | { page: ShownPage; line?: never });
+type BrowserStateProps = { detail: string } & ({ line: BrowserLineView; tab?: never } | { tab: ShownTab; line?: never });
 
-export function BrowserState({ detail, line, page }: BrowserStateProps) {
+export function BrowserState({ detail, line, tab }: BrowserStateProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const controlRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -36,20 +49,47 @@ export function BrowserState({ detail, line, page }: BrowserStateProps) {
     };
   }, []);
 
+  const isOwn = tab?.owner?.kind === "you";
+  const isEditable = tab !== undefined && (isOwn || tab.owner === null || tab.control === "driving");
+  const canNavigate = tab !== undefined && tab.owner !== null && isEditable;
+  const tabCount = tab?.tabs?.length ?? (tab?.owner ? 2 : 0);
+
   return (
     <StateTile isBare icon="globe" name="Browser" detail={detail}>
       {line && <BrowserLine line={line} onReconnect={noop} />}
-      {page && (
+      {tab && (
         <LivePage
-          {...page}
-          label={pageLabel(SAMPLE_ADDRESS, page.acting)}
+          addressLine={
+            <AddressLine
+              tabCount={tabCount}
+              isTabListOpen={tab.isTabListOpen ?? false}
+              owner={tab.owner}
+              value={tab.draft ?? tab.address}
+              isEditable={isEditable}
+              canBack={canNavigate}
+              canForward={false}
+              canReload={canNavigate}
+              isFolded={!tab.canControl}
+              isMenuOpen={tab.isMenuOpen ?? false}
+              mark={tab.mark ?? null}
+              refusal={tab.refusal ?? null}
+              onTabs={noop}
+              onMenu={noop}
+              onGo={noop}
+              onChange={noop}
+              onOpen={noop}
+              onRevert={noop}
+            />
+          }
+          tabList={tab.isTabListOpen && <TabList rows={tab.tabs ?? []} canOpenTab onShow={noop} onCloseTab={noop} onNewTab={noop} onLeave={noop} />}
+          acting={tab.acting}
+          actions={<TabActions control={tab.control} canControl={tab.canControl} canOpenInMyTab onTake={noop} onRelease={noop} onOpenInMyTab={noop} />}
+          hasTab={tab.owner !== null}
+          isNarrow={!tab.canControl}
+          isInteractive={tab.canControl && canNavigate}
+          label={pageLabel(tab.address, tab.owner ?? { kind: "you" }, tab.acting)}
           canvasRef={canvasRef}
-          controlRef={controlRef}
           pageEvents={{}}
-          onTake={noop}
-          onRelease={noop}
-          onDraftChange={noop}
-          onOpen={noop}
         />
       )}
     </StateTile>

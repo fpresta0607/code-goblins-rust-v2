@@ -1620,7 +1620,21 @@ async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures(
             .map(|activity| (activity.turn_id, activity.label)),
         Some(("draw".to_owned(), "Check the page".to_owned()))
     );
-    assert_eq!(shows.as_array().unwrap().len(), 3, "{shows}");
+    assert_eq!(shows.as_array().unwrap().len(), 4, "{shows}");
+    assert_eq!(
+        (
+            &shows[3]["kind"],
+            &shows[3]["caption"],
+            &shows[3]["progress"]["happened"]
+        ),
+        (
+            &json!("progress"),
+            &json!("A picture this goblin's agent made could not be kept"),
+            &json!(
+                "the agent sent a picture that is not a PNG or JPEG of a size the screen can show"
+            )
+        )
+    );
     assert_eq!(
         (
             &shows[0]["origin"],
@@ -1656,6 +1670,85 @@ async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures(
             .iter()
             .all(|show| show["goblin"] == chat.name.clone().unwrap().as_str())
     );
+}
+
+#[tokio::test]
+async fn a_picture_an_acp_agent_sent_that_cannot_be_kept_leaves_a_note_on_its_square() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let projects = ProjectService::open(sessions.store.clone(), root.path().join("state"))
+        .await
+        .unwrap();
+    chats
+        .grant_full_access("acp-unregistered", root.path())
+        .await
+        .unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"acp-unregistered","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
+        "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    chats
+        .turn(
+            "acp-unregistered",
+            TurnRequest {
+                id: "draw".into(),
+                text: "Draw the page".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+
+    assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
+    chats.tick().await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    chats.tick().await.unwrap();
+
+    let page = ShowsService::new(sessions.store.clone(), projects)
+        .page(0)
+        .await
+        .unwrap();
+    let shows = serde_json::to_value(page).unwrap()["shows"].clone();
+    let notes: Vec<(&str, &str, &str, &str, bool)> = shows
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|show| {
+            (
+                show["origin"].as_str().unwrap(),
+                show["kind"].as_str().unwrap(),
+                show["caption"].as_str().unwrap(),
+                show["progress"]["happened"].as_str().unwrap(),
+                show["pictures"].as_array().unwrap().is_empty(),
+            )
+        })
+        .collect();
+    let unregistered =
+        "this goblin's project is not registered, so its pictures have no place to be kept";
+    let not_a_picture =
+        "the agent sent a picture that is not a PNG or JPEG of a size the screen can show";
+    let note = "A picture this goblin's agent made could not be kept";
+    assert_eq!(
+        notes,
+        [
+            ("picture", "progress", note, unregistered, true),
+            ("picture", "progress", note, unregistered, true),
+            ("picture", "progress", note, not_a_picture, true),
+        ]
+    );
+    assert_eq!(shows[0]["origin"], "progress");
 }
 
 #[tokio::test]

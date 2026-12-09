@@ -7,6 +7,7 @@ import { GitTile } from "./git-tile";
 import { GoblinTile } from "./goblin-tile";
 import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
+import { PhoneTile } from "./phone-tile";
 import { QuestsTile } from "./quests-tile";
 import { SettingsTile } from "./settings-tile";
 import { TerminalTile } from "./terminal-tile";
@@ -27,6 +28,8 @@ export function TileView({ tile }: { tile: Tile }) {
       return <SettingsTile tileId={tile.id} />;
     case "help":
       return <HelpTile tileId={tile.id} />;
+    case "phone":
+      return <PhoneTile tileId={tile.id} />;
     case "usage":
       return <UsageTile tileId={tile.id} chatId={content.chatId} />;
     case "quests":
@@ -36,7 +39,7 @@ export function TileView({ tile }: { tile: Tile }) {
     case "connections":
       return <ConnectionsTile tileId={tile.id} connectorId={content.connectorId} />;
     case "browser":
-      return <BrowserTile key={content.projectId} tileId={tile.id} projectId={content.projectId} />;
+      return <BrowserTile tileId={tile.id} projectId={content.projectId} />;
     case "files":
       return <FilesTile key={content.projectId} tileId={tile.id} projectId={content.projectId} path={content.path} />;
     case "git":

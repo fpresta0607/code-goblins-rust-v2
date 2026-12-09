@@ -22,7 +22,7 @@ export function ShowView({ show, onAsk }: ShowViewProps) {
   const subject = showSubject(show);
   const { piece } = show;
   const figure = (shown: ShowFigure) =>
-    shown.kind === "picture" ? <FetchedShowPicture picture={shown.picture} alt={subject} onOpen={open} /> : <Artifact widget={shown.widget} projectId={null} />;
+    shown.kind === "picture" ? <FetchedShowPicture picture={shown.picture} alt={subject} onOpen={open} /> : <Artifact part={{ kind: "widget", widget: shown.widget }} projectId={null} />;
   return (
     <Show
       label={`${show.goblin}: ${show.caption ?? subject}`}
@@ -41,7 +41,7 @@ export function ShowView({ show, onAsk }: ShowViewProps) {
           after={<FetchedShowPicture picture={piece.after} alt={subject} label="After" onOpen={open} />}
         />
       )}
-      {piece.kind === "widget" && <Artifact widget={piece.widget} projectId={null} />}
+      {piece.kind === "widget" && <Artifact part={{ kind: "widget", widget: piece.widget }} projectId={null} />}
       {piece.kind === "change" && (
         <ShowChange
           path={piece.change.path}

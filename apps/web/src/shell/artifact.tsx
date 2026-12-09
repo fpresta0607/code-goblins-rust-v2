@@ -1,23 +1,36 @@
+import { lazy, Suspense } from "react";
 import { toWords } from "../stream-items";
-import { FlowDiagram } from "../ui/stream/flow-diagram";
 import { BarList } from "../ui/stream/bar-list";
 import { DiffBlock } from "../ui/stream/diff-block";
+import { Drawing } from "../ui/stream/drawing";
+import { FlowDiagram } from "../ui/stream/flow-diagram";
 import { PlanCard } from "../ui/stream/plan-card";
 import { StatGroup } from "../ui/stream/stat-group";
 import { TextButton } from "../ui/text-button";
-import type { Widget } from "../visual-schema";
+import type { ProducedPart } from "../visual-schema";
 import { diagramFlow } from "./diagram-flow";
 import { StreamNote } from "./stream-note";
 import { StreamPicture } from "./stream-picture";
 
+const A2uiBody = lazy(() => import("./a2ui-body"));
+
 type ArtifactProps = {
-  widget: Widget;
+  part: ProducedPart;
   projectId: string | null;
   onPickChoice?: (option: string) => void;
 };
 
-/** Numbers, charts, tables and edits a goblin produced, drawn from the theme's tokens. */
-export function Artifact({ widget, projectId, onPickChoice }: ArtifactProps) {
+export function Artifact({ part, projectId, onPickChoice }: ArtifactProps) {
+  const unreadable = <StreamNote icon="issue" text="Unreadable artifact" />;
+  if (part.kind === "invalid") return unreadable;
+  if (part.kind === "a2ui") {
+    return (
+      <Suspense fallback={null}>
+        <A2uiBody raw={part.raw} unreadable={unreadable} />
+      </Suspense>
+    );
+  }
+  const { widget } = part;
   switch (widget.kind) {
     case "metrics":
       return (
@@ -87,6 +100,6 @@ export function Artifact({ widget, projectId, onPickChoice }: ArtifactProps) {
       return <FlowDiagram label={[widget.title, ...links].join(", ")} nodes={flow.nodes} links={flow.links} />;
     }
     case "drawing":
-      return <StreamNote icon="image" text={`${toWords(widget.kind)}: ${widget.title}`} />;
+      return <Drawing label={widget.title} strokes={widget.strokes} />;
   }
 }
