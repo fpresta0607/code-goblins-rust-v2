@@ -1125,12 +1125,14 @@ async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_
     for id in ["by-task", "by-worktree"] {
         f.create_task(id, "Check the notes and change nothing.")
             .await;
+        f.stage(id, TaskStepKind::Plan).await;
         f.ok("POST", &format!("/v2/tasks/{id}/cancel"), json!({}))
             .await;
         let worktree = f.application.tasks.get(id).await.unwrap().worktree.unwrap();
         fs::write(worktree.path.join("local.env"), "only copy\n").unwrap();
         worktrees.push(worktree);
     }
+    f.tick().await;
     f.tick().await;
     let task_route = "/v2/tasks/by-task/cleanup".to_owned();
     let worktree_route = format!("/v2/projects/project/worktrees/{}/remove", worktrees[1].id);
