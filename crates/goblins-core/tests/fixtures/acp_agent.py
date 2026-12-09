@@ -52,7 +52,7 @@ if mode.startswith('agent-'):
     # An installed agent as a probe or a sign-in sees it: it answers what it is
     # asked until its input closes, and it is never sent a prompt.
     import os
-    state = Path(os.environ.get('FAKE_AGENT_STATE', '.'))
+    state = Path(os.path.expanduser(os.environ.get('FAKE_AGENT_STATE', '.')))
     state.mkdir(parents=True, exist_ok=True)
     def note(name, value):
         with (state / name).open('a') as log:

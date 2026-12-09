@@ -1,4 +1,4 @@
-use super::{AgentService, AgentState, AgentStatus, InstallRecord, Result, safe_id};
+use super::{AgentService, AgentState, AgentStatus, FIRST_ACCOUNT, InstallRecord, Result, safe_id};
 use crate::environment::Provider;
 
 impl AgentService {
@@ -28,7 +28,7 @@ impl AgentService {
             }
             let (status, record) = self.active(&status.id).await?;
             let outcome = self
-                .negotiate_with(&record, None, Some(provider_id))
+                .negotiate_with(&record, None, Some(provider_id), FIRST_ACCOUNT)
                 .await?;
             let signs_in = outcome.state() == AgentState::Ready;
             if signs_in && !recorded {
@@ -66,7 +66,9 @@ impl AgentService {
             if decided || !self.environment.key(id).await?.is_set {
                 continue;
             }
-            let outcome = self.negotiate_with(record, None, Some(id)).await?;
+            let outcome = self
+                .negotiate_with(record, None, Some(id), FIRST_ACCOUNT)
+                .await?;
             if outcome.state() == AgentState::Ready {
                 self.environment.record_sign_in(id, &status.id).await?;
                 return Ok(Some(self.probed(record.clone(), outcome).await?));

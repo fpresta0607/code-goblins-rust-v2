@@ -19,7 +19,6 @@ const INSTALL_STEP: &str =
 const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
 const ENGINE_FOLDERS: [&str; 4] = ["agents", "bridges", "gates", "worktrees"];
-const ACCOUNT: &str = "default";
 const SHIMS: &str = "/run/goblins";
 const OPENER: &str = "/run/goblins/xdg-open";
 const INSTALL_HOME: &str = "/tmp/home";
@@ -293,6 +292,7 @@ fn inner_environment<'a>(
 pub(crate) struct AgentRun<'a> {
     pub is_terminal: bool,
     pub agent: &'a str,
+    pub account: &'a str,
     pub version: &'a Path,
     pub program: &'a Path,
     pub arguments: &'a [String],
@@ -429,12 +429,13 @@ impl Sandbox {
         let AgentRun {
             is_terminal,
             agent,
+            account,
             version,
             program,
             arguments,
             environment,
         } = run;
-        let home = agent_home(agents, agent);
+        let home = agent_home(agents, agent, account);
         let links = agents.join(agent).join("links");
         for folder in [&home, &links] {
             crate::controller::private_dir(folder)?;
@@ -582,7 +583,7 @@ pub(super) async fn contain(
         let mut parts = inside.components();
         if let (Some(agent), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
             readable.push(agents.join(agent).join(version));
-            let agent_home = agent_home(&agents, agent);
+            let agent_home = agent_home(&agents, agent, crate::agents::FIRST_ACCOUNT);
             crate::controller::private_dir(&agent_home)?;
             home = Some(agent_home);
             launching = Some(agent.as_os_str());
@@ -622,8 +623,8 @@ pub(super) async fn contain(
     })
 }
 
-pub(crate) fn agent_home(agents: &Path, agent: impl AsRef<Path>) -> PathBuf {
-    agents.join(agent).join("home").join(ACCOUNT)
+pub(crate) fn agent_home(agents: &Path, agent: impl AsRef<Path>, account: &str) -> PathBuf {
+    agents.join(agent).join("home").join(account)
 }
 
 pub(super) fn prepare(

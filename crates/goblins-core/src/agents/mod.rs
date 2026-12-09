@@ -11,6 +11,7 @@
 //! session setup with no prompt. What it reported is kept per version, and
 //! `ready` is only ever the finding of a probe that passed.
 
+mod accounts;
 mod archive;
 mod failure;
 mod install;
@@ -23,6 +24,7 @@ mod probe;
 mod programs;
 mod sign_in;
 mod update;
+pub use accounts::{AccountState, AgentAccount, FIRST_ACCOUNT};
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
@@ -77,6 +79,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TABLE IF NOT EXISTS agent_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,version TEXT,kind TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
+        "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
@@ -525,7 +528,8 @@ impl AgentService {
         record: &InstallRecord,
         authenticate: Option<(&str, Duration)>,
     ) -> Result<probe::Negotiation> {
-        self.negotiate_with(record, authenticate, None).await
+        self.negotiate_with(record, authenticate, None, FIRST_ACCOUNT)
+            .await
     }
 
     async fn negotiate_with(
@@ -533,6 +537,7 @@ impl AgentService {
         record: &InstallRecord,
         authenticate: Option<(&str, Duration)>,
         candidate_key: Option<&str>,
+        account: &str,
     ) -> Result<probe::Negotiation> {
         self.sandboxed()?;
         let Some(program) = record
@@ -577,13 +582,14 @@ impl AgentService {
             crate::harness::AgentRun {
                 is_terminal: false,
                 agent: &record.agent_id,
+                account,
                 version: &record.directory,
                 program,
                 arguments: &record.arguments,
                 environment: &record.environment,
             },
         )?;
-        let cwd = crate::harness::agent_home(&self.directory, &record.agent_id);
+        let cwd = crate::harness::agent_home(&self.directory, &record.agent_id, account);
         let owner = self
             .environment
             .agent_environment(&record.agent_id, candidate_key)

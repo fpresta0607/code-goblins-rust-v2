@@ -400,7 +400,7 @@ async fn a_sign_in_the_engine_cannot_perform_is_refused() {
         .sign_in(json!({"operation_id": "press-2", "method_id": "made-up"}))
         .await;
     let (account, body) = f
-        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "../work"}))
         .await;
     let (unknown_agent, _) = f
         .call(
@@ -411,10 +411,59 @@ async fn a_sign_in_the_engine_cannot_perform_is_refused() {
         .await;
 
     assert_eq!(unknown_method, StatusCode::BAD_REQUEST);
-    assert_eq!(account, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(account, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(unknown_agent, StatusCode::NOT_FOUND);
     let (_, shown) = f.call("GET", "/v2/agents/fixture-agent", None).await;
     assert_eq!(shown["agent"]["state"], "needs_sign_in");
+    let homes = f
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/fixture-agent/home");
+    let made: Vec<_> = fs::read_dir(homes)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(made, ["default"]);
+}
+
+#[tokio::test]
+async fn a_second_account_is_signed_in_by_naming_it_and_keeps_to_its_own_home() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+    f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+
+    let (status, signed) = f
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert_eq!(signed["sign_in"]["outcome"], "signed_in");
+    assert_eq!(
+        signed["account"],
+        json!({"id": "work", "state": "signed_in"})
+    );
+    assert_eq!(signed["agent"]["state"], "ready");
+    let homes = f
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/fixture-agent/home");
+    for account in ["default", "work"] {
+        assert_eq!(
+            fs::read_to_string(homes.join(account).join("signed-in")).unwrap(),
+            "agent"
+        );
+        let launches = fs::read_to_string(homes.join(account).join("launches.jsonl")).unwrap();
+        assert!(launches.lines().all(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["home"] == json!(homes.join(account))
+        }));
+    }
 }
 
 #[tokio::test]

@@ -7,8 +7,10 @@
 //! owner types into Herdr's terminal and the engine never reads what is typed.
 
 use super::{
-    AgentError, AgentService, AgentState, AgentStatus, Event, InstallRecord, Result, SignInKind,
-    SignInMethod, life,
+    AgentAccount, AgentError, AgentService, AgentState, AgentStatus, Event, FIRST_ACCOUNT,
+    InstallRecord, Result, SignInKind, SignInMethod,
+    accounts::account_name,
+    life,
     login::{LOGIN_COMMAND, LoginLaunch},
     safe_id,
 };
@@ -76,6 +78,8 @@ pub struct PendingSignIn {
     pub session_id: String,
     pub method_id: String,
     pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// What one sign-in request did, with the agent as it is now.
@@ -88,6 +92,8 @@ pub struct SignIn {
     pub session_id: Option<String>,
     /// Every sign-in method the agent advertises.
     pub methods: Vec<SignInMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AgentAccount>,
 }
 
 fn login_parts(
@@ -176,28 +182,47 @@ impl AgentService {
         operation_id: &str,
         method_id: Option<&str>,
     ) -> Result<SignIn> {
+        self.sign_in_account(agent_id, FIRST_ACCOUNT, operation_id, method_id)
+            .await
+    }
+
+    pub async fn sign_in_account(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+        operation_id: &str,
+        method_id: Option<&str>,
+    ) -> Result<SignIn> {
         safe_id(agent_id)?;
+        account_name(account_id)?;
         let _guard = self.mutations.lock().await;
-        let request = json!({"method_id": method_id});
+        let request = match account_id {
+            FIRST_ACCOUNT => json!({"method_id": method_id}),
+            named => json!({"method_id": method_id, "account_id": named}),
+        };
         let done = match self
             .recorded(operation_id, agent_id, "sign_in", &request)
             .await?
         {
             Some(recorded) => recorded?,
             None => {
-                let (_, record) = self.signing_in(agent_id).await?;
+                let (_, record) = self.signing_in(agent_id, account_id).await?;
                 if let (Some(id), Some(report)) = (method_id, &record.report) {
                     advertised(&report.sign_in_methods, agent_id, id)?;
                 }
                 self.begin(operation_id, agent_id, "sign_in", &request)
                     .await?;
-                let result = self.sign_in_locked(agent_id, method_id).await;
+                let result = self.sign_in_locked(agent_id, account_id, method_id).await;
                 self.finish(operation_id, result.as_ref().map(Value::clone))
                     .await?;
                 result?
             }
         };
-        let (agent, record) = self.signing_in(agent_id).await?;
+        let (agent, record) = self.signing_in(agent_id, account_id).await?;
+        let account = match account_id {
+            FIRST_ACCOUNT => None,
+            named => self.load_account(agent_id, named).await?,
+        };
         let text = |name: &str| done[name].as_str().map(str::to_owned);
         Ok(SignIn {
             agent,
@@ -208,10 +233,18 @@ impl AgentService {
                 .report
                 .map(|report| report.sign_in_methods)
                 .unwrap_or_default(),
+            account,
         })
     }
 
-    async fn signing_in(&self, agent_id: &str) -> Result<(AgentStatus, InstallRecord)> {
+    async fn signing_in(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+    ) -> Result<(AgentStatus, InstallRecord)> {
+        if account_id != FIRST_ACCOUNT {
+            return self.active(agent_id).await;
+        }
         let status = self.status(agent_id).await?;
         let Some(version) = life::awaits_sign_in(&status).map(str::to_owned) else {
             return self.active(agent_id).await;
@@ -223,18 +256,23 @@ impl AgentService {
         Ok((status, record))
     }
 
-    async fn sign_in_locked(&self, agent_id: &str, method_id: Option<&str>) -> Result<Value> {
+    async fn sign_in_locked(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+        method_id: Option<&str>,
+    ) -> Result<Value> {
         let handed_out = self.directory.join(agent_id).join("links").join(LINK_FILE);
         match std::fs::remove_file(&handed_out) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        let (mut status, mut record) = self.signing_in(agent_id).await?;
+        let (mut status, mut record) = self.signing_in(agent_id, account_id).await?;
         if record.report.is_none() {
             // Its methods are not known until it has answered a probe.
             let found = self.negotiate(&record, None).await?;
             self.probed(record, found).await?;
-            (status, record) = self.signing_in(agent_id).await?;
+            (status, record) = self.signing_in(agent_id, account_id).await?;
         }
         let methods = record
             .report
@@ -253,6 +291,9 @@ impl AgentService {
                 _ => return Ok(json!({"outcome": SignInOutcome::ChooseMethod})),
             },
         };
+        if account_id != FIRST_ACCOUNT {
+            self.open_account(agent_id, account_id).await?;
+        }
         match method.kind {
             SignInKind::Agent => {
                 let limit = self.config.sign_in_timeout;
@@ -260,7 +301,9 @@ impl AgentService {
                     .lock()
                     .await
                     .insert(agent_id.to_owned());
-                let found = self.negotiate(&record, Some((&method.id, limit))).await;
+                let found = self
+                    .negotiate_with(&record, Some((&method.id, limit)), None, account_id)
+                    .await;
                 self.agents_signing_in.lock().await.remove(agent_id);
                 let found = found?;
                 let outcome = if found.state() == AgentState::Ready {
@@ -268,11 +311,19 @@ impl AgentService {
                 } else {
                     SignInOutcome::NotSignedIn
                 };
-                self.probed(record, found).await?;
-                self.switch_when_quiet(agent_id).await?;
+                if account_id == FIRST_ACCOUNT {
+                    self.probed(record, found).await?;
+                    self.switch_when_quiet(agent_id).await?;
+                } else {
+                    self.account_checked(agent_id, account_id, &found.finding)
+                        .await?;
+                }
                 Ok(json!({"outcome": outcome, "method_id": method.id}))
             }
-            SignInKind::Terminal => self.start_login(status, record, &method.id).await,
+            SignInKind::Terminal => {
+                self.start_login(status, record, &method.id, account_id)
+                    .await
+            }
         }
     }
 
@@ -282,6 +333,7 @@ impl AgentService {
         status: AgentStatus,
         record: InstallRecord,
         method_id: &str,
+        account_id: &str,
     ) -> Result<Value> {
         if let Some(pending) = &status.sign_in {
             return Err(AgentError::Conflict(format!(
@@ -291,14 +343,19 @@ impl AgentService {
         }
         // The method's arguments and the values it sets are read from the
         // agent now. The agent's own records keep a variable by name only.
-        let mut found = self.negotiate(&record, None).await?;
+        let mut found = self.negotiate_with(&record, None, None, account_id).await?;
         let method = std::mem::take(&mut found.terminal_methods)
             .into_iter()
             .find(|method| &*method.id.0 == method_id);
         let program = record.program.clone();
         let agent_id = record.agent_id.clone();
         let launch = record.clone();
-        self.probed(record, found).await?;
+        if account_id == FIRST_ACCOUNT {
+            self.probed(record, found).await?;
+        } else {
+            self.account_checked(&agent_id, account_id, &found.finding)
+                .await?;
+        }
         let (Some(method), Some(program)) = (method, program) else {
             return Err(AgentError::Conflict(
                 "the agent no longer offers this terminal sign-in".into(),
@@ -317,6 +374,7 @@ impl AgentService {
             crate::harness::AgentRun {
                 is_terminal: true,
                 agent: &agent_id,
+                account: account_id,
                 version: &launch.directory,
                 program: &program,
                 arguments: &arguments,
@@ -330,7 +388,7 @@ impl AgentService {
                 delivered,
             },
         )?;
-        let cwd = crate::harness::agent_home(&self.directory, &agent_id);
+        let cwd = crate::harness::agent_home(&self.directory, &agent_id, account_id);
         self.sessions
             .start(SessionStartRequest {
                 id: session_id.clone(),
@@ -354,6 +412,7 @@ impl AgentService {
             session_id: session_id.clone(),
             method_id: method_id.to_owned(),
             started_at_ms: now_ms(),
+            account: (account_id != FIRST_ACCOUNT).then(|| account_id.to_owned()),
         });
         self.record_event(&agent_id, &status.name, &started).await?;
         Ok(json!({
@@ -381,9 +440,15 @@ impl AgentService {
         if !ended {
             return Ok(());
         }
-        let (_, record) = self.signing_in(agent_id).await?;
-        let found = self.negotiate(&record, None).await?;
-        self.probed(record, found).await?;
+        let account_id = pending.account.as_deref().unwrap_or(FIRST_ACCOUNT);
+        let (_, record) = self.signing_in(agent_id, account_id).await?;
+        let found = self.negotiate_with(&record, None, None, account_id).await?;
+        if account_id == FIRST_ACCOUNT {
+            self.probed(record, found).await?;
+        } else {
+            self.account_checked(agent_id, account_id, &found.finding)
+                .await?;
+        }
         self.record_event(agent_id, &waiting.name, &Event::LoginEnded)
             .await?;
         self.switch_when_quiet(agent_id).await?;

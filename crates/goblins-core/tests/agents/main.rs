@@ -4,6 +4,7 @@
 //! an account.
 #![cfg(target_os = "linux")]
 
+mod accounts;
 mod failures;
 mod install;
 mod keys;
