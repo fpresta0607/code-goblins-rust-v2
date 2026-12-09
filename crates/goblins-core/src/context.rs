@@ -881,6 +881,11 @@ pub(crate) fn is_spacing(character: char) -> bool {
     character.is_whitespace() || crate::shows::is_hidden(character)
 }
 
+pub(crate) struct BuiltPack {
+    pub(crate) text: String,
+    recorded: String,
+}
+
 #[derive(Clone, Default)]
 struct HeldSet {
     scrubber: Scrubber,
@@ -1008,20 +1013,8 @@ impl ContextService {
         self.projects.put_context(project_id, request, writer).await
     }
 
-    async fn record(
-        &self,
-        order: &PackOrder,
-        request: &RetrieveRequest,
-        pack: &ContextPack,
-        scrubber: &Scrubber,
-    ) -> Result<()> {
-        let mut recorded = serde_json::to_value(RecordedPack {
-            request: request.clone(),
-            query_cut_from_bytes: order.query_cut_from_bytes,
-            pack: pack.clone().without_text(),
-        })?;
-        scrubber.scrub_json(&mut recorded);
-        let recorded = recorded.to_string();
+    pub(crate) async fn record(&self, order: &PackOrder, built: &BuiltPack) -> Result<()> {
+        let recorded = built.recorded.clone();
         let (task_id, stage_id, chat_id) = (
             order.task_id.clone(),
             order.stage_id.clone(),
@@ -1096,12 +1089,20 @@ impl ContextService {
             .map(|recorded| recorded.request))
     }
 
-    pub(crate) async fn stage_pack(&self, order: &PackOrder) -> Result<String> {
+    pub(crate) async fn build_stage_pack(&self, order: &PackOrder) -> Result<BuiltPack> {
         let scrubber = self.held_scrubber(&order.project_id).await?;
         let request = order.request();
         let pack = self.retrieve(request.clone(), &scrubber).await?;
-        self.record(order, &request, &pack, &scrubber).await?;
-        Ok(scrubber.scrub(&render(&pack)))
+        let mut recorded = serde_json::to_value(RecordedPack {
+            request,
+            query_cut_from_bytes: order.query_cut_from_bytes,
+            pack: pack.clone().without_text(),
+        })?;
+        scrubber.scrub_json(&mut recorded);
+        Ok(BuiltPack {
+            text: scrubber.scrub(&render(&pack)),
+            recorded: recorded.to_string(),
+        })
     }
 
     pub async fn retrieve(

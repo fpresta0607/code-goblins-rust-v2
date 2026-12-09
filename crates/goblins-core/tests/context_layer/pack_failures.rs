@@ -164,6 +164,7 @@ async fn cancelling_a_task_while_its_pack_builds_sends_no_pack() {
 
     assert_eq!(cancelled.state, TaskState::Cancelled);
     assert!(!f.prompt("cancelled", 0).contains("Project context "));
+    assert_eq!(packed_rows(&f, "cancelled"), 0);
 }
 
 #[tokio::test]
