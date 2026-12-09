@@ -227,6 +227,10 @@ const DETAILS: readonly (readonly [string, TrainEntry, string])[] = [
   ["a removal that may have merged", entry("a", 2, "removed", { reason: POSSIBLE_MERGE }), "Removed, may have merged, position 2"],
 ];
 
+test("an entry due at the last moment a date can hold reads its deadline as a day", () => {
+  assert.equal(entryDetail(entry("a", 1, "verifying", { deadline_ms: 8_640_000_000_000_000 }), NOW, "UTC"), "Verifying, deadline Sep 13, position 1");
+});
+
 for (const [name, value, expected] of DETAILS) {
   test(`${name} reads as ${expected}`, () => {
     assert.equal(entryDetail(value, NOW, "UTC"), expected);

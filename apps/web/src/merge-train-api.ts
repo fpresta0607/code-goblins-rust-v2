@@ -11,6 +11,7 @@ export const MAX_EVIDENCE_BYTES = 4000;
 export const MAX_STORED_TEXT_BYTES = 1024;
 export const MAX_ARGUMENTS = 256;
 export const MAX_ARGUMENT_BYTES = 4096;
+export const MAX_DATE_MS = 8_640_000_000_000_000;
 
 export const ENTRY_STATES = ["queued", "committing", "verifying", "shipping", "merging", "requested", "uncertain", "awaiting_owner", "landed", "failed", "removed"] as const;
 export type EntryState = (typeof ENTRY_STATES)[number];
@@ -22,6 +23,7 @@ const id = z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$/);
 const landingId = z.string().regex(new RegExp(`^(?!\\.{1,2}$)[A-Za-z0-9_.-]{1,${MAX_LANDING_ID_BYTES}}$`));
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const position = count.min(1);
+const deadline = z.number().int().nonnegative().max(MAX_DATE_MS);
 const head = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
 const title = z.string().refine((text) => isPlainLine(text, MAX_TITLE_BYTES));
 const text = z.string().refine((value) => isBlankOrPlain(value, MAX_TEXT_BYTES));
@@ -40,7 +42,7 @@ const trainEntrySchema = z
     head: head.nullable(),
     reason: text.nullable(),
     note: text.nullable(),
-    deadline_ms: count.nullable(),
+    deadline_ms: deadline.nullable(),
   })
   .strict();
 export type TrainEntry = z.infer<typeof trainEntrySchema>;
@@ -91,7 +93,7 @@ const storedEntrySchema = z
     reason: text.nullable(),
     away_decision: z.number().int().nullable(),
     note: text.nullable(),
-    deadline_ms: count.nullable(),
+    deadline_ms: deadline.nullable(),
     has_possible_merge: z.boolean(),
   })
   .strict();

@@ -16,6 +16,7 @@ const ZERO_WIDTH_SPACE = String.fromCharCode(0x200b);
 const HEAD = "4d".repeat(20);
 const POSSIBLE_MERGE = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
 
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const ENTRY = PINNED.entries[0];
 const withEntry = (change: Record<string, unknown>) => ({ ...PINNED, entries: [{ ...ENTRY, ...change }] });
 const entries = (count: number) => Array.from({ length: count }, (_, index) => ({ ...ENTRY, id: `land-${index}`, position: index + 1 }));
@@ -30,6 +31,7 @@ const ACCEPTED: readonly (readonly [string, unknown])[] = [
   ...ENTRY_STATES.map((state): readonly [string, unknown] => [`an entry that is ${state}`, withEntry({ state })]),
   ["an entry the owner landed", withEntry({ lander: "owner" })],
   ["an entry with a deadline", withEntry({ state: "verifying", deadline_ms: 1_800_000_000_000 })],
+  ["a deadline at the last moment a date can hold", withEntry({ state: "verifying", deadline_ms: MAX_DATE_MS })],
   ["an entry with a retry note", withEntry({ state: "verifying", note: "the host did not answer" })],
   ["a removal that may have merged", withEntry({ state: "removed", reason: POSSIBLE_MERGE })],
   ["a failure with an empty reason", withEntry({ state: "failed", reason: "" })],
@@ -66,6 +68,8 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["a position past the safe integers", withEntry({ position: 2 ** 53 })],
   ["a negative deadline", withEntry({ deadline_ms: -1 })],
   ["a deadline that is text", withEntry({ deadline_ms: "soon" })],
+  ["a deadline past the last moment a date can hold", withEntry({ state: "verifying", deadline_ms: MAX_DATE_MS + 1 })],
+  ["a deadline at the largest safe integer", withEntry({ state: "verifying", deadline_ms: Number.MAX_SAFE_INTEGER })],
   ["an empty title", withEntry({ title: "" })],
   ["a blank title", withEntry({ title: "   " })],
   ["a title of 257 bytes", withEntry({ title: "t".repeat(257) })],
@@ -156,6 +160,7 @@ const REFUSED_REMOVALS: readonly (readonly [string, unknown, RegExp])[] = [
   ["a title that reverses its own reading", withStored({ title: `${RIGHT_TO_LEFT_OVERRIDE}hcraes` }), /removal this screen does not understand/],
   ["another entry", withStored({ id: "land-docs" }), /another entry than the one removed/],
   ["an entry that is still uncertain", withStored({ state: "uncertain" }), /another entry than the one removed/],
+  ["a deadline past the last moment a date can hold", withStored({ deadline_ms: MAX_DATE_MS + 1 }), /removal this screen does not understand/],
 ];
 
 for (const [name, value, message] of REFUSED_REMOVALS) {
