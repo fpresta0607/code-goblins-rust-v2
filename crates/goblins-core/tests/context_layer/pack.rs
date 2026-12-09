@@ -278,3 +278,53 @@ async fn the_task_context_reply_has_the_shape_of_the_web_fixture() {
 
     assert_eq!(shape(&reply), shape(&expected));
 }
+
+#[tokio::test]
+async fn the_owners_notes_come_before_a_flood_of_fresh_goblin_notes() {
+    let f = crate::fixture::StageFixture::new(
+        &[("README.md", "fixture\n")],
+        &[("README.md", "other\n")],
+    )
+    .await;
+    f.projects
+        .put_context(
+            "source",
+            WriteContext {
+                id: "owner-rules".into(),
+                title: "House rules".into(),
+                body: "Always run the formatter before handing work back. ".repeat(40),
+                expected_updated_at_ms: None,
+                pinned: None,
+            },
+            NoteWriter::Owner,
+        )
+        .await
+        .unwrap();
+    for index in 0..30 {
+        f.projects
+            .put_context(
+                "source",
+                WriteContext {
+                    id: format!("agent-flood-{index:02}"),
+                    title: "Lorem".into(),
+                    body: "Lorem ipsum dolor sit amet consectetur. ".repeat(25),
+                    expected_updated_at_ms: None,
+                    pinned: None,
+                },
+                NoteWriter::Agent {
+                    task_id: Some(format!("flood-{index:02}")),
+                    chat_id: format!("flood-chat-{index:02}"),
+                    goblin: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    f.planning("fence", "Paint the fence", "Paint it green.")
+        .await;
+
+    let prompt = f.prompt("fence", 0);
+    let pack = &prompt[prompt.find("Project context ").unwrap()..];
+    assert!(pack.contains("Always run the formatter"), "{pack}");
+}

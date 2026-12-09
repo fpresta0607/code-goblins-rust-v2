@@ -1201,9 +1201,10 @@ impl ContextService {
                 .filter(|note| !placed.contains(&note.id))
                 .collect();
             rest.sort_by(|left, right| {
-                right
-                    .updated_at_ms
-                    .cmp(&left.updated_at_ms)
+                let is_owners = |note: &ContextEntry| note.author == NoteAuthor::Owner;
+                is_owners(right)
+                    .cmp(&is_owners(left))
+                    .then(right.updated_at_ms.cmp(&left.updated_at_ms))
                     .then(left.id.cmp(&right.id))
             });
             candidates.extend(
