@@ -1,35 +1,63 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { BROWSER_PROTOCOL, readNotice, type BrowserClient, type Driver, type PointerAction } from "../browser-api";
+import { BROWSER_PROTOCOL, MAX_TABS_EACH, readNotice, type BrowserClient, type GoTarget, type PointerAction } from "../browser-api";
 import { socketUrl } from "../client";
-import { LEAVE_KEY, type Control } from "../ui/browser/browser-types";
+import { AddressLine } from "../ui/browser/address-line";
+import { LEAVE_KEY } from "../ui/browser/browser-types";
 import { LivePage, type PageEvents } from "../ui/browser/live-page";
-import { actingView, createBrowserLink, keyMessage, pageLabel, pointerMessage, ticketFailure, type BrowserLink, type BrowserStatus } from "./browser-model";
-import { memberForChat, nameOrRole } from "./crew-model";
+import { TabActions } from "../ui/browser/tab-actions";
+import { TabList } from "../ui/browser/tab-list";
+import {
+  actingView,
+  addressMark,
+  createBrowserLink,
+  goblinLookup,
+  keyMessage,
+  pageLabel,
+  pointerMessage,
+  tabOwner,
+  tabRows,
+  ticketFailure,
+  type BrowserLink,
+  type BrowserStatus,
+  type LinkView,
+} from "./browser-model";
 import { useShell } from "./shell-context";
 
 type BrowserScreenProps = {
   client: BrowserClient;
   projectId: string;
-  address: string;
+  openAddress: string | null;
+  onOpened: () => void;
   onStatus: (status: BrowserStatus) => void;
-  onAddress: (address: string) => void;
 };
 
-export function BrowserScreen({ client, projectId, address, onStatus, onAddress }: BrowserScreenProps) {
+const NO_TABS: LinkView = { control: "watching", tabs: [], shown: null, page: null, driver: null, canNavigate: false, ownTabCount: 0 };
+
+export function BrowserScreen({ client, projectId, openAddress, onOpened, onStatus }: BrowserScreenProps) {
   const { isPhone, crewSources } = useShell();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controlRef = useRef<HTMLButtonElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const tabButtonRef = useRef<HTMLButtonElement>(null);
   const linkRef = useRef<BrowserLink | null>(null);
-  const [hasFrame, setHasFrame] = useState(false);
-  const [driver, setDriver] = useState<Driver | null>(null);
-  const [control, setControl] = useState<Control>("watching");
-  const [draft, setDraft] = useState("");
+  const openRef = useRef(openAddress);
+  const onOpenedRef = useRef(onOpened);
+  const [view, setView] = useState<LinkView | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [isTabListOpen, setIsTabListOpen] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
   const canControl = !isPhone;
+  const shownView = view ?? NO_TABS;
+  const isInteractive = canControl && shownView.canNavigate;
+
+  useEffect(() => {
+    onOpenedRef.current = onOpened;
+  });
 
   useEffect(() => {
     let isDisposed = false;
-    let hasPainted = false;
+    let hasTabs = false;
     let socket: WebSocket | null = null;
     const link = createBrowserLink((text) => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(text);
@@ -52,12 +80,7 @@ export function BrowserScreen({ client, projectId, address, onStatus, onAddress 
           const canvas = canvasRef.current;
           if (!isDisposed && canvas) canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
           bitmap.close();
-          if (isDisposed) return;
-          link.painted();
-          if (hasPainted) return;
-          hasPainted = true;
-          setHasFrame(true);
-          onStatus({ kind: "live" });
+          if (!isDisposed) link.painted();
         },
         () => {
           if (!isDisposed) stop("Frame unreadable");
@@ -82,26 +105,38 @@ export function BrowserScreen({ client, projectId, address, onStatus, onAddress 
             stop("Unexpected browser message");
             return;
           }
+          const shownBefore = link.view().shown?.id ?? null;
           link.receive(notice);
+          const after = link.view();
           const canvas = canvasRef.current;
           if (notice.type === "ready" && canvas) {
             canvas.width = notice.width;
             canvas.height = notice.height;
           }
-          if (notice.type === "page") onAddress(notice.address);
-          if (notice.type === "driver") {
-            setDriver(notice);
-            setControl(link.control);
+          if (notice.type === "tabs" && (after.shown?.id ?? null) !== shownBefore) {
+            setDraft(null);
+            setRefusal(null);
           }
-          if (notice.type === "refused" && link.control === "driving") {
-            setDraft(notice.address);
+          if (notice.type === "tabs" && !hasTabs) {
+            hasTabs = true;
+            onStatus({ kind: "live" });
+            const address = openRef.current;
+            openRef.current = null;
+            if (address !== null) {
+              setRefusal(link.newTab(address));
+              onOpenedRef.current();
+            }
+          }
+          if (notice.type === "refused") {
             setRefusal(notice.reason);
+            if (after.canNavigate || after.shown === null) setDraft(notice.address);
           }
           if (notice.type === "closed") {
             opened.onclose = null;
             opened.close();
             onStatus({ kind: "closed", reason: notice.reason });
           }
+          setView(after);
         };
         opened.onclose = () => {
           if (!isDisposed) onStatus({ kind: "lost" });
@@ -117,18 +152,23 @@ export function BrowserScreen({ client, projectId, address, onStatus, onAddress 
       linkRef.current = null;
       socket?.close();
     };
-  }, [client, projectId, onStatus, onAddress]);
+  }, [client, projectId, onStatus]);
 
   useEffect(() => {
-    if (canControl) return;
-    linkRef.current?.release();
-    setControl("watching");
+    const link = linkRef.current;
+    if (canControl || !link) return;
+    link.release();
+    setView(link.view());
   }, [canControl]);
+
+  const control = shownView.control;
+  useEffect(() => {
+    if (control === "driving") canvasRef.current?.focus();
+  }, [control]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || control !== "driving") return;
-    canvas.focus();
+    if (!canvas || !isInteractive) return;
     const turn = (event: WheelEvent) => {
       const size = linkRef.current?.size;
       if (!size) return;
@@ -137,24 +177,29 @@ export function BrowserScreen({ client, projectId, address, onStatus, onAddress 
     };
     canvas.addEventListener("wheel", turn, { passive: false });
     return () => canvas.removeEventListener("wheel", turn);
-  }, [control]);
+  }, [isInteractive]);
 
-  const point = (action: PointerAction) => (event: MouseEvent<HTMLCanvasElement>) => {
+  const act = (change: (link: BrowserLink) => void) => {
     const link = linkRef.current;
-    if (link?.control !== "driving" || !link.size) return;
-    link.input(pointerMessage(action, event, event.currentTarget.getBoundingClientRect(), link.size));
+    if (!link) return;
+    change(link);
+    setView(link.view());
+  };
+  const point = (action: PointerAction) => (event: MouseEvent<HTMLCanvasElement>) => {
+    const size = linkRef.current?.size;
+    if (!isInteractive || !size) return;
+    linkRef.current?.input(pointerMessage(action, event, event.currentTarget.getBoundingClientRect(), size));
   };
   const press = (action: "down" | "up") => (event: KeyboardEvent<HTMLCanvasElement>) => {
-    const link = linkRef.current;
-    if (link?.control !== "driving") return;
+    if (!isInteractive) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.key !== LEAVE_KEY) link.input(keyMessage(action, event));
-    else if (action === "down") controlRef.current?.focus();
+    if (event.key !== LEAVE_KEY) linkRef.current?.input(keyMessage(action, event));
+    else if (action === "down") (control === "driving" ? controlRef : fieldRef).current?.focus();
   };
   const pageEvents: PageEvents = {
     onPointerDown: (event) => {
-      if (linkRef.current?.control === "driving") event.currentTarget.setPointerCapture(event.pointerId);
+      if (isInteractive) event.currentTarget.setPointerCapture(event.pointerId);
     },
     onMouseDown: point("down"),
     onMouseUp: point("up"),
@@ -162,50 +207,105 @@ export function BrowserScreen({ client, projectId, address, onStatus, onAddress 
     onKeyDown: press("down"),
     onKeyUp: press("up"),
     onContextMenu: (event) => {
-      if (linkRef.current?.control === "driving") event.preventDefault();
+      if (isInteractive) event.preventDefault();
     },
   };
 
-  const goblinFor = (chatId: string) => {
-    const member = memberForChat(chatId, crewSources);
-    return member && { name: nameOrRole(member), persona: member.persona, state: member.state };
+  const goblinFor = goblinLookup(crewSources);
+  const { shown, page, driver } = shownView;
+  const owner = shown && tabOwner(shown, goblinFor);
+  const acting = shown?.owner === "goblin" ? actingView(driver ?? { type: "driver", tab: shown.id, who: "nobody", chat_id: null, tool: null, refused: 0 }, goblinFor) : null;
+  const address = page?.address ?? shown?.address ?? "";
+  const isEditable = shownView.canNavigate || shown === null;
+  const go = (to: GoTarget) => {
+    act((link) => link.go(to));
+    setIsMenuOpen(false);
   };
-  const acting = driver && actingView(driver, goblinFor);
-  const take = () => {
-    linkRef.current?.take();
-    setControl(linkRef.current?.control ?? "watching");
-  };
-  const release = () => {
-    linkRef.current?.release();
-    setControl("watching");
-    setDraft("");
-    setRefusal(null);
-  };
-  const open = () => {
-    const refused = linkRef.current?.open(draft) ?? null;
-    setRefusal(refused);
-    if (refused === null) setDraft("");
+  const leaveTabList = () => {
+    setIsTabListOpen(false);
+    tabButtonRef.current?.focus();
   };
 
   return (
-    <div className={hasFrame ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+    <div className={view ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <LivePage
+        addressLine={
+          <AddressLine
+            tabCount={shownView.tabs.length}
+            isTabListOpen={isTabListOpen}
+            owner={owner}
+            value={draft ?? address}
+            isEditable={isEditable}
+            canBack={shownView.canNavigate && page?.can_back === true}
+            canForward={shownView.canNavigate && page?.can_forward === true}
+            canReload={shownView.canNavigate}
+            isFolded={isPhone}
+            isMenuOpen={isMenuOpen}
+            mark={addressMark(page)}
+            refusal={refusal}
+            fieldRef={fieldRef}
+            tabButtonRef={tabButtonRef}
+            onTabs={() => {
+              setIsTabListOpen((isOpen) => !isOpen);
+              setIsMenuOpen(false);
+            }}
+            onMenu={() => setIsMenuOpen((isOpen) => !isOpen)}
+            onGo={go}
+            onChange={(next) => {
+              setDraft(next);
+              setRefusal(null);
+            }}
+            onOpen={() => {
+              const refused = linkRef.current?.open(draft ?? address) ?? null;
+              setRefusal(refused);
+              if (refused === null) setDraft(null);
+            }}
+            onRevert={() => {
+              setDraft(null);
+              setRefusal(null);
+            }}
+          />
+        }
+        tabList={
+          isTabListOpen && (
+            <TabList
+              rows={tabRows(shownView.tabs, shown?.id ?? null, goblinFor)}
+              canOpenTab={shownView.ownTabCount < MAX_TABS_EACH}
+              onShow={(id) => {
+                act((link) => link.showTab(id));
+                leaveTabList();
+              }}
+              onCloseTab={(id) => act((link) => link.closeTab(id))}
+              onNewTab={() => {
+                setRefusal(linkRef.current?.newTab() ?? null);
+                leaveTabList();
+              }}
+              onLeave={leaveTabList}
+            />
+          )
+        }
         acting={acting}
-        control={control}
-        canControl={canControl}
-        label={pageLabel(address, acting)}
-        draft={draft}
-        refusal={refusal}
+        actions={
+          <TabActions
+            control={control}
+            canControl={canControl}
+            canOpenInMyTab={shownView.ownTabCount < MAX_TABS_EACH}
+            controlRef={controlRef}
+            onTake={() => act((link) => link.take())}
+            onRelease={() => {
+              act((link) => link.release());
+              setDraft(null);
+              setRefusal(null);
+            }}
+            onOpenInMyTab={() => setRefusal(linkRef.current?.openInMyTab() ?? null)}
+          />
+        }
+        hasTab={shown !== null}
+        isNarrow={!canControl}
+        isInteractive={isInteractive}
+        label={pageLabel(address, owner ?? { kind: "you" }, acting)}
         canvasRef={canvasRef}
-        controlRef={controlRef}
         pageEvents={pageEvents}
-        onTake={take}
-        onRelease={release}
-        onDraftChange={(next) => {
-          setDraft(next);
-          setRefusal(null);
-        }}
-        onOpen={open}
       />
     </div>
   );

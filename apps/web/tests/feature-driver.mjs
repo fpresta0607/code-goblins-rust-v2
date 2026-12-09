@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, phoneDevice, plainPng, sampleAwayReport, servePhone, serveShows } from "./fixture-controller.mjs";
+import { addShowPicture, addSitePicture, awayStretch, createFixtureController, fixtureTab, isUnservedRoute, origin, phoneDevice, plainPng, SAMPLE_SITE_PICTURE, sampleAwayReport, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -469,12 +469,75 @@ export function addEvidenceToQuestion(fixture) {
   ].join("\n\n");
 }
 
+const PIP_CLICKING = { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 };
+export const SITES_SCANNED_AT = Date.UTC(2026, 11, 9, 10, 45);
+
+export function atlasBrowser() {
+  return {
+    siteOrigins: ["http://localhost:3000"],
+    startedBy: "pip-chat",
+    tabs: [
+      fixtureTab({ id: "pip-1", owner: "goblin", chat_id: "pip-chat", title: "Sign in", addresses: ["http://localhost:3000/login"], driver: PIP_CLICKING }),
+      fixtureTab({ id: "you-1", owner: "you", title: "Vite app", addresses: ["http://localhost:3000/", "http://127.0.0.1:5173/"] }),
+    ],
+    shown: "pip-1",
+    grantsControl: true,
+    closeReason: null,
+  };
+}
+
+export function addSites(fixture) {
+  serveSites(fixture);
+  const picture = addSitePicture(fixture, SAMPLE_SITE_PICTURE);
+  fixture.sites.list = {
+    scanned_at_ms: SITES_SCANNED_AT,
+    truncated: false,
+    sites: [
+      {
+        id: "maple",
+        project_id: "atlas",
+        quest_id: "login-quest",
+        address: "http://localhost:3000/",
+        name: "Maple Lane Bakery",
+        name_from: "profile",
+        started_by: { kind: "goblin", id: "pip-chat" },
+        goblins: ["pip-chat"],
+        answers: true,
+        checked_at_ms: SITES_SCANNED_AT,
+        picture: { ...picture, taken_at_ms: SITES_SCANNED_AT - 300_000 },
+      },
+      {
+        id: "studio-4100",
+        project_id: "studio",
+        address: "http://localhost:4100/",
+        name_from: null,
+        started_by: { kind: "terminal", id: "studio-terminal" },
+        goblins: [],
+        answers: false,
+        checked_at_ms: SITES_SCANNED_AT - 120_000,
+        picture: { ...picture, taken_at_ms: SITES_SCANNED_AT - 900_000 },
+      },
+    ],
+  };
+}
+
 export function addBrowsers(fixture) {
   fixture.projects.push({ id: "shop", name: "Shop", cwd: "/projects/shop", created_at_ms: 0 });
   fixture.browsers = new Map([
-    ["atlas", { address: "http://localhost:3000/login", driver: { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 }, grantsControl: true, closeReason: null }],
-    ["shop", { address: "http://localhost:4000/", driver: { who: "nobody", chat_id: null, tool: null, refused: 0 }, grantsControl: true, closeReason: "the goblin's session ended" }],
+    ["atlas", atlasBrowser()],
+    [
+      "shop",
+      {
+        siteOrigins: [],
+        startedBy: null,
+        tabs: [fixtureTab({ id: "you-1", owner: "you", title: "Shop", addresses: ["http://localhost:4000/"] })],
+        shown: "you-1",
+        grantsControl: true,
+        closeReason: "the goblin's session ended",
+      },
+    ],
   ]);
+  addSites(fixture);
 }
 
 export function addPhones(fixture) {
@@ -930,7 +993,9 @@ async function perform(page, step) {
     return;
   }
   if (step.kind === "type") {
-    await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
+    const field = page.getByRole("textbox", { name: step.field, exact: true });
+    await field.fill(step.text);
+    if (step.isSent) await field.press("Enter");
     return;
   }
   if (step.kind === "select") {
@@ -956,7 +1021,7 @@ async function perform(page, step) {
 
 function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
-  if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
+  if (step.kind === "type") return `typing ${step.text} into ${step.field}${step.isSent ? " and sending it" : ""}`;
   if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
   if (step.kind === "select") return `selecting ${step.text}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
