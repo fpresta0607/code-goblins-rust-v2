@@ -267,6 +267,7 @@ try {
   await waitForLive();
   assert.ok(tickets().length > ticketsBeforePhone);
   await page.setViewportSize(DESKTOP);
+  await expect(crew).toHaveCount(1);
   await waitForLive();
 
   await takeAndGrant();

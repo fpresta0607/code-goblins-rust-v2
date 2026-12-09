@@ -117,8 +117,56 @@ pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
     is_engine_page(url, connected)
 }
 
+pub fn is_kept_page(live: Option<&Url>, connected: Option<&Url>) -> bool {
+    live.is_some_and(|live| allowed_navigation(live, connected))
+}
+
 pub fn is_engine_page(url: &Url, connected: Option<&Url>) -> bool {
     connected.is_some_and(|base| url.scheme() == "http" && url.origin() == base.origin())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    Load,
+    Press,
+    Reconnect,
+    Refuse,
+}
+
+pub fn navigation(
+    url: &Url,
+    live: Option<&Url>,
+    opening: Option<&Url>,
+    connected: Option<&Url>,
+) -> Navigation {
+    if is_retry(url) {
+        return if is_press(url, live) {
+            Navigation::Press
+        } else {
+            Navigation::Refuse
+        };
+    }
+    if is_launch_again(url, connected) {
+        return Navigation::Reconnect;
+    }
+    if !allowed_navigation(url, connected) {
+        return Navigation::Refuse;
+    }
+    if !is_engine_page(url, connected) || opening == Some(url) || is_fragment_of(url, live) {
+        return Navigation::Load;
+    }
+    Navigation::Reconnect
+}
+
+fn is_fragment_of(url: &Url, live: Option<&Url>) -> bool {
+    let without_fragment = |page: &Url| {
+        let mut page = page.clone();
+        page.set_fragment(None);
+        page
+    };
+    live.is_some_and(|live| {
+        url.fragment().is_some() && url != live && without_fragment(url) == without_fragment(live)
+    })
 }
 
 #[cfg(test)]
@@ -210,6 +258,146 @@ mod tests {
         }
         assert!(allowed_navigation(&address, Some(&home)));
         assert!(!allowed_navigation(&address, None));
+    }
+
+    #[test]
+    fn the_window_loads_the_engine_only_as_the_shells_own_opening_or_a_fragment_of_its_page() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let opening = launched(home.clone(), &code()).unwrap();
+        let shown = home.join("#shell").unwrap();
+        let packaged = offline_at("setup-plan");
+        let page = |address: &str| Url::parse(address).unwrap();
+        for (url, live, pending, expected) in [
+            (
+                opening.clone(),
+                Some(&packaged),
+                Some(&opening),
+                Navigation::Load,
+            ),
+            (opening.clone(), Some(&shown), None, Navigation::Load),
+            (
+                opening.clone(),
+                Some(&packaged),
+                None,
+                Navigation::Reconnect,
+            ),
+            (
+                home.join("#legacy").unwrap(),
+                Some(&shown),
+                None,
+                Navigation::Load,
+            ),
+            (
+                home.join("#").unwrap(),
+                Some(&shown),
+                None,
+                Navigation::Load,
+            ),
+            (shown.clone(), Some(&shown), None, Navigation::Reconnect),
+            (home.clone(), Some(&shown), None, Navigation::Reconnect),
+            (
+                home.join("v2/health").unwrap(),
+                Some(&shown),
+                None,
+                Navigation::Reconnect,
+            ),
+            (
+                home.join("#legacy").unwrap(),
+                Some(&packaged),
+                None,
+                Navigation::Reconnect,
+            ),
+            (
+                home.join("#legacy").unwrap(),
+                None,
+                None,
+                Navigation::Reconnect,
+            ),
+            (
+                home.join("launch-again").unwrap(),
+                Some(&shown),
+                None,
+                Navigation::Reconnect,
+            ),
+            (
+                page("http://127.0.0.1:4730/#shell"),
+                Some(&shown),
+                None,
+                Navigation::Refuse,
+            ),
+            (
+                page("http://name@127.0.0.1:4729/#x"),
+                Some(&shown),
+                None,
+                Navigation::Refuse,
+            ),
+            (
+                page("https://example.com/"),
+                Some(&shown),
+                None,
+                Navigation::Refuse,
+            ),
+            (offline(), Some(&shown), None, Navigation::Load),
+            (packaged.clone(), None, None, Navigation::Load),
+            (
+                offline().join("other").unwrap(),
+                Some(&packaged),
+                None,
+                Navigation::Refuse,
+            ),
+            (
+                offline().join("retry").unwrap(),
+                Some(&packaged),
+                None,
+                Navigation::Press,
+            ),
+            (
+                offline().join("retry").unwrap(),
+                Some(&shown),
+                None,
+                Navigation::Refuse,
+            ),
+            (
+                offline().join("retry").unwrap(),
+                None,
+                None,
+                Navigation::Refuse,
+            ),
+        ] {
+            assert_eq!(
+                navigation(&url, live, pending, Some(&opening)),
+                expected,
+                "{url} while showing {live:?}"
+            );
+        }
+        assert_eq!(
+            navigation(&opening, Some(&packaged), Some(&opening), None),
+            Navigation::Refuse
+        );
+    }
+
+    #[test]
+    fn a_page_the_window_shows_is_kept_only_when_it_is_the_engines_or_the_packaged_page() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let page = |address: &str| Url::parse(address).unwrap();
+        for (live, connected, expected) in [
+            (Some(home.join("#shell").unwrap()), Some(&home), true),
+            (Some(reloaded(offline_at("setup-plan"))), Some(&home), true),
+            (Some(offline()), None, true),
+            (Some(home.join("#shell").unwrap()), None, false),
+            (Some(page("http://127.0.0.1:4730/")), Some(&home), false),
+            (Some(page("https://example.com/")), Some(&home), false),
+            (
+                Some(page("http://name@127.0.0.1:4729/")),
+                Some(&home),
+                false,
+            ),
+            (Some(offline().join("other").unwrap()), Some(&home), false),
+            (Some(page("about:blank")), Some(&home), false),
+            (None, Some(&home), false),
+        ] {
+            assert_eq!(is_kept_page(live.as_ref(), connected), expected, "{live:?}");
+        }
     }
 
     #[test]

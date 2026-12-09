@@ -1,6 +1,6 @@
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
-import { visualParts, type Widget } from "./visual-schema.ts";
+import { producedPart, visualParts, type ProducedPart } from "./visual-schema.ts";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
 
 export type Decision =
@@ -81,11 +81,12 @@ function plainLine(line: string): QuestionNote {
 }
 
 /** A question's prompt as the card shows it: the question, short notes, then its evidence. */
-export function questionCopy(prompt: string): { question: string; notes: QuestionNote[]; evidence: Widget[] } {
+export function questionCopy(prompt: string): { question: string; notes: QuestionNote[]; evidence: ProducedPart[] } {
   const lines: QuestionNote[] = [];
-  const evidence: Widget[] = [];
+  const evidence: ProducedPart[] = [];
   for (const part of visualParts(prompt, false)) {
-    if (part.kind === "widget") evidence.push(part.widget);
+    const produced = producedPart(part);
+    if (produced) evidence.push(produced);
     if (part.kind !== "markdown") continue;
     for (const line of part.text.split("\n")) {
       if (line.trim()) lines.push(plainLine(line.trim()));

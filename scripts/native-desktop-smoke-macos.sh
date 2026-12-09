@@ -90,8 +90,7 @@ menu_item_titles() {
 check_edit_menu() {
   local titles items wanted
   if ! titles="$(menu_bar_titles)"; then
-    say "System Events did not list the menu bar ($titles), so the Edit menu is unproven on this run."
-    return
+    fail "System Events did not list the app's menu bar ($titles), so the Edit menu cannot be checked; the macos-15 runner lets System Events read it, so this is a failure and never a skip"
   fi
   say "The menu bar holds: $(tr '\n' '|' <<<"$titles")"
   if ! grep -qx 'Edit' <<<"$titles"; then fail "the menu bar has no Edit menu, so Cmd X, C, V, A and Z do nothing in the page"; fi
