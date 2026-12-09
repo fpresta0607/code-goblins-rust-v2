@@ -1,4 +1,6 @@
+import { Icon } from "../Icon";
 import { toWords } from "../stream-items";
+import { actionRowClasses } from "../ui/stream/action-row";
 import { BarList } from "../ui/stream/bar-list";
 import { DiffBlock } from "../ui/stream/diff-block";
 import { PlanCard } from "../ui/stream/plan-card";
@@ -10,10 +12,11 @@ import { StreamNote } from "./stream-note";
 type ArtifactProps = {
   widget: Widget;
   onPickChoice?: (option: string) => void;
+  onOpenFile?: (path: string) => void;
 };
 
 /** Numbers, charts, tables and edits a goblin produced, drawn from the theme's tokens. */
-export function Artifact({ widget, onPickChoice }: ArtifactProps) {
+export function Artifact({ widget, onPickChoice, onOpenFile }: ArtifactProps) {
   switch (widget.kind) {
     case "metrics":
       return (
@@ -74,9 +77,17 @@ export function Artifact({ widget, onPickChoice }: ArtifactProps) {
           ))}
         </div>
       );
+    case "image":
+      if (!onOpenFile) return <StreamNote icon="image" text={`${toWords(widget.kind)}: ${widget.title}`} />;
+      return (
+        <button type="button" data-feature="stream-picture" aria-label={`Open ${widget.title}`} onClick={() => onOpenFile(widget.path)} className={actionRowClasses(false)}>
+          <Icon name="image" className="text-muted" />
+          <span className="font-semibold">{widget.title}</span>
+          <span className="min-w-0 font-mono text-xs leading-relaxed wrap-anywhere text-muted">{widget.path}</span>
+        </button>
+      );
     case "diagram":
     case "drawing":
-    case "image":
       return <StreamNote icon="image" text={`${toWords(widget.kind)}: ${widget.title}`} />;
   }
 }

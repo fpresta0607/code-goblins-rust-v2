@@ -31,6 +31,8 @@ const SETTINGS_SECTION = 'section[aria-labelledby="settings-heading"]';
 const QUESTS_SECTION = 'section[aria-labelledby="quests-heading"]';
 const TERMINAL_SECTION = 'section[aria-labelledby="terminal-heading"]';
 const CONNECTIONS_SECTION = 'section[aria-labelledby="connections-heading"]';
+const FILES_SECTION = 'section[aria-labelledby="files-heading"]';
+const GIT_SECTION = 'section[aria-labelledby="git-heading"]';
 /** A fictional key. It must never leave the field it is typed into. */
 const TYPED_SECRET = "example-value-typed-in-the-test";
 
@@ -335,6 +337,40 @@ async function assertToolsContent(page, label) {
   assert.equal(await open.getByText(/^[a-z]+_[a-z_]+$/).count(), 0, `${label}: no tool is shown as its identifier`);
   await assertShown(connections.getByRole("group", { name: "Connections: nothing yet", exact: true }), ["No tools allowed", "No calls yet"], label);
   await assertShown(connections.getByRole("group", { name: "Connections: no connectors", exact: true }), ["No connectors yet"], label);
+  const files = page.locator(FILES_SECTION);
+  const filesState = (name) => files.getByRole("group", { name: `Files: ${name}`, exact: true });
+  await assertShown(filesState("choose a project"), ["Projects", "Atlas", "Quests", "Login timeout fix"], label);
+  await assertShown(filesState("no projects"), ["No projects yet"], label);
+  await assertShown(filesState("all files"), ["All files", "3 files", "README.md"], label);
+  await assertShown(filesState("in a folder"), ["src/auth", "src", "session.rs", "Some files are not listed"], label);
+  await assertShown(filesState("search"), ["Matches", "session.rs", "src/auth", "11 more"], label);
+  await assertShown(filesState("nothing matches"), ["Nothing matches"], label);
+  await assertShown(filesState("not served"), ["Files are not reported yet"], label);
+  await assertShown(filesState("text"), ["4 lines"], label);
+  await assertShown(filesState("picture"), ["192 by 192"], label);
+  await assertShown(filesState("too large"), ["Too large to show"], label);
+  await assertShown(filesState("other kind"), ["PDF document", "Not shown here"], label);
+  await assertShown(filesState("empty file"), ["Empty file"], label);
+  await assertNamed(filesState("file failed"), "button", ["Retry"], label);
+  const git = page.locator(GIT_SECTION);
+  const gitState = (name) => git.getByRole("group", { name: `Git: ${name}`, exact: true });
+  await assertShown(gitState("commit"), ["Changes", "session.rs", "History", "Read the token expiry once", "4f2a91c"], label);
+  await assertNamed(gitState("commit"), "textbox", ["New branch", "Message"], label);
+  await assertNamed(gitState("commit"), "button", ["session.rs, modified, 2 added, 1 removed", "refresh.rs, new file", "legacy.rs, deleted, 0 added, 2 removed"], label);
+  await assertShown(gitState("ship"), ["No changes", "fix/login-timeout"], label);
+  await assertNamed(gitState("ship"), "textbox", ["Title"], label);
+  await assertShown(gitState("merge"), ["Pull request opened", "Open"], label);
+  await assertShown(gitState("outcome unknown"), ["Merge outcome unknown"], label);
+  await assertShown(gitState("delivery refused"), ["Changed since it was checked"], label);
+  await assertShown(gitState("history not served"), ["History is not reported yet"], label);
+  await assertShown(gitState("not a repository"), ["Not a Git repository", "No commits yet"], label);
+  await assertShown(gitState("diff"), ["src/auth/session.rs", "Editing and notes are not reported yet", "6 unchanged lines"], label);
+  await assertShown(gitState("notes and editing"), ["Sixty seconds early is enough for the slow phones"], label);
+  await assertNamed(gitState("notes and editing"), "button", ["Edit", "Add a note on line 9", "Send note"], label);
+  await assertNamed(gitState("editing"), "textbox", ["Edit src/auth/session.rs"], label);
+  await assertShown(gitState("binary"), ["Binary file"], label);
+  await assertShown(gitState("commit"), ["Commit"], label);
+  assert.equal(await gitState("commit").getByRole("button", { name: "Commit", exact: true }).isDisabled(), true, `${label}: nothing commits before a message is written`);
 }
 
 const SERVED_TODAY = {
@@ -444,7 +480,7 @@ try {
     await assertClean(phone, SETTINGS_SECTION, label);
     assert.deepEqual(await phone.evaluate(overflowing, QUESTS_SECTION), [], `${label}: no quest state reaches past the edge`);
     await assertClean(phone, QUESTS_SECTION, label);
-    for (const section of [TERMINAL_SECTION, CONNECTIONS_SECTION]) {
+    for (const section of [TERMINAL_SECTION, CONNECTIONS_SECTION, FILES_SECTION, GIT_SECTION]) {
       assert.deepEqual(await phone.evaluate(overflowing, section), [], `${label}: nothing in ${section} reaches past the edge`);
       await assertClean(phone, section, label);
     }
@@ -456,7 +492,7 @@ try {
   assert.deepEqual(errors, []);
   console.log("Passed gallery button names, text sizes, border depth, clipped text and images in both themes");
   console.log("Passed settings, usage and help content, behavior, secrecy and live empty states in both themes at desktop and phone width");
-  console.log("Passed terminal and connections states in both themes at desktop and phone width");
+  console.log("Passed terminal, connections, files and Git states in both themes at desktop and phone width");
 } finally {
   await browser?.close();
   server.close();

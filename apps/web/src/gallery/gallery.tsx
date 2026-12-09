@@ -5,7 +5,9 @@ import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
 import { ConnectionsSection } from "./connections-section";
 import { ControlsSection } from "./controls-section";
+import { FilesSection } from "./files-section";
 import { FramesSection } from "./frames-section";
+import { GitSection } from "./git-section";
 import { GoblinsSection } from "./goblins-section";
 import { FirstLaunchScene } from "./first-launch-scene";
 import { HomeScene } from "./home-scene";
@@ -84,6 +86,8 @@ export function Gallery() {
       <SettingsSection />
       <TerminalSection />
       <ConnectionsSection />
+      <FilesSection />
+      <GitSection />
     </div>
   );
 }

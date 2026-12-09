@@ -213,6 +213,7 @@ try {
   assert.equal(posts("/chats/pip-chat/queue").length, 2);
   assert.equal(posts("/steer").length, 1, "without live steering the key sends through the queue");
 
+  fileReads.length = 0;
   await pipField.fill("Look at @ma");
   await expect(files.getByRole("option")).toHaveText([/^main\.rs\s*src$/]);
   await expect(pipField).toHaveAttribute("aria-expanded", "true");

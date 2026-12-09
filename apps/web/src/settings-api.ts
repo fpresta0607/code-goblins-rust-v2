@@ -364,6 +364,7 @@ export const projectSchema = z.object({ id, name: z.string().min(1) });
 export type ProjectRef = z.infer<typeof projectSchema>;
 
 export const projectFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kind: z.literal("file") })), truncated: z.boolean() });
+export type ProjectFileList = { paths: readonly string[]; isTruncated: boolean };
 
 export const gateReceiptSchema = z.object({
   id,
@@ -413,6 +414,10 @@ export function createSettingsClient(token: string) {
   const read = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, signal?: AbortSignal) =>
     parse(schema, await request(path, undefined, signal));
   const write = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, body: unknown) => parse(schema, await request(path, body));
+  const projectFileList = async (projectId: string, signal?: AbortSignal): Promise<ProjectFileList> => {
+    const list = await read(projectFilesSchema, `/projects/${segment(projectId)}/files`, signal);
+    return { paths: list.files.map((file) => file.path), isTruncated: list.truncated };
+  };
 
   return {
     /** Proposed. GET /v2/updates */
@@ -501,8 +506,8 @@ export function createSettingsClient(token: string) {
       (await read(z.object({ document: z.object({ mcp_servers: z.array(connectorSchema) }) }), "/catalog", signal)).document.mcp_servers,
     /** Exists. GET /v2/projects */
     projects: async (signal?: AbortSignal) => (await read(z.object({ projects: z.array(projectSchema) }), "/projects", signal)).projects,
-    projectFiles: async (projectId: string, signal?: AbortSignal) =>
-      (await read(projectFilesSchema, `/projects/${segment(projectId)}/files`, signal)).files.map((file) => file.path),
+    projectFiles: async (projectId: string, signal?: AbortSignal) => (await projectFileList(projectId, signal)).paths,
+    projectFileList,
   };
 }
 export type SettingsClient = ReturnType<typeof createSettingsClient>;
