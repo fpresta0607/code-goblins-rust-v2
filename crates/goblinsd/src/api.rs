@@ -28,7 +28,7 @@ use goblins_core::{
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
-    projects::{RegisterProject, WriteContext},
+    projects::{NoteWriter, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -993,7 +993,7 @@ async fn write_context(
     Json(r): Json<WriteContext>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"entry":c.app.projects.put_context(&id,r).await?}),
+        json!({"entry":c.app.projects.put_context(&id,r,NoteWriter::Owner).await?}),
     ))
 }
 #[derive(Deserialize)]

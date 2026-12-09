@@ -6,7 +6,7 @@ use crate::{
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
-    projects::{ProjectService, WriteContext, validate_id},
+    projects::{NoteWriter, ProjectService, WriteContext, validate_id},
     state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
     tasks::{FollowUpRoute, TaskService, WorktreeOwner},
@@ -185,6 +185,67 @@ impl BridgeService {
         Ok(match self.stage_owner(scope).await? {
             Some(owner) => (owner.project_id, true),
             None => (scope.project_id.clone(), false),
+        })
+    }
+
+    async fn notes_revision(&self, scope: &BridgeScope) -> Result<(String, Option<String>)> {
+        Ok(match self.stage_owner(scope).await? {
+            Some(owner) => {
+                let base = self
+                    .tasks()?
+                    .get(&owner.task_id)
+                    .await?
+                    .worktree
+                    .context("the task has no worktree and so no base commit")?
+                    .base_head;
+                (owner.project_id, Some(base))
+            }
+            None => (
+                scope.project_id.clone(),
+                self.projects.committed_head(&scope.project_id).await?,
+            ),
+        })
+    }
+
+    async fn goblin_name(&self, chat_id: &str) -> Result<Option<String>> {
+        let chat_id = chat_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT json_extract(stored,'$.name') FROM harness_chats WHERE id=?1",
+                        [chat_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten())
+            })
+            .await?)
+    }
+
+    async fn note_writer(&self, scope: &BridgeScope) -> Result<(String, NoteWriter, bool)> {
+        let goblin = self.goblin_name(&scope.chat_id).await?;
+        Ok(match self.stage_owner(scope).await? {
+            Some(owner) => (
+                owner.project_id,
+                NoteWriter::Agent {
+                    task_id: Some(owner.task_id),
+                    goblin,
+                },
+                true,
+            ),
+            None if self.is_assigned_ceo(scope).await? => {
+                (scope.project_id.clone(), NoteWriter::Ceo { goblin }, false)
+            }
+            None => (
+                scope.project_id.clone(),
+                NoteWriter::Agent {
+                    task_id: None,
+                    goblin,
+                },
+                false,
+            ),
         })
     }
 
@@ -847,18 +908,40 @@ impl BridgeService {
             }
             "goblins_context_list" => {
                 empty(args)?;
-                let (project, _) = self.notes_project(scope).await?;
-                Ok(json!({"entries":self.projects.context(&project).await?}))
+                let (project, revision) = self.notes_revision(scope).await?;
+                let repository = match revision {
+                    Some(revision) => self.projects.repository_notes(&project, &revision).await?,
+                    None => Vec::new(),
+                };
+                Ok(
+                    json!({"entries":self.projects.context(&project).await?,"repository":repository}),
+                )
             }
             "goblins_context_write" => {
                 ensure!(!scope.read_only, "review context is read-only");
-                let a: WriteContext = serde_json::from_value(args)?;
-                let (project, is_stage) = self.notes_project(scope).await?;
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    title: String,
+                    body: String,
+                    #[serde(default)]
+                    expected_updated_at_ms: Option<i64>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let (project, writer, is_stage) = self.note_writer(scope).await?;
                 ensure!(
                     !is_stage || a.id.starts_with("agent-"),
                     "a task stage saves project notes under an ID that begins with agent-"
                 );
-                Ok(json!({"entry":self.projects.put_context(&project,a).await?}))
+                let request = WriteContext {
+                    id: a.id,
+                    title: a.title,
+                    body: a.body,
+                    expected_updated_at_ms: a.expected_updated_at_ms,
+                    pinned: None,
+                };
+                Ok(json!({"entry":self.projects.put_context(&project,request,writer).await?}))
             }
             "goblins_files" => {
                 #[derive(Deserialize)]
@@ -1186,13 +1269,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_list",
-            "Read this project's shared context entries. A task stage reads the notes of the project its task serves, which the next session also starts from.",
+            "Read this project's shared context entries, each with who wrote it, and as repository the notes committed under .goblins/notes/, which are read-only here. A task stage reads the notes of the project its task serves and the repository notes at its base commit, which the next session also starts from.",
             json!({}),
             vec![],
         ),
         (
             "goblins_context_write",
-            "Save project context. Updating an entry requires its current expected_updated_at_ms. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-.",
+            "Save project context. Updating an entry requires its current expected_updated_at_ms. The engine records you as the author; you cannot change a note the owner wrote. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-, and keeps one note per task, which later stages update. A project holds at most 64 notes; past that, merge into a note the refusal names.",
             json!({"id":string(),"title":string(),"body":string(),"expected_updated_at_ms":{"type":"integer"}}),
             vec!["id", "title", "body"],
         ),

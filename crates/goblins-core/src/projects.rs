@@ -29,8 +29,20 @@ pub(crate) const SCHEMA: Schema = Schema {
               CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
               CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
               CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));",
+        "ALTER TABLE context_entries_v1 ADD COLUMN author TEXT NOT NULL DEFAULT 'owner' CHECK(author IN ('owner','ceo','agent'));
+              ALTER TABLE context_entries_v1 ADD COLUMN task_id TEXT;
+              ALTER TABLE context_entries_v1 ADD COLUMN goblin TEXT;
+              ALTER TABLE context_entries_v1 ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1));
+              UPDATE context_entries_v1 SET author='agent' WHERE id LIKE 'agent-%';
+              CREATE UNIQUE INDEX IF NOT EXISTS context_one_agent_note_per_task_v1 ON context_entries_v1(project_id,task_id) WHERE author='agent' AND task_id IS NOT NULL;",
     ],
 };
+
+pub const MAX_NOTES: usize = 64;
+const NAMED_FOR_MERGING: usize = 5;
+const REPOSITORY_NOTES: &str = ".goblins/notes/";
+const MAX_REPOSITORY_NOTE_BYTES: usize = 64 * 1024;
+const NOTE_FIELDS: &str = "project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned";
 
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
@@ -49,6 +61,77 @@ pub struct RegisterProject {
     pub name: String,
     pub cwd: PathBuf,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteAuthor {
+    Owner,
+    Ceo,
+    Agent,
+    Repository,
+}
+impl NoteAuthor {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Ceo => "ceo",
+            Self::Agent => "agent",
+            Self::Repository => "repository",
+        }
+    }
+    fn from_column(value: &str) -> rusqlite::Result<Self> {
+        match value {
+            "owner" => Ok(Self::Owner),
+            "ceo" => Ok(Self::Ceo),
+            "agent" => Ok(Self::Agent),
+            other => Err(rusqlite::Error::InvalidColumnType(
+                5,
+                format!("note author {other}"),
+                rusqlite::types::Type::Text,
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteWriter {
+    Owner,
+    Ceo {
+        goblin: Option<String>,
+    },
+    Agent {
+        task_id: Option<String>,
+        goblin: Option<String>,
+    },
+}
+impl NoteWriter {
+    fn author(&self) -> NoteAuthor {
+        match self {
+            Self::Owner => NoteAuthor::Owner,
+            Self::Ceo { .. } => NoteAuthor::Ceo,
+            Self::Agent { .. } => NoteAuthor::Agent,
+        }
+    }
+    fn may_change(&self, author: NoteAuthor) -> bool {
+        match self {
+            Self::Owner => author != NoteAuthor::Repository,
+            Self::Ceo { .. } => matches!(author, NoteAuthor::Ceo | NoteAuthor::Agent),
+            Self::Agent { .. } => author == NoteAuthor::Agent,
+        }
+    }
+    fn task_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent { task_id, .. } => task_id.as_deref(),
+            Self::Owner | Self::Ceo { .. } => None,
+        }
+    }
+    fn goblin(&self) -> Option<&str> {
+        match self {
+            Self::Agent { goblin, .. } | Self::Ceo { goblin } => goblin.as_deref(),
+            Self::Owner => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextEntry {
     pub project_id: String,
@@ -56,6 +139,12 @@ pub struct ContextEntry {
     pub title: String,
     pub body: String,
     pub updated_at_ms: i64,
+    pub author: NoteAuthor,
+    pub task_id: Option<String>,
+    pub goblin: Option<String>,
+    pub pinned: bool,
+    pub origin: String,
+    pub sha256: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +154,12 @@ pub struct WriteContext {
     pub body: String,
     #[serde(default)]
     pub expected_updated_at_ms: Option<i64>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+pub fn note_digest(title: &str, body: &str) -> String {
+    hex::encode(Sha256::digest(format!("{title}\n{body}").as_bytes()))
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -427,7 +522,7 @@ impl ProjectService {
         self.get(project_id).await?;
         let project_id = project_id.to_owned();
         Ok(self.store.call(move |db,_| {
-            let mut s=db.prepare("SELECT project_id,id,title,body,updated_at_ms FROM context_entries_v1 WHERE project_id=?1 ORDER BY title,id")?;
+            let mut s=db.prepare(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 ORDER BY title,id"))?;
             Ok(s.query_map([project_id],context_row)?.collect::<std::result::Result<Vec<_>,_>>()?)
         }).await?)
     }
@@ -435,23 +530,167 @@ impl ProjectService {
         &self,
         project_id: &str,
         request: WriteContext,
+        writer: NoteWriter,
     ) -> Result<ContextEntry> {
         self.get(project_id).await?;
         validate_id(&request.id)?;
         bounded_text(&request.title, 256, false)?;
         bounded_text(&request.body, MAX_TEXT, true)?;
+        ensure!(
+            request.pinned.is_none() || writer == NoteWriter::Owner,
+            "only the owner pins a note"
+        );
+        if let Some(goblin) = writer.goblin() {
+            bounded_text(goblin, 128, false)?;
+        }
         let project_id = project_id.to_owned();
         Ok(self.store.call(move |db,clock| {
             let tx=db.transaction()?;
-            let old=tx.query_row("SELECT project_id,id,title,body,updated_at_ms FROM context_entries_v1 WHERE project_id=?1 AND id=?2",params![project_id,request.id],context_row).optional()?;
+            let old=tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,request.id],context_row).optional()?;
+            let pinned = request.pinned.unwrap_or(old.as_ref().is_some_and(|old| old.pinned));
             if let Some(old)=&old {
-                if old.title==request.title && old.body==request.body { return Ok(old.clone()); }
+                if !writer.may_change(old.author) { return Err(StateError::InvalidInput(format!("note {} belongs to the {}; write a note of your own", old.id, old.author.word()))); }
+                if old.title==request.title && old.body==request.body && old.pinned==pinned { return Ok(old.clone()); }
                 if request.expected_updated_at_ms!=Some(old.updated_at_ms) { return Err(StateError::InvalidInput("context changed; reload before saving".into())); }
-            } else if request.expected_updated_at_ms.is_some() { return Err(StateError::InvalidInput("context entry no longer exists".into())); }
-            let next=ContextEntry { project_id, id:request.id, title:request.title, body:request.body, updated_at_ms:clock.now_ms().max(old.map_or(0,|e|e.updated_at_ms.saturating_add(1))) };
-            tx.execute("INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(project_id,id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at_ms=excluded.updated_at_ms",params![next.project_id,next.id,next.title,next.body,next.updated_at_ms])?;
-            tx.commit()?; Ok(next)
+            } else {
+                if request.expected_updated_at_ms.is_some() { return Err(StateError::InvalidInput("context entry no longer exists".into())); }
+                let held: i64 = tx.query_row("SELECT count(*) FROM context_entries_v1 WHERE project_id=?1",[&project_id],|r|r.get(0))?;
+                if usize::try_from(held).unwrap_or(usize::MAX) >= MAX_NOTES {
+                    let mut oldest = tx.prepare("SELECT id,title FROM context_entries_v1 WHERE project_id=?1 AND author='agent' AND pinned=0 ORDER BY updated_at_ms,id LIMIT ?2")?;
+                    let named = oldest.query_map(params![project_id, NAMED_FOR_MERGING as i64],|r|Ok(format!("{} ({})",r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    return Err(StateError::InvalidInput(if named.is_empty() {
+                        format!("this project already keeps {MAX_NOTES} notes, the most it holds, and none of them is an unpinned note a goblin wrote; ask the owner to remove or merge a note")
+                    } else {
+                        format!("this project already keeps {MAX_NOTES} notes, the most it holds; merge what you know into one of the oldest unpinned notes a goblin wrote and update it instead: {}", named.join(", "))
+                    }));
+                }
+            }
+            if let Some(task_id) = writer.task_id() {
+                let kept: Option<String> = tx.query_row("SELECT id FROM context_entries_v1 WHERE project_id=?1 AND author='agent' AND task_id=?2 AND id<>?3",params![project_id,task_id,request.id],|r|r.get(0)).optional()?;
+                if let Some(kept) = kept { return Err(StateError::InvalidInput(format!("task {task_id} already keeps its note as {kept}; one note per task, so update that note"))); }
+            }
+            let is_only_pinning = old.as_ref().is_some_and(|old| old.title==request.title && old.body==request.body);
+            let (author, task_id, goblin) = match &old {
+                Some(old) if is_only_pinning => (old.author, old.task_id.clone(), old.goblin.clone()),
+                _ => (writer.author(), writer.task_id().map(str::to_owned), writer.goblin().map(str::to_owned)),
+            };
+            let updated_at_ms = clock.now_ms().max(old.map_or(0,|e|e.updated_at_ms.saturating_add(1)));
+            tx.execute("INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(project_id,id) DO UPDATE SET title=excluded.title,body=excluded.body,updated_at_ms=excluded.updated_at_ms,author=excluded.author,task_id=excluded.task_id,goblin=excluded.goblin,pinned=excluded.pinned",params![project_id,request.id,request.title,request.body,updated_at_ms,author.word(),task_id,goblin,pinned])?;
+            let saved = tx.query_row(&format!("SELECT {NOTE_FIELDS} FROM context_entries_v1 WHERE project_id=?1 AND id=?2"),params![project_id,request.id],context_row)?;
+            tx.commit()?; Ok(saved)
         }).await?)
+    }
+    pub async fn committed_head(&self, id: &str) -> Result<Option<String>> {
+        let project = self.get(id).await?;
+        let repo = self.repo(&project.cwd).await?;
+        let output = git_read(
+            &repo,
+            &[
+                "--no-replace-objects",
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "HEAD^{commit}",
+            ],
+            128,
+        )
+        .await?;
+        if output.status != 0 {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8(output.stdout)?.trim().to_owned()))
+    }
+    pub async fn repository_notes(
+        &self,
+        project_id: &str,
+        revision: &str,
+    ) -> Result<Vec<ContextEntry>> {
+        let project = self.get(project_id).await?;
+        ensure!(
+            matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "repository notes are read at a full commit"
+        );
+        let repo = self.repo(&project.cwd).await?;
+        let listing = git_read(
+            &repo,
+            &[
+                "--no-replace-objects",
+                "ls-tree",
+                "-z",
+                "-l",
+                revision,
+                "--",
+                REPOSITORY_NOTES,
+            ],
+            256 * 1024,
+        )
+        .await?
+        .checked()?;
+        let committed = git_read(
+            &repo,
+            &[
+                "--no-replace-objects",
+                "show",
+                "-s",
+                "--format=%ct",
+                revision,
+            ],
+            64,
+        )
+        .await?
+        .checked()?;
+        let committed_at_ms = String::from_utf8(committed)?
+            .trim()
+            .parse::<i64>()?
+            .saturating_mul(1000);
+        let mut notes = Vec::new();
+        for entry in listing.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+            let entry = std::str::from_utf8(entry).context("a note path is not UTF-8")?;
+            let (header, path) = entry.split_once('\t').context("invalid Git tree entry")?;
+            let fields: Vec<_> = header.split_whitespace().collect();
+            ensure!(fields.len() == 4, "invalid Git tree metadata");
+            let Some(name) = path
+                .strip_prefix(REPOSITORY_NOTES)
+                .and_then(|name| name.strip_suffix(".md"))
+            else {
+                continue;
+            };
+            let is_small_file = matches!(fields[0], "100644" | "100755")
+                && fields[1] == "blob"
+                && fields[3]
+                    .parse::<usize>()
+                    .is_ok_and(|size| size <= MAX_REPOSITORY_NOTE_BYTES);
+            if !is_small_file || name.is_empty() || notes.len() == MAX_NOTES {
+                continue;
+            }
+            let body = git_read(
+                &repo,
+                &["--no-replace-objects", "cat-file", "blob", fields[2]],
+                MAX_REPOSITORY_NOTE_BYTES,
+            )
+            .await?
+            .checked()?;
+            let Ok(body) = String::from_utf8(body) else {
+                continue;
+            };
+            if body.contains('\0') {
+                continue;
+            }
+            notes.push(ContextEntry {
+                project_id: project.id.clone(),
+                id: path.to_owned(),
+                title: name.to_owned(),
+                sha256: note_digest(name, &body),
+                body,
+                updated_at_ms: committed_at_ms,
+                author: NoteAuthor::Repository,
+                task_id: None,
+                goblin: None,
+                pinned: false,
+                origin: format!("{path} at {revision}"),
+            });
+        }
+        Ok(notes)
     }
     pub async fn search_context(
         &self,
@@ -471,7 +710,7 @@ impl ProjectService {
         ensure!(!expression.is_empty(), "search needs a word");
         let project_id = project_id.map(str::to_owned);
         Ok(self.store.call(move |db,_| {
-            let mut s=db.prepare("SELECT c.project_id,c.id,c.title,c.body,c.updated_at_ms FROM context_search_v1 f JOIN context_entries_v1 c ON c.rowid=f.rowid WHERE context_search_v1 MATCH ?1 AND (?2 IS NULL OR c.project_id=?2) ORDER BY bm25(context_search_v1) LIMIT 40")?;
+            let mut s=db.prepare("SELECT c.project_id,c.id,c.title,c.body,c.updated_at_ms,c.author,c.task_id,c.goblin,c.pinned FROM context_search_v1 f JOIN context_entries_v1 c ON c.rowid=f.rowid WHERE context_search_v1 MATCH ?1 AND (?2 IS NULL OR c.project_id=?2) ORDER BY bm25(context_search_v1) LIMIT 40")?;
             Ok(s.query_map(params![expression,project_id],context_row)?.collect::<std::result::Result<Vec<_>,_>>()?)
         }).await?)
     }
@@ -971,12 +1210,20 @@ impl ProjectService {
 }
 
 fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {
+    let title: String = row.get(2)?;
+    let body: String = row.get(3)?;
     Ok(ContextEntry {
         project_id: row.get(0)?,
         id: row.get(1)?,
-        title: row.get(2)?,
-        body: row.get(3)?,
+        sha256: note_digest(&title, &body),
+        title,
+        body,
         updated_at_ms: row.get(4)?,
+        author: NoteAuthor::from_column(&row.get::<_, String>(5)?)?,
+        task_id: row.get(6)?,
+        goblin: row.get(7)?,
+        pinned: row.get(8)?,
+        origin: "local".into(),
     })
 }
 pub(crate) fn validate_id(value: &str) -> Result<()> {
