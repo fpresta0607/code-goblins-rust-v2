@@ -171,8 +171,8 @@ impl Fixture {
                 host_memory_reserve_bytes: 0,
                 host_memory_reserve_percent: 0,
                 memory_budget_bytes: Some(64 * 1024 * 1024),
-                cpu_slot_budget: Some(4),
-                max_concurrent_jobs: 4,
+                cpu_slot_budget: Some(8),
+                max_concurrent_jobs: 8,
                 disk_floor_bytes: 0,
                 max_snapshot_age_ms: 60_000,
             },
@@ -783,12 +783,14 @@ async fn running_goblins_that_change_nearby_lines_hold_and_wake_the_ceo_once_acr
     let (status, decided) = f
         .tool("ceo", "goblins_overlap_decide", decision.clone())
         .await;
-    let (_, repeated) = f.tool("ceo", "goblins_overlap_decide", decision).await;
-    let (changed, _) = f
-        .call(
-            "POST",
-            &format!("/v2/portfolio/overlaps/{id}/decide"),
-            Some(json!({"continues":"quest-b","reason":"The owner prefers B."})),
+    let (_, repeated) = f
+        .tool("ceo", "goblins_overlap_decide", decision.clone())
+        .await;
+    let (ceo_changing_its_mind, _) = f
+        .tool(
+            "ceo",
+            "goblins_overlap_decide",
+            json!({"overlap_id":id,"continues":"quest-b","reason":"B after all."}),
         )
         .await;
     let (stranger, _) = f
@@ -798,20 +800,63 @@ async fn running_goblins_that_change_nearby_lines_hold_and_wake_the_ceo_once_acr
             json!({"overlap_id":id,"continues":"quest-c","reason":"Neither."}),
         )
         .await;
+    for _ in 0..2 {
+        f.tick().await;
+    }
+    let held_behind_the_ceos_choice = held(&f, "quest-b").await;
+    let owners_choice =
+        json!({"continues":"quest-a","reason":"The owner agrees that A owns the form."});
+    let decide_as_owner = format!("/v2/portfolio/overlaps/{id}/decide");
+    let (overruled, by_owner) = f
+        .call("POST", &decide_as_owner, Some(owners_choice.clone()))
+        .await;
+    let (_, owner_repeating) = f.call("POST", &decide_as_owner, Some(owners_choice)).await;
+    let (owner_changing_his_mind, _) = f
+        .call(
+            "POST",
+            &decide_as_owner,
+            Some(json!({"continues":"quest-b","reason":"B after all."})),
+        )
+        .await;
+    let (ceo_after_the_owner, _) = f
+        .tool(
+            "ceo",
+            "goblins_overlap_decide",
+            json!({"overlap_id":id,"continues":"quest-b","reason":"B after all."}),
+        )
+        .await;
+    let (_, ceo_repeating_after_the_owner) =
+        f.tool("ceo", "goblins_overlap_decide", decision).await;
 
     assert_eq!(status, StatusCode::OK, "{decided}");
     assert_eq!(decided["decision"]["continues"], "quest-a");
     assert_eq!(decided["decision"]["decided_by"], "ceo");
     assert_eq!(repeated, decided);
-    assert_eq!(changed, StatusCode::BAD_REQUEST);
+    assert_eq!(ceo_changing_its_mind, StatusCode::BAD_REQUEST);
     assert_eq!(stranger, StatusCode::BAD_REQUEST);
+    assert!(
+        held_behind_the_ceos_choice
+            .is_some_and(|reason| reason.contains("the CEO chose quest quest-a"))
+    );
+    assert_eq!(overruled, StatusCode::OK, "{by_owner}");
+    let overlap_by_owner = &by_owner["overlap"];
+    assert_eq!(overlap_by_owner["decision"]["decided_by"], "owner");
+    assert_eq!(overlap_by_owner["decision"]["continues"], "quest-a");
+    assert_eq!(overlap_by_owner["quests"], overlap["quests"]);
+    assert_eq!(owner_repeating, by_owner);
+    assert_eq!(owner_changing_his_mind, StatusCode::BAD_REQUEST);
+    assert_eq!(ceo_after_the_owner, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        ceo_repeating_after_the_owner["decision"]["decided_by"],
+        "owner"
+    );
     for _ in 0..2 {
         f.tick().await;
     }
     assert!(
         held(&f, "quest-b")
             .await
-            .is_some_and(|reason| reason.contains("the CEO chose quest quest-a"))
+            .is_some_and(|reason| reason.contains("the owner chose quest quest-a"))
     );
     assert_eq!(held(&f, "quest-a").await, None);
     assert!(!last_step_is_pending(&f, "quest-a").await);
@@ -832,6 +877,108 @@ async fn running_goblins_that_change_nearby_lines_hold_and_wake_the_ceo_once_acr
     );
     assert_eq!(held(&f, "quest-b").await, None);
     assert!(!last_step_is_pending(&f, "quest-b").await);
+}
+
+async fn overlap_between(f: &Fixture, first: &str, second: &str) -> Value {
+    let (_, edits) = f
+        .call("GET", &format!("/v2/tasks/{first}/edits"), None)
+        .await;
+    edits["overlaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|overlap| {
+            overlap["quests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|quest| quest["task_id"] == second)
+        })
+        .unwrap_or_else(|| panic!("no overlap between {first} and {second}: {edits}"))
+        .clone()
+}
+
+async fn ceo_chooses(
+    f: &Fixture,
+    first: &str,
+    second: &str,
+    continues: &str,
+) -> (StatusCode, Value) {
+    let id = overlap_between(f, first, second).await["id"].clone();
+    f.tool(
+        "ceo",
+        "goblins_overlap_decide",
+        json!({"overlap_id":id,"continues":continues,"reason":"One quest at a time."}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_choice_that_would_leave_quests_waiting_on_each_other_in_a_ring_is_refused_and_writes_nothing()
+ {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let quests = ["quest-a", "quest-b", "quest-c", "quest-d"];
+    for quest in quests {
+        f.create_task(quest, &[]).await;
+    }
+    for quest in quests {
+        f.settle_stage(quest, TaskStepKind::Plan, &[]).await;
+    }
+    for quest in quests {
+        f.stage(quest, TaskStepKind::Implement).await;
+        change_lines(&f.worktree(quest).await.join("src/form.rs"), 10, 12, quest);
+    }
+    for quest in quests {
+        f.settle_stage(quest, TaskStepKind::Implement, &[]).await;
+        f.stage(quest, TaskStepKind::Verify).await;
+    }
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    let (b_waits_on_a, _) = ceo_chooses(&f, "quest-a", "quest-b", "quest-a").await;
+    let (c_waits_on_b, _) = ceo_chooses(&f, "quest-b", "quest-c", "quest-b").await;
+    let (three_in_a_ring, three_refused) = ceo_chooses(&f, "quest-a", "quest-c", "quest-c").await;
+    let a_and_c_after_the_refusal = overlap_between(&f, "quest-a", "quest-c").await;
+    let (d_waits_on_c, _) = ceo_chooses(&f, "quest-c", "quest-d", "quest-c").await;
+    let (four_in_a_ring, four_refused) = ceo_chooses(&f, "quest-a", "quest-d", "quest-d").await;
+    let a_and_d_after_the_refusal = overlap_between(&f, "quest-a", "quest-d").await;
+    let (owner_closing_the_ring, _) = f
+        .call(
+            "POST",
+            &format!(
+                "/v2/portfolio/overlaps/{}/decide",
+                a_and_c_after_the_refusal["id"]
+            ),
+            Some(json!({"continues":"quest-c","reason":"The owner tries it too."})),
+        )
+        .await;
+    let (c_waits_on_a, _) = ceo_chooses(&f, "quest-a", "quest-c", "quest-a").await;
+
+    assert_eq!(b_waits_on_a, StatusCode::OK);
+    assert_eq!(c_waits_on_b, StatusCode::OK);
+    assert_eq!(three_in_a_ring, StatusCode::BAD_REQUEST);
+    assert!(
+        three_refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("quests quest-a, quest-c, quest-b each waiting on the next"),
+        "{three_refused}"
+    );
+    assert_eq!(a_and_c_after_the_refusal["decision"], Value::Null);
+    assert_eq!(d_waits_on_c, StatusCode::OK);
+    assert_eq!(four_in_a_ring, StatusCode::BAD_REQUEST);
+    assert!(
+        four_refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("quests quest-a, quest-d, quest-c, quest-b each waiting on the next"),
+        "{four_refused}"
+    );
+    assert_eq!(a_and_d_after_the_refusal["decision"], Value::Null);
+    assert_eq!(owner_closing_the_ring, StatusCode::BAD_REQUEST);
+    assert_eq!(c_waits_on_a, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -1206,7 +1206,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_overlap_decide",
-            "Assigned CEO only: when a wake reports that two running goblins changed overlapping lines of one file, choose which quest continues. overlap_id is the overlap's number from the wake, continues is one of its two task IDs, and reason is one plain line. Both quests hold before their next step from the moment the overlap is recorded; after your choice the other one stays held until the quest you chose leaves its running stages. An overlap is decided once, and repeating the identical call returns the record. goblins_quest lists a quest's changed lines and its overlaps.",
+            "Assigned CEO only: when a wake reports that two running goblins changed overlapping lines of one file, choose which quest continues. overlap_id is the overlap's number from the wake, continues is one of its two task IDs, and reason is one plain line. Both quests hold before their next step from the moment the overlap is recorded; after your choice the other one stays held until the quest you chose leaves its running stages. You decide an overlap once and cannot change it; the owner may overrule you once, and his choice is final. A choice that would leave quests waiting on each other in a ring is refused. Repeating the identical call returns the record. goblins_quest lists a quest's changed lines and its overlaps.",
             json!({"overlap_id":{"type":"integer","minimum":1},"continues":string(),"reason":string()}),
             vec!["overlap_id", "continues", "reason"],
         ),

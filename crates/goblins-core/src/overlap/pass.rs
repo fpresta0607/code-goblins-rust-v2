@@ -4,6 +4,7 @@ use super::{
     hold::{Hold, OverlapView, overlap_hold},
     quoted,
     regions::{LineRange, Touched, regions_close},
+    ring::closes_a_waiting_ring,
     state_list,
 };
 use crate::state::{Result as StateResult, StateError, StateStore};
@@ -112,6 +113,44 @@ fn is_running(db: &Connection, task_id: &str) -> StateResult<bool> {
     )?)
 }
 
+fn running_quests(db: &Connection) -> StateResult<BTreeMap<String, String>> {
+    Ok(db
+        .prepare(&format!(
+            "SELECT id,json_extract(stored,'$.record.project_id') FROM autonomous_tasks_v1
+             WHERE json_extract(stored,'$.record.state') IN ({})",
+            state_list(&RUNNING)?
+        ))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn waits_among_running(db: &Connection, deciding: i64) -> StateResult<Vec<(String, String)>> {
+    let running = running_quests(db)?;
+    let ids = serde_json::to_string(&running.keys().collect::<Vec<_>>())?;
+    let decided: Vec<(String, String, String)> = db
+        .prepare(
+            "SELECT o.first_task_id,o.second_task_id,d.continues_task_id FROM edit_overlaps_v1 o
+             JOIN edit_overlap_decisions_v2 d
+                ON d.seq=(SELECT MAX(newest.seq) FROM edit_overlap_decisions_v2 newest WHERE newest.overlap_seq=o.seq)
+             WHERE o.first_task_id IN (SELECT value FROM json_each(?1)) AND o.seq<>?2",
+        )?
+        .query_map(params![ids, deciding], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(decided
+        .into_iter()
+        .filter(|(_, second, _)| running.contains_key(second))
+        .map(|(first, second, continues)| {
+            if continues == first {
+                (second, continues)
+            } else {
+                (first, continues)
+            }
+        })
+        .collect())
+}
+
 fn title(db: &Connection, task_id: &str) -> StateResult<String> {
     Ok(db
         .query_row(
@@ -193,7 +232,8 @@ pub(crate) async fn pass(store: &StateStore) -> StateResult<()> {
 
 const OVERLAP_ROWS: &str = "SELECT o.seq,o.project_id,o.path,o.first_task_id,o.first_regions,o.second_task_id,o.second_regions,
         o.detected_at_ms,d.continues_task_id,d.decided_by,d.reason,d.decided_at_ms
-    FROM edit_overlaps_v1 o LEFT JOIN edit_overlap_decisions_v1 d ON d.overlap_seq=o.seq";
+    FROM edit_overlaps_v1 o LEFT JOIN edit_overlap_decisions_v2 d
+        ON d.seq=(SELECT MAX(newest.seq) FROM edit_overlap_decisions_v2 newest WHERE newest.overlap_seq=o.seq)";
 
 fn read_record(row: &rusqlite::Row<'_>) -> StateResult<OverlapRecord> {
     let quest = |task_id: String, regions: Option<String>| -> StateResult<QuestRegions> {
@@ -301,20 +341,52 @@ pub async fn decide(
                     "the quest that continues must be one of the two the overlap names".into(),
                 ));
             }
+            let is_repeated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM edit_overlap_decisions_v2
+                    WHERE overlap_seq=?1 AND decided_by=?2 AND continues_task_id=?3 AND reason=?4)",
+                params![found.id, decided_by.name(), request.continues, request.reason],
+                |row| row.get(0),
+            )?;
+            if is_repeated {
+                return Ok(found);
+            }
             if let Some(decision) = &found.decision {
-                if decision.continues == request.continues
-                    && decision.reason == request.reason
-                    && decision.decided_by == decided_by.name()
-                {
-                    return Ok(found);
+                let is_owner_overruling_the_ceo = decided_by == DecidedBy::Owner
+                    && decision.decided_by == DecidedBy::Ceo.name();
+                if !is_owner_overruling_the_ceo {
+                    return Err(StateError::InvalidInput(
+                        if decision.decided_by == DecidedBy::Owner.name() {
+                            format!(
+                                "overlap {} was decided by the owner, who chose quest {} to continue, and that is final",
+                                found.id, decision.continues
+                            )
+                        } else {
+                            format!(
+                                "overlap {} was decided by the CEO, who chose quest {} to continue; only the owner can change it",
+                                found.id, decision.continues
+                            )
+                        },
+                    ));
                 }
-                return Err(StateError::InvalidInput(format!(
-                    "overlap {} was already decided: quest {} continues",
-                    found.id, decision.continues
-                )));
+            }
+            let waiter = found
+                .quests
+                .iter()
+                .map(|quest| quest.task_id.as_str())
+                .find(|quest| *quest != request.continues)
+                .ok_or_else(|| StateError::InvalidInput("an overlap pairs a quest with itself".into()))?;
+            if is_running(&tx, waiter)? && is_running(&tx, &request.continues)? {
+                let waits = waits_among_running(&tx, found.id)?;
+                if let Some(ring) = closes_a_waiting_ring(&waits, waiter, &request.continues) {
+                    return Err(StateError::InvalidInput(format!(
+                        "choosing quest {} to continue would leave quests {} each waiting on the next and the last on the first, so none could go on; choose quest {waiter} instead",
+                        request.continues,
+                        ring.join(", ")
+                    )));
+                }
             }
             tx.execute(
-                "INSERT INTO edit_overlap_decisions_v1(overlap_seq,continues_task_id,decided_by,reason,decided_at_ms) VALUES(?1,?2,?3,?4,?5)",
+                "INSERT INTO edit_overlap_decisions_v2(overlap_seq,continues_task_id,decided_by,reason,decided_at_ms) VALUES(?1,?2,?3,?4,?5)",
                 params![found.id, request.continues, decided_by.name(), request.reason, clock.now_ms()],
             )?;
             let decided = record(&tx, found.id)?

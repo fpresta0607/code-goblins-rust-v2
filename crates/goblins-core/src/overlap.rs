@@ -9,6 +9,7 @@ mod pass;
 mod record;
 mod regions;
 mod reported;
+mod ring;
 mod text;
 
 pub(crate) use admission::Admission;
@@ -85,6 +86,20 @@ pub(crate) const SCHEMA: Schema = Schema {
         INSERT INTO edit_overlap_cursors_v1(name,seq) VALUES
             ('pass',(SELECT COALESCE(MAX(seq),0) FROM task_edits_v1)),('wake',0);",
         "ALTER TABLE task_observations_v1 ADD COLUMN incomplete_reason TEXT;",
+        "CREATE TABLE edit_overlap_decisions_v2(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            overlap_seq INTEGER NOT NULL REFERENCES edit_overlaps_v1(seq),
+            continues_task_id TEXT NOT NULL,
+            decided_by TEXT NOT NULL CHECK(decided_by IN ('ceo','owner')),
+            reason TEXT NOT NULL,
+            decided_at_ms INTEGER NOT NULL,
+            UNIQUE(overlap_seq,decided_by));
+        INSERT INTO edit_overlap_decisions_v2(overlap_seq,continues_task_id,decided_by,reason,decided_at_ms)
+            SELECT overlap_seq,continues_task_id,decided_by,reason,decided_at_ms
+            FROM edit_overlap_decisions_v1 ORDER BY overlap_seq;
+        DROP TABLE edit_overlap_decisions_v1;
+        CREATE TRIGGER edit_overlap_decisions_v2_no_update BEFORE UPDATE ON edit_overlap_decisions_v2
+            BEGIN SELECT RAISE(ABORT,'a decision is recorded once'); END;",
     ],
 };
 
