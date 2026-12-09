@@ -1134,7 +1134,7 @@ async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
         &fixture,
         &[
             ("owner-1", "Turn the decision model on please."),
-            ("owner-2", "Also keep the decision model's cap low."),
+            ("owner-2", "Also turn the decision model on, with its cap low."),
             ("ceo-wake-1", "Turn the decision model on please."),
         ],
     )
@@ -1145,12 +1145,12 @@ async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
         switch(json!({"on": true, "owner_words": "Turn the decision model on please."})).await;
     let unquoted = switch(json!({"on": true})).await;
     let newest =
-        switch(json!({"on": true, "owner_words": "Also  keep the decision model's cap   low."}))
+        switch(json!({"on": true, "owner_words": "Also  turn the decision model on,   with its cap low."}))
             .await
             .unwrap();
     switch(json!({"on": false})).await.unwrap();
     let replayed =
-        switch(json!({"on": true, "owner_words": "Also keep the decision model's cap low."})).await;
+        switch(json!({"on": true, "owner_words": "Also turn the decision model on, with its cap low."})).await;
     let settings = fixture.service.settings().await.unwrap();
 
     assert!(older.is_err());
@@ -2326,4 +2326,53 @@ async fn an_older_card_never_grants_again_a_project_revoked_since() {
         .map(|card| card.id)
         .collect();
     assert!(shown.contains(&replacement.id) && !shown.contains(&card.id));
+}
+
+#[tokio::test]
+async fn the_ceo_switch_needs_one_plain_sentence_asking_for_that_direction() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    let revision = fixture.service.settings().await.unwrap().revision;
+    fixture.service.confirm_address(revision).await.unwrap();
+    with_ceo(&fixture, &[]).await;
+    let asks = [
+        (true, "Do not turn on the decision model.", false),
+        (true, "Turn the decision model off.", false),
+        (true, "Should I turn on JEV?", false),
+        (true, "Turn on the decision. Model answers can wait.", false),
+        (true, "I don't want the decision model on.", false),
+        (true, "Never use JEV for this.", false),
+        (true, "Use JEV without a cap.", false),
+        (true, "Turn the decision model on and off again.", false),
+        (true, "Turn the decision model on.", true),
+        (false, "Turn the decision model on.", false),
+        (false, "Do not turn the decision model off.", false),
+        (false, "Should I turn off JEV?", false),
+        (false, "Turn the decision model off.", true),
+    ];
+
+    for (index, (on, words, is_accepted)) in asks.into_iter().enumerate() {
+        add_owner_turn(&fixture, &format!("owner-{index}"), words).await;
+        let switched = call_tool(
+            &fixture.service,
+            "goblins_decision_model_switch",
+            json!({"on": on, "owner_words": words}),
+        )
+        .await;
+        let enabled = fixture.service.settings().await.unwrap().enabled;
+
+        match switched {
+            Ok(reply) => {
+                assert!(is_accepted, "{on} {words}: {reply}");
+                assert_eq!(enabled, on, "{words}");
+            }
+            Err(error) => {
+                assert!(!is_accepted, "{on} {words}: {error:#}");
+                assert!(
+                    format!("{error:#}").contains("press the decision model switch in Settings"),
+                    "{words}: {error:#}"
+                );
+                assert_eq!(enabled, !on, "{words}");
+            }
+        }
+    }
 }
