@@ -1,14 +1,61 @@
-use super::{Result, SecretError, SecretValue, value::MAX_SECRET_BYTES};
+use super::{Result, SecretError, SecretValue};
 use std::{
+    cell::UnsafeCell,
     fs::File,
     io::{self, IsTerminal, Read, Write},
+    mem::MaybeUninit,
     os::fd::{AsRawFd, BorrowedFd},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 use zeroize::{Zeroize, Zeroizing};
+
+#[cfg(target_os = "linux")]
+const TERMINAL_LINE_CAP: usize = 4095;
+#[cfg(target_os = "linux")]
+const TOO_LONG: &str = "a key typed at a terminal can be at most 4094 bytes, because the terminal cuts a longer line short; nothing was saved";
+#[cfg(not(target_os = "linux"))]
+const TERMINAL_LINE_CAP: usize = 1024;
+#[cfg(not(target_os = "linux"))]
+const TOO_LONG: &str = "a key typed at a terminal can be at most 1023 bytes, because the terminal cuts a longer line short; nothing was saved";
+const ENDING_SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+struct SettingsToRestore {
+    terminal: AtomicI32,
+    settings: UnsafeCell<MaybeUninit<libc::termios>>,
+}
+
+unsafe impl Sync for SettingsToRestore {}
+
+static SETTINGS_TO_RESTORE: SettingsToRestore = SettingsToRestore {
+    terminal: AtomicI32::new(-1),
+    settings: UnsafeCell::new(MaybeUninit::uninit()),
+};
+static ONE_HIDDEN_PROMPT: Mutex<()> = Mutex::new(());
+
+extern "C" fn restore_the_terminal_then_end(signal: libc::c_int) {
+    let terminal = SETTINGS_TO_RESTORE.terminal.load(Ordering::Acquire);
+    if terminal >= 0 {
+        unsafe {
+            libc::tcsetattr(
+                terminal,
+                libc::TCSAFLUSH,
+                (*SETTINGS_TO_RESTORE.settings.get()).as_ptr(),
+            )
+        };
+    }
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+}
 
 struct EchoOff<'a> {
     terminal: BorrowedFd<'a>,
     before: libc::termios,
+    previous_actions: [libc::sigaction; ENDING_SIGNALS.len()],
 }
 
 impl<'a> EchoOff<'a> {
@@ -17,41 +64,66 @@ impl<'a> EchoOff<'a> {
         if unsafe { libc::tcgetattr(terminal.as_raw_fd(), &mut before) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        unsafe { (*SETTINGS_TO_RESTORE.settings.get()).write(before) };
+        SETTINGS_TO_RESTORE
+            .terminal
+            .store(terminal.as_raw_fd(), Ordering::Release);
+        let mut echo_off = Self {
+            terminal,
+            before,
+            previous_actions: unsafe { std::mem::zeroed() },
+        };
+        let mut restoring = unsafe { std::mem::zeroed::<libc::sigaction>() };
+        let handler: extern "C" fn(libc::c_int) = restore_the_terminal_then_end;
+        restoring.sa_sigaction = handler as libc::sighandler_t;
+        unsafe { libc::sigemptyset(&mut restoring.sa_mask) };
+        for (signal, previous) in ENDING_SIGNALS.iter().zip(&mut echo_off.previous_actions) {
+            if unsafe { libc::sigaction(*signal, &restoring, previous) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
         let mut hidden = before;
         hidden.c_lflag &= !libc::ECHO;
         hidden.c_lflag |= libc::ECHONL;
         if unsafe { libc::tcsetattr(terminal.as_raw_fd(), libc::TCSAFLUSH, &hidden) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { terminal, before })
+        Ok(echo_off)
     }
 }
 
 impl Drop for EchoOff<'_> {
     fn drop(&mut self) {
         unsafe { libc::tcsetattr(self.terminal.as_raw_fd(), libc::TCSAFLUSH, &self.before) };
+        for (signal, previous) in ENDING_SIGNALS.iter().zip(&self.previous_actions) {
+            unsafe { libc::sigaction(*signal, previous, std::ptr::null_mut()) };
+        }
+        SETTINGS_TO_RESTORE.terminal.store(-1, Ordering::Release);
     }
 }
 
 fn typed_line(terminal: BorrowedFd<'_>) -> Result<Zeroizing<Vec<u8>>> {
     let mut input = File::from(terminal.try_clone_to_owned()?);
-    let mut line = Zeroizing::new(vec![0_u8; MAX_SECRET_BYTES + 1]);
+    let mut line = Zeroizing::new(vec![0_u8; TERMINAL_LINE_CAP + 1]);
     let mut filled = 0;
-    loop {
+    let end = loop {
         if let Some(end) = line[..filled].iter().position(|byte| *byte == b'\n') {
-            line.truncate(end);
-            return Ok(line);
+            break end;
         }
         if filled == line.len() {
-            return Err(SecretError::Invalid("a key is at most 32768 bytes"));
+            return Err(SecretError::Invalid(TOO_LONG));
         }
         let read = input.read(&mut line[filled..])?;
         if read == 0 {
-            line.truncate(filled);
-            return Ok(line);
+            break filled;
         }
         filled += read;
+    };
+    if end >= TERMINAL_LINE_CAP {
+        return Err(SecretError::Invalid(TOO_LONG));
     }
+    line.truncate(end);
+    Ok(line)
 }
 
 pub fn read_from_terminal(
@@ -62,6 +134,9 @@ pub fn read_from_terminal(
     if !terminal.is_terminal() {
         return Err(SecretError::Invalid("a key is read only from a terminal"));
     }
+    let _one_prompt = ONE_HIDDEN_PROMPT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let echo_off = EchoOff::start(terminal)?;
     shown_on.write_all(prompt.as_bytes())?;
     shown_on.flush()?;
@@ -203,6 +278,33 @@ mod tests {
         let (typed, _, _) = typed_at(&mut controller, terminal, &format!("{TYPED}\n"));
 
         assert!(same(&typed.unwrap(), TYPED));
+    }
+
+    #[test]
+    fn the_longest_key_a_terminal_passes_whole_is_read_and_one_byte_more_is_refused() {
+        let longest = "k".repeat(TERMINAL_LINE_CAP - 1);
+        for (typing, is_read) in [
+            (longest.clone(), true),
+            ("k".repeat(TERMINAL_LINE_CAP), false),
+            ("k".repeat(TERMINAL_LINE_CAP + 2000), false),
+        ] {
+            let (mut controller, terminal) = terminal_pair();
+
+            let (typed, terminal, _) = typed_at(&mut controller, terminal, &format!("{typing}\n"));
+
+            match typed {
+                Ok(value) => {
+                    assert!(is_read, "{} bytes were read", typing.len());
+                    assert!(same(&value, &longest));
+                }
+                Err(error) => {
+                    assert!(!is_read, "{} bytes: {error}", typing.len());
+                    assert_eq!(error.to_string(), format!("invalid secret: {TOO_LONG}"));
+                }
+            }
+            assert!(echoes(&terminal));
+        }
+        assert!(TOO_LONG.contains(&format!(" {} bytes", TERMINAL_LINE_CAP - 1)));
     }
 
     #[test]
