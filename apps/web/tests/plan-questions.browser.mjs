@@ -115,7 +115,9 @@ try {
   await expect(notes).toHaveCount(1);
   await expect(notes.first()).toContainText(SCHEMA.question);
   await expect(notes.first()).toContainText("Move to v2");
-  await expect(keycap).toHaveText("Send 1 answer to the CEO");
+  await expect(keycap, "one answer is enough for Send to take Approve's place").toHaveText("Send");
+  await expect(notesPanel.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(article.getByRole("button", { name: "Note 1", exact: true }), "an answered question wears its note's number").toBeVisible();
   await option(SCHEMA, "Keep v1").click();
   await expect(notes, "a second press changes the answer in place").toHaveCount(1);
   await expect(notes.first()).toContainText("Keep v1");
@@ -125,7 +127,7 @@ try {
   await option(ATTEMPTS, "Three").click();
   await option(REGION, "Europe").click();
   await expect(answeredOnly, "with every question answered the card says what to press and why").toBeVisible();
-  await expect(keycap).toHaveText("Send 3 answers to the CEO");
+  await expect(keycap).toHaveText("Send");
 
   await notesPanel.getByRole("button", { name: "Remove note 3", exact: true }).click();
   await notesPanel.getByRole("button", { name: "Remove note 3", exact: true }).click();
@@ -141,7 +143,8 @@ try {
   await notesPanel.getByRole("button", { name: "Add note", exact: true }).click();
   await expect(notes).toHaveCount(4);
   await expect(answeredOnly, "a note beside the answers is sent with them").toHaveCount(0);
-  await expect(keycap).toHaveText("Send 1 note and 3 answers to the CEO");
+  await expect(keycap).toHaveText("Send");
+  await expect(article.getByRole("button", { name: /^Note \d+$/ }), "every answer and note is numbered in the plan").toHaveCount(4);
 
   await article.evaluate((element) => element.scrollTo({ top: element.scrollHeight }));
   await expect(question(SCHEMA)).not.toBeInViewport();

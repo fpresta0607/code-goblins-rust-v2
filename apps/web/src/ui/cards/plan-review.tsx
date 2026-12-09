@@ -1,6 +1,6 @@
 import { useRef, type ReactNode, type Ref } from "react";
 import type { DictationPhase } from "../../dictation";
-import { MAX_PLAN_NOTES, NOTE_MAX_BYTES, primaryAction, sendLabel, type PlanNote } from "../../plan-notes";
+import { MAX_PLAN_NOTES, NOTE_MAX_BYTES, primaryAction, type PlanNote } from "../../plan-notes";
 import { Goblin } from "../goblin";
 import { PLAN_REVIEW } from "../help/help-content";
 import { Keycap } from "../keycap";
@@ -25,6 +25,7 @@ export type PlanNotesControls = {
   hasPictures: boolean;
   isAnsweredOnly: boolean;
   fieldRef?: Ref<HTMLInputElement>;
+  listRef?: Ref<HTMLOListElement>;
   onDraftChange: (draft: string) => void;
   onAdd: () => void;
   onDictate: (() => void) | null;
@@ -97,7 +98,7 @@ export function PlanReview({ persona, asker, title, proposer, document, notes, b
                 {isEditable && <span className="text-sm text-muted">{PLAN_REVIEW.intro(proposer)}</span>}
               </div>
               {notes.items.length > 0 && (
-                <ol className="grid content-start gap-3">
+                <ol ref={notes.listRef} className="grid content-start gap-3">
                   {notes.items.map((note, index) => (
                     <PlanNoteItem
                       key={note.id}
@@ -124,7 +125,7 @@ export function PlanReview({ persona, asker, title, proposer, document, notes, b
                 </TextButton>
                 <span className="flex-1" />
                 <Keycap icon="close" disabled={isBusy} onClick={decline.onConfirm} aria-description={PLAN_REVIEW.decline(proposer)}>
-                  Decline plan
+                  Decline
                 </Keycap>
               </CardFoot>
               <p aria-hidden="true" className="text-sm text-muted">
@@ -165,7 +166,7 @@ export function PlanReview({ persona, asker, title, proposer, document, notes, b
               <PlanReviewFoot
                 proposer={proposer}
                 isBusy={isBusy}
-                send={isSending ? { label: sendLabel(notes.items, proposer), isDisabled: boundary !== undefined, onSend: notes.onSend } : null}
+                send={isSending ? { isDisabled: boundary !== undefined, onSend: notes.onSend } : null}
                 onApprove={onApprove}
                 onDecline={decline && (() => decline.onNoteChange(""))}
               />
