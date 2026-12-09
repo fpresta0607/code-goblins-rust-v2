@@ -840,6 +840,14 @@ async fn run_case(name: &str, root: PathBuf) {
             Box::pin(a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update(fixture))
                 .await
         }
+        "test_a_tracked_file_the_tip_turns_into_a_folder_merges_without_returning_the_task" => {
+            Box::pin(
+                a_tracked_file_the_tip_turns_into_a_folder_merges_without_returning_the_task(
+                    fixture,
+                ),
+            )
+            .await
+        }
         "test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files" => {
             Box::pin(
                 a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files(fixture),
@@ -2214,6 +2222,46 @@ async fn a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update(fixtu
     );
 }
 
+async fn a_tracked_file_the_tip_turns_into_a_folder_merges_without_returning_the_task(
+    fixture: Fixture,
+) {
+    let source = fixture.source.clone();
+    fs::write(source.join("docs"), "a file\n").unwrap();
+    git(&source, &["add", "docs"]);
+    git(&source, &["commit", "--quiet", "-m", "Add the docs file"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    let task = fixture.ready(PLANNED).await;
+    git(&source, &["rm", "--quiet", "docs"]);
+    fs::create_dir(source.join("docs")).unwrap();
+    fs::write(source.join("docs/readme.txt"), "now a folder\n").unwrap();
+    git(&source, &["add", "docs/readme.txt"]);
+    git(
+        &source,
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "Turn the docs file into a folder",
+        ],
+    );
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-notes").await;
+
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(
+        state,
+        EntryState::Landed,
+        "{:?}",
+        fixture.tasks.landing("land-notes").await
+    );
+    assert_eq!(
+        fs::read_to_string(task.worktree.unwrap().path.join("docs/readme.txt")).unwrap(),
+        "now a folder\n"
+    );
+    assert_eq!(fixture.task().await.state, TaskState::Ready);
+}
+
 async fn a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files(fixture: Fixture) {
     let source = fixture.source.clone();
     fixture
@@ -2596,6 +2644,13 @@ fn test_a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_c
 #[test]
 fn test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update() {
     isolated_case("test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update");
+}
+
+#[test]
+fn test_a_tracked_file_the_tip_turns_into_a_folder_merges_without_returning_the_task() {
+    isolated_case(
+        "test_a_tracked_file_the_tip_turns_into_a_folder_merges_without_returning_the_task",
+    );
 }
 
 #[test]

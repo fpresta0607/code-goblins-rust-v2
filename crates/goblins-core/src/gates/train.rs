@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use tokio::process::Command;
 
 const TRAIN_MERGE_SETTINGS: [&str; 10] = [
@@ -40,6 +40,7 @@ const MINIMUM_GIT: (u32, u32) = (2, 40);
 const MAX_PATHS_SHOWN: usize = 8;
 const MAX_RECORDED_CONFLICTS: usize = 64;
 const MAX_NAME_LIST_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PATHS_PER_INDEX_QUERY: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -212,21 +213,46 @@ async fn paths_in_the_way(repo: &Repo, tip: &str) -> Result<Vec<Vec<u8>>> {
     )
     .await?
     .checked()?;
-    let mut found = Vec::new();
+    let mut held = Vec::new();
     for name in listed_names(&added) {
-        let relative = workspace::raw_path(name)?;
-        let is_held = relative
-            .ancestors()
-            .filter(|path| !path.as_os_str().is_empty())
-            .any(|path| match repo.path().join(path).symlink_metadata() {
-                Ok(metadata) => path == relative.as_path() || !metadata.is_dir(),
-                Err(_) => false,
-            });
-        if is_held {
-            found.push(name.to_vec());
+        let ends = std::iter::once(name.len()).chain(
+            name.iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, byte)| **byte == b'/')
+                .map(|(end, _)| end),
+        );
+        for end in ends {
+            let holder = &name[..end];
+            if let Ok(metadata) = repo
+                .path()
+                .join(workspace::raw_path(holder)?)
+                .symlink_metadata()
+            {
+                if end == name.len() || !metadata.is_dir() {
+                    held.push((name, holder));
+                }
+                break;
+            }
         }
     }
-    Ok(found)
+    let mut tracked: HashSet<Vec<u8>> = HashSet::new();
+    for chunk in held.chunks(MAX_PATHS_PER_INDEX_QUERY) {
+        let mut listing = Command::from(repo.git_command());
+        listing.args(["--literal-pathspecs", "ls-files", "--cached", "-z", "--"]);
+        for (_, holder) in chunk {
+            listing.arg(workspace::raw_path(holder)?);
+        }
+        let listed = run_read(&mut listing, MAX_NAME_LIST_BYTES, NETWORK_TIMEOUT)
+            .await?
+            .checked()?;
+        tracked.extend(listed_names(&listed).map(<[u8]>::to_vec));
+    }
+    Ok(held
+        .into_iter()
+        .filter(|(_, holder)| !tracked.contains(*holder))
+        .map(|(name, _)| name.to_vec())
+        .collect())
 }
 
 async fn holds(repo: &Repo, tip: &str, head: &str) -> Result<bool> {
