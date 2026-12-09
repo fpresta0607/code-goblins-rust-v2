@@ -1210,6 +1210,10 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addPhones(fixture).listener.running = false;
   },
+  "new-version": (fixture) => {
+    addCeo(fixture);
+    fixture.whatsNewSeen = null;
+  },
   "decision-model": (fixture) => {
     addCeo(fixture);
     addDecisionModel(fixture);

@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+import packageJson from "../package.json" with { type: "json" };
+import { SEEN_VERSION_KEY } from "../src/shell/whats-new-model.ts";
 
 const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
@@ -749,6 +751,7 @@ export function createFixtureController() {
     browserSockets: [],
     browserMessages: [],
     phone: null,
+    whatsNewSeen: packageJson.version,
     decisionModel: null,
     launchCodes: new Set(),
     launchAddress,
@@ -858,6 +861,14 @@ export function createFixtureController() {
     if (message.type === "tab" && message.action === "close") closeBrowserTab(socket, message.tab);
   }
   async function install(page) {
+    if (fixture.whatsNewSeen !== null) {
+      await page.addInitScript(
+        ([key, version, served]) => {
+          if (location.origin === served && localStorage.getItem(key) === null) localStorage.setItem(key, version);
+        },
+        [SEEN_VERSION_KEY, fixture.whatsNewSeen, origin],
+      );
+    }
     const goto = page.goto.bind(page);
     page.goto = async (address, options) => {
       if (new URL(address).origin !== origin) return goto(address, options);

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { pagerKeyTarget } from "../ui/card-pager";
+import { notePages } from "../ui/help/release-note";
 import { WhatsNewNote } from "../ui/help/whats-new-note";
 import { PanelDialog } from "../ui/panel-dialog";
 import { useShell } from "./shell-context";
@@ -11,7 +12,7 @@ export function WhatsNewPanel() {
   useEffect(() => {
     if (!isShown) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = pagerKeyTarget(event, index, note.changes.length);
+      const target = pagerKeyTarget(event, index, notePages(note));
       if (target === null) return;
       event.preventDefault();
       showChange(target);
