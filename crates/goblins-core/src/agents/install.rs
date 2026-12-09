@@ -377,8 +377,14 @@ async fn package(
     .map(str::to_owned)
     .to_vec();
     let launch = sandbox.install_launch(staging, &npm, arguments, tools)?;
-    let mut command = super::async_agent_process(&launch.executable);
-    command.args(launch.args).current_dir(staging);
+    let mut command = if launch.is_contained {
+        tokio::process::Command::from(launch.launcher(&[])?)
+    } else {
+        let mut command = super::async_agent_process(&launch.executable);
+        command.args(&launch.args);
+        command
+    };
+    command.current_dir(staging);
     run(command, "npm install").await?;
     let name = package_name(package);
     let manifest = staging.join("node_modules").join(name).join("package.json");

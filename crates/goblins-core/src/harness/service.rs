@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, SandboxStatus, ToolStore,
-    ToolStoreSource, digest, goblin_names, tool_stores, types::*, validate_id, wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, ToolStore, ToolStoreSource, digest,
+    goblin_names, tool_stores, types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -178,10 +178,31 @@ impl ChatService {
         Ok(tool_stores::effective(self.sandbox.owner_home(), &choices))
     }
 
+    async fn registered_projects(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .projects
+            .list()
+            .await
+            .map_err(HarnessError::Other)?
+            .into_iter()
+            .map(|project| project.cwd.canonicalize().unwrap_or(project.cwd))
+            .collect())
+    }
+
     pub async fn add_tool_store(&self, path: &Path) -> Result<Vec<ToolStore>> {
         let state = self.sessions.state_dir.canonicalize()?;
-        tool_stores::admit(self.sandbox.owner_home(), &state, path)?;
+        let projects = self.registered_projects().await?;
+        let bounds = tool_stores::Boundaries {
+            owner_home: self.sandbox.owner_home(),
+            state: &state,
+            projects: &projects,
+        };
+        tool_stores::admit(&bounds, path)?;
         let in_catalog = tool_stores::is_in_catalog(self.sandbox.owner_home(), path);
+        let listed = self.tool_stores().await?;
+        if !listed.iter().any(|store| store.path == path) {
+            tool_stores::within_count(listed.len() + 1)?;
+        }
         let path = path.to_string_lossy().into_owned();
         self.store
             .call(move |db, clock| {
@@ -227,7 +248,15 @@ impl ChatService {
     pub(crate) async fn tool_mounts(&self) -> Result<ToolMounts> {
         let choices = self.tool_store_choices().await?;
         let state = self.sessions.state_dir.canonicalize()?;
-        tool_stores::mounts(self.sandbox.owner_home(), &state, &choices)
+        let projects = self.registered_projects().await?;
+        tool_stores::mounts(
+            &tool_stores::Boundaries {
+                owner_home: self.sandbox.owner_home(),
+                state: &state,
+                projects: &projects,
+            },
+            &choices,
+        )
     }
 
     pub(crate) async fn gate_launch(
@@ -388,7 +417,7 @@ impl ChatService {
         wrapper::validate_environment(&request.environment)?;
         if request.options.sandbox.mode == SandboxMode::FullAccess {
             self.live_grant(&request.id, None, &request.cwd).await?;
-        } else if !matches!(self.sandbox.status(), SandboxStatus::NotSandboxedYet { .. }) {
+        } else {
             self.sandbox.program()?;
             super::sandbox::admit_project(&self.sessions.state_dir.canonicalize()?, &request.cwd)?;
         }

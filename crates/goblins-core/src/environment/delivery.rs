@@ -48,6 +48,18 @@ impl ResolvedEnvironment {
     pub fn into_secret_values(self) -> Vec<SecretValue> {
         self.secrets.into_iter().map(|(_, value)| value).collect()
     }
+
+    pub(crate) fn variables(&self) -> Vec<(&str, &str)> {
+        self.plain
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .chain(
+                self.secrets
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_child_value())),
+            )
+            .collect()
+    }
 }
 
 async fn read_secrets(
@@ -71,6 +83,15 @@ impl Delivery {
     }
 
     pub async fn resolve(&self) -> Result<ResolvedEnvironment> {
+        let names = self.plain.keys().chain(self.secrets.keys());
+        if let Some(name) = names
+            .into_iter()
+            .find(|name| crate::child_process::steers_the_loader(name) || *name == "PATH")
+        {
+            return Err(EnvironmentError::Invalid(format!(
+                "{name} changes what the loader or the shell runs, so it is never delivered"
+            )));
+        }
         let mut secrets = Vec::new();
         if self.names_secrets() {
             let location = self.store.as_ref().ok_or_else(|| {

@@ -203,14 +203,16 @@ impl Fixture {
     }
 
     async fn with(configure: impl FnOnce(&mut AgentConfig)) -> Self {
-        Self::build(configure, None).await
+        Self::build(configure, None, None).await
     }
 
     async fn build(
         configure: impl FnOnce(&mut AgentConfig),
         keyring: Option<Arc<dyn Keyring>>,
+        owner_home: Option<PathBuf>,
     ) -> Self {
         let root = TempDir::new().unwrap();
+        let owner_home = owner_home.unwrap_or_else(|| root.path().join("owner-home"));
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
         let (channel, npm) = npm_channel();
@@ -248,7 +250,7 @@ impl Fixture {
         let chats = ChatService::open(
             sessions.clone(),
             tools.join("npm"),
-            Sandbox::start(Path::new("bwrap"), root.path().join("owner-home")).await,
+            Sandbox::start(Path::new("bwrap"), owner_home).await,
         )
         .await
         .unwrap();

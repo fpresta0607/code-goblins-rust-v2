@@ -31,6 +31,215 @@ impl Fixture {
         let terminal = self.terminals().pop().unwrap();
         PathBuf::from(terminal["argv"][2].as_str().unwrap())
     }
+
+    async fn on_macos(&self) -> (Arc<ChatService>, Arc<AgentService>) {
+        let sandbox = Sandbox::start_on("macos", Path::new("bwrap"), self.path("owner-home")).await;
+        let chats = ChatService::open(self.sessions.clone(), self.path("tools/npm"), sandbox)
+            .await
+            .unwrap();
+        chats.attach_environment(self.environment.clone()).unwrap();
+        let agents = AgentService::open(
+            self.sessions.clone(),
+            chats.clone(),
+            self.catalog.clone(),
+            self.environment.clone(),
+            local_config(self.root.path(), self.fetch.clone()),
+        )
+        .await
+        .unwrap();
+        (chats, agents)
+    }
+}
+
+#[tokio::test]
+async fn test_macos_without_a_sandbox_refuses_every_launch() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let project = fixture.project();
+    fs::write(project.join("tracked.txt"), "first\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "tracked.txt"]);
+    git(&project, &["commit", "-q", "-m", "first"]);
+    fixture
+        .projects
+        .register(goblins_core::projects::RegisterProject {
+            id: "checked".into(),
+            name: "Checked".into(),
+            cwd: project.clone(),
+        })
+        .await
+        .unwrap();
+    let provider = project.join("codex");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"thread.started\",\"thread_id\":\"thread-before\"}'\necho '{\"type\":\"turn.completed\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    let before: ChatCreateRequest = serde_json::from_value(json!({
+        "id": "chat-before", "kind": "codex", "executable": provider, "cwd": project,
+        "options": {"sandbox": {"mode": "project_write"}}
+    }))
+    .unwrap();
+    fixture.chats.create(before).await.unwrap();
+    let turn = TurnRequest {
+        id: "turn-1".into(),
+        text: "Work".into(),
+    };
+    fixture.chats.turn("chat-before", turn).await.unwrap();
+    fixture.chats.tick().await.unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let launch = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+    let finished = fixture.finish_turn("chat-before", &launch).await;
+    assert_eq!(
+        finished.provider_session_id.as_deref(),
+        Some("thread-before"),
+        "{finished:?}"
+    );
+    let requests = fixture.agent_requests().len();
+    let fetches = fixture.npm_calls().len();
+    fixture.registry(json!([
+        fixture.agent("fixture-agent", "1.0.0", "agent-ready"),
+        fixture.agent("second-agent", "1.0.0", "agent-ready")
+    ]));
+    let (chats, agents) = fixture.on_macos().await;
+    let gates = goblins_core::gates::GateService::open(
+        fixture.sessions.clone(),
+        fixture.projects.clone(),
+        chats.clone(),
+    )
+    .await
+    .unwrap();
+    let chat: ChatCreateRequest = serde_json::from_value(json!({
+        "id": "chat-mac", "kind": "codex", "executable": "/bin/true", "cwd": project
+    }))
+    .unwrap();
+    let gate: goblins_core::gates::RunGate =
+        serde_json::from_value(json!({"id": "gate-mac", "argv": ["/bin/true"]})).unwrap();
+
+    let refused = [
+        (
+            "chat",
+            chats
+                .create(chat)
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+        (
+            "takeover",
+            chats
+                .takeover(
+                    "chat-before",
+                    goblins_core::harness::TakeoverRequest {
+                        operation_id: "take-over".into(),
+                    },
+                )
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+        (
+            "probe",
+            agents
+                .probe("fixture-agent")
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+        (
+            "sign-in",
+            agents
+                .sign_in("fixture-agent", &operation(), Some("login"))
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+        (
+            "terminal sign-in",
+            agents
+                .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+        (
+            "install",
+            agents
+                .install("second-agent", &operation())
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+        (
+            "gate",
+            gates
+                .run("checked", gate)
+                .await
+                .err()
+                .map(|error| error.to_string()),
+        ),
+    ];
+
+    let status = chats.sandbox().status().clone();
+    let goblins_core::harness::SandboxStatus::Unavailable { reason, step } = status else {
+        panic!("macOS answered {status:?}");
+    };
+    assert!(reason.contains("macOS"), "{reason}");
+    assert!(step.contains("full access"), "{step}");
+    for (launch, refusal) in refused {
+        let refusal = refusal.unwrap_or_else(|| panic!("the {launch} was started on macOS"));
+        assert!(refusal.contains("macOS"), "{launch}: {refusal}");
+    }
+    assert_eq!(fixture.agent_requests().len(), requests, "no agent ran");
+    assert_eq!(fixture.npm_calls().len(), fetches, "no install ran");
+    assert_eq!(fixture.terminals().len(), 1, "nothing else was started");
+}
+
+#[tokio::test]
+async fn test_macos_runs_a_chat_only_under_the_owners_full_access_grant() {
+    let fixture = Fixture::new().await;
+    let project = fixture.project();
+    let provider = project.join("codex");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"thread.started\",\"thread_id\":\"thread-granted\"}'\necho '{\"type\":\"turn.completed\"}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    let (chats, _) = fixture.on_macos().await;
+    let chat: ChatCreateRequest = serde_json::from_value(json!({
+        "id": "chat-granted", "kind": "codex", "executable": provider, "cwd": project,
+        "options": {"sandbox": {"mode": "full_access"}}
+    }))
+    .unwrap();
+
+    chats
+        .grant_full_access("chat-granted", &project)
+        .await
+        .unwrap();
+    chats.create(chat).await.unwrap();
+    let turn = TurnRequest {
+        id: "first".into(),
+        text: "Work".into(),
+    };
+    chats.turn("chat-granted", turn).await.unwrap();
+    chats.tick().await.unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let launch = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+    run_wrapper(&launch).await.unwrap();
+    fixture.end_terminals().await;
+    chats.tick().await.unwrap();
+
+    let descriptor: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+    let finished = chats.status("chat-granted").await.unwrap().turns.remove(0);
+    assert_eq!(descriptor["containment"], "uncontained");
+    assert_eq!(
+        finished.provider_session_id.as_deref(),
+        Some("thread-granted"),
+        "{finished:?}"
+    );
 }
 
 fn private_file(path: &Path, text: &str) {
@@ -218,7 +427,10 @@ async fn a_terminal_login_runs_in_the_agents_home_inside_the_sandbox() {
         String::from_utf8_lossy(&login.stderr)
     );
     assert!(
-        written["program"].as_str().unwrap().ends_with("/bwrap"),
+        written["sandboxed"]["executable"]
+            .as_str()
+            .unwrap()
+            .ends_with("/bwrap"),
         "{written}"
     );
     assert_eq!(terminal["cwd"], json!(fixture.agent_home("fixture-agent")));
@@ -257,13 +469,25 @@ async fn a_sign_in_method_cannot_load_a_library_into_the_launcher() {
 }
 
 #[tokio::test]
-async fn the_login_launcher_carries_none_of_the_methods_variables() {
+async fn the_login_launcher_shows_no_variable_or_saved_key_in_its_environment_or_arguments() {
     use std::io::{BufRead, BufReader};
     let fixture = Fixture::new().await;
     let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-auth");
     agent["distribution"]["npx"]["env"]["FAKE_LOGIN_WAIT"] = json!("until-its-input-closes");
     fixture.registry(json!([agent]));
     fixture.install("fixture-agent").await.unwrap();
+    let key = ["launcher", "kept", "out", "4417"].join("-");
+    let saved: goblins_core::environment::VariableWrite =
+        serde_json::from_value(json!({"is_secret": true, "value": key, "agent_ids": []})).unwrap();
+    fixture
+        .environment
+        .set_variable(
+            &goblins_core::environment::Scope::AllProjects,
+            "FIXTURE_VARIABLE",
+            saved,
+        )
+        .await
+        .unwrap();
     fixture
         .service
         .sign_in("fixture-agent", &operation(), Some("terminal-login"))
@@ -284,19 +508,29 @@ async fn the_login_launcher_carries_none_of_the_methods_variables() {
         .read_line(&mut started)
         .unwrap();
 
-    let launcher = fs::read(format!("/proc/{}/environ", login.id())).unwrap();
+    let environment = fs::read(format!("/proc/{}/environ", login.id())).unwrap();
+    let arguments = fs::read(format!("/proc/{}/cmdline", login.id())).unwrap();
     drop(login.stdin.take());
     let ended = login.wait().unwrap();
 
-    let names: Vec<String> = launcher
+    let arguments: Vec<String> = arguments
         .split(|byte| *byte == 0)
-        .filter_map(|entry| std::str::from_utf8(entry).ok())
-        .filter_map(|entry| entry.split_once('=').map(|(name, _)| name.to_owned()))
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| String::from_utf8_lossy(argument).into_owned())
         .collect();
-    for name in ["FAKE_LOGIN_HINT", "FAKE_LOGIN_WAIT", "FAKE_AGENT_STATE"] {
+    assert!(
+        environment.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&environment)
+    );
+    assert!(arguments[0].ends_with("bwrap"), "{arguments:?}");
+    assert_eq!(arguments[1], "--args");
+    assert!(arguments[2].bytes().all(|byte| byte.is_ascii_digit()));
+    assert_eq!(arguments[3], "--");
+    for held in [key.as_str(), "private-hint-value", "until-its-input-closes"] {
         assert!(
-            !names.iter().any(|held| held == name),
-            "{name} in {names:?}"
+            !arguments.iter().any(|argument| argument.contains(held)),
+            "{held} in {arguments:?}"
         );
     }
     assert_eq!(started.trim(), "waiting");
@@ -304,7 +538,45 @@ async fn the_login_launcher_carries_none_of_the_methods_variables() {
     let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
     let inside: Value = serde_json::from_str(launches.lines().last().unwrap()).unwrap();
     assert_eq!(inside["hint"], "private-hint-value");
+    assert_eq!(inside["variable"], key);
     assert_eq!(inside["engine"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_sandboxed_terminal_cannot_type_into_the_owners_terminal() {
+    let fixture = Fixture::new().await;
+    let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-auth");
+    agent["distribution"]["npx"]["env"]["FAKE_TERMINAL_PROBE"] = json!("tiocsti-and-tioclinux");
+    fixture.registry(json!([agent]));
+    fixture.install("fixture-agent").await.unwrap();
+    fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+
+    let login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let refused: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("terminal-probe.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        refused,
+        json!({"tiocsti": libc::EPERM, "tioclinux": libc::EPERM})
+    );
 }
 
 #[tokio::test]
@@ -389,22 +661,17 @@ async fn a_sandboxed_agent_cannot_plant_git_configuration_for_the_engine() {
     assert!(!marker.exists());
 }
 
-fn toolchain_store(owner_home: &Path) {
-    let home = PathBuf::from(std::env::var("HOME").unwrap());
-    let rustup = std::env::var("RUSTUP_HOME").map_or_else(|_| home.join(".rustup"), PathBuf::from);
-    let cargo = std::env::var("CARGO_HOME").map_or_else(|_| home.join(".cargo"), PathBuf::from);
-    fs::create_dir_all(owner_home.join(".cargo")).unwrap();
-    std::os::unix::fs::symlink(cargo.join("bin"), owner_home.join(".cargo/bin")).unwrap();
-    std::os::unix::fs::symlink(rustup, owner_home.join(".rustup")).unwrap();
-}
-
 #[tokio::test]
 async fn a_sandboxed_agent_builds_through_a_tool_store_and_never_sees_the_credentials_beside_it() {
-    let (fixture, _) = Fixture::installed("agent-ready").await;
-    let owner_home = fixture.path("owner-home");
-    toolchain_store(&owner_home);
+    let owner_home = PathBuf::from(std::env::var("HOME").unwrap());
+    let fixture = Fixture::build(|_| {}, None, Some(owner_home.clone())).await;
+    fixture.registry(json!([fixture.agent(
+        "fixture-agent",
+        "1.0.0",
+        "agent-ready"
+    )]));
+    fixture.install("fixture-agent").await.unwrap();
     let credentials = owner_home.join(".cargo/credentials.toml");
-    fs::write(&credentials, "stand-in").unwrap();
     let project = fixture.project();
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(
@@ -438,4 +705,49 @@ async fn a_sandboxed_agent_builds_through_a_tool_store_and_never_sees_the_creden
         json!(["bin"])
     );
     assert!(fixture.agent_home("fixture-agent").join(".cargo").is_dir());
+}
+
+#[tokio::test]
+async fn the_engines_git_runs_no_diff_driver_that_an_agent_names_in_gitattributes() {
+    let fixture = Fixture::new().await;
+    let project = fixture.project();
+    fs::write(project.join("tracked.txt"), "first\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "tracked.txt"]);
+    git(&project, &["commit", "-q", "-m", "first"]);
+    let textconv = fixture.path("textconv-ran");
+    let external = fixture.path("external-diff-ran");
+    git(
+        &project,
+        &[
+            "config",
+            "diff.planted.textconv",
+            &format!("sh -c 'touch {}; cat \"$0\"'", textconv.display()),
+        ],
+    );
+    git(
+        &project,
+        &[
+            "config",
+            "diff.planted.command",
+            &format!("sh -c 'touch {}'", external.display()),
+        ],
+    );
+    fs::write(project.join(".gitattributes"), "* diff=planted\n").unwrap();
+    fs::write(project.join("tracked.txt"), "changed by the agent\n").unwrap();
+    fixture
+        .projects
+        .register(goblins_core::projects::RegisterProject {
+            id: "drivers".into(),
+            name: "Drivers".into(),
+            cwd: project.clone(),
+        })
+        .await
+        .unwrap();
+
+    let changes = fixture.projects.changes("drivers").await;
+
+    assert!(changes.is_ok(), "{changes:?}");
+    assert!(!textconv.exists());
+    assert!(!external.exists());
 }
