@@ -1,12 +1,13 @@
 use crate::control::Control;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use goblins_core::{
+    archive::ArchiveError,
     housekeeping::HousekeepingError,
     retention::{Retention, RetentionChange, RetentionError},
     storage::StorageError,
@@ -19,6 +20,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/storage", get(storage))
         .route("/v2/storage/limit", post(set_limit))
         .route("/v2/storage/clear", post(clear))
+        .route("/v2/storage/archive/delete", post(delete_archive))
+        .route("/v2/storage/archive/{kind}/{id}", get(archived))
         .route(
             "/v2/storage/retention",
             get(retention).post(change_retention),
@@ -29,6 +32,13 @@ pub(crate) enum Failure {
     Storage(StorageError),
     Retention(RetentionError),
     Housekeeping(HousekeepingError),
+    Archive(ArchiveError),
+}
+
+impl From<ArchiveError> for Failure {
+    fn from(error: ArchiveError) -> Self {
+        Self::Archive(error)
+    }
 }
 
 impl From<HousekeepingError> for Failure {
@@ -69,7 +79,10 @@ impl IntoResponse for Failure {
             Failure::Housekeeping(HousekeepingError::Invalid(_)) => {
                 (StatusCode::BAD_REQUEST, self.message())
             }
-            Failure::Storage(_) | Failure::Housekeeping(_) => {
+            Failure::Archive(ArchiveError::Invalid(_)) => (StatusCode::BAD_REQUEST, self.message()),
+            Failure::Archive(ArchiveError::NotFound(_)) => (StatusCode::NOT_FOUND, self.message()),
+            Failure::Archive(ArchiveError::Conflict(_)) => (StatusCode::CONFLICT, self.message()),
+            Failure::Storage(_) | Failure::Housekeeping(_) | Failure::Archive(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, self.message())
             }
         };
@@ -83,6 +96,7 @@ impl Failure {
             Failure::Storage(error) => error.to_string(),
             Failure::Retention(error) => error.to_string(),
             Failure::Housekeeping(error) => error.to_string(),
+            Failure::Archive(error) => error.to_string(),
         }
     }
 }
@@ -127,6 +141,38 @@ async fn clear(State(control): State<Control>, Json(clear): Json<Clear>) -> Repl
     control.app.housekeeping.clear(&clear.operation_id).await?;
     control.app.storage.measure_soon();
     report(&control).await
+}
+
+async fn archived(
+    State(control): State<Control>,
+    Path((kind, id)): Path<(String, String)>,
+) -> Reply {
+    let archived = control.app.housekeeping.archive().read(&kind, &id).await?;
+    Ok(Json(json!(archived)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteArchive {
+    operation_id: String,
+    through_month: String,
+}
+
+async fn delete_archive(
+    State(control): State<Control>,
+    Json(request): Json<DeleteArchive>,
+) -> Reply {
+    let deleted = control
+        .app
+        .housekeeping
+        .archive()
+        .delete(
+            &request.operation_id,
+            &request.through_month,
+            goblins_core::state::now_ms(),
+        )
+        .await?;
+    Ok(Json(json!(deleted)))
 }
 
 async fn retention(State(control): State<Control>) -> Reply {

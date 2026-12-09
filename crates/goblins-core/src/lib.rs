@@ -1,6 +1,7 @@
 //! Goblins owns orchestration; Herdr owns persistent terminal sessions.
 
 pub mod agents;
+pub mod archive;
 pub mod away;
 mod ceo_playbook;
 pub mod ceo_wake;

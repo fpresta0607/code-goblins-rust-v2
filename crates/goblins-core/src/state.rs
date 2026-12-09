@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 33] = [
+const SCHEMAS: [&Schema; 34] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -103,6 +103,7 @@ const SCHEMAS: [&Schema; 33] = [
     &crate::retention::SCHEMA,
     &crate::storage::SCHEMA,
     &crate::housekeeping::SCHEMA,
+    &crate::archive::SCHEMA,
 ];
 
 pub type Result<T> = std::result::Result<T, StateError>;
@@ -594,6 +595,7 @@ mod tests {
     #[test]
     fn every_table_the_engine_creates_comes_from_a_registered_migration() {
         let in_migrations: usize = every_schema()
+            .chain(std::iter::once(&crate::archive::MONTH_SCHEMA))
             .flat_map(|schema| schema.migrations)
             .map(|sql| tables_created(sql))
             .sum();

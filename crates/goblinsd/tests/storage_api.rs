@@ -335,3 +335,87 @@ async fn a_pass_clears_a_day_old_leftover_and_keeps_a_fresh_one() {
     let trash = state.join(".trash");
     assert!(!trash.exists() || fs::read_dir(&trash).unwrap().next().is_none());
 }
+
+const SETTLED_IN_JANUARY_2025: i64 = 1_735_689_600_000;
+
+fn settle_a_quest(state: &std::path::Path, id: &str) {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let stored = json!({"record": {
+        "project_id": "shop",
+        "state": "ready",
+        "cleanup": "removed",
+        "updated_at_ms": SETTLED_IN_JANUARY_2025,
+        "steps": [],
+    }});
+    db.execute(
+        "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+        rusqlite::params![id, stored.to_string()],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_archived_quest_reads_back_and_its_month_goes_only_on_the_owners_press() {
+    let fixture = Fixture::new().await;
+    settle_a_quest(&fixture.root.path().join("state"), "quest-old");
+    let archive = fixture.application.housekeeping.archive();
+    let mut cursor = None;
+    loop {
+        match archive.step(cursor.clone(), now_ms()).await.unwrap() {
+            goblins_core::archive::Step::Finished => break,
+            goblins_core::archive::Step::Examined(next) => cursor = Some(next),
+            goblins_core::archive::Step::Working => {}
+            goblins_core::archive::Step::Held { why, .. } => panic!("{why}"),
+        }
+    }
+
+    let (read, archived) = fixture
+        .call("GET", "/v2/storage/archive/task/quest-old", None)
+        .await;
+    let (missing, _) = fixture
+        .call("GET", "/v2/storage/archive/task/quest-never", None)
+        .await;
+    let (current, refused_current) = fixture
+        .call(
+            "POST",
+            "/v2/storage/archive/delete",
+            Some(json!({"operation_id": "forget-now", "through_month": "2999-01"})),
+        )
+        .await;
+    let (malformed, _) = fixture
+        .call(
+            "POST",
+            "/v2/storage/archive/delete",
+            Some(json!({"operation_id": "forget-bad", "through_month": "2025-13"})),
+        )
+        .await;
+    let (deleted, months) = fixture
+        .call(
+            "POST",
+            "/v2/storage/archive/delete",
+            Some(json!({"operation_id": "forget-2025-01", "through_month": "2025-01"})),
+        )
+        .await;
+    let (gone, _) = fixture
+        .call("GET", "/v2/storage/archive/task/quest-old", None)
+        .await;
+
+    assert_eq!(read, StatusCode::OK, "{archived}");
+    assert_eq!(archived["record"]["state"], "ready");
+    assert_eq!(archived["archived"]["month"], "2025-01");
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert_eq!(current, StatusCode::BAD_REQUEST, "{refused_current}");
+    assert_eq!(malformed, StatusCode::BAD_REQUEST);
+    assert_eq!(deleted, StatusCode::OK, "{months}");
+    assert_eq!(months["months"], json!(["2025-01"]));
+    assert_eq!(months["units"], 1);
+    assert_eq!(gone, StatusCode::NOT_FOUND);
+    assert!(
+        !fixture
+            .root
+            .path()
+            .join("state/archive/2025-01.sqlite3")
+            .exists()
+    );
+}

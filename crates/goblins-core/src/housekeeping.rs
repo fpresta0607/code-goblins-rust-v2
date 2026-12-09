@@ -1,4 +1,5 @@
 use crate::{
+    archive::{Archive, Step},
     projects::{ProjectService, validate_id},
     redis_cache::Redis,
     retention::{self, DAY_MS, Facts, Policy, RetentionError},
@@ -53,15 +54,17 @@ pub enum Phase {
     Leftovers,
     AgentVersions,
     Worktrees,
+    Archive,
     Redis,
 }
 
 impl Phase {
-    const ALL: [Phase; 5] = [
+    const ALL: [Phase; 6] = [
         Phase::Idle,
         Phase::Leftovers,
         Phase::AgentVersions,
         Phase::Worktrees,
+        Phase::Archive,
         Phase::Redis,
     ];
 
@@ -71,6 +74,7 @@ impl Phase {
             Phase::Leftovers => "leftovers",
             Phase::AgentVersions => "agent_versions",
             Phase::Worktrees => "worktrees",
+            Phase::Archive => "archive",
             Phase::Redis => "redis",
         }
     }
@@ -84,7 +88,8 @@ impl Phase {
             Phase::Idle => Phase::Leftovers,
             Phase::Leftovers => Phase::AgentVersions,
             Phase::AgentVersions => Phase::Worktrees,
-            Phase::Worktrees => Phase::Redis,
+            Phase::Worktrees => Phase::Archive,
+            Phase::Archive => Phase::Redis,
             Phase::Redis => Phase::Idle,
         }
     }
@@ -94,7 +99,7 @@ impl Phase {
             Phase::Leftovers => Some(UnitKind::Leftovers),
             Phase::AgentVersions => Some(UnitKind::AgentVersions),
             Phase::Worktrees => Some(UnitKind::Worktrees),
-            Phase::Idle | Phase::Redis => None,
+            Phase::Idle | Phase::Archive | Phase::Redis => None,
         }
     }
 }
@@ -153,6 +158,9 @@ pub enum Action {
     },
     Recheck,
     NextPhase,
+    Archive {
+        cursor: Option<String>,
+    },
     Redis {
         cursor: Option<String>,
     },
@@ -164,12 +172,20 @@ pub enum Outcome {
     More,
     Refused(String),
     Cursor(String),
+    Held {
+        unit: String,
+        why: String,
+        cursor: Option<String>,
+    },
 }
 
 pub fn next(state: &State, observed: &Observed, policy: &Policy, now_ms: i64) -> Action {
     match (state.phase, state.phase.kind()) {
         (Phase::Idle, _) if now_ms >= state.next_due_ms => Action::Begin,
         (Phase::Idle, _) => Action::Wait,
+        (Phase::Archive, _) => Action::Archive {
+            cursor: state.cursor.clone(),
+        },
         (Phase::Redis, _) if observed.is_redis_configured => Action::Redis {
             cursor: state.cursor.clone(),
         },
@@ -241,6 +257,18 @@ pub fn apply(state: &State, action: &Action, outcome: &Outcome, now_ms: i64) -> 
             after.unit = None;
             after.cursor = Some(cursor.clone());
         }
+        Action::Archive { .. } => match outcome {
+            Outcome::Cursor(cursor)
+            | Outcome::Held {
+                cursor: Some(cursor),
+                ..
+            } => after.cursor = Some(cursor.clone()),
+            Outcome::More | Outcome::Held { cursor: None, .. } => {}
+            Outcome::Done | Outcome::Refused(_) => {
+                after.phase = state.phase.after();
+                after.cursor = None;
+            }
+        },
         Action::Redis { .. } => match outcome {
             Outcome::Cursor(cursor) => after.cursor = Some(cursor.clone()),
             _ => finish_pass(&mut after),
@@ -614,6 +642,7 @@ pub struct Housekeeping {
     root: PathBuf,
     projects: Arc<ProjectService>,
     tasks: Arc<TaskService>,
+    archive: Archive,
     redis: Option<Redis>,
 }
 
@@ -625,12 +654,17 @@ impl Housekeeping {
         tasks: Arc<TaskService>,
     ) -> Self {
         Self {
+            archive: Archive::new(store.clone(), root),
             store,
             root: root.to_path_buf(),
             projects,
             tasks,
             redis: Redis::configured(),
         }
+    }
+
+    pub fn archive(&self) -> &Archive {
+        &self.archive
     }
 
     pub async fn clear(&self, operation_id: &str) -> Result<(), HousekeepingError> {
@@ -714,6 +748,13 @@ impl Housekeeping {
                 let trashed = format!("{TRASH}/{}", trash_name(unit));
                 refused_on_error(tokio::task::spawn_blocking(move || purge(&root, &trashed)).await?)
             }
+            Action::Archive { cursor } => match self.archive.step(cursor.clone(), now_ms).await {
+                Ok(Step::Working) => Outcome::More,
+                Ok(Step::Examined(cursor)) => Outcome::Cursor(cursor),
+                Ok(Step::Held { cursor, unit, why }) => Outcome::Held { unit, why, cursor },
+                Ok(Step::Finished) => Outcome::Done,
+                Err(error) => Outcome::Refused(error.to_string()),
+            },
             Action::Redis { cursor } => match &self.redis {
                 Some(redis) => match redis.expire_strays(cursor.as_deref()).await {
                     Ok(Some(next)) => Outcome::Cursor(next),
@@ -846,6 +887,9 @@ fn record(
         }
         (Action::Purge { unit }, Outcome::Refused(why), Some(kind)) => {
             log(db, unit, kind.name(), "held", why, None, now_ms)
+        }
+        (Action::Archive { .. }, Outcome::Held { unit, why, .. }, _) => {
+            log(db, unit, "tasks", "held", why, None, now_ms)
         }
         (
             Action::Remove {
