@@ -365,6 +365,62 @@ async fn starter_agents_are_offered_not_seeded_and_a_missing_program_is_not_read
     ));
 }
 
+#[test]
+fn each_provider_key_signs_in_exactly_its_pinned_registry_agents_through_catalog_variables() {
+    let reads: BTreeMap<String, BTreeSet<String>> =
+        serde_json::from_str(include_str!("../catalog/agent-variables.json")).unwrap();
+    let providers: BTreeMap<String, goblins_core::environment::Provider> =
+        serde_json::from_str(include_str!("../catalog/providers.json")).unwrap();
+    let registry: BTreeSet<String> = seeded_agents()
+        .unwrap()
+        .into_iter()
+        .map(|agent| agent.id)
+        .collect();
+    let signed_in_by: BTreeMap<&str, BTreeSet<&str>> = providers
+        .iter()
+        .map(|(id, provider)| {
+            let agents = reads
+                .iter()
+                .filter(|(_, names)| provider.variables.iter().any(|name| names.contains(name)))
+                .map(|(agent, _)| agent.as_str())
+                .collect();
+            (id.as_str(), agents)
+        })
+        .collect();
+    let pinned: BTreeMap<&str, BTreeSet<&str>> = [
+        ("alibaba", vec!["opencode"]),
+        ("anthropic", vec!["claude-acp", "opencode", "pi-acp"]),
+        ("deepseek", vec!["opencode", "pi-acp"]),
+        ("google", vec!["gemini", "opencode", "pi-acp"]),
+        ("groq", vec!["opencode", "pi-acp"]),
+        ("mistral", vec!["opencode", "pi-acp"]),
+        ("moonshotai", vec!["opencode", "pi-acp"]),
+        ("openai", vec!["codex-acp", "opencode", "pi-acp"]),
+        ("openrouter", vec!["opencode", "pi-acp"]),
+        ("xai", vec!["opencode", "pi-acp"]),
+        ("zai", vec!["opencode"]),
+    ]
+    .into_iter()
+    .map(|(provider, agents)| (provider, agents.into_iter().collect()))
+    .collect();
+
+    for (agent, names) in &reads {
+        assert!(
+            registry.contains(agent),
+            "{agent} is not in the registry seed"
+        );
+        for name in names {
+            assert!(
+                providers
+                    .values()
+                    .any(|provider| provider.variables.contains(name)),
+                "{agent} reads {name}, which no catalog provider sets"
+            );
+        }
+    }
+    assert_eq!(signed_in_by, pinned);
+}
+
 #[tokio::test]
 async fn an_acp_program_is_never_looked_up_on_path() {
     let fixture = Fixture::new().await;
