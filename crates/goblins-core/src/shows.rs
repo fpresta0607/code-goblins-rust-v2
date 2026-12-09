@@ -132,17 +132,21 @@ const PLAN_NOT_SHOWN: &str = "This goblin's plan could not be shown";
 const NOT_A_PICTURE: &str =
     "the agent sent a picture that is not a PNG or JPEG of a size the screen can show";
 pub const MADE_ROOM: &str = "this picture made room for newer ones and is no longer kept";
-const ROOM_ORDER: &str = "SELECT p.sha256,p.size FROM show_pictures_v1 p
-    WHERE p.project_id=?1 AND (?2 IS NULL OR p.chat_id=?2)
-      AND p.sha256 NOT IN (SELECT value FROM json_each(?3))
-    ORDER BY CASE
+const NEXT_TO_GO: &str = "WITH holders AS (
+        SELECT chat_id,SUM(size)+CASE WHEN chat_id=?2 THEN ?3 ELSE 0 END AS held
+        FROM show_pictures_v1 WHERE project_id=?1 GROUP BY chat_id)
+    SELECT p.sha256 FROM show_pictures_v1 p JOIN holders h ON h.chat_id=p.chat_id
+    WHERE p.project_id=?1 AND (?5 IS NULL OR p.chat_id=?5)
+      AND p.sha256 NOT IN (SELECT value FROM json_each(?4))
+    ORDER BY p.chat_id<>'',h.held DESC,p.chat_id,CASE
         WHEN EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
             WHERE u.sha256=p.sha256 AND u.project_id=p.project_id
               AND s.withheld_in IS NOT NULL AND s.presented_as IS NULL) THEN 2
         WHEN EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
             WHERE u.sha256=p.sha256 AND u.project_id=p.project_id AND s.in_chat=1) THEN 1
         ELSE 0 END,
-      p.created_at_ms,p.rowid";
+      p.created_at_ms,p.rowid
+    LIMIT 1";
 const MAX_EXPLAIN_TITLE: usize = 80;
 const MAX_EXPLAIN_BODY: usize = 600;
 const MAX_STEPS: u32 = 24;
@@ -1060,20 +1064,27 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-const FORMAT_CHARACTERS: [(char, char); 21] = [
+const INVISIBLE_CHARACTERS: [(char, char); 29] = [
     ('\u{ad}', '\u{ad}'),
+    ('\u{34f}', '\u{34f}'),
     ('\u{600}', '\u{605}'),
     ('\u{61c}', '\u{61c}'),
     ('\u{6dd}', '\u{6dd}'),
     ('\u{70f}', '\u{70f}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{17b4}', '\u{17b5}'),
     ('\u{890}', '\u{891}'),
     ('\u{8e2}', '\u{8e2}'),
-    ('\u{180e}', '\u{180e}'),
+    ('\u{180b}', '\u{180e}'),
     ('\u{200b}', '\u{200f}'),
     ('\u{202a}', '\u{202e}'),
     ('\u{2060}', '\u{2064}'),
     ('\u{2066}', '\u{206f}'),
+    ('\u{2800}', '\u{2800}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0f}'),
     ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
     ('\u{fff9}', '\u{fffb}'),
     ('\u{110bd}', '\u{110bd}'),
     ('\u{110cd}', '\u{110cd}'),
@@ -1082,12 +1093,13 @@ const FORMAT_CHARACTERS: [(char, char); 21] = [
     ('\u{1d173}', '\u{1d17a}'),
     ('\u{e0001}', '\u{e0001}'),
     ('\u{e0020}', '\u{e007f}'),
+    ('\u{e0100}', '\u{e01ef}'),
 ];
 
 pub(crate) fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(character, '\u{2028}' | '\u{2029}')
-        || FORMAT_CHARACTERS
+        || INVISIBLE_CHARACTERS
             .iter()
             .any(|(first, last)| (*first..=*last).contains(&character))
 }
@@ -1411,7 +1423,7 @@ fn goblin_bytes(db: &Connection, chat_id: &str) -> StateResult<i64> {
 
 fn bytes_full(goblin: &str, used: i64) -> String {
     format!(
-        "{goblin}'s shows already take {used} bytes, and one goblin's shows take at most {} bytes until its chat is archived",
+        "{goblin}'s shows already take {used} bytes of the {} one goblin's shows may take, so no more of its shows are kept",
         POLICY.goblin_show_bytes
     )
 }
@@ -1478,30 +1490,13 @@ fn keep_picture(
         return Ok(Ok(()));
     }
     let size = picture.bytes.len() as i64;
-    let held_by_chat: i64 = db.query_row(
-        "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1 AND chat_id=?2",
-        params![project_id, chat_id],
-        |row| row.get(0),
-    )?;
-    let share = held_by_chat + size - POLICY.chat_picture_bytes;
-    if !make_room(db, project_id, Some(chat_id), together, share)? {
+    if !make_room(db, project_id, chat_id, size, together, Room::Share)? {
         return Ok(Err(format!(
             "{goblin}'s pictures fill its share of {} bytes of this project's show pictures, and none can make room for this one",
             POLICY.chat_picture_bytes
         )));
     }
-    let held: i64 = db.query_row(
-        "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1",
-        [project_id],
-        |row| row.get(0),
-    )?;
-    if !make_room(
-        db,
-        project_id,
-        None,
-        together,
-        held + size - POLICY.project_picture_bytes,
-    )? {
+    if !make_room(db, project_id, chat_id, size, together, Room::Pool)? {
         return Ok(Err(format!(
             "this project's show pictures fill their {} bytes, and none can make room for this one",
             POLICY.project_picture_bytes
@@ -1524,33 +1519,48 @@ fn keep_picture(
     Ok(Ok(()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Share,
+    Pool,
+}
+
 fn make_room(
     db: &Connection,
     project_id: &str,
-    chat_id: Option<&str>,
+    chat_id: &str,
+    size: i64,
     together: &str,
-    mut excess: i64,
+    room: Room,
 ) -> StateResult<bool> {
-    if excess <= 0 {
-        return Ok(true);
-    }
-    let candidates = db
-        .prepare(ROOM_ORDER)?
-        .query_map(params![project_id, chat_id, together], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (sha256, size) in candidates {
-        if excess <= 0 {
-            break;
+    let (limit, only) = match room {
+        Room::Share => (POLICY.chat_picture_bytes, Some(chat_id)),
+        Room::Pool => (POLICY.project_picture_bytes, None),
+    };
+    loop {
+        let held: i64 = db.query_row(
+            "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1 AND (?2 IS NULL OR chat_id=?2)",
+            params![project_id, only],
+            |row| row.get(0),
+        )?;
+        if held + size <= limit {
+            return Ok(true);
         }
+        let next: Option<String> = db
+            .query_row(
+                NEXT_TO_GO,
+                params![project_id, chat_id, size, together, only],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(sha256) = next else {
+            return Ok(false);
+        };
         db.execute(
             "DELETE FROM show_pictures_v1 WHERE sha256=?1 AND project_id=?2",
             params![sha256, project_id],
         )?;
-        excess -= size;
     }
-    Ok(excess <= 0)
 }
 
 fn store_show(
@@ -1638,8 +1648,9 @@ fn record(
         let used = goblin_bytes(tx, &new.chat_id)?;
         if used + body.len() as i64 > POLICY.goblin_show_bytes {
             return Ok(Err(format!(
-                "{}; this show of {} bytes does not fit",
-                bytes_full(&goblin.name, used),
+                "{}'s shows already take {used} bytes of the {} one goblin's shows may take, and this show of {} bytes does not fit",
+                goblin.name,
+                POLICY.goblin_show_bytes,
                 body.len()
             )));
         }
@@ -1893,6 +1904,46 @@ mod tests {
 
             assert_eq!(visible_text, shown, "{text:?}");
             assert!(!visible_text.chars().any(is_hidden), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn invisible_fillers_and_variation_selectors_are_hidden_at_both_ends_of_each_range() {
+        for (first, last) in [
+            ('\u{fe00}', '\u{fe0f}'),
+            ('\u{e0100}', '\u{e01ef}'),
+            ('\u{34f}', '\u{34f}'),
+            ('\u{180b}', '\u{180d}'),
+            ('\u{115f}', '\u{1160}'),
+            ('\u{3164}', '\u{3164}'),
+            ('\u{ffa0}', '\u{ffa0}'),
+            ('\u{2800}', '\u{2800}'),
+            ('\u{17b4}', '\u{17b5}'),
+        ] {
+            for character in [first, last] {
+                assert!(is_hidden(character), "{:X}", character as u32);
+            }
+        }
+        for neighbour in [
+            '\u{fdff}',
+            '\u{fe10}',
+            '\u{e00ff}',
+            '\u{e01f0}',
+            '\u{34e}',
+            '\u{350}',
+            '\u{180a}',
+            '\u{115e}',
+            '\u{1161}',
+            '\u{3163}',
+            '\u{3165}',
+            '\u{ff9f}',
+            '\u{ffa1}',
+            '\u{27ff}',
+            '\u{2801}',
+            '\u{17b3}',
+            '\u{17b6}',
+        ] {
+            assert!(!is_hidden(neighbour), "{:X}", neighbour as u32);
         }
     }
 
