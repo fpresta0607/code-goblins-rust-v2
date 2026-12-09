@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "../client.ts";
-import { loadableFor, loadableFromError, mapLoadable, ready } from "./loadable.ts";
+import { failureWithStatus, loadableFor, loadableFromError, mapLoadable, ready } from "./loadable.ts";
 
 for (const status of [404, 405, 501]) {
   test(`a ${status} answer means the engine does not serve the data yet`, () => {
@@ -32,3 +32,16 @@ test("data read for one key is never shown for another, so a reader cannot act o
   assert.deepEqual(loadableFor(unavailable, "checks:remember-me"), { status: "unavailable" });
   assert.deepEqual(loadableFor({ key: "plans", state: ready([1]) }, "plans"), ready([1]));
 });
+
+const STATUS_CASES: readonly (readonly [string, unknown, string])[] = [
+  ["an empty answer keeps the status it already names", new ApiError("Request failed (404).", 404), "Request failed (404)."],
+  ["the engine's words gain its status", new ApiError("no such route", 404), "no such route (404)"],
+  ["a method the engine does not take", new ApiError("method not allowed", 405), "method not allowed (405)"],
+  ["a failure with no status keeps its words", new Error("Failed to fetch"), "Failed to fetch"],
+];
+
+for (const [name, error, expected] of STATUS_CASES) {
+  test(`a failure reads with its status: ${name}`, () => {
+    assert.equal(failureWithStatus(error), expected);
+  });
+}

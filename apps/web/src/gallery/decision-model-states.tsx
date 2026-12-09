@@ -30,6 +30,9 @@ export function DecisionModelStates() {
           actions={IDLE_ACTIONS}
         />
       </StateTile>
+      <StateTile icon="settings" name="Settings" detail="route gone after a read">
+        <DecisionModelSection model={ready(DECISION_MODEL)} decisions={ready(DECISIONS)} isBusy={false} failure={null} staleError="Request failed (404)." timeZone={GALLERY_TIME_ZONE} actions={IDLE_ACTIONS} />
+      </StateTile>
       <StateTile icon="settings" name="Settings" detail="decision model unreadable">
         <DecisionModelSection
           model={{ status: "error", message: "The controller returned a decision model this screen does not understand." }}

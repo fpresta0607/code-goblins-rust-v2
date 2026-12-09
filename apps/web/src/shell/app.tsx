@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient } from "../decision-model-api";
 import { createOperationIntents } from "../operation-intents";
@@ -57,8 +57,9 @@ export function ShellApp() {
   const [decisionModelClient] = useState(() => createDecisionModelClient(token));
   const [decisionModelVersion, setDecisionModelVersion] = useState(0);
   const invalidateDecisionModel = useCallback(() => setDecisionModelVersion((version) => version + 1), []);
+  const decisionModelServed = useRef(false);
   const decisionModel = useMemo(
-    () => ({ client: decisionModelClient, version: decisionModelVersion, invalidate: invalidateDecisionModel }),
+    () => ({ client: decisionModelClient, version: decisionModelVersion, invalidate: invalidateDecisionModel, wasServed: decisionModelServed }),
     [decisionModelClient, decisionModelVersion, invalidateDecisionModel],
   );
   const data = useShellData(api, showsClient);

@@ -4,7 +4,7 @@ import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, ty
 import type { OperationIntents } from "./operation-intents";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
-import { loadableFromError } from "./ui/loadable";
+import { failureWithStatus, loadableFromError } from "./ui/loadable";
 import { errorMessage, usePolled } from "./use-polled";
 import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
 
@@ -29,12 +29,13 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const modelProposals = usePolled(async (signal): Promise<readonly ModelProposal[]> => {
     try {
       const cards = await decisionModel.client.cards(signal);
+      decisionModel.wasServed.current = true;
       if (cards.length === 0) return NO_MODEL_PROPOSALS;
       const model = await decisionModel.client.settings(signal);
       return cards.map((card) => ({ card, model }));
     } catch (error) {
-      if (loadableFromError(error).status === "unavailable") return NO_MODEL_PROPOSALS;
-      throw error;
+      if (loadableFromError(error).status === "unavailable" && !decisionModel.wasServed.current) return NO_MODEL_PROPOSALS;
+      throw new Error(failureWithStatus(error));
     }
   }, POLL_INTERVAL_MS);
   useReloadWhenChanged(String(decisionModel.version), modelProposals.refresh);

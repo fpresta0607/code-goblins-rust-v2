@@ -20,6 +20,12 @@ export function loadableFromError(error: unknown): { status: "unavailable" } | {
   return { status: "error", message: failureMessage(error) };
 }
 
+export function failureWithStatus(error: unknown): string {
+  const message = failureMessage(error);
+  if (!(error instanceof ApiError) || message.includes(`(${error.status})`)) return message;
+  return `${message} (${error.status})`;
+}
+
 export type KeyedLoadable<Data> = { key: string; state: Loadable<Data> };
 
 export function loadableFor<Data>(loaded: KeyedLoadable<Data>, key: string): Loadable<Data> {

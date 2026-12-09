@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { DecisionModel } from "../decision-model-api";
 import { grantedIds, settingsChange } from "../ui/decision-model-rules";
-import { loadableFromError, ready, type Loadable } from "../ui/loadable";
+import { failureWithStatus, loadableFromError, ready, type Loadable } from "../ui/loadable";
 import type { DecisionModelSectionProps } from "../ui/settings/decision-model-section";
 import { useLoadable } from "../ui/use-loadable";
 import { POLL_INTERVAL_MS } from "../use-decisions";
@@ -13,14 +13,16 @@ import { useReloadWhenChanged } from "./use-reload-when-changed";
 const LAST_DECISIONS = 5;
 
 export function useDecisionModelSettings(): DecisionModelSectionProps {
-  const { client, version, invalidate } = useShell().decisionModel;
+  const { client, version, invalidate, wasServed } = useShell().decisionModel;
   const polled = usePolled(async (signal): Promise<Loadable<DecisionModel>> => {
     try {
-      return ready(await client.settings(signal));
+      const settings = await client.settings(signal);
+      wasServed.current = true;
+      return ready(settings);
     } catch (error) {
       const unserved = loadableFromError(error);
-      if (unserved.status === "unavailable") return unserved;
-      throw error;
+      if (unserved.status === "unavailable" && !wasServed.current) return unserved;
+      throw new Error(failureWithStatus(error));
     }
   }, POLL_INTERVAL_MS);
   const { refresh } = polled;

@@ -344,6 +344,23 @@ try {
   await expect(section.getByText("No decisions yet", { exact: true })).toBeVisible();
   await review("decision-model-unpriced", '[data-feature="settings"]', section, openSettings);
 
+  const servedModel = fixture.decisionModel;
+  fixture.decisionModel = null;
+  await expect(section.getByRole("alert"), "a route that goes away after it was read is an error with the engine's status").toContainText("404");
+  await expect(sectionButton("Turn off decision model"), "and Turn off stays in view with it").toBeVisible();
+  await expect(section.getByRole("alert").getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await openCommandCenter();
+  await expect(commandCenter.getByRole("alert").filter({ hasText: "(404)" }), "the cards say so too").toBeVisible();
+  await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(commandCenter).toHaveCount(0);
+  await reopenSettings();
+  await expect(section.getByRole("alert"), "a section opened again in the same session says the route went away").toContainText("404");
+  await review("decision-model-gone", '[data-feature="settings"]', section.getByRole("alert"), openSettings);
+  fixture.decisionModel = servedModel;
+  await section.getByRole("alert").getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(section.getByRole("alert"), "and Retry reads it again").toHaveCount(0);
+  await expect(sectionButton("Turn off decision model")).toBeVisible();
+
   settingsOf().projects[1] = { ...settingsOf().projects[1], name: MARKUP };
   await reopenSettings();
   await expect(project(LEDGER.name)).toHaveCount(0);
