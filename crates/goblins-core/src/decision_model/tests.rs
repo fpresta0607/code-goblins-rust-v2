@@ -2089,3 +2089,87 @@ async fn a_brief_holding_a_credential_shape_is_not_sent() {
     assert_eq!(plain.class, Some(TaskClass::Build));
     assert_eq!(server.seen().len(), 1);
 }
+
+#[tokio::test]
+async fn eight_stale_cards_do_not_block_a_new_proposal() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+    for cap in 0..8 {
+        fixture
+            .service
+            .propose_card(CardChanges {
+                model_id: None,
+                daily_cap: Some(20 + cap),
+                project_ids: vec![],
+            })
+            .await
+            .unwrap();
+    }
+    fixture.service.set_ceiling(None).await.unwrap();
+
+    let fresh = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(99),
+            project_ids: vec![],
+        })
+        .await
+        .unwrap();
+    let shown = fixture.service.cards().await.unwrap();
+
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].id, fresh.id);
+}
+
+#[tokio::test]
+async fn housekeeping_prunes_old_cards_switches_scores_and_not_asked_calls() {
+    let fixture = fixture("https://p.example.test/v1").await;
+
+    fixture
+        .store
+        .call(|db, clock| {
+            let now = clock.now_ms();
+            let old = now - KEEP_CALLS_MS - 1;
+            db.execute(
+                "INSERT INTO decision_cards_v1(id,created_at_ms,settings_revision,digest,text,changes,state,settled_at_ms)
+                 VALUES('old-card',?1,1,'d','t','{\"project_ids\":[]}','declined',?1),
+                       ('new-card',?2,1,'d','t','{\"project_ids\":[]}','declined',?2)",
+                params![old, now],
+            )?;
+            db.execute(
+                "INSERT INTO decision_switches_v1(chat_id,turn_id,at_ms) VALUES('ceo','old-switch',?1),('ceo','new-switch',?2)",
+                params![old, now],
+            )?;
+            db.execute(
+                "INSERT INTO decision_scores_v1(use,model_id,input_sha256,item,outcome,counted_micros,ms,at_ms)
+                 VALUES('kind','cheap','a','old-score','failed',0,0,?1),('kind','cheap','b','new-score','failed',0,0,?2)",
+                params![old, now],
+            )?;
+            db.execute(
+                "INSERT INTO decision_calls_v1(use,item,project_id,input_sha256,started_at_ms,finished_at_ms,outcome,reason_code)
+                 VALUES('kind','old-call','atlas','a',?1,?1,'not_asked','off'),('kind','new-call','atlas','b',?2,?2,'not_asked','off')",
+                params![old, now],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    fixture.service.housekeep().await.unwrap();
+    let kept: Vec<String> = fixture
+        .store
+        .call(|db, _| {
+            Ok(db
+                .prepare(
+                    "SELECT id FROM decision_cards_v1 UNION ALL SELECT turn_id FROM decision_switches_v1
+                     UNION ALL SELECT item FROM decision_scores_v1 UNION ALL SELECT item FROM decision_calls_v1",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(kept, ["new-card", "new-switch", "new-score", "new-call"]);
+}

@@ -1,4 +1,6 @@
-use super::{ChangedBy, DecisionService, Settings, read_ceiling, read_settings};
+use super::{
+    ChangedBy, DecisionService, EXPIRE_STALE_CARDS, Settings, read_ceiling, read_settings, stale,
+};
 use crate::{
     away::{AwayError, MAX_OWNER_WORDS_CHARS, Refusal, Switch, owners_newest_message, read_switch},
     projects::validate_id,
@@ -235,6 +237,11 @@ impl DecisionService {
                         "no card is raised while Away is on or its switch cannot be read".into(),
                     ));
                 }
+                if read_settings(&tx)?.revision != revision {
+                    return Err(stale(revision));
+                }
+                let now = clock.now_ms();
+                tx.execute(EXPIRE_STALE_CARDS, [now])?;
                 let pending: i64 = tx.query_row(
                     "SELECT count(*) FROM decision_cards_v1 WHERE state='pending'",
                     [],
@@ -245,7 +252,6 @@ impl DecisionService {
                         "the owner already has the most decision model cards waiting".into(),
                     ));
                 }
-                let now = clock.now_ms();
                 tx.execute(
                     "INSERT INTO decision_cards_v1(id,created_at_ms,settings_revision,digest,text,changes,state)
                      VALUES(?1,?2,?3,?4,?5,?6,'pending')",
@@ -269,7 +275,9 @@ impl DecisionService {
             .store
             .call(|db, _| {
                 let mut statement = db.prepare(
-                    "SELECT id,created_at_ms,digest,text,changes FROM decision_cards_v1 WHERE state='pending' ORDER BY created_at_ms,id",
+                    "SELECT id,created_at_ms,digest,text,changes FROM decision_cards_v1
+                     WHERE state='pending' AND settings_revision=(SELECT revision FROM decision_settings_v1 WHERE id=1)
+                     ORDER BY created_at_ms,id",
                 )?;
                 let rows = statement
                     .query_map([], |row| {

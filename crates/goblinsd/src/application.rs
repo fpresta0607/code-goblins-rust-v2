@@ -545,6 +545,7 @@ impl Application {
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            ("decision model", self.decision_model.housekeep().await),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {
