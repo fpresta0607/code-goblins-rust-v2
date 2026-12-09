@@ -389,22 +389,17 @@ async fn a_sandboxed_agent_cannot_plant_git_configuration_for_the_engine() {
     assert!(!marker.exists());
 }
 
-fn toolchain_store(owner_home: &Path) {
-    let home = PathBuf::from(std::env::var("HOME").unwrap());
-    let rustup = std::env::var("RUSTUP_HOME").map_or_else(|_| home.join(".rustup"), PathBuf::from);
-    let cargo = std::env::var("CARGO_HOME").map_or_else(|_| home.join(".cargo"), PathBuf::from);
-    fs::create_dir_all(owner_home.join(".cargo")).unwrap();
-    std::os::unix::fs::symlink(cargo.join("bin"), owner_home.join(".cargo/bin")).unwrap();
-    std::os::unix::fs::symlink(rustup, owner_home.join(".rustup")).unwrap();
-}
-
 #[tokio::test]
 async fn a_sandboxed_agent_builds_through_a_tool_store_and_never_sees_the_credentials_beside_it() {
-    let (fixture, _) = Fixture::installed("agent-ready").await;
-    let owner_home = fixture.path("owner-home");
-    toolchain_store(&owner_home);
+    let owner_home = PathBuf::from(std::env::var("HOME").unwrap());
+    let fixture = Fixture::build(|_| {}, None, Some(owner_home.clone())).await;
+    fixture.registry(json!([fixture.agent(
+        "fixture-agent",
+        "1.0.0",
+        "agent-ready"
+    )]));
+    fixture.install("fixture-agent").await.unwrap();
     let credentials = owner_home.join(".cargo/credentials.toml");
-    fs::write(&credentials, "stand-in").unwrap();
     let project = fixture.project();
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(

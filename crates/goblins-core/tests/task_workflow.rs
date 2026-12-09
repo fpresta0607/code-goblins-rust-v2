@@ -126,8 +126,13 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_owner_home(None).await
+    }
+
+    async fn with_owner_home(owner_home: Option<PathBuf>) -> Self {
         let executable = peer(); // Initialize the immutable executable before any fixture subprocess forks.
         let root = tempfile::tempdir().unwrap();
+        let owner_home = owner_home.unwrap_or_else(|| root.path().join("owner-home"));
         let source = root.path().join("source");
         fs::create_dir(&source).unwrap();
         git(&source, &["init", "--quiet"]);
@@ -193,11 +198,7 @@ impl Fixture {
         let chats = ChatService::open(
             sessions.clone(),
             "/bin/true".into(),
-            goblins_core::harness::Sandbox::start(
-                std::path::Path::new("bwrap"),
-                root.path().join("owner-home"),
-            )
-            .await,
+            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap"), owner_home).await,
         )
         .await
         .unwrap();
@@ -3300,14 +3301,8 @@ async fn a_gate_runs_in_the_sandbox_and_reaches_neither_the_state_folder_nor_out
 
 #[tokio::test]
 async fn a_gate_builds_through_a_tool_store() {
-    let fixture = Fixture::new().await;
     let home = PathBuf::from(std::env::var("HOME").unwrap());
-    let rustup = std::env::var("RUSTUP_HOME").map_or_else(|_| home.join(".rustup"), PathBuf::from);
-    let cargo = std::env::var("CARGO_HOME").map_or_else(|_| home.join(".cargo"), PathBuf::from);
-    let owner_home = fixture.root.path().join("owner-home");
-    fs::create_dir_all(owner_home.join(".cargo")).unwrap();
-    std::os::unix::fs::symlink(cargo.join("bin"), owner_home.join(".cargo/bin")).unwrap();
-    std::os::unix::fs::symlink(rustup, owner_home.join(".rustup")).unwrap();
+    let fixture = Fixture::with_owner_home(Some(home)).await;
     fs::create_dir(fixture.source.join("src")).unwrap();
     fs::write(
         fixture.source.join("Cargo.toml"),

@@ -368,7 +368,9 @@ Writable caches stay in the agent's own home, because `HOME` is that home: `~/.c
 `GET /v2/tool-stores` lists the effective stores with their source and whether they exist.
 `POST /v2/tool-stores` with `{"path": "<folder>"}` adds a folder of your own, or brings back a catalog store you removed, and `POST /v2/tool-stores/remove` with the same body removes one.
 Both need the instance token, no agent bridge tool can call them, and while Away mode is on they are refused as steps only you take.
-A folder is refused when it is your home or holds it, holds or lies inside the state folder, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`; a folder of your own named `bin` also goes on `PATH`.
+A tool store must lie inside your home, `/opt` or `/usr/local`, and is refused when it or the folder a link leads to is your home or holds it, lies in `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/var` or `/mnt`, is `/home`, holds or lies inside the state folder or a registered project, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`.
+There are at most 32 stores, each path at most 1024 bytes, and a folder of your own named `bin` also goes on `PATH`.
+At each launch a store's path is resolved once and the folder it then leads to is mounted at its own path, so a link changed afterwards cannot move the mount.
 A catalog store that a link has turned into such a folder makes every launch fail with that reason until you remove it.
 nvm, pyenv and fnm choose a version per shell: the sandbox keeps the engine's own `PATH` after the stores, so the Node or Python version the engine was started with is the one a goblin gets, and the uv binary itself, usually in `~/.local/bin`, is not a store.
 Toolchains under `/usr` and `/usr/local` work as before, and `/etc/alternatives` is mounted so that `cc` resolves.
