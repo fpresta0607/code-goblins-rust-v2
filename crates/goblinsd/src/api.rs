@@ -23,12 +23,12 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
-    gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
+    gates::{CommitRequest, MergeRequest, RunGate, SaveFile, ShipRequest},
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
-    projects::{RegisterProject, WriteContext},
+    projects::{AddNote, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -156,9 +156,16 @@ pub fn routes() -> Router<Control> {
             post(revoke_quick_connect_worker),
         )
         .route("/v2/projects/{id}/files", get(files))
-        .route("/v2/projects/{id}/file", get(file))
+        .route("/v2/projects/{id}/file", get(file).post(save_file))
+        .route("/v2/projects/{id}/permissions", get(project_permissions))
         .route("/v2/projects/{id}/image", get(project_image))
         .route("/v2/projects/{id}/changes", get(changes))
+        .route("/v2/projects/{id}/history", get(history))
+        .route("/v2/projects/{id}/history/{commit}", get(commit_diff))
+        .route(
+            "/v2/projects/{id}/notes",
+            get(project_notes).post(add_project_note),
+        )
         .route(
             "/v2/projects/{id}/repository-index",
             get(search_repository_index).post(refresh_repository_index),
@@ -999,6 +1006,46 @@ async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<
     Ok(Json(serde_json::to_value(
         c.app.projects.changes(&id).await?,
     )?))
+}
+async fn save_file(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<SaveFile>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"file": c.app.gates.save_file(&id, r).await?})))
+}
+async fn project_permissions(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"can_edit_files": c.app.gates.can_edit_files(&id).await?}),
+    ))
+}
+async fn history(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.history(&id).await?,
+    )?))
+}
+async fn commit_diff(
+    State(c): State<Control>,
+    Path((id, commit)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.commit_diff(&id, &commit).await?,
+    )?))
+}
+async fn project_notes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"notes": c.app.projects.notes(&id).await?})))
+}
+async fn add_project_note(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<AddNote>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"note": c.app.projects.add_note(&id, r).await?}),
+    ))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

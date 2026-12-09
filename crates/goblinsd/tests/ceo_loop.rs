@@ -1381,6 +1381,158 @@ async fn test_approve_refuses_stale_revision() {
     assert_eq!(approved["plan"]["title"], "Proposed work, split");
 }
 
+fn project_git(f: &Fixture, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(f.root.path().join("project"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn review_note(operation_id: &str, head: &str, text: &str) -> Value {
+    json!({"operation_id":operation_id,"path":"src/main.rs","line":3,"head":head,"text":text})
+}
+
+impl Fixture {
+    async fn add_note(&self, note: Value) -> (StatusCode, Value) {
+        self.call("POST", "/v2/projects/project/notes", Some(note))
+            .await
+    }
+
+    async fn notes(&self) -> Value {
+        self.call("GET", "/v2/projects/project/notes", None).await.1
+    }
+}
+
+#[tokio::test]
+async fn test_notes_list_only_current_head() {
+    let f = Fixture::new().await;
+    let first = project_git(&f, &["rev-parse", "HEAD"]);
+
+    let (status, added) = f
+        .add_note(review_note("note-1", &first, "Name this plainly."))
+        .await;
+    project_git(&f, &["commit", "-q", "--allow-empty", "-m", "next"]);
+    let second = project_git(&f, &["rev-parse", "HEAD"]);
+    let after_commit = f.notes().await;
+    let (_, again) = f
+        .add_note(review_note("note-2", &second, "Still unclear."))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let note = &added["note"];
+    let mut keys: Vec<&str> = note
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["created_at_ms", "head", "id", "line", "path", "text"]
+    );
+    assert_eq!(
+        (
+            &note["id"],
+            &note["path"],
+            &note["line"],
+            &note["head"],
+            &note["text"]
+        ),
+        (
+            &json!("note-1"),
+            &json!("src/main.rs"),
+            &json!(3),
+            &json!(first),
+            &json!("Name this plainly.")
+        )
+    );
+    assert_eq!(after_commit, json!({"notes":[]}));
+    assert_eq!(f.notes().await, json!({"notes":[again["note"].clone()]}));
+}
+
+#[tokio::test]
+async fn test_notes_refuse_unknown_project() {
+    let f = Fixture::new().await;
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+
+    let (listed, refused) = f.call("GET", "/v2/projects/missing/notes", None).await;
+    let (added, unknown) = f
+        .call(
+            "POST",
+            "/v2/projects/missing/notes",
+            Some(review_note("note-1", &head, "Here.")),
+        )
+        .await;
+    let mut zero_line = review_note("note-2", &head, "Here.");
+    zero_line["line"] = json!(0);
+    let (line, wrong_line) = f.add_note(zero_line).await;
+    let (long, too_long) = f
+        .add_note(review_note("note-3", &head, &"x".repeat(2049)))
+        .await;
+
+    assert_eq!(listed, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(added, StatusCode::BAD_REQUEST, "{unknown}");
+    assert_eq!(line, StatusCode::BAD_REQUEST, "{wrong_line}");
+    assert_eq!(long, StatusCode::BAD_REQUEST, "{too_long}");
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+}
+
+#[tokio::test]
+async fn test_note_refuses_moved_head() {
+    let f = Fixture::new().await;
+    let shown = project_git(&f, &["rev-parse", "HEAD"]);
+    project_git(&f, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+
+    let (status, refused) = f
+        .add_note(review_note("note-1", &shown, "Name this plainly."))
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+}
+
+#[tokio::test]
+async fn test_note_reaches_ceo_once() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+    let note = review_note("note-1", &head, "Name this plainly.");
+    let told = |wakes: Vec<String>| {
+        wakes
+            .iter()
+            .filter(|wake| wake.contains("\"Name this plainly.\""))
+            .count()
+    };
+
+    let (_, first) = f.add_note(note.clone()).await;
+    f.tick().await;
+    f.tick().await;
+    let after_note = f.wakes().await;
+    f.handle_wake().await;
+    let (_, repeated) = f.add_note(note).await;
+    f.tick().await;
+    f.tick().await;
+
+    assert_eq!(told(after_note.clone()), 1, "{after_note:?}");
+    assert!(
+        after_note
+            .iter()
+            .any(|wake| wake.contains("review note on \"src/main.rs\" line 3 in project project")),
+        "{after_note:?}"
+    );
+    assert_eq!(repeated, first);
+    assert_eq!(told(f.wakes().await), 1);
+}
+
 #[tokio::test]
 async fn test_decline_refuses_stale_revision() {
     let f = Fixture::new().await;

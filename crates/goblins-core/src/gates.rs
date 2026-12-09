@@ -3,7 +3,7 @@
 
 mod delivery;
 pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
-pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
+pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest, SaveFile};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "gates",
@@ -771,19 +771,25 @@ impl GateService {
             .await?;
         Ok(())
     }
-    async fn ensure_writers_idle(&self, cwd: &PathBuf, except: Option<&str>) -> Result<()> {
-        for session in self.sessions.list().await? {
-            if session.cwd == *cwd
+    async fn has_active_writer(&self, cwd: &PathBuf, except: Option<&str>) -> Result<bool> {
+        Ok(self.sessions.list().await?.iter().any(|session| {
+            session.cwd == *cwd
                 && Some(session.id.as_str()) != except
                 && (session.reservation_held
                     || ["queued", "running", "uncertain"].contains(&session.launch_state.as_str()))
-            {
-                bail!(
-                    "wait for project sessions to finish or use an isolated worktree before verification/shipping"
-                );
-            }
+        }))
+    }
+    async fn ensure_writers_idle(&self, cwd: &PathBuf, except: Option<&str>) -> Result<()> {
+        if self.has_active_writer(cwd, except).await? {
+            bail!(
+                "wait for project sessions to finish or use an isolated worktree before verification/shipping"
+            );
         }
         Ok(())
+    }
+    pub async fn can_edit_files(&self, project_id: &str) -> Result<bool> {
+        let project = self.projects.get(project_id).await?;
+        Ok(!self.has_active_writer(&project.cwd, None).await?)
     }
     async fn stored(&self, project_id: &str, id: &str) -> Result<Option<StoredGate>> {
         Ok(self

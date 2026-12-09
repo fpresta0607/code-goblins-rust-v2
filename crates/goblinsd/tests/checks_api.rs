@@ -1166,3 +1166,450 @@ async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_
         assert!(!worktree.path.exists(), "{removed}");
     }
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes))
+}
+
+impl Fixture {
+    fn project(&self) -> PathBuf {
+        self.root.path().join("project")
+    }
+
+    async fn save(
+        &self,
+        operation_id: &str,
+        path: &str,
+        expected: &str,
+        content: &str,
+    ) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            "/v2/projects/project/file",
+            Some(json!({"operation_id":operation_id,"path":path,"expected_sha256":expected,"content":content})),
+        )
+        .await
+    }
+
+    async fn passed_gate(&self, id: &str) -> Value {
+        let gate = self
+            .ok(
+                "POST",
+                "/v2/projects/project/gates",
+                json!({"id":id,"argv":["/bin/true"],"resources":small_resources()}),
+            )
+            .await["gate"]
+            .clone();
+        let session_id = gate["session_id"].as_str().unwrap().to_owned();
+        let mut address = None;
+        for _ in 0..20 {
+            self.tick().await;
+            if let Ok(session) = self.service.status(&session_id).await
+                && session.address.is_some()
+            {
+                address = session.address;
+                break;
+            }
+        }
+        self.exit_terminal(&address.expect("the gate never reached a fixture terminal"));
+        self.tick().await;
+        self.gate(id).await
+    }
+
+    async fn gate(&self, id: &str) -> Value {
+        self.call("GET", &format!("/v2/projects/project/gates/{id}"), None)
+            .await
+            .1["gate"]
+            .clone()
+    }
+
+    fn staged_saves(&self) -> Vec<String> {
+        fs::read_dir(self.project())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".goblins-save-"))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn test_file_save_writes_and_makes_gate_stale() {
+    let f = Fixture::new().await;
+    let file = f.project().join("notes.txt");
+    fs::write(&file, "TODO first\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(f.passed_gate("before-save").await["status"], "passed");
+
+    let (status, saved) = f
+        .save(
+            "save-1",
+            "notes.txt",
+            &sha256_hex(b"TODO first\n"),
+            "TODO second\n",
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({"file":{"path":"notes.txt","content":"TODO second\n","sha256":sha256_hex(b"TODO second\n")}})
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "TODO second\n");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(f.gate("before-save").await["status"], "stale");
+    assert!(f.staged_saves().is_empty());
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_path_outside_worktree() {
+    let f = Fixture::new().await;
+    let outside = f.root.path().join("outside.txt");
+    fs::write(&outside, "keep\n").unwrap();
+    let expected = sha256_hex(b"keep\n");
+
+    for path in [
+        "../outside.txt",
+        outside.to_str().unwrap(),
+        "./outside.txt",
+        "notes/../../outside.txt",
+        "",
+    ] {
+        let (status, refused) = f.save("save-1", path, &expected, "changed\n").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+    }
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "keep\n");
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_symlink_component() {
+    let f = Fixture::new().await;
+    let elsewhere = f.root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("secret.txt"), "keep\n").unwrap();
+    fs::write(f.project().join("notes.txt"), "keep\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, f.project().join("linked")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("secret.txt"), f.project().join("secret.txt"))
+        .unwrap();
+    std::os::unix::fs::symlink("notes.txt", f.project().join("alias.txt")).unwrap();
+
+    for path in ["linked/secret.txt", "secret.txt", "alias.txt"] {
+        let (status, refused) = f
+            .save("save-1", path, &sha256_hex(b"keep\n"), "changed\n")
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+    }
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("secret.txt")).unwrap(),
+        "keep\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.project().join("notes.txt")).unwrap(),
+        "keep\n"
+    );
+    assert!(
+        fs::symlink_metadata(f.project().join("alias.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_git_directory() {
+    let f = Fixture::new().await;
+    let config = fs::read(f.project().join(".git/config")).unwrap();
+    fs::create_dir_all(f.project().join("src/.GIT")).unwrap();
+    fs::write(f.project().join("src/.GIT/notes"), "keep\n").unwrap();
+
+    for (path, before) in [
+        (".git/config", config.as_slice()),
+        ("src/.GIT/notes", &b"keep\n"[..]),
+    ] {
+        let (status, refused) = f
+            .save("save-1", path, &sha256_hex(before), "[core]\n")
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        assert_eq!(fs::read(f.project().join(path)).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_file_changed_since_read() {
+    let f = Fixture::new().await;
+    fs::write(f.project().join("notes.txt"), "TODO first\n").unwrap();
+    let shown = sha256_hex(b"TODO first\n");
+    fs::write(f.project().join("notes.txt"), "TODO changed elsewhere\n").unwrap();
+
+    let (status, refused) = f.save("save-1", "notes.txt", &shown, "TODO mine\n").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(
+        fs::read_to_string(f.project().join("notes.txt")).unwrap(),
+        "TODO changed elsewhere\n"
+    );
+    let (missing, refused) = f.save("save-2", "absent.txt", &shown, "TODO mine\n").await;
+    assert_eq!(missing, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(!f.project().join("absent.txt").exists());
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_binary_content() {
+    let f = Fixture::new().await;
+    fs::write(f.project().join("notes.txt"), "TODO first\n").unwrap();
+    fs::write(f.project().join("image.bin"), b"\x89PNG\0\0").unwrap();
+
+    let (with_nul, refused) = f
+        .save(
+            "save-1",
+            "notes.txt",
+            &sha256_hex(b"TODO first\n"),
+            "TODO\u{0}\n",
+        )
+        .await;
+    let (binary_on_disk, kept) = f
+        .save(
+            "save-2",
+            "image.bin",
+            &sha256_hex(b"\x89PNG\0\0"),
+            "text now\n",
+        )
+        .await;
+    let (too_large, large) = f
+        .save(
+            "save-3",
+            "notes.txt",
+            &sha256_hex(b"TODO first\n"),
+            &"x".repeat(512 * 1024 + 1),
+        )
+        .await;
+
+    assert_eq!(with_nul, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(binary_on_disk, StatusCode::BAD_REQUEST, "{kept}");
+    assert_eq!(too_large, StatusCode::BAD_REQUEST, "{large}");
+    assert_eq!(
+        fs::read_to_string(f.project().join("notes.txt")).unwrap(),
+        "TODO first\n"
+    );
+    assert_eq!(
+        fs::read(f.project().join("image.bin")).unwrap(),
+        b"\x89PNG\0\0"
+    );
+}
+
+#[tokio::test]
+async fn test_file_save_repeat_writes_once() {
+    let f = Fixture::new().await;
+    let file = f.project().join("notes.txt");
+    fs::write(&file, "TODO first\n").unwrap();
+    let shown = sha256_hex(b"TODO first\n");
+    let (_, first) = f.save("save-1", "notes.txt", &shown, "TODO second\n").await;
+
+    let (status, repeated) = f.save("save-1", "notes.txt", &shown, "TODO second\n").await;
+    let (other, refused) = f.save("save-1", "notes.txt", &shown, "TODO third\n").await;
+    fs::write(&file, "TODO changed elsewhere\n").unwrap();
+    let (changed, stale) = f.save("save-1", "notes.txt", &shown, "TODO second\n").await;
+
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, first);
+    assert_eq!(other, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(changed, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "TODO changed elsewhere\n"
+    );
+}
+
+#[tokio::test]
+async fn test_permissions_true_for_idle_project() {
+    let f = Fixture::new().await;
+
+    let (status, permissions) = f
+        .call("GET", "/v2/projects/project/permissions", None)
+        .await;
+    let (unknown, refused) = f
+        .call("GET", "/v2/projects/missing/permissions", None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{permissions}");
+    assert_eq!(permissions, json!({"can_edit_files":true}));
+    assert_eq!(unknown, StatusCode::BAD_REQUEST, "{refused}");
+}
+
+#[tokio::test]
+async fn test_permissions_false_while_session_runs() {
+    let f = Fixture::new().await;
+    fs::write(f.project().join("notes.txt"), "TODO first\n").unwrap();
+    f.ok(
+        "POST",
+        "/v2/sessions",
+        json!({"id":"busy","cwd":f.project(),"argv":["/bin/echo","busy"],"resources":small_resources(),"priority":0}),
+    )
+    .await;
+
+    let permissions = f
+        .call("GET", "/v2/projects/project/permissions", None)
+        .await
+        .1;
+    let (status, refused) = f
+        .save(
+            "save-1",
+            "notes.txt",
+            &sha256_hex(b"TODO first\n"),
+            "TODO second\n",
+        )
+        .await;
+
+    assert_eq!(permissions, json!({"can_edit_files":false}));
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(
+        fs::read_to_string(f.project().join("notes.txt")).unwrap(),
+        "TODO first\n"
+    );
+}
+
+#[tokio::test]
+async fn test_history_lists_commits() {
+    let f = Fixture::new().await;
+    let fresh = f.root.path().join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    git(&fresh, &["init", "-q"]);
+    f.ok(
+        "POST",
+        "/v2/projects",
+        json!({"id":"fresh","name":"Fresh","cwd":fresh}),
+    )
+    .await;
+
+    let (status, history) = f.call("GET", "/v2/projects/project/history", None).await;
+    let unborn = f.call("GET", "/v2/projects/fresh/history", None).await.1;
+
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["truncated"], false);
+    let commits = history["commits"].as_array().unwrap();
+    let subjects: Vec<&str> = commits
+        .iter()
+        .map(|commit| commit["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects, ["lower the TODO count", "rules", "base"]);
+    for commit in commits {
+        let mut keys: Vec<&str> = commit
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["author", "committed_at_ms", "id", "subject"],
+            "{commit}"
+        );
+        assert_eq!(commit["author"], "Fixture");
+        assert!(commit["committed_at_ms"].as_u64().unwrap() > 0);
+        assert_eq!(commit["id"].as_str().unwrap().len(), 40);
+    }
+    assert_eq!(unborn, json!({"commits":[],"truncated":false}));
+}
+
+#[tokio::test]
+async fn test_history_refuses_unknown_project() {
+    let f = Fixture::new().await;
+
+    let (status, refused) = f.call("GET", "/v2/projects/missing/history", None).await;
+    let (unauthenticated, _) = f
+        .send("GET", "/v2/projects/project/history", None, None)
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(unauthenticated, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_commit_diff_returns_diff() {
+    let f = Fixture::new().await;
+    let history = f.call("GET", "/v2/projects/project/history", None).await.1;
+    let rules = history["commits"][1].clone();
+    let short = &rules["id"].as_str().unwrap()[..12];
+
+    let (status, shown) = f
+        .call(
+            "GET",
+            &format!("/v2/projects/project/history/{short}"),
+            None,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["commit"], rules);
+    assert_eq!(shown["truncated"], false);
+    let diff = shown["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("diff --git a/.goblins/rules.json b/.goblins/rules.json"),
+        "{diff}"
+    );
+    assert!(diff.contains("+{\"rules\""), "{diff}");
+}
+
+#[tokio::test]
+async fn test_commit_diff_refuses_option_shaped_id() {
+    let f = Fixture::new().await;
+    let too_long = "a".repeat(65);
+
+    for commit in [
+        "--output=stolen",
+        "HEAD",
+        "abc",
+        "ABCDEF1234",
+        too_long.as_str(),
+    ] {
+        let (status, refused) = f
+            .call(
+                "GET",
+                &format!("/v2/projects/project/history/{commit}"),
+                None,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{commit}: {refused}");
+    }
+    assert!(!f.project().join("stolen").exists());
+}
+
+#[tokio::test]
+async fn test_commit_diff_refuses_commit_outside_history() {
+    let f = Fixture::new().await;
+    let project = f.project();
+    git(&project, &["switch", "-q", "-c", "elsewhere"]);
+    fs::write(project.join("aside.txt"), "aside\n").unwrap();
+    git(&project, &["add", "aside.txt"]);
+    git(&project, &["commit", "-q", "-m", "aside"]);
+    let aside = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    git(&project, &["switch", "-q", "-"]);
+
+    let (status, refused) = f
+        .call(
+            "GET",
+            &format!("/v2/projects/project/history/{aside}"),
+            None,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+}

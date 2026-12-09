@@ -49,6 +49,9 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS ceo_wake_landing_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             seq INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS ceo_wake_notes_v1(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            seq INTEGER NOT NULL);",
     ],
 };
 
@@ -105,6 +108,15 @@ struct Cursor {
     away_switch_seq: i64,
     away_change_seq: i64,
     landing_seq: i64,
+    note_seq: i64,
+}
+
+struct ReviewNote {
+    project_id: String,
+    path: String,
+    line: u32,
+    head: Option<String>,
+    text: String,
 }
 
 struct LandingEnd {
@@ -170,6 +182,7 @@ struct Changes {
     away_switches: Vec<SwitchLogEntry>,
     away_changes: Vec<AwayChange>,
     landings: Vec<LandingEnd>,
+    notes: Vec<ReviewNote>,
     away: Option<Stretch>,
     is_silenced: bool,
     overlaps: Vec<String>,
@@ -406,6 +419,11 @@ fn start_cursor(db: &Connection) -> StateResult<()> {
             (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1))",
         [],
     )?;
+    db.execute(
+        "INSERT OR IGNORE INTO ceo_wake_notes_v1(singleton,seq) VALUES(1,
+            (SELECT COALESCE(MAX(seq),0) FROM project_notes_v1))",
+        [],
+    )?;
     Ok(())
 }
 
@@ -442,7 +460,9 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             (SELECT COALESCE(MAX(seq),0) FROM ceo_wake_worker_questions_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_switch_log_v1),
             (SELECT COALESCE(MAX(seq),0) FROM away_changes_v1),
-            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1)
+            (SELECT COALESCE(MAX(seq),0) FROM merge_train_ends_v1),
+            (SELECT seq FROM ceo_wake_notes_v1 WHERE singleton=1),
+            (SELECT COALESCE(MAX(seq),0) FROM project_notes_v1)
          FROM ceo_wake_v1 WHERE singleton=1",
         [],
         |row| {
@@ -456,6 +476,7 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
                     away_switch_seq: row.get(5)?,
                     away_change_seq: row.get(6)?,
                     landing_seq: row.get(7)?,
+                    note_seq: row.get(16)?,
                 },
                 Cursor {
                     observation_seq: row.get(8)?,
@@ -466,6 +487,7 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
                     away_switch_seq: row.get(13)?,
                     away_change_seq: row.get(14)?,
                     landing_seq: row.get(15)?,
+                    note_seq: row.get(17)?,
                 },
             ))
         },
@@ -530,6 +552,10 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
         "UPDATE ceo_wake_landing_v1 SET seq=?1 WHERE singleton=1",
         [to.landing_seq],
     )?;
+    tx.execute(
+        "UPDATE ceo_wake_notes_v1 SET seq=?1 WHERE singleton=1",
+        [to.note_seq],
+    )?;
     tx.commit()?;
     Ok(wake)
 }
@@ -545,6 +571,7 @@ impl Changes {
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
             && self.landings.is_empty()
+            && self.notes.is_empty()
             && self.overlaps.is_empty()
     }
 }
@@ -664,6 +691,23 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let notes = db
+        .prepare(
+            "SELECT n.project_id,n.path,n.line,n.head,n.text FROM project_notes_v1 n
+             WHERE n.seq>?1 AND n.seq<=?2
+               AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=n.project_id)
+             ORDER BY n.seq",
+        )?
+        .query_map(params![from.note_seq, to.note_seq], |row| {
+            Ok(ReviewNote {
+                project_id: row.get(0)?,
+                path: row.get(1)?,
+                line: row.get(2)?,
+                head: row.get(3)?,
+                text: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let switch = crate::away::read_switch(db)?;
     let routing = |silence: Option<String>| match (&switch, silence) {
         (Switch::On { stretch }, Some(silence)) if stretch.id == silence => {
@@ -747,6 +791,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         away_switches,
         away_changes,
         landings,
+        notes,
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
         overlaps: Vec::new(),
@@ -996,6 +1041,25 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
         tools.push(
             "goblins_orchestration_current for the task, and goblins_ceo_playbook with topic ceo-delivery for what to do next."
                 .to_owned(),
+        );
+    }
+    if !changes.notes.is_empty() {
+        list(
+            &mut lines,
+            changes
+                .notes
+                .iter()
+                .map(|note| {
+                    format!(
+                        "The owner left a review note on {} line {} in project {} at commit {}: {}.",
+                        quoted(&note.path),
+                        note.line,
+                        note.project_id,
+                        note.head.as_deref().unwrap_or("none yet"),
+                        quoted(&note.text)
+                    )
+                })
+                .collect(),
         );
     }
     if !changes.overlaps.is_empty() {
