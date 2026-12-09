@@ -246,6 +246,21 @@ try {
   await review("mention-unserved");
   await pipField.fill("");
 
+  assert.equal(pipTurn.state, "running");
+  await pipField.fill("keep these words");
+  await pipField.press("Control+a");
+  await pipField.press("Control+c");
+  await pipField.press("End");
+  await pipField.press("Control+Shift+c");
+  assert.equal(posts("/cancel").length, 1, "copying selected words stops nothing, and neither does another chord on the same letter");
+  await pipField.press("Control+c");
+  await pipTile.getByText("Stopped", { exact: true }).waitFor();
+  assert.equal(posts("/chats/pip-chat/turns/pip-turn/cancel").length, 1, "Ctrl C with nothing selected stops the running turn");
+  await expect(pipField, "the interrupt key leaves the draft alone").toHaveValue("keep these words");
+  await pipField.press("Control+c");
+  assert.equal(posts("/cancel").length, 2, "with nothing running the interrupt key stops nothing");
+  await pipField.fill("");
+
   fixture.isServingFiles = true;
   pipChat.name = "Pip";
   const goblins = page.getByRole("listbox", { name: "Goblins", exact: true });
@@ -282,7 +297,7 @@ try {
   assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "Ask @Pip to rerun the suite", "a goblin mention reaches the CEO as the goblin's name in the text");
 
   assert.deepEqual(errors, []);
-  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

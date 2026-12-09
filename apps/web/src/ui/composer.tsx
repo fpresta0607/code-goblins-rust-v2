@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { DictationPhase } from "../dictation";
-import { escapeAction, isSendNowKey } from "./composer-keys";
+import { escapeAction, isInterruptKey, isSendNowKey } from "./composer-keys";
 import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
 import { GlyphKey } from "./glyph-key";
@@ -177,6 +177,9 @@ export function Composer({
       if (action === "stop") onStop?.();
     } else if (active && handleMenuKey(event, active)) {
       event.preventDefault();
+    } else if (onStop && isInterruptKey(event, { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })) {
+      event.preventDefault();
+      onStop();
     } else if (isModeShortcut(event)) {
       event.preventDefault();
       onModeSwitch?.();
