@@ -187,6 +187,13 @@ test("a Phone tile survives storage as its kind alone, so no pairing code is eve
   assert.deepEqual(readTileLayout(stored.replace('{"kind":"phone"}', '{"kind":"phone","code":"7K3MQ9XD2HRT"}')).root, readTileLayout(stored).root);
 });
 
+test("a Schedules tile survives storage as its kind alone, so no draft of an ask is ever stored with it", () => {
+  const layout = openTile(EMPTY_LAYOUT, { id: "t0", content: { kind: "schedules" } }, null, "right", ids());
+  const stored = serializeTileLayout(layout);
+  assert.deepEqual(listTiles(readTileLayout(stored)).map((tile) => tile.content), [{ kind: "schedules" }]);
+  assert.deepEqual(readTileLayout(stored.replace('{"kind":"schedules"}', '{"kind":"schedules","ask":"Audit the open pull requests"}')).root, readTileLayout(stored).root);
+});
+
 test("Terminal and Connections tiles survive storage, with the terminal or connector each was opened on", () => {
   const createId = ids();
   let layout = EMPTY_LAYOUT;

@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 
 const root = path.resolve(import.meta.dirname, "../dist");
@@ -34,6 +35,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
+  /^\/v2\/schedules(\/|$)/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
 const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
@@ -186,6 +188,98 @@ function addressRefusal(address) {
   if (url.protocol === "file:") return "Files do not open here";
   if (!WEB_PROTOCOLS.has(url.protocol)) return "Only http and https addresses open";
   return url.origin === origin ? "The engine's own address does not open here" : null;
+}
+
+const SCHEDULE_ENTRY_KEYS = ["ask", "project_id", "timing", "title"];
+const firstTimeOf = (timing) => (timing.kind === "once" ? timing.at_ms : timing.first_at_ms);
+
+export function fixtureSchedule(id, title, change = {}) {
+  const at = Date.now();
+  return {
+    id,
+    project_id: "atlas",
+    title,
+    ask: `${title} for this week`,
+    timing: { kind: "every", first_at_ms: at - DAY_MS, interval_seconds: 86_400 },
+    revision: 1,
+    is_paused: false,
+    next_due_at_ms: at + DAY_MS,
+    last_run: null,
+    created_at_ms: at - 2 * DAY_MS,
+    updated_at_ms: at - DAY_MS,
+    ...change,
+  };
+}
+
+export function fixtureRun(dueAtMs, state, change = {}) {
+  return { due_at_ms: dueAtMs, state, missed_due_at_ms: [], missed_count: 0, started_at_ms: dueAtMs + 5_000, settled_at_ms: ["waiting", "in_progress"].includes(state) ? null : dueAtMs + 9_000, ...change };
+}
+
+export function serveSchedules(fixture, schedules = []) {
+  fixture.schedules = { list: schedules, refusal: null, isReplyLost: false };
+  return fixture.schedules;
+}
+
+function scheduleEntryProblem(entry, projects, at) {
+  if (!projects.some((project) => project.id === entry.project_id)) return `project ${JSON.stringify(entry.project_id)} is not a registered project`;
+  if (entry.title.trim() === "" || entry.title !== entry.title.trim()) return "a schedule title is one line of 1 to 120 bytes";
+  if (entry.ask.trim() === "") return "a scheduled ask is 1 to 8192 bytes of text without NUL";
+  if (firstTimeOf(entry.timing) <= at) return "a schedule's first time is in the future and no later than the year 9999";
+  return null;
+}
+
+function answerSchedules(schedules, projects, method, parts, body) {
+  const at = Date.now();
+  const refused = (status, error) => ({ status, error });
+  if (method === "GET" && parts.length === 3) return { value: { schedules: schedules.list } };
+  assert.equal(method, "POST", "a schedule is changed with a POST");
+  if (schedules.refusal) return refused(409, schedules.refusal);
+  if (parts.length === 3) {
+    assert.deepEqual(Object.keys(body).sort(), ["id", ...SCHEDULE_ENTRY_KEYS].sort(), "a new schedule carries its id, project, words and timing alone");
+    assert.match(body.id, /^[A-Za-z0-9._-]{1,128}$/, "a schedule id is letters, digits, dots, dashes or underscores");
+    const { id, ...entry } = body;
+    const saved = schedules.list.find((schedule) => schedule.id === id);
+    if (saved) {
+      const isSameEntry = SCHEDULE_ENTRY_KEYS.every((key) => isDeepStrictEqual(saved[key], entry[key]));
+      return isSameEntry ? { value: { schedule: saved } } : refused(409, `schedule ${id} already exists with a different ask`);
+    }
+    const problem = scheduleEntryProblem(entry, projects, at);
+    if (problem) return refused(400, problem);
+    const schedule = { id, ...entry, revision: 1, is_paused: false, next_due_at_ms: firstTimeOf(entry.timing), last_run: null, created_at_ms: at, updated_at_ms: at };
+    schedules.list.push(schedule);
+    return { value: { schedule } };
+  }
+  assert.equal(parts.length, 5, "a saved schedule is changed at its own address");
+  const [scheduleId, action] = [decodeURIComponent(parts[3]), parts[4]];
+  const schedule = schedules.list.find((candidate) => candidate.id === scheduleId);
+  if (!schedule) return refused(404, `no schedule ${scheduleId} is saved`);
+  if (action === "edit") {
+    assert.deepEqual(Object.keys(body).sort(), ["expected_revision", ...SCHEDULE_ENTRY_KEYS].sort(), "an edit carries the revision it was made from, the project, words and timing alone");
+    const { expected_revision: expectedRevision, ...entry } = body;
+    if (expectedRevision !== schedule.revision) return refused(409, `schedule ${scheduleId} changed since it was read; read it again before editing`);
+    const isTimingKept = isDeepStrictEqual(entry.timing, schedule.timing);
+    const problem = scheduleEntryProblem(entry, projects, isTimingKept ? Number.NEGATIVE_INFINITY : at);
+    if (problem) return refused(400, problem);
+    Object.assign(schedule, entry, { revision: schedule.revision + 1, next_due_at_ms: isTimingKept ? schedule.next_due_at_ms : firstTimeOf(entry.timing), updated_at_ms: at });
+    return { value: { schedule } };
+  }
+  assert.deepEqual(body, {}, `a ${action} carries an empty body`);
+  if (action === "pause") {
+    if (!schedule.is_paused) Object.assign(schedule, { is_paused: true, revision: schedule.revision + 1, updated_at_ms: at });
+    if (schedule.last_run?.state === "waiting") Object.assign(schedule.last_run, { state: "withdrawn", settled_at_ms: at });
+    return { value: { schedule } };
+  }
+  if (action === "resume") {
+    if (!schedule.is_paused) return { value: { schedule } };
+    const isPassed = schedule.next_due_at_ms !== null && schedule.next_due_at_ms <= at;
+    if (schedule.timing.kind === "once" && isPassed) return refused(409, `schedule ${scheduleId} was set for a time that has passed; give it a new time before resuming`);
+    const nextDueAtMs = isPassed ? at + schedule.timing.interval_seconds * 1000 : schedule.next_due_at_ms;
+    Object.assign(schedule, { is_paused: false, revision: schedule.revision + 1, next_due_at_ms: nextDueAtMs, updated_at_ms: at });
+    return { value: { schedule } };
+  }
+  assert.equal(action, "delete", "a schedule is edited, paused, resumed or deleted");
+  schedules.list.splice(schedules.list.indexOf(schedule), 1);
+  return { value: { deleted: { id: scheduleId, is_run_in_progress: schedule.last_run?.state === "in_progress" } } };
 }
 
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
@@ -629,6 +723,7 @@ export function createFixtureController() {
     browserSockets: [],
     browserMessages: [],
     phone: null,
+    schedules: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -856,6 +951,21 @@ export function createFixtureController() {
           if (reply.error) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
+        else if (parts[2] === "schedules" && fixture.schedules) {
+          const reply = answerSchedules(fixture.schedules, projects, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          if (method === "POST" && fixture.schedules.isReplyLost) {
+            fixture.schedules.isReplyLost = false;
+            fixture.failedOnPurpose.add(url.href);
+            await route.abort("connectionreset");
             return;
           }
           value = reply.value;

@@ -150,6 +150,8 @@ function actLine(act: AwayAct, index: number, names: ReportNames): ReportLine {
       return { id, icon: "plug", title: act.approved ? "Approved a connector call" : "Declined a connector call", detail: said(null, toWords(act.server_id), names.project(act.project_id), "in your name"), goblin: null };
     case "message_to_ceo":
       return { id, icon: "comment", title: "Message to the CEO", detail: bounded(plainLine(act.text)), goblin: names.goblinForChat(act.chat_id) };
+    case "changed_schedule":
+      return { id, icon: "clock", title: `Schedule ${act.change}`, detail: said(null, act.title, "in your name"), goblin: null };
     case "unknown":
       return { id, icon: "question", title: "An action this screen does not know", detail: "in your name", goblin: null };
   }

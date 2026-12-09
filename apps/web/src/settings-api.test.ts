@@ -519,6 +519,7 @@ const ENGINE_REPORT = {
     { at_ms: 5_300, kind: "answered_permission", chat_id: "acp-goblin", turn_id: "turn-3", request_id: "r-9", option_index: 0 },
     { at_ms: 5_400, kind: "decided_connector_call", project_id: "atlas", server_id: "github", operation_id: "o-2", approved: false },
     { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", turn_id: "owner-6", text: "yes" },
+    { at_ms: 5_600, kind: "changed_schedule", schedule_id: "nightly-audit", title: "Nightly audit", change: "resumed" },
   ],
   spent: "Goblins has no figure for what this stretch spent. Goblins never estimates one.",
   needs_owner: [
@@ -561,6 +562,7 @@ test("the return report is read by its stretch and keeps every section the scree
       { at_ms: 5_300, kind: "answered_permission", chat_id: "acp-goblin", option_index: 0 },
       { at_ms: 5_400, kind: "decided_connector_call", project_id: "atlas", server_id: "github", approved: false },
       { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" },
+      { at_ms: 5_600, kind: "changed_schedule", schedule_id: "nightly-audit", title: "Nightly audit", change: "resumed" },
     ]);
     assert.equal("spent" in report, false, "the engine reports no figure for what was spent, so none reaches the screen");
   });
@@ -588,6 +590,7 @@ for (const [name, broken] of [
   ["no ending", { ...ENGINE_REPORT, ending: undefined }],
   ["a merge in a state the engine does not write", { ...ENGINE_REPORT, finished: [{ ...ENGINE_REPORT.finished[0], merge: "half" }] }],
   ["a known act missing what it names", { ...ENGINE_REPORT, done_through_owner_api: [{ at_ms: 1, kind: "message_to_ceo", chat_id: "ceo-chat" }] }],
+  ["a schedule changed in a way the engine never reports", { ...ENGINE_REPORT, done_through_owner_api: [{ at_ms: 1, kind: "changed_schedule", schedule_id: "nightly-audit", title: "Nightly audit", change: "skipped" }] }],
 ] as const) {
   test(`a return report with ${name} is refused`, () => {
     assert.equal(awayReportSchema.safeParse(broken).success, false);

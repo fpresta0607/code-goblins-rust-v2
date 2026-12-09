@@ -271,6 +271,8 @@ test("every act done in the owner's name reads in plain words with the goblin it
         { at_ms: 5, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" },
         { at_ms: 6, kind: "message_to_ceo", chat_id: "ceo-chat", text: long },
         { at_ms: 7, kind: "message_to_ceo", chat_id: "ceo-chat", text: "**Merge**\n<b>now</b>" },
+        { at_ms: 8, kind: "changed_schedule", schedule_id: "nightly-audit", title: "Nightly audit", change: "created" },
+        { at_ms: 9, kind: "changed_schedule", schedule_id: "nightly-audit", title: "Nightly audit", change: "paused" },
         { kind: "unknown" },
       ],
     },
@@ -286,6 +288,8 @@ test("every act done in the owner's name reads in plain words with the goblin it
       ["comment", "Message to the CEO", "yes", CEO],
       ["comment", "Message to the CEO", view.acts[5].detail, CEO],
       ["comment", "Message to the CEO", "**Merge** <b>now</b>", CEO],
+      ["clock", "Schedule created", "Nightly audit, in your name", null],
+      ["clock", "Schedule paused", "Nightly audit, in your name", null],
       ["question", "An action this screen does not know", "in your name", null],
     ],
   );

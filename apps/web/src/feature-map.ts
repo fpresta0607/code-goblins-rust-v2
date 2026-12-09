@@ -36,7 +36,8 @@ export type FixtureState =
   | "waiting-evidence"
   | "phone-not-set-up"
   | "phone-running"
-  | "phone-not-running";
+  | "phone-not-running"
+  | "schedules";
 
 export type FeatureId =
   | "home"
@@ -77,6 +78,8 @@ export type FeatureId =
   | "phone-setup"
   | "phone-not-running"
   | "phone-unserved"
+  | "schedule-form"
+  | "schedules-unserved"
   | "whats-new"
   | "whats-new-change"
   | TileContent["kind"]
@@ -184,6 +187,7 @@ const inSettings = (...steps: readonly Step[]): Reach => ({
 });
 const IN_HELP = everywhere(OPEN_HELP);
 const OPEN_PHONE = press("Phone", { isNamePrefix: true, within: "settings" });
+const OPEN_SCHEDULES = searchFor("schedules", press("Schedules Timed asks, repeats", { within: "launcher" }));
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -294,6 +298,9 @@ export const FEATURES = {
   "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
   "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
   "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
+  schedules: { name: "Schedules", mark: "schedules", state: "schedules", reach: everywhere(OPEN_SCHEDULES) },
+  "schedule-form": { name: "New schedule", mark: "schedule-form", state: "schedules", reach: everywhere([...OPEN_SCHEDULES, press("New schedule", { within: "schedules" })]) },
+  "schedules-unserved": { name: "Schedules not served", mark: "schedules", state: "ready", reach: everywhere(OPEN_SCHEDULES) },
   "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
   "whats-new-change": {
     name: "What's New next change",

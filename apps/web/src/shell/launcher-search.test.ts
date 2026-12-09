@@ -19,7 +19,7 @@ const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => (
 
 const CREW = ["Login tests", "Checkout review", "Export speed", "Deploy script"].map((title) => member(title));
 const EVERYONE = [...CREW, member("Old cleanup", { goblinName: "Rollo", roleName: "Builder", repository: "Atlas", harness: "codex" })];
-const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests", files: "Files", git: "Git", "away-report": "Away report" } as const;
+const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests", files: "Files", git: "Git", schedules: "Schedules", "away-report": "Away report" } as const;
 const titleOf = (result: LauncherResult) => (result.kind === "goblin" ? result.member.title : result.kind === "file" ? result.file.path : TOOL_TITLES[result.kind]);
 const titles = (query: string) => launcherResults(query, CREW, EVERYONE).map(titleOf);
 
@@ -50,6 +50,9 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["diff", ["Git"]],
   ["commit", ["Git"]],
   ["history", ["Git"]],
+  ["schedule", ["Schedules"]],
+  ["recurring", ["Schedules"]],
+  ["timed", ["Schedules"]],
   ["zzz", []],
 ];
 

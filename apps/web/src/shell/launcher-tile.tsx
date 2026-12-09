@@ -24,6 +24,7 @@ const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: strin
   quests: { icon: "task", title: "Quests", detail: "Stages, checks, rules", content: { kind: "quests", questId: null } },
   files: { icon: "folder", title: "Files", detail: "Folders, pictures", content: { kind: "files", projectId: null, path: null } },
   git: { icon: "repo", title: "Git", detail: "Changes, history", content: { kind: "git", projectId: null, selection: null } },
+  schedules: { icon: "clock", title: "Schedules", detail: "Timed asks, repeats", content: { kind: "schedules" } },
 };
 
 type LauncherTileProps = {
