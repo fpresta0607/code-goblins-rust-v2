@@ -1,12 +1,13 @@
 use super::{BridgeScope, BridgeService, empty};
 use crate::{
     context::{self, Budget, DEFAULT_BUDGET, NoteReach, RetrieveRequest},
-    projects::{NoteWriter, NotesSkipped, RepositoryNotes, WriteContext},
+    projects::{NoteWriter, RepositoryNotes, WriteContext},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(super) const CONTEXT_TOOLS: [&str; 6] = [
     "goblins_context_search",
@@ -24,6 +25,7 @@ impl BridgeService {
         name: &str,
         args: Value,
     ) -> Result<Value> {
+        self.tasks()?.context().admit(&scope.chat_id)?;
         let (project, _) = self.notes_project(scope).await?;
         let mut reply = self.answer_context_tool(scope, name, args).await?;
         self.tasks()?
@@ -149,15 +151,8 @@ impl BridgeService {
                 empty(args)?;
                 let (project, revision) = self.notes_revision(scope).await?;
                 let repository = match revision {
-                    Some(revision) => self
-                        .projects
-                        .repository_notes(&project, &revision)
-                        .await
-                        .unwrap_or(RepositoryNotes {
-                            notes: Vec::new(),
-                            skipped: Some(NotesSkipped::Unreadable),
-                        }),
-                    None => RepositoryNotes::default(),
+                    Some(revision) => context.repository_notes(&project, &revision).await,
+                    None => Arc::new(RepositoryNotes::default()),
                 };
                 Ok(json!({
                     "entries": self.projects.context(&project).await?,

@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 mod authorship;
+mod cost;
 mod fixture;
 mod notes;
 mod pack;

@@ -44,6 +44,11 @@ const SEMANTIC_RESERVE: usize = 5;
 const QUERY_TERMS: usize = 24;
 const MAX_QUERY_BYTES: usize = 256 * 1024;
 const LISTED_STOWED: usize = 24;
+const NOTE_HEAD_BYTES: usize = 64 * 1024;
+const MAX_CACHED_REVISIONS: usize = 64;
+const CALLS_PER_WINDOW: u32 = 30;
+const CALL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_COUNTED_SESSIONS: usize = 256;
 const LABEL_CHARACTERS: usize = 120;
 const SCANNED_NOTE_BYTES: usize = 64 * 1024;
 const SHORT_COMMIT: usize = 12;
@@ -206,6 +211,7 @@ pub struct Candidate {
     pub kind: ItemKind,
     pub leg: Leg,
     pub text: String,
+    pub raw_bytes: usize,
     pub source: Source,
 }
 
@@ -285,14 +291,60 @@ struct RecordedPack {
     pack: ContextPack,
 }
 
-pub(crate) struct StageAsk<'a> {
-    pub(crate) task_id: &'a str,
-    pub(crate) stage_id: &'a str,
-    pub(crate) chat_id: &'a str,
-    pub(crate) project_id: &'a str,
-    pub(crate) base: &'a str,
-    pub(crate) parts: &'a [&'a str],
-    pub(crate) is_review: bool,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PackOrder {
+    task_id: String,
+    stage_id: String,
+    chat_id: String,
+    project_id: String,
+    base: String,
+    query: String,
+    is_review: bool,
+}
+impl PackOrder {
+    pub(crate) fn new(
+        task_id: &str,
+        stage_id: &str,
+        chat_id: &str,
+        project_id: &str,
+        base: &str,
+        parts: &[&str],
+        is_review: bool,
+    ) -> Self {
+        Self {
+            task_id: task_id.to_owned(),
+            stage_id: stage_id.to_owned(),
+            chat_id: chat_id.to_owned(),
+            project_id: project_id.to_owned(),
+            base: base.to_owned(),
+            query: parts.join("\n"),
+            is_review,
+        }
+    }
+
+    fn request(&self) -> RetrieveRequest {
+        RetrieveRequest {
+            project_id: self.project_id.clone(),
+            revision: self.base.clone(),
+            query: self.query.clone(),
+            budget: if self.is_review {
+                Budget {
+                    notes: DEFAULT_BUDGET.notes,
+                    code: 0,
+                    work: 0,
+                }
+            } else {
+                DEFAULT_BUDGET
+            },
+            exclude: Vec::new(),
+            notes: if self.is_review {
+                NoteReach::PinnedOnly
+            } else {
+                NoteReach::Relevant
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -548,6 +600,11 @@ fn tokens(rendered: &str) -> u32 {
     u32::try_from(rendered.len().div_ceil(BYTES_PER_TOKEN)).unwrap_or(u32::MAX)
 }
 
+fn least_tokens(candidate: &Candidate) -> u32 {
+    let bytes = header(&candidate.source, Some(candidate.leg)).len() + candidate.raw_bytes;
+    u32::try_from(bytes / BYTES_PER_TOKEN).unwrap_or(u32::MAX)
+}
+
 pub fn pack(
     candidates: Vec<Candidate>,
     budget: &Budget,
@@ -557,9 +614,19 @@ pub fn pack(
     let mut items = Vec::new();
     let mut stowed = Vec::new();
     for candidate in candidates {
+        let used = spent.entry(candidate.kind).or_default();
+        let at_least = least_tokens(&candidate);
+        if used.saturating_add(at_least) > budget.of(candidate.kind) {
+            stowed.push(Stowed {
+                kind: candidate.kind,
+                id: candidate.id,
+                tokens: at_least,
+                reason: StowReason::Budget,
+            });
+            continue;
+        }
         let text = scrubber.scrub(&candidate.text);
         let cost = tokens(&render_item(&candidate.source, Some(candidate.leg), &text));
-        let used = spent.entry(candidate.kind).or_default();
         if used.saturating_add(cost) <= budget.of(candidate.kind) {
             *used += cost;
             items.push(Item {
@@ -648,6 +715,7 @@ pub fn work_candidates(pending: Vec<WorkSource>) -> Vec<Candidate> {
                 id: format!("work:{}:{}", work.task_id, work.path),
                 kind: ItemKind::Work,
                 leg: Leg::Recent,
+                raw_bytes: lines.len() + 30,
                 text: format!("Pending changes at lines {lines}."),
                 source: Source::Work(work),
             }
@@ -661,6 +729,7 @@ fn note_candidate(note: &ContextEntry, leg: Leg) -> Candidate {
         kind: ItemKind::Note,
         leg,
         text: format!("{}\n{}", note.title, note.body),
+        raw_bytes: note.title.len() + 1 + note.body_bytes,
         source: Source::Note(NoteSource {
             note_id: note.id.clone(),
             author: note.author,
@@ -686,6 +755,7 @@ fn code_candidate(chunk: CodeChunk, revision: &str, leg: Leg) -> Candidate {
             end_line: chunk.end_line,
             sha256: chunk.sha256,
         }),
+        raw_bytes: chunk.body.len(),
         text: chunk.body,
     }
 }
@@ -750,6 +820,8 @@ pub struct ContextService {
     store: StateStore,
     redis: Option<Redis>,
     held: tokio::sync::Mutex<BTreeMap<String, (i64, Scrubber)>>,
+    repository: tokio::sync::Mutex<BTreeMap<(String, String), Arc<RepositoryNotes>>>,
+    calls: std::sync::Mutex<BTreeMap<String, (Instant, u32)>>,
 }
 
 impl ContextService {
@@ -764,7 +836,55 @@ impl ContextService {
             chats,
             redis: redis.map(Redis::at),
             held: tokio::sync::Mutex::new(BTreeMap::new()),
+            repository: tokio::sync::Mutex::new(BTreeMap::new()),
+            calls: std::sync::Mutex::new(BTreeMap::new()),
         }
+    }
+
+    pub(crate) fn admit(&self, chat_id: &str) -> Result<()> {
+        let now = Instant::now();
+        let mut calls = self
+            .calls
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the context call counter is unusable"))?;
+        if calls.len() >= MAX_COUNTED_SESSIONS {
+            calls.retain(|_, (since, _)| now.duration_since(*since) < CALL_WINDOW);
+        }
+        let (since, count) = calls.entry(chat_id.to_owned()).or_insert((now, 0));
+        if now.duration_since(*since) >= CALL_WINDOW {
+            *since = now;
+            *count = 0;
+        }
+        ensure!(
+            *count < CALLS_PER_WINDOW,
+            "this session asked for context {CALLS_PER_WINDOW} times in the last minute; work with what it has, and ask again after a minute"
+        );
+        *count += 1;
+        Ok(())
+    }
+
+    pub(crate) async fn repository_notes(
+        &self,
+        project_id: &str,
+        revision: &str,
+    ) -> Arc<RepositoryNotes> {
+        let key = (project_id.to_owned(), revision.to_owned());
+        if let Some(found) = self.repository.lock().await.get(&key) {
+            return found.clone();
+        }
+        let Ok(read) = self.projects.repository_notes(project_id, revision).await else {
+            return Arc::new(RepositoryNotes {
+                notes: Vec::new(),
+                skipped: Some(NotesSkipped::Unreadable),
+            });
+        };
+        let read = Arc::new(read);
+        let mut cached = self.repository.lock().await;
+        if cached.len() >= MAX_CACHED_REVISIONS {
+            cached.pop_first();
+        }
+        cached.insert(key, read.clone());
+        read
     }
 
     pub(crate) async fn held_scrubber(&self, project_id: &str) -> Result<Scrubber> {
@@ -797,34 +917,6 @@ impl ContextService {
             "the note holds a secret the engine keeps for this project or a provider key; take it out and write the note again"
         );
         self.projects.put_context(project_id, request, writer).await
-    }
-
-    pub(crate) fn stage_request(
-        project_id: &str,
-        base: &str,
-        parts: &[&str],
-        is_review: bool,
-    ) -> RetrieveRequest {
-        RetrieveRequest {
-            project_id: project_id.to_owned(),
-            revision: base.to_owned(),
-            query: parts.join("\n"),
-            budget: if is_review {
-                Budget {
-                    notes: DEFAULT_BUDGET.notes,
-                    code: 0,
-                    work: 0,
-                }
-            } else {
-                DEFAULT_BUDGET
-            },
-            exclude: Vec::new(),
-            notes: if is_review {
-                NoteReach::PinnedOnly
-            } else {
-                NoteReach::Relevant
-            },
-        }
     }
 
     pub(crate) async fn record(
@@ -913,20 +1005,17 @@ impl ContextService {
             .map(|recorded| recorded.request))
     }
 
-    pub(crate) async fn stage_pack(
-        &self,
-        ask: StageAsk<'_>,
-        scrubber: &Scrubber,
-    ) -> Result<String> {
-        let request = Self::stage_request(ask.project_id, ask.base, ask.parts, ask.is_review);
-        let pack = self.retrieve(request.clone(), scrubber).await?;
+    pub(crate) async fn stage_pack(&self, order: &PackOrder) -> Result<String> {
+        let scrubber = self.held_scrubber(&order.project_id).await?;
+        let request = order.request();
+        let pack = self.retrieve(request.clone(), &scrubber).await?;
         self.record(
-            ask.task_id,
-            ask.stage_id,
-            ask.chat_id,
+            &order.task_id,
+            &order.stage_id,
+            &order.chat_id,
             &request,
             &pack,
-            scrubber,
+            &scrubber,
         )
         .await?;
         Ok(scrubber.scrub(&render(&pack)))
@@ -944,20 +1033,17 @@ impl ContextService {
         let is_relevant = request.notes == NoteReach::Relevant;
         let wants_notes = request.budget.notes > 0;
         let local = if wants_notes {
-            self.projects.context(&request.project_id).await?
+            self.projects
+                .note_heads(&request.project_id, NOTE_HEAD_BYTES)
+                .await?
         } else {
             Vec::new()
         };
         let repository = if is_relevant && wants_notes {
-            self.projects
-                .repository_notes(&request.project_id, &request.revision)
+            self.repository_notes(&request.project_id, &request.revision)
                 .await
-                .unwrap_or(RepositoryNotes {
-                    notes: Vec::new(),
-                    skipped: Some(NotesSkipped::Unreadable),
-                })
         } else {
-            RepositoryNotes::default()
+            Arc::new(RepositoryNotes::default())
         };
         let (code_keyword, mut fallback) = if request.budget.code > 0 && is_relevant {
             self.code_keyword(&request.project_id, &request.revision, &terms, CODE_PAGE)
@@ -1085,10 +1171,11 @@ impl ContextService {
         if let Some(note_id) = id.strip_prefix("note:") {
             let mut notes = self.projects.context(project_id).await?;
             notes.extend(
-                self.projects
-                    .repository_notes(project_id, revision)
-                    .await?
-                    .notes,
+                self.repository_notes(project_id, revision)
+                    .await
+                    .notes
+                    .iter()
+                    .cloned(),
             );
             let note = notes
                 .iter()
@@ -1343,6 +1430,7 @@ mod tests {
             kind,
             leg: Leg::Keyword,
             text: "x".repeat(bytes),
+            raw_bytes: bytes,
             source,
         }
     }
@@ -1370,6 +1458,7 @@ mod tests {
                     choice /= sizes.len();
                     if index == 0 {
                         candidate.text = format!("token stored-secret-value {}", candidate.text);
+                        candidate.raw_bytes = candidate.text.len();
                     }
                     candidates.push(candidate);
                 }
@@ -1381,8 +1470,15 @@ mod tests {
                 for candidate in &candidates {
                     let text = scrubber.scrub(&candidate.text);
                     assert!(!text.contains("stored-secret-value"));
-                    let cost = tokens(&render_item(&candidate.source, Some(candidate.leg), &text));
                     let used = spent.entry(candidate.kind).or_default();
+                    let at_least = least_tokens(candidate);
+                    if *used + at_least > budget.of(candidate.kind) {
+                        let left = stow.next().unwrap();
+                        assert_eq!(left.id, candidate.id);
+                        assert_eq!(left.tokens, at_least);
+                        continue;
+                    }
+                    let cost = tokens(&render_item(&candidate.source, Some(candidate.leg), &text));
                     if *used + cost <= budget.of(candidate.kind) {
                         *used += cost;
                         let kept = item.next().unwrap();

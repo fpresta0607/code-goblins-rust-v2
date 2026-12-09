@@ -6,16 +6,27 @@ async fn a_notes_folder_with_bad_names_still_starts_the_stage() {
     let f = StageFixture::new(
         &[
             ("README.md", "fixture\n"),
-            (".goblins/notes/build.md", "Run make check before the gate.\n"),
+            (
+                ".goblins/notes/build.md",
+                "Run make check before the gate.\n",
+            ),
         ],
         &[("README.md", "other\n")],
     )
     .await;
     let notes = f.source.join(".goblins/notes");
-    fs::write(notes.join(OsStr::from_bytes(b"bad-\xff.md")), "Not UTF-8 named.\n").unwrap();
+    fs::write(
+        notes.join(OsStr::from_bytes(b"bad-\xff.md")),
+        "Not UTF-8 named.\n",
+    )
+    .unwrap();
     symlink("build.md", notes.join("linked.md")).unwrap();
     fs::create_dir(notes.join("nested.md")).unwrap();
-    fs::write(notes.join("nested.md/inner.md"), "A folder named like a note.\n").unwrap();
+    fs::write(
+        notes.join("nested.md/inner.md"),
+        "A folder named like a note.\n",
+    )
+    .unwrap();
     git(&f.source, &["add", "--", ".goblins"]);
     git(&f.source, &["commit", "-qm", "awkward notes"]);
 
@@ -54,7 +65,9 @@ async fn thousands_of_repository_notes_are_left_out_with_the_reason() {
     let reply = serde_json::to_value(f.tasks.context_packs("crowded").await.unwrap()).unwrap();
 
     assert!(
-        prompt.contains("The repository's notes were left out: its notes folder holds too many entries."),
+        prompt.contains(
+            "The repository's notes were left out: its notes folder holds too many entries."
+        ),
         "{prompt}"
     );
     assert!(!prompt.contains("note-0000.md"));

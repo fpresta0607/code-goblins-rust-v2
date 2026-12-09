@@ -216,6 +216,8 @@ pub struct ContextEntry {
     pub sha256: String,
     #[serde(skip)]
     pub chat_id: Option<String>,
+    #[serde(skip)]
+    pub body_bytes: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -427,6 +429,7 @@ pub struct ProjectService {
     state_dir: PathBuf,
     pub(crate) mutations: Mutex<()>,
     pub(crate) redis: Option<crate::redis_cache::Redis>,
+    git_reads: std::sync::atomic::AtomicU64,
 }
 
 impl ProjectService {
@@ -437,6 +440,7 @@ impl ProjectService {
             state_dir,
             mutations: Mutex::new(()),
             redis: crate::redis_cache::Redis::configured(),
+            git_reads: std::sync::atomic::AtomicU64::new(0),
         }))
     }
 
@@ -597,6 +601,32 @@ impl ProjectService {
             Ok(s.query_map([project_id],context_row)?.collect::<std::result::Result<Vec<_>,_>>()?)
         }).await?)
     }
+    pub(crate) async fn note_heads(
+        &self,
+        project_id: &str,
+        body_characters: usize,
+    ) -> Result<Vec<ContextEntry>> {
+        self.get(project_id).await?;
+        let project_id = project_id.to_owned();
+        let limit = i64::try_from(body_characters)?;
+        Ok(self.store.call(move |db,_| {
+            let mut s=db.prepare("SELECT project_id,id,title,substr(body,1,?2),updated_at_ms,author,task_id,goblin,pinned,chat_id,length(CAST(body AS BLOB)) FROM context_entries_v1 WHERE project_id=?1 ORDER BY title,id")?;
+            let rows = s.query_map(params![project_id, limit],|row| {
+                let mut entry = context_row(row)?;
+                entry.body_bytes = usize::try_from(row.get::<_, i64>(10)?).unwrap_or(usize::MAX);
+                Ok(entry)
+            })?.collect::<std::result::Result<Vec<_>,_>>()?;
+            Ok(rows)
+        }).await?)
+    }
+    pub fn git_reads(&self) -> u64 {
+        self.git_reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    async fn counted_git(&self, repo: &Repo, args: &[&str], limit: usize) -> Result<CommandOutput> {
+        self.git_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        git_read(repo, args, limit).await
+    }
     pub async fn put_context(
         &self,
         project_id: &str,
@@ -683,7 +713,13 @@ impl ProjectService {
         );
         let repo = self.repo(&project.cwd).await?;
         let tree = format!("{revision}:{REPOSITORY_NOTES_TREE}");
-        let size = git_read(&repo, &["--no-replace-objects", "cat-file", "-s", &tree], 64).await?;
+        let size = self
+            .counted_git(
+                &repo,
+                &["--no-replace-objects", "cat-file", "-s", &tree],
+                64,
+            )
+            .await?;
         if size.status != 0 {
             return Ok(RepositoryNotes::default());
         }
@@ -694,21 +730,22 @@ impl ProjectService {
                 skipped: Some(NotesSkipped::TooMany),
             });
         }
-        let listing = git_read(
-            &repo,
-            &[
-                "--no-replace-objects",
-                "ls-tree",
-                "-z",
-                "-l",
-                revision,
-                "--",
-                REPOSITORY_NOTES,
-            ],
-            MAX_REPOSITORY_NOTES_LISTING,
-        )
-        .await?
-        .checked()?;
+        let listing = self
+            .counted_git(
+                &repo,
+                &[
+                    "--no-replace-objects",
+                    "ls-tree",
+                    "-z",
+                    "-l",
+                    revision,
+                    "--",
+                    REPOSITORY_NOTES,
+                ],
+                MAX_REPOSITORY_NOTES_LISTING,
+            )
+            .await?
+            .checked()?;
         let mut chosen = Vec::new();
         for entry in listing.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
             let Ok(entry) = std::str::from_utf8(entry) else {
@@ -746,13 +783,20 @@ impl ProjectService {
         if chosen.is_empty() {
             return Ok(RepositoryNotes::default());
         }
-        let committed = git_read(
-            &repo,
-            &["--no-replace-objects", "show", "-s", "--format=%ct", revision],
-            64,
-        )
-        .await?
-        .checked()?;
+        let committed = self
+            .counted_git(
+                &repo,
+                &[
+                    "--no-replace-objects",
+                    "show",
+                    "-s",
+                    "--format=%ct",
+                    revision,
+                ],
+                64,
+            )
+            .await?
+            .checked()?;
         let committed_at_ms = String::from_utf8(committed)?
             .trim()
             .parse::<i64>()?
@@ -764,7 +808,10 @@ impl ProjectService {
         let mut arguments = vec!["--no-replace-objects", "show", "--no-textconv"];
         arguments.extend(specs.iter().map(String::as_str));
         let total: usize = chosen.iter().map(|(_, _, size)| size).sum();
-        let bodies = git_read(&repo, &arguments, total).await?.checked()?;
+        let bodies = self
+            .counted_git(&repo, &arguments, total)
+            .await?
+            .checked()?;
         ensure!(
             bodies.len() == total,
             "the repository notes did not read back at the sizes Git listed"
@@ -793,6 +840,7 @@ impl ProjectService {
                 pinned: false,
                 origin: format!("{path} at {revision}"),
                 chat_id: None,
+                body_bytes: size,
             });
         }
         Ok(RepositoryNotes {
@@ -1361,6 +1409,7 @@ fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {
         project_id: row.get(0)?,
         id: row.get(1)?,
         sha256: note_digest(&title, &body),
+        body_bytes: body.len(),
         title,
         body,
         updated_at_ms: row.get(4)?,

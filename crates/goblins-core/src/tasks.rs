@@ -6,7 +6,7 @@
 use crate::{
     bridge::BridgeService,
     checking::{self, CheckingTier, TaskTier, TierRequest},
-    context::{ContextService, RedisAddress, StageAsk, TaskContext},
+    context::{ContextService, PackOrder, RedisAddress, TaskContext},
     controller::executable_path,
     delivery_policy::{DispatchChoice, FrozenSkill, classify, validate_skills},
     gates::{GateService, RunGate},
@@ -487,6 +487,8 @@ enum Action {
     Chat {
         request: Box<ChatCreateRequest>,
         turn: TurnRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pack: Option<PackOrder>,
     },
     Gate {
         request: RunGate,
@@ -793,38 +795,49 @@ impl TaskService {
             })
             .await?;
         for id in ids {
-            let _guard = self.operations.lock().await;
-            let mut task = self.load(&id).await?;
-            if !task.record.state.active() {
-                continue;
-            }
-            let before = serde_json::to_string(&task.record)?;
-            task.record.waiting_reason = None;
-            let result = if task.cancel_requested {
-                self.cancel_inner(&mut task).await
-            } else {
-                self.advance(&mut task).await
-            };
-            if let Err(error) = result {
-                task.record.state = TaskState::NeedsAttention;
-                task.record.last_error = Some(clip(&error.to_string(), 2048));
-                // A failed binding or a possibly applied control is never
-                // permission to start another stage.
-                if task.cancel_requested
-                    || error.downcast_ref::<HarnessError>().is_some_and(|error| {
-                        matches!(
-                            error,
-                            HarnessError::Conflict(_)
-                                | HarnessError::Session(SessionError::Uncertain(_))
-                                | HarnessError::Session(SessionError::Conflict(_))
-                        )
-                    })
-                {
-                    task.record.state = TaskState::Uncertain;
+            let order = {
+                let _guard = self.operations.lock().await;
+                let mut task = self.load(&id).await?;
+                if !task.record.state.active() {
+                    continue;
                 }
-            }
-            if serde_json::to_string(&task.record)? != before {
-                self.save(&task, "task.progress").await?;
+                let before = serde_json::to_string(&task.record)?;
+                task.record.waiting_reason = None;
+                let result = if task.cancel_requested {
+                    self.cancel_inner(&mut task).await
+                } else {
+                    self.advance(&mut task).await
+                };
+                if let Err(error) = result {
+                    task.record.state = TaskState::NeedsAttention;
+                    task.record.last_error = Some(clip(&error.to_string(), 2048));
+                    // A failed binding or a possibly applied control is never
+                    // permission to start another stage.
+                    if task.cancel_requested
+                        || error.downcast_ref::<HarnessError>().is_some_and(|error| {
+                            matches!(
+                                error,
+                                HarnessError::Conflict(_)
+                                    | HarnessError::Session(SessionError::Uncertain(_))
+                                    | HarnessError::Session(SessionError::Conflict(_))
+                            )
+                        })
+                    {
+                        task.record.state = TaskState::Uncertain;
+                    }
+                }
+                if serde_json::to_string(&task.record)? != before {
+                    self.save(&task, "task.progress").await?;
+                }
+                pending_pack(&task)
+            };
+            if let Some(order) = order {
+                let built = self.context.stage_pack(&order).await;
+                let _guard = self.operations.lock().await;
+                let mut task = self.load(&id).await?;
+                if attach_pack(&mut task, &order, built) {
+                    self.save(&task, "task.context_packed").await?;
+                }
             }
         }
         Ok(())
@@ -1110,31 +1123,23 @@ impl TaskService {
             text.push_str(MESSAGES_HINT);
             text.push_str(NOTES_HINT);
         }
+        bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         let turn_id = format!("follow-up-{:03}", task.record.steps.len());
         let step_id = stage_id(&task, FOLLOW_UP_STAGE);
-        let pack = self
-            .context
-            .stage_pack(
-                StageAsk {
-                    task_id: &task.record.id,
-                    stage_id: &step_id,
-                    chat_id: &chat_id,
-                    project_id: &task.record.project_id,
-                    base: &task.spec.base,
-                    parts: &[
-                        &task.record.title,
-                        &task.spec.instruction,
-                        task.record.plan.as_deref().unwrap_or(""),
-                        &request.instruction,
-                    ],
-                    is_review: false,
-                },
-                &self.context.held_scrubber(&task.record.project_id).await?,
-            )
-            .await?;
-        text.push_str("\n\n");
-        text.push_str(&pack);
-        bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
+        let order = PackOrder::new(
+            &task.record.id,
+            &step_id,
+            &chat_id,
+            &task.record.project_id,
+            &task.spec.base,
+            &[
+                &task.record.title,
+                &task.spec.instruction,
+                task.record.plan.as_deref().unwrap_or(""),
+                &request.instruction,
+            ],
+            false,
+        );
         task.record.steps.push(TaskStepRecord {
             id: step_id,
             kind: FOLLOW_UP_STAGE,
@@ -1147,6 +1152,7 @@ impl TaskService {
         task.actions.push(Action::Chat {
             request: launch,
             turn: TurnRequest { id: turn_id, text },
+            pack: Some(order),
         });
         task.record.state = TaskState::Implementing;
         task.record.verified_fingerprint = None;
@@ -1482,7 +1488,10 @@ impl TaskService {
             .checked_sub(1)
             .context("active task has no durable stage")?;
         match task.actions[index].clone() {
-            Action::Chat { request, turn } => {
+            Action::Chat { pack: Some(_), .. } => {
+                task.record.waiting_reason = Some("the stage's context pack is being built".into());
+            }
+            Action::Chat { request, turn, .. } => {
                 let chat = self.chats.create(*request).await?; // Also validates immutable launch identity on recovery.
                 ensure!(
                     owns_every_turn(task, &chat),
@@ -1807,35 +1816,28 @@ impl TaskService {
         } else {
             ""
         };
-        let pack = self
-            .context
-            .stage_pack(
-                StageAsk {
-                    task_id: &task.record.id,
-                    stage_id: &id,
-                    chat_id: &id,
-                    project_id: &task.record.project_id,
-                    base: &task.spec.base,
-                    parts: &[
-                        &task.record.title,
-                        &task.spec.instruction,
-                        task.record.plan.as_deref().unwrap_or(""),
-                        repair_feedback,
-                    ],
-                    is_review,
-                },
-                &self.context.held_scrubber(&task.record.project_id).await?,
-            )
-            .await?;
-        text.push_str("\n\n");
-        text.push_str(&pack);
         bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
+        let order = PackOrder::new(
+            &task.record.id,
+            &id,
+            &id,
+            &task.record.project_id,
+            &task.spec.base,
+            &[
+                &task.record.title,
+                &task.spec.instruction,
+                task.record.plan.as_deref().unwrap_or(""),
+                repair_feedback,
+            ],
+            is_review,
+        );
         task.actions.push(Action::Chat {
             request: Box::new(request),
             turn: TurnRequest {
                 id: "turn-1".into(),
                 text,
             },
+            pack: Some(order),
         });
         task.record.steps.push(TaskStepRecord {
             id: id.clone(),
@@ -2044,7 +2046,7 @@ impl TaskService {
             }
             let operation_id = format!("cancel-{}", task.record.steps[index].id);
             match task.actions[index].clone() {
-                Action::Chat { request, turn } => {
+                Action::Chat { request, turn, .. } => {
                     match self.chats.status(&request.id).await {
                         Err(HarnessError::NotFound(_)) => {
                             task.record.steps[index].state = TaskStepState::Cancelled;
@@ -2263,7 +2265,7 @@ impl TaskService {
         };
         let operation = format!("cancel-{}", task.record.steps[index].id);
         match task.actions[index].clone() {
-            Action::Chat { request, turn } => {
+            Action::Chat { request, turn, .. } => {
                 match self.chats.status(&request.id).await {
                     Err(HarnessError::NotFound(_)) => {
                         task.record.steps[index].state = TaskStepState::Cancelled;
@@ -2586,10 +2588,56 @@ fn follow_up_prompt(task: &StoredTask, instruction: &str) -> Result<String> {
     Ok(text)
 }
 
+fn pending_pack(task: &StoredTask) -> Option<PackOrder> {
+    if task.cancel_requested || !task.record.state.active() {
+        return None;
+    }
+    match task.actions.last() {
+        Some(Action::Chat {
+            pack: Some(order), ..
+        }) => Some(order.clone()),
+        _ => None,
+    }
+}
+
+fn attach_pack(task: &mut StoredTask, order: &PackOrder, built: Result<String>) -> bool {
+    if task.cancel_requested || !task.record.state.active() {
+        return false;
+    }
+    let Some(Action::Chat { turn, pack, .. }) = task.actions.last_mut() else {
+        return false;
+    };
+    if pack.as_ref() != Some(order) {
+        return false;
+    }
+    let packed = built.map(|text| format!("{}\n\n{text}", turn.text));
+    match packed {
+        Ok(text) if text.len() <= crate::harness::MAX_PROMPT => {
+            turn.text = text;
+            *pack = None;
+        }
+        Ok(_) => {
+            task.record.state = TaskState::NeedsAttention;
+            task.record.last_error = Some(
+                "the stage's prompt with its context pack passes the prompt limit; shorten the goal or the plan"
+                    .into(),
+            );
+        }
+        Err(error) => {
+            task.record.state = TaskState::NeedsAttention;
+            task.record.last_error = Some(clip(
+                &format!("the stage's context pack could not be built: {error}"),
+                2048,
+            ));
+        }
+    }
+    true
+}
+
 fn owns_every_turn(task: &StoredTask, chat: &ChatRecord) -> bool {
     chat.turns.iter().all(|existing| {
         task.actions.iter().any(|action| {
-            matches!(action, Action::Chat { request, turn } if request.id == chat.id && turn.id == existing.id)
+            matches!(action, Action::Chat { request, turn, .. } if request.id == chat.id && turn.id == existing.id)
         })
     })
 }
