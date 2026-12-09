@@ -58,7 +58,7 @@ This development source combines opt-in ACP conversations and configured task la
 | Shared orchestration | Transactional SQLite observations, revision-checked optional Redis read cache, scoped current/history endpoints and durable replay cursors |
 | Verification and delivery | Content-bound check receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through `gh` |
 | Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, restart reconciliation and measurement freshness labels |
-| Linux isolation | Bubblewrap profiles for project access, private HOME, mounts taken only from the engine's own records, and network policy |
+| Linux isolation | Bubblewrap for every agent by default, with a home per agent, mounts taken only from the engine's own records, and network policy; full access only with the owner's grant |
 
 Home uses the original Goblins mascot, uncrowned role portraits, a subdued workshop welcome screen, and Pixelify branding. The conversation layout and composer were refined using inspected Mobbin Claude and Bolt references; normal interface and code text stay readable. All artwork and fonts are local assets with their notices retained.
 
@@ -230,7 +230,7 @@ VM and WSL measurements describe the guest. They do not measure every process on
 
 | Environment | Controller and Home | Job isolation |
 | --- | --- | --- |
-| Linux | Native Rust controller and browser UI | Conditional systemd limits; explicit Bubblewrap profiles |
+| Linux | Native Rust controller and browser UI | Conditional systemd limits; Bubblewrap for every agent |
 | Windows with WSL2 | Controller, repositories, and state inside Linux; Home in Windows browser | Subject to that distribution's Linux capabilities |
 | Standalone Mac | Native controller and browser UI; no Windows computer required | Admission and native harness policies; no claimed Linux cgroups/Bubblewrap |
 | Mobile browser | Responsive focused-pane UI | Requires access to a running controller; the phone does not execute Linux jobs |

@@ -403,6 +403,66 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
 }
 
 #[tokio::test]
+async fn full_access_is_granted_only_on_the_owners_route_never_through_a_bridge() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let path = f
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "goblin".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let capability = descriptor["capability_token"].as_str().unwrap();
+    let with_capability = |uri: &str, body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("Authorization", format!("Bearer {capability}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    let by_route = f
+        .app
+        .clone()
+        .oneshot(with_capability(
+            "/v2/chats/chat-full/full-access",
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let by_tool = f
+        .app
+        .clone()
+        .oneshot(with_capability(
+            "/v2/agent/tools/call",
+            json!({"name": "goblins_grant_full_access", "arguments": {"chat_id": "chat-full"}}),
+        ))
+        .await
+        .unwrap();
+    let before = goblins_core::state::now_ms();
+    let (status, granted) = f
+        .call("POST", "/v2/chats/chat-full/full-access", None)
+        .await;
+
+    assert_eq!(by_route.status(), StatusCode::FORBIDDEN);
+    assert!(!by_tool.status().is_success());
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    assert_eq!(granted["grant"]["chat_id"], "chat-full");
+    assert!(granted["grant"]["granted_at_ms"].as_i64().unwrap() >= before);
+}
+
+#[tokio::test]
 async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_other_projects() {
     let f = Fixture::new().await;
     f.register().await;

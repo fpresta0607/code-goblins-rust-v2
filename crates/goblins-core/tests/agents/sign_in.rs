@@ -118,7 +118,10 @@ async fn a_terminal_method_starts_the_agents_own_login_as_a_herdr_session() {
     let agent_files = fixture.folder("fixture-agent", "1.0.0");
     let holding: Vec<PathBuf> = files_containing(&fixture.path("state"), "private-hint-value")
         .into_iter()
-        .filter(|path| !path.starts_with(&agent_files))
+        .filter(|path| {
+            !path.starts_with(&agent_files)
+                && !path.starts_with(fixture.agent_home("fixture-agent"))
+        })
         .collect();
     assert_eq!(holding, [descriptor.canonicalize().unwrap()]);
 
@@ -131,7 +134,7 @@ async fn a_terminal_method_starts_the_agents_own_login_as_a_herdr_session() {
     assert!(login.status.success());
     assert!(!descriptor.exists());
     let launched: Value = serde_json::from_str(
-        fs::read_to_string(fixture.path("agent-state/launches.jsonl"))
+        fs::read_to_string(fixture.agent_state("launches.jsonl"))
             .unwrap()
             .lines()
             .last()
@@ -157,7 +160,7 @@ async fn the_agent_is_probed_again_when_its_login_terminal_ends() {
     fixture.service.tick().await.unwrap();
     let waiting = fixture.service.status("fixture-agent").await.unwrap();
     let unprobed = fixture.agent_requests().len();
-    fs::write(fixture.path("agent-state/signed-in"), "in the terminal").unwrap();
+    fs::write(fixture.agent_state("signed-in"), "in the terminal").unwrap();
     fixture.end_terminals().await;
     fixture.service.tick().await.unwrap();
     let after = fixture.service.status("fixture-agent").await.unwrap();

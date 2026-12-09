@@ -18,7 +18,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
 - Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.
 - Resource measurements, admission reservations, priority and queue reasons, plus required Linux systemd scopes where supported.
-- Required Bubblewrap profiles on suitable Linux hosts, mounts taken only from the engine's own records, and private HOME.
+- Bubblewrap for every agent on Linux by default, mounts taken only from the engine's own records, and a home per agent; full access only with the owner's grant for a chat.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.

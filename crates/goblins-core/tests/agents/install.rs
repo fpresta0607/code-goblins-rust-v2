@@ -487,6 +487,7 @@ async fn an_install_that_runs_out_of_time_is_stopped_and_recorded_as_failed() {
     let leftovers: Vec<_> = fs::read_dir(agent.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "home")
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }

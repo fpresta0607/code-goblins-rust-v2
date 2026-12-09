@@ -89,7 +89,7 @@ fn descriptor(root: &Path, kind: &str, config: Value) -> PathBuf {
     fs::create_dir(&turn).unwrap();
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
     let path = turn.join("launch.json");
-    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{},"containment":"uncontained"})).unwrap();
+    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{"sandbox":{"mode":"full_access"}},"containment":"uncontained"})).unwrap();
     path
 }
 fn bwrap() -> PathBuf {
@@ -275,11 +275,26 @@ async fn create(chats: &ChatService, root: &Path) {
     create_goblin(chats, root, "chat-one").await;
 }
 async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord {
-    let request: ChatCreateRequest = serde_json::from_value(
-        json!({"id":id,"kind":"codex","executable":executables().0,"cwd":root}),
-    )
+    chats.grant_full_access(id).await.unwrap();
+    let request: ChatCreateRequest = serde_json::from_value(json!({"id":id,"kind":"codex",
+        "executable":executables().0,"cwd":root,"options":{"sandbox":{"mode":"full_access"}}}))
     .unwrap();
     chats.create(request).await.unwrap()
+}
+fn newest_descriptor(root: &Path) -> Value {
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let newest = terminals
+        .as_object()
+        .unwrap()
+        .values()
+        .max_by_key(|terminal| {
+            terminal["address"].as_str().unwrap()[1..]
+                .parse::<u32>()
+                .unwrap()
+        })
+        .unwrap();
+    serde_json::from_slice(&fs::read(newest["argv"][2].as_str().unwrap()).unwrap()).unwrap()
 }
 fn finish(root: &Path) {
     let path = root.join("terminals.json");
@@ -974,7 +989,7 @@ async fn a_sandboxed_project_inside_or_around_the_state_folder_is_refused() {
 }
 
 #[tokio::test]
-async fn a_chat_saved_with_caller_mounts_opens_without_them() {
+async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_them() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = services(root.path()).await;
     create(&chats, root.path()).await;
@@ -982,7 +997,7 @@ async fn a_chat_saved_with_caller_mounts_opens_without_them() {
     let database = rusqlite::Connection::open(sessions.state_dir.join("state.sqlite3")).unwrap();
     database
         .execute_batch(
-            "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.runtime_readonly_paths',json('[\"/opt/tool\"]'),'$.spec.options.sandbox.credential_mounts',json('[]'));
+            "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.mode','disabled','$.spec.options.sandbox.runtime_readonly_paths',json('[\"/opt/tool\"]'),'$.spec.options.sandbox.credential_mounts',json('[]'));
              UPDATE harness_schema SET version=3;",
         )
         .unwrap();
@@ -1001,6 +1016,92 @@ async fn a_chat_saved_with_caller_mounts_opens_without_them() {
         .unwrap();
     assert!(!stored.contains("runtime_readonly_paths"), "{stored}");
     assert!(!stored.contains("credential_mounts"), "{stored}");
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(
+        stored["spec"]["options"]["sandbox"]["mode"],
+        "project_write"
+    );
+}
+
+#[tokio::test]
+async fn plan_standard_and_full_map_to_the_three_modes() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    chats.grant_full_access("chat-full").await.unwrap();
+    for (id, sandbox, mode, contained) in [
+        ("chat-unsaid", json!({}), "project_write", true),
+        (
+            "chat-plan",
+            json!({"mode": "project_readonly"}),
+            "project_readonly",
+            true,
+        ),
+        (
+            "chat-standard",
+            json!({"mode": "project_write"}),
+            "project_write",
+            true,
+        ),
+        (
+            "chat-full",
+            json!({"mode": "full_access"}),
+            "full_access",
+            false,
+        ),
+    ] {
+        let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
+            "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
+        .unwrap();
+        chats.create(request).await.unwrap();
+
+        chats
+            .turn(
+                id,
+                TurnRequest {
+                    id: "first".into(),
+                    text: "Work".into(),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+
+        let launched = newest_descriptor(root.path());
+        assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
+        assert_eq!(
+            launched["containment"].get("bubblewrap").is_some(),
+            contained,
+            "{id}"
+        );
+        assert_eq!(launched["containment"] == "uncontained", !contained, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn full_access_needs_the_owners_grant_recorded_with_its_scope_and_time() {
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = services(root.path()).await;
+    let request = || -> ChatCreateRequest {
+        serde_json::from_value(json!({"id": "chat-full", "kind": "codex",
+            "executable": executables().0, "cwd": root.path(),
+            "options": {"sandbox": {"mode": "full_access"}}}))
+        .unwrap()
+    };
+    let before = goblins_core::state::now_ms();
+
+    let refused = chats.create(request()).await.unwrap_err();
+    let grant = chats.grant_full_access("chat-full").await.unwrap();
+    let repeated = chats.grant_full_access("chat-full").await.unwrap();
+    let created = chats.create(request()).await;
+
+    assert!(refused.to_string().contains("owner's grant"), "{refused}");
+    assert_eq!(grant.chat_id, "chat-full");
+    assert!(grant.granted_at_ms >= before);
+    assert_eq!(repeated, grant);
+    assert!(created.is_ok(), "{created:?}");
 }
 
 #[cfg(target_os = "linux")]
@@ -1287,9 +1388,11 @@ async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::
     let script = root.join("acp-agent.py");
     fs::write(&script, ACP_FIXTURE).unwrap();
     let (sessions, chats) = services(root).await;
+    chats.grant_full_access("acp-usage").await.unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
-        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10}
+        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
@@ -1405,8 +1508,8 @@ async fn acp_confirms_model_and_effort_before_new_and_resumed_prompts() {
 }
 
 #[tokio::test]
-async fn restricted_acp_rejects_a_writable_or_disabled_sandbox_before_launch() {
-    for mode in ["disabled", "project_write"] {
+async fn restricted_acp_rejects_a_writable_or_full_access_sandbox_before_launch() {
+    for mode in ["full_access", "project_write"] {
         let root = tempfile::tempdir().unwrap();
         let path = descriptor(root.path(), "acp", json!({}));
         modify(&path, |value| {
@@ -1612,8 +1715,10 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
             fs::write(root.path().join("disconnect"), "").unwrap();
         }
         let (sessions, chats) = services(root.path()).await;
+        chats.grant_full_access("pi-live").await.unwrap();
         let profile = serde_json::from_value(json!({"id":"pi-live","kind":"pi","executable":pi,
-            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10}}))
+            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10,
+            "sandbox":{"mode":"full_access"}}}))
         .unwrap();
         chats.create(profile).await.unwrap();
         chats

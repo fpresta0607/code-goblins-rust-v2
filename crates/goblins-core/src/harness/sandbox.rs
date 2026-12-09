@@ -18,6 +18,15 @@ const INSTALL_STEP: &str =
 const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
 const ENGINE_FOLDERS: [&str; 3] = ["agents", "bridges", "worktrees"];
+const ACCOUNT: &str = "default";
+const OWNER_VARIABLES: [&str; 6] = [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -160,7 +169,7 @@ pub(super) struct SandboxedCommand {
 }
 
 pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
-    if policy.mode == SandboxMode::Disabled {
+    if policy.mode == SandboxMode::FullAccess {
         return Ok(());
     }
     validate_path(cwd)
@@ -215,18 +224,24 @@ pub(super) async fn contain(
     executable: &Path,
     options: &HarnessOptions,
 ) -> Result<Containment> {
-    if options.sandbox.mode == SandboxMode::Disabled {
+    if options.sandbox.mode == SandboxMode::FullAccess
+        || matches!(sandbox.status(), SandboxStatus::NotSandboxedYet { .. })
+    {
         return Ok(Containment::Uncontained);
     }
     let program = sandbox.program()?;
     let state = state.canonicalize()?;
     admit_project(&state, cwd)?;
     let mut readable = Vec::new();
+    let mut home = None;
     let agents = state.join("agents");
     if let Ok(inside) = executable.strip_prefix(&agents) {
         let mut parts = inside.components();
         if let (Some(agent), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
             readable.push(agents.join(agent).join(version));
+            let agent_home = agent_home(&agents, agent);
+            crate::controller::private_dir(&agent_home)?;
+            home = Some(agent_home);
         }
     }
     let descriptor = options.mcp_bridge.as_ref().and_then(|bridge| {
@@ -265,10 +280,18 @@ pub(super) async fn contain(
             .map_err(|error| HarnessError::Other(error.into()))??;
         readable.push(inspected.common_dir);
     }
-    for path in &readable {
+    for path in readable.iter().chain(&home) {
         admit_mount(&state, path)?;
     }
-    Ok(Containment::Bubblewrap { program, readable })
+    Ok(Containment::Bubblewrap {
+        program,
+        readable,
+        home,
+    })
+}
+
+pub(crate) fn agent_home(agents: &Path, agent: impl AsRef<Path>) -> PathBuf {
+    agents.join(agent).join("home").join(ACCOUNT)
 }
 
 pub(super) fn prepare(
@@ -276,35 +299,47 @@ pub(super) fn prepare(
     provider_args: Vec<String>,
     readonly_generated: &[PathBuf],
 ) -> Result<SandboxedCommand> {
-    let (executable, readable) = match &d.containment {
+    let (executable, readable, agent_home) = match &d.containment {
         Containment::Uncontained => {
             return Ok(SandboxedCommand {
                 executable: d.executable.clone(),
                 args: provider_args,
             });
         }
-        Containment::Bubblewrap { program, readable } => (program.clone(), readable),
+        Containment::Bubblewrap {
+            program,
+            readable,
+            home,
+        } => (program.clone(), readable, home),
     };
     let policy = &d.options.sandbox;
     if policy.network == SandboxNetwork::Disabled && d.options.mcp_bridge.is_some() {
         return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
     }
     let mut args = base_arguments(policy.network);
-    let home = d
-        .environment
-        .set
-        .get("HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/home/goblins"));
-    if !home.is_absolute() || home.components().count() < 3 {
-        return Err(HarnessError::Invalid(
-            "sandbox HOME must be a specific absolute directory".into(),
-        ));
-    }
+    let home = match agent_home {
+        Some(home) => {
+            bind(&mut args, home, home, true);
+            home.clone()
+        }
+        None => {
+            let home = d
+                .environment
+                .set
+                .get("HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("/home/goblins"));
+            if !home.is_absolute() || home.components().count() < 3 {
+                return Err(HarnessError::Invalid(
+                    "sandbox HOME must be a specific absolute directory".into(),
+                ));
+            }
+            args.extend(["--dir".into(), home.to_string_lossy().into_owned()]);
+            home
+        }
+    };
     args.extend([
-        "--dir".into(),
-        home.to_string_lossy().into_owned(),
         "--setenv".into(),
         "HOME".into(),
         home.to_string_lossy().into_owned(),
@@ -312,6 +347,9 @@ pub(super) fn prepare(
         "TMPDIR".into(),
         "/tmp".into(),
     ]);
+    for name in OWNER_VARIABLES {
+        args.extend(["--unsetenv".into(), name.into()]);
+    }
     bind(
         &mut args,
         &d.cwd,
@@ -393,6 +431,7 @@ fn base_arguments(network: SandboxNetwork) -> Vec<String> {
         "/etc/passwd",
         "/etc/group",
         "/etc/localtime",
+        "/etc/alternatives",
     ] {
         if Path::new(path).exists() {
             bind(&mut args, Path::new(path), Path::new(path), false);
@@ -434,6 +473,9 @@ fn upgrade_sandboxes(value: &mut Value) {
             if let Some(Value::Object(sandbox)) = fields.get_mut("sandbox") {
                 sandbox.remove("runtime_readonly_paths");
                 sandbox.remove("credential_mounts");
+                if sandbox.get("mode").and_then(Value::as_str) == Some("disabled") {
+                    sandbox.insert("mode".into(), "project_write".into());
+                }
             }
             fields.values_mut().for_each(upgrade_sandboxes);
         }
@@ -552,13 +594,16 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_request_forgets_the_mounts_a_caller_once_named() {
+    fn a_stored_request_forgets_caller_mounts_and_the_way_to_switch_the_sandbox_off() {
         let mut stored = serde_json::json!({
             "spec": {"options": {"sandbox": {"mode": "project_write", "network": "shared",
                 "runtime_readonly_paths": ["/opt/tool"],
                 "credential_mounts": [{"path": "/home/avery/.pi/agent", "writable": true}]}}},
-            "actions": [{"request": {"options": {"sandbox": {"mode": "project_readonly",
-                "runtime_readonly_paths": []}}}}]
+            "actions": [
+                {"request": {"options": {"sandbox": {"mode": "project_readonly",
+                    "runtime_readonly_paths": []}}}},
+                {"request": {"options": {"sandbox": {"mode": "disabled"}}}}
+            ]
         });
 
         upgrade_sandboxes(&mut stored);
@@ -567,7 +612,10 @@ mod tests {
             stored,
             serde_json::json!({
                 "spec": {"options": {"sandbox": {"mode": "project_write", "network": "shared"}}},
-                "actions": [{"request": {"options": {"sandbox": {"mode": "project_readonly"}}}}]
+                "actions": [
+                    {"request": {"options": {"sandbox": {"mode": "project_readonly"}}}},
+                    {"request": {"options": {"sandbox": {"mode": "project_write"}}}}
+                ]
             })
         );
     }

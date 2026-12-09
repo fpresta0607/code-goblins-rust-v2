@@ -100,13 +100,20 @@ pub struct McpBridgeConfig {
     pub args: Vec<String>,
 }
 
+/// Plan, Standard and Full; Full needs the owner's grant for the chat.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
-    #[default]
-    Disabled,
     ProjectReadonly,
+    #[default]
     ProjectWrite,
+    FullAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullAccessGrant {
+    pub chat_id: String,
+    pub granted_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -127,13 +134,13 @@ pub struct SandboxPolicy {
     pub network: SandboxNetwork,
 }
 
-/// How the wrapper starts a turn, decided by the engine when it wrote the descriptor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Containment {
     Bubblewrap {
         program: PathBuf,
         readable: Vec<PathBuf>,
+        home: Option<PathBuf>,
     },
     Uncontained,
 }

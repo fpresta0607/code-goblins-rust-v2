@@ -169,6 +169,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
+        .route("/v2/chats/{id}/full-access", post(grant_full_access))
         .route("/v2/chats/{id}/turns", post(turn))
         .route("/v2/chats/{id}/queue", post(queue_message))
         .route("/v2/chats/{id}/queue/{message}", post(queue_action))
@@ -1043,6 +1044,18 @@ async fn create_chat(
 ) -> ApiResult<Json<Value>> {
     let request = c.app.resolve_chat(r).await?;
     Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
+}
+async fn grant_full_access(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Granting a chat full access")
+        .await?;
+    Ok(Json(
+        json!({"grant": c.app.chats.grant_full_access(&id).await?}),
+    ))
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))

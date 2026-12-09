@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, digest, goblin_names, types::*,
-    validate_id, wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, SandboxStatus, digest, goblin_names,
+    types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -22,7 +22,7 @@ mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
-const RECORDED_MOUNTS_SCHEMA: i64 = 4;
+const SANDBOX_SCHEMA: i64 = 5;
 
 enum ChatRole {
     Goblin,
@@ -80,19 +80,20 @@ impl ChatService {
         store.call(|connection,clock| {
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
             let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
-            if !(1..=RECORDED_MOUNTS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
+            if !(1..=SANDBOX_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
+            connection.execute_batch("CREATE TABLE IF NOT EXISTS full_access_grants_v1(chat_id TEXT PRIMARY KEY,granted_at_ms INTEGER NOT NULL);")?;
             connection.execute_batch(goblin_names::NAMING_INDEXES)?;
-            if version < RECORDED_MOUNTS_SCHEMA {
+            if version < SANDBOX_SCHEMA {
                 let tx = connection.transaction()?;
                 super::sandbox::upgrade_stored_sandboxes(&tx, "harness_chats")?;
                 if version < NAMED_GOBLINS_SCHEMA {
                     goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
                 }
-                tx.execute("UPDATE harness_schema SET version=?1", [RECORDED_MOUNTS_SCHEMA])?;
+                tx.execute("UPDATE harness_schema SET version=?1", [SANDBOX_SCHEMA])?;
                 tx.commit()?;
             }
             crate::away::create_schema(connection)
@@ -118,6 +119,29 @@ impl ChatService {
 
     pub fn sandbox(&self) -> &Sandbox {
         &self.sandbox
+    }
+
+    pub async fn grant_full_access(&self, chat_id: &str) -> Result<FullAccessGrant> {
+        validate_id(chat_id)?;
+        let chat_id = chat_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, clock| {
+                db.execute(
+                    "INSERT OR IGNORE INTO full_access_grants_v1(chat_id,granted_at_ms) VALUES(?1,?2)",
+                    params![chat_id, clock.now_ms()],
+                )?;
+                let granted_at_ms = db.query_row(
+                    "SELECT granted_at_ms FROM full_access_grants_v1 WHERE chat_id=?1",
+                    [&chat_id],
+                    |row| row.get(0),
+                )?;
+                Ok(FullAccessGrant {
+                    chat_id,
+                    granted_at_ms,
+                })
+            })
+            .await?)
     }
 
     pub fn attach_environment(&self, environment: Arc<EnvironmentService>) -> Result<()> {
@@ -194,7 +218,26 @@ impl ChatService {
             ));
         }
         wrapper::validate_environment(&request.environment)?;
-        if request.options.sandbox.mode != SandboxMode::Disabled {
+        if request.options.sandbox.mode == SandboxMode::FullAccess {
+            let chat_id = request.id.clone();
+            let granted: Option<i64> = self
+                .store
+                .call(move |db, _| {
+                    Ok(db
+                        .query_row(
+                            "SELECT granted_at_ms FROM full_access_grants_v1 WHERE chat_id=?1",
+                            [chat_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?)
+                })
+                .await?;
+            if granted.is_none() {
+                return Err(HarnessError::Invalid(
+                    "full access needs the owner's grant for this chat, made with POST /v2/chats/{id}/full-access before the chat is created".into(),
+                ));
+            }
+        } else if !matches!(self.sandbox.status(), SandboxStatus::NotSandboxedYet { .. }) {
             self.sandbox.program()?;
             super::sandbox::admit_project(&self.sessions.state_dir.canonicalize()?, &request.cwd)?;
         }

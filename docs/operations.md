@@ -312,12 +312,19 @@ Use `task` or a portfolio plan to run work; they are the single orchestration pa
 
 Job resource requests default to admission reservations. To require OS limits, set `resources.enforcement` to `required`; the job must enter a supported systemd user scope. The controller checks delegated controllers and rejects unsupported required enforcement. A pending resource wait consumes no provider invocation. An uncertain job keeps its reservation until its lifetime is reconciled.
 
-Filesystem sandboxing is a chat and task-agent `sandbox` option with a `mode` and a `network`.
+Every chat and task agent runs in the Bubblewrap profile unless the owner granted its chat full access.
+The `sandbox` option has a `mode` and a `network`.
+The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `full_access` for Full.
+`full_access` runs the agent with the owner's account and needs the owner's grant for that exact chat, made with `POST /v2/chats/{id}/full-access` before the chat is created.
+That route takes only the instance token, records the grant with the chat it covers and the time, and has no agent bridge tool, so a task stage or a CEO plan cannot obtain full access.
 `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces.
 A request cannot name mounts.
-The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, and read-only the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
+The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, an installed agent's writable home under `agents/<id>/home/default` in the state folder, and read-only the agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
 A project inside or around the Goblins state folder is refused, apart from the engine's own worktrees, and so is any other path inside the state folder, `secrets` included.
 Whole-root and whole-home mounts are refused.
+Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
+An interactive takeover of a sandboxed chat runs the agent in its own terminal session: a full-screen agent reads Ctrl+C itself, but a line-mode Ctrl+C stops the sandbox and a window resize does not reach the agent.
+Verification gates are not run in the profile yet: a gate starts its command in the worktree with the owner's account.
 
 At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, or the session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
@@ -325,9 +332,15 @@ On macOS the same field says that sessions there are not sandboxed yet.
 
 ### Provider logins
 
-A login made outside the sandbox is not visible inside its private home directory, and no request can mount a login folder into it.
-Native Codex read-only review can use its existing login without Bubblewrap.
+Each installed agent keeps its logins in its own home, so the owner signs each agent in once more after the sandbox is turned on; a login made outside the sandbox is not copied into that home and is not visible there, and no request can mount a login folder into it.
+The system keyring is out of reach too, because the session bus socket under `/run/user` is hidden.
 Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
+
+### Toolchains under your home
+
+The owner's home is not visible in the sandbox, so a toolchain installed under it, such as `~/.rustup` with `~/.cargo/bin`, or an npm global prefix such as `~/.local`, cannot be run by an agent.
+Toolchains under `/usr` and `/usr/local` work, and `/etc/alternatives` is mounted so that `cc` resolves.
+A list of tool folders the owner chooses, mounted read-only, is not built yet.
 
 The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
 

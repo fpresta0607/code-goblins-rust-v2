@@ -54,12 +54,14 @@ An agent started over ACP, and its sign-in terminal, receive the saved values on
 A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
 `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
 
-Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables and generated configs, and what the engine's own records give for the agent.
-No request can name a mount: the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder are mounted read-only because the engine recorded them.
+Every turn runs in the Bubblewrap profile: `project_readonly` for Plan, `project_write` for Standard, which is the default, and no sandbox only for `full_access`, which needs the owner's grant for that chat.
+The profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables and generated configs, and what the engine's own records give for the agent.
+No request can name a mount: the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder are mounted read-only, and the agent's own home under `agents/<id>/home/default` writable, because the engine recorded them.
+Inside, `HOME` is that home and the owner's `XDG_*` folders and session bus address are unset.
 Whole-root and whole-home mounts are rejected, a project inside or around the state folder is refused apart from the engine's own worktrees, and nothing else of the state folder is mounted, its `secrets` folder included.
 Pi gets only its dedicated session storage directory.
 
-The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. macOS can use native monitoring/admission and native harnesses, or a Linux guest for this filesystem profile.
+The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS sessions are not sandboxed yet, and the engine's status says so.
 
 A subscription login made outside the sandbox is not visible inside it, and no request can mount a login folder or a runtime folder into it.
 

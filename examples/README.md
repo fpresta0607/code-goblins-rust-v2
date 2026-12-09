@@ -65,7 +65,8 @@ For a longer prompt, replace `--text` with `--file /absolute/path/to/prompt.txt`
   chat cancel demo-chat explore-001 --operation-id cancel-explore-001
 ```
 
-The chat example explicitly uses admission estimates and no Bubblewrap boundary. It does not promise process resource caps or filesystem isolation. See [operations](../docs/operations.md) for required Linux enforcement and sandbox profiles.
+The chat example uses admission estimates and the default Bubblewrap profile with a writable project.
+It does not promise process resource caps. See [operations](../docs/operations.md) for required Linux enforcement and sandbox profiles.
 
 ## Run an autonomous task
 

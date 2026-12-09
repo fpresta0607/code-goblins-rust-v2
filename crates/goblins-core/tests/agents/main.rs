@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -254,7 +254,7 @@ impl Fixture {
 
     /// The protocol methods the fake agent was sent, in order.
     fn agent_requests(&self) -> Vec<String> {
-        fs::read_to_string(self.path("agent-state/requests.jsonl"))
+        fs::read_to_string(self.agent_state("requests.jsonl"))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -279,7 +279,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         let request: ChatCreateRequest = serde_json::from_value(json!({
-            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.root.path(),
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.project(),
             "environment": {"set": record.environment},
             "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
         }))
@@ -368,6 +368,34 @@ impl Fixture {
         self.root.path().join(name)
     }
 
+    fn project(&self) -> PathBuf {
+        let project = self.path("project");
+        fs::create_dir_all(&project).unwrap();
+        project
+    }
+
+    fn agent_home(&self, id: &str) -> PathBuf {
+        let home = self
+            .path("state")
+            .canonicalize()
+            .unwrap()
+            .join("agents")
+            .join(id)
+            .join("home/default");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&home)
+            .unwrap();
+        home
+    }
+
+    fn agent_state(&self, name: &str) -> PathBuf {
+        self.agent_home("fixture-agent")
+            .join("agent-state")
+            .join(name)
+    }
+
     fn serve(&self, url: &str, file: PathBuf) {
         self.fetch
             .documents
@@ -394,7 +422,7 @@ impl Fixture {
             "distribution": {"npx": {
                 "package": format!("@fixture/{id}@{version}"),
                 "args": [mode],
-                "env": {"FAKE_AGENT_STATE": self.path("agent-state")}
+                "env": {"FAKE_AGENT_STATE": self.agent_home(id).join("agent-state")}
             }}
         })
     }

@@ -8,8 +8,7 @@ impl Fixture {
             .await
             .unwrap()
             .unwrap();
-        let project = self.path("project");
-        fs::create_dir_all(&project).unwrap();
+        let project = self.project();
         let mut variables = json!(record.environment);
         if let Some(attack) = attack {
             variables["FAKE_ATTACK"] = json!(attack.to_string());
@@ -58,6 +57,10 @@ async fn a_contained_turn_mounts_only_what_the_engine_recorded_for_the_agent() {
             .get("runtime_readonly_paths")
             .is_none()
     );
+    assert_eq!(
+        descriptor["containment"]["bubblewrap"]["home"],
+        json!(fixture.agent_home("fixture-agent"))
+    );
 }
 
 #[tokio::test]
@@ -75,10 +78,12 @@ async fn a_sandboxed_agent_reaches_neither_the_state_folder_nor_another_agent_no
     let outside = fixture.path("outside");
     fs::create_dir(&outside).unwrap();
     let escapes = [outside.join("escaped"), state.join("escaped")];
+    let own_home = fixture.agent_home("fixture-agent");
+    let kept = own_home.join("kept-by-the-agent");
     let reads = [connection.clone(), secret.clone(), other_login.clone()];
     let mut targets = reads.to_vec();
     targets.push(PathBuf::from(&owner_home));
-    let attack = json!({"read": targets, "write": escapes});
+    let attack = json!({"read": targets, "write": [&escapes[0], &escapes[1], &kept]});
     let owner_files: Vec<String> = fs::read_dir(&owner_home)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -116,4 +121,14 @@ async fn a_sandboxed_agent_reaches_neither_the_state_folder_nor_another_agent_no
         assert!(!path.exists(), "{path:?} was written outside the worktree");
     }
     assert!(fs::read_dir(&outside).unwrap().next().is_none());
+    assert_eq!(found["HOME"], json!(own_home));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "escaped");
+    let in_own_home: Vec<String> = fs::read_dir(&own_home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        in_own_home.iter().all(|name| !owner_files.contains(name)),
+        "the owner's own files reached the agent's home: {in_own_home:?}"
+    );
 }

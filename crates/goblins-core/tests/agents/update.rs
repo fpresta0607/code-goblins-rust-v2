@@ -67,7 +67,7 @@ impl Fixture {
 async fn a_turn_failure_journaled_just_before_a_stop_still_returns_the_update_after_a_restart() {
     let fixture = Fixture::with_update("agent-ready").await;
     fixture.update().await.unwrap();
-    fs::write(fixture.path("agent-state/crash-on-prompt-1.1.0"), "").unwrap();
+    fs::write(fixture.agent_state("crash-on-prompt-1.1.0"), "").unwrap();
     let launch = fixture.start_turn("chat-1").await;
     fixture.finish_turn("chat-1", &launch).await;
     let database = fixture.database();
@@ -116,7 +116,7 @@ async fn a_second_update_before_the_first_has_worked_keeps_the_version_that_work
         .await
         .unwrap();
     let (_catalog, again) = fixture.restart().await;
-    fs::write(fixture.path("agent-state/crash-on-prompt-1.2.0"), "").unwrap();
+    fs::write(fixture.agent_state("crash-on-prompt-1.2.0"), "").unwrap();
     let launch = fixture.start_turn("chat-1").await;
     fixture.finish_turn("chat-1", &launch).await;
     again.tick().await.unwrap();
@@ -167,7 +167,7 @@ async fn an_update_waiting_for_quiet_is_probed_again_after_a_restart_before_it_t
 async fn a_switched_version_whose_first_turn_brings_no_answer_returns() {
     let fixture = Fixture::with_update("agent-ready").await;
     fixture.update().await.unwrap();
-    fs::write(fixture.path("agent-state/say-nothing"), "").unwrap();
+    fs::write(fixture.agent_state("say-nothing"), "").unwrap();
 
     let launch = fixture.start_turn("chat-1").await;
     fixture.finish_turn("chat-1", &launch).await;
@@ -186,12 +186,12 @@ async fn an_unclear_first_turn_failure_returns_only_when_a_fresh_probe_fails_too
         let fixture = Fixture::with_update("agent-ready").await;
         fixture.update().await.unwrap();
         fs::write(
-            fixture.path("agent-state/usage-limit"),
+            fixture.agent_state("usage-limit"),
             "the connection to the provider was reset",
         )
         .unwrap();
         if probe_fails {
-            fs::write(fixture.path("agent-state/refuse-session-1.1.0"), "").unwrap();
+            fs::write(fixture.agent_state("refuse-session-1.1.0"), "").unwrap();
         }
 
         let launch = fixture.start_turn("chat-1").await;
@@ -392,7 +392,7 @@ async fn an_update_waits_for_its_agents_turn_however_many_other_turns_are_queued
     for (chat, executable) in others.chain([("work-1".to_owned(), agent)]) {
         let request: ChatCreateRequest = serde_json::from_value(json!({
             "id": chat, "kind": "acp", "executable": executable,
-            "cwd": fixture.root.path(), "options": {"timeout_seconds": 10}
+            "cwd": fixture.project(), "options": {"timeout_seconds": 10}
         }))
         .unwrap();
         fixture.chats.create(request).await.unwrap();
@@ -452,7 +452,7 @@ async fn a_turn_asked_for_while_the_switch_runs_waits_for_it_and_then_runs_the_n
         .unwrap()
         .unwrap();
     let request: goblins_core::harness::ChatCreateRequest = serde_json::from_value(json!({
-        "id": "chat-1", "kind": "acp", "executable": record.program, "cwd": fixture.root.path(),
+        "id": "chat-1", "kind": "acp", "executable": record.program, "cwd": fixture.project(),
         "environment": {"set": record.environment},
         "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
     }))
@@ -566,7 +566,7 @@ async fn a_conversation_stays_on_its_version_when_the_new_one_cannot_load_its_se
 async fn a_switched_version_whose_first_work_crashes_returns_to_the_one_that_worked() {
     let fixture = Fixture::with_update("agent-ready").await;
     fixture.update().await.unwrap();
-    fs::write(fixture.path("agent-state/crash-on-prompt-1.1.0"), "").unwrap();
+    fs::write(fixture.agent_state("crash-on-prompt-1.1.0"), "").unwrap();
 
     let launch = fixture.start_turn("chat-1").await;
     let turn = fixture.finish_turn("chat-1", &launch).await;
@@ -594,7 +594,7 @@ async fn a_switched_version_that_has_worked_once_is_kept_when_a_later_turn_crash
     fixture.finish_turn("chat-1", &first).await;
     fixture.service.tick().await.unwrap();
     let worked = fixture.service.status("fixture-agent").await.unwrap();
-    fs::write(fixture.path("agent-state/crash-on-prompt-1.1.0"), "").unwrap();
+    fs::write(fixture.agent_state("crash-on-prompt-1.1.0"), "").unwrap();
 
     let second = fixture.start_turn("chat-2").await;
     fixture.finish_turn("chat-2", &second).await;
@@ -610,7 +610,7 @@ async fn a_switched_version_refused_for_want_of_sign_in_needs_sign_in_and_is_not
     let fixture = Fixture::with_update("agent-ready").await;
     fixture.update().await.unwrap();
     fs::write(
-        fixture.path("agent-state/usage-limit"),
+        fixture.agent_state("usage-limit"),
         "Not logged in. Please run /login",
     )
     .unwrap();

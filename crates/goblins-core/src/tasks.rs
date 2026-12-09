@@ -35,7 +35,7 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const RECORDED_MOUNTS_SCHEMA: i64 = 2;
+const SANDBOX_SCHEMA: i64 = 3;
 const MAX_STAGE_TEXT: usize = 64 * 1024;
 const MAX_FRESHNESS_RESTARTS: u32 = 3;
 const MAX_STAGES: usize = 48;
@@ -418,7 +418,7 @@ impl TaskService {
             let tx=db.transaction()?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS tasks_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL); INSERT OR IGNORE INTO tasks_schema VALUES(1,1);")?;
             let version:i64=tx.query_row("SELECT version FROM tasks_schema WHERE singleton=1",[],|r|r.get(0))?;
-            if !(1..=RECORDED_MOUNTS_SCHEMA).contains(&version) { return Err(StateError::InvalidInput("unsupported autonomous task schema".into())); }
+            if !(1..=SANDBOX_SCHEMA).contains(&version) { return Err(StateError::InvalidInput("unsupported autonomous task schema".into())); }
             tx.execute_batch("CREATE TABLE IF NOT EXISTS autonomous_tasks_v1(id TEXT PRIMARY KEY,stored TEXT NOT NULL CHECK(json_valid(stored)));
                 CREATE TABLE IF NOT EXISTS autonomous_task_events_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at_ms INTEGER NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS task_events_no_update BEFORE UPDATE ON autonomous_task_events_v1 BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;
@@ -426,9 +426,9 @@ impl TaskService {
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_state_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms'));
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';")?;
-            if version < RECORDED_MOUNTS_SCHEMA {
+            if version < SANDBOX_SCHEMA {
                 crate::harness::upgrade_stored_sandboxes(&tx, "autonomous_tasks_v1")?;
-                tx.execute("UPDATE tasks_schema SET version=?1 WHERE singleton=1", [RECORDED_MOUNTS_SCHEMA])?;
+                tx.execute("UPDATE tasks_schema SET version=?1 WHERE singleton=1", [SANDBOX_SCHEMA])?;
             }
             tx.commit()?;Ok(())
         }).await?;
@@ -1536,12 +1536,7 @@ impl TaskService {
                 String::from_utf8_lossy(&diff)
             );
         }
-        if !read_only
-            && request.kind == HarnessKind::Acp
-            && request.options.sandbox.mode == SandboxMode::Disabled
-        {
-            request.options.sandbox.mode = SandboxMode::ProjectWrite;
-        }
+
         if let Some(bridge) = &mut request.options.mcp_bridge {
             let path = self
                 .bridge
@@ -2161,9 +2156,7 @@ fn restrict_review(profile: &mut ChatCreateRequest) {
         // restricted review uses native read tools and supplied diff/context.
         profile.options.mcp_bridge = None;
     }
-    if profile.kind != HarnessKind::Codex || profile.options.sandbox.mode != SandboxMode::Disabled {
-        profile.options.sandbox.mode = SandboxMode::ProjectReadonly;
-    }
+    profile.options.sandbox.mode = SandboxMode::ProjectReadonly;
 }
 
 fn stage_id(task: &StoredTask, kind: TaskStepKind) -> String {
