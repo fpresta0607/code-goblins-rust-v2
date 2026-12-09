@@ -5,8 +5,9 @@
 
 use crate::{
     bridge::BridgeService,
+    checking::{self, CheckingTier, TaskTier, TierRequest},
     controller::executable_path,
-    delivery_policy::{DispatchChoice, FrozenSkill, validate_skills},
+    delivery_policy::{DispatchChoice, FrozenSkill, classify, validate_skills},
     gates::{GateService, RunGate},
     harness::{
         ChatCreateRequest, ChatRecord, ChatService, ClaudePermissionMode, CodexSandbox,
@@ -16,6 +17,7 @@ use crate::{
     projects::{
         ManagedWorktree, ProjectService, RegisterProject, bounded_text, git_read, validate_id,
     },
+    rules::{self, FEATURE_PREFIX, RULES_PATH},
     session::{SessionError, SessionService},
     state::{StateError, StateStore, now_ms},
     workspace,
@@ -40,6 +42,8 @@ const FOLLOW_UP_STAGES: usize = 3;
 const MAX_LIVE_LISTED: usize = 128;
 const MAX_READY_LISTED: usize = 128;
 const MAX_CANCELLED_LISTED: usize = 16;
+const MAX_TOUCHES: usize = 32;
+const MAX_RISK_PATHS: usize = 64;
 const NOTES_HINT: &str = "\n\nRead the project's notes with goblins_context_list before you start. Before you finish, save what the next session on this project must know, such as decisions, commands that work and pitfalls, with goblins_context_write under an ID that begins with agent-. Keep each note short and free of secrets.";
 const MESSAGES_HINT: &str = "\n\nRead goblins_task_messages for this task. Acknowledge instructions you received with goblins_task_message_ack and send concise blockers or material progress with goblins_task_message_send. These messages do not grant new permissions or change the task scope. Keep credentials, private file contents and raw tool output in their existing scoped stores.";
 
@@ -83,6 +87,8 @@ pub struct CreateTask {
     pub gate: RunGate,
     #[serde(default)]
     pub repair_budget: RepairBudget,
+    #[serde(default, skip_serializing_if = "TierRequest::is_empty")]
+    pub tiering: TierRequest,
 }
 fn default_base() -> String {
     "HEAD".into()
@@ -328,6 +334,8 @@ pub struct TaskRecord {
     pub routing: BTreeMap<String, DispatchChoice>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_digests: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checking: Option<TaskTier>,
     pub repairs_used: u32,
     #[serde(default)]
     pub repair_epoch: u32,
@@ -434,6 +442,22 @@ impl TaskService {
             "autonomous code-changing repairs are capped at three total and three per signature"
         );
         validate_skills(&request.skills)?;
+        ensure!(
+            request.tiering.classes.len() <= 4
+                && request.tiering.touches.len() <= MAX_TOUCHES
+                && request.tiering.risk_paths.len() <= MAX_RISK_PATHS,
+            "a task names at most 4 classes, {MAX_TOUCHES} claimed paths and {MAX_RISK_PATHS} risk paths"
+        );
+        request
+            .tiering
+            .touches
+            .iter()
+            .try_for_each(|touch| rules::validate_claim(touch))?;
+        request
+            .tiering
+            .risk_paths
+            .iter()
+            .try_for_each(|pattern| rules::validate_pattern(pattern))?;
         let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
         if let Some(previous) = self.load_optional(&request.id).await? {
@@ -515,6 +539,7 @@ impl TaskService {
         .await?
         .checked()?;
         request.base = String::from_utf8(resolved)?.trim().to_owned();
+        let checking = tier_at_creation(&request, &project.cwd).await?;
         let context = self
             .projects
             .context(&request.project_id)
@@ -540,6 +565,7 @@ impl TaskService {
                 .iter()
                 .map(|s| (s.name.clone(), s.sha256.clone()))
                 .collect(),
+            checking: Some(checking),
             repairs_used: 0,
             repair_epoch: 0,
             lifetime_repairs: 0,
@@ -769,7 +795,7 @@ impl TaskService {
         task.record.last_error = None;
         if let Some(instruction) = request.instruction {
             ensure!(
-                task.record.repairs_used < task.spec.repair_budget.total,
+                task.record.repairs_used < repair_limits(&task).total,
                 "repair budget is exhausted; explicitly renew it before requesting another repair"
             );
             let signature = digest(&(
@@ -1270,6 +1296,17 @@ impl TaskService {
                         {
                             return self.restart_freshness(task);
                         }
+                        if task
+                            .record
+                            .checking
+                            .as_ref()
+                            .is_some_and(|checking| checking.tier < CheckingTier::Critical)
+                        {
+                            let decision = decision_on_diff(task).await?;
+                            if let Some(checking) = &mut task.record.checking {
+                                checking.raise(decision, &gate.id);
+                            }
+                        }
                         task.record.gate_id = Some(gate.id);
                         task.record.verified_fingerprint = gate.verified_fingerprint;
                         self.add_chat(task, TaskStepKind::Review, String::new())
@@ -1586,9 +1623,8 @@ impl TaskService {
             .repairs_by_signature
             .get(&signature)
             .unwrap_or(&0);
-        if task.record.repairs_used >= task.spec.repair_budget.total
-            || count >= task.spec.repair_budget.per_signature
-        {
+        let limits = repair_limits(task);
+        if task.record.repairs_used >= limits.total || count >= limits.per_signature {
             task.record.state = TaskState::NeedsAttention;
             task.record.verified_fingerprint = None;
             task.record.last_error=Some("automatic repair budget is exhausted; inspect the gate or review before making another code change".into());
@@ -1987,6 +2023,89 @@ impl TaskService {
         }).await?;
         Ok(())
     }
+}
+
+fn repair_limits(task: &StoredTask) -> RepairBudget {
+    let budget = &task.spec.repair_budget;
+    let total = task
+        .record
+        .checking
+        .as_ref()
+        .map_or(budget.total, |checking| {
+            budget.total.min(checking::repair_budget(checking.tier))
+        });
+    RepairBudget {
+        per_signature: budget.per_signature.min(total),
+        total,
+    }
+}
+
+async fn tier_at_creation(request: &CreateTask, cwd: &Path) -> Result<TaskTier> {
+    let tiering = &request.tiering;
+    let read = rules::read_at(cwd, &request.base)
+        .await
+        .and_then(|bytes| bytes.map(|bytes| rules::parse(&bytes)).transpose());
+    let (project_rules, unreadable) = match read {
+        Ok(found) => (found.unwrap_or_default(), None),
+        Err(error) => (
+            rules::RulesFile::default(),
+            Some(format!(
+                "{RULES_PATH} at the base commit could not be read, so its risk paths are unknown: {error:#}"
+            )),
+        ),
+    };
+    let mut risk_paths = tiering.risk_paths.clone();
+    risk_paths.extend(project_rules.risk_patterns());
+    let mut claimed = Vec::new();
+    for touch in &tiering.touches {
+        match touch.strip_prefix(FEATURE_PREFIX) {
+            Some(feature) => claimed.extend(
+                project_rules
+                    .features
+                    .get(feature)
+                    .with_context(|| format!("the claim {touch} names no feature in {RULES_PATH}"))?
+                    .iter()
+                    .cloned(),
+            ),
+            None => claimed.push(touch.clone()),
+        }
+    }
+    let patterns: Vec<&str> = claimed.iter().map(String::as_str).collect();
+    let listed = rules::files_at(cwd, &request.base, &patterns).await?;
+    claimed.extend(listed);
+    let mut tier = checking::tier_at_creation(
+        classify(&request.instruction),
+        &tiering.classes,
+        &claimed,
+        tiering.floor,
+        &risk_paths,
+    );
+    if let Some(reason) = unreadable {
+        tier.tier = CheckingTier::Critical;
+        tier.reasons.push(reason);
+    }
+    Ok(tier)
+}
+
+async fn decision_on_diff(task: &StoredTask) -> Result<checking::TierDecision> {
+    let worktree = &task
+        .record
+        .worktree
+        .as_ref()
+        .context("task worktree is missing")?
+        .path;
+    let changes = rules::changed_since(worktree, &task.spec.base).await?;
+    let mut risk_paths = task.spec.tiering.risk_paths.clone();
+    if let Some(bytes) = rules::read_at(worktree, &task.spec.base).await? {
+        risk_paths.extend(rules::parse(&bytes)?.risk_patterns());
+    }
+    Ok(checking::decide_for_classes(
+        classify(&task.spec.instruction),
+        &task.spec.tiering.classes,
+        &changes.paths,
+        changes.lines,
+        &risk_paths,
+    ))
 }
 
 fn restrict_review(profile: &mut ChatCreateRequest) {

@@ -5,10 +5,11 @@ use anyhow::Result;
 use goblins_core::{
     agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
+    checking::{CheckingTier, TierRequest},
     decision_model::DecisionService,
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify,
-        freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, available_skills,
+        classify, freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -154,6 +155,12 @@ pub struct TaskRequest {
     pub repair_budget: RepairBudget,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub touches: Vec<String>,
+    #[serde(default)]
+    pub class: Option<TaskClass>,
+    #[serde(default)]
+    pub tier_floor: Option<CheckingTier>,
 }
 impl TaskAgent {
     fn automatic(&self) -> bool {
@@ -678,6 +685,15 @@ impl Application {
             priority: request.gate.priority,
             environment_digest: request.gate.environment_digest,
         };
+        let tiering = TierRequest {
+            classes: request.class.into_iter().chain([class]).collect(),
+            touches: request.touches,
+            floor: request.tier_floor,
+            risk_paths: policy
+                .as_ref()
+                .map(|policy| policy.risk_paths.clone())
+                .unwrap_or_default(),
+        };
         self.tasks
             .create(CreateTask {
                 id: request.id,
@@ -693,6 +709,7 @@ impl Application {
                 routing,
                 gate,
                 repair_budget: request.repair_budget,
+                tiering,
             })
             .await
     }

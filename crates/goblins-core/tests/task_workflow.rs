@@ -2,7 +2,9 @@
 
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
+    checking::CheckingTier,
     controller::write_json,
+    delivery_policy::TaskClass,
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessKind, run_wrapper},
     integrations::IntegrationService,
@@ -82,6 +84,29 @@ fn git(path: &Path, args: &[&str]) {
         output.status.success(),
         "fixture Git command failed: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn commit_files(path: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let file = path.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+        git(path, &["add", name]);
+    }
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture files",
+        ],
     );
 }
 
@@ -226,6 +251,7 @@ impl Fixture {
                 environment_digest: "fixture-v1".into(),
             },
             repair_budget: RepairBudget::default(),
+            tiering: Default::default(),
         }
     }
     async fn start(&self) -> TaskRecord {
@@ -531,7 +557,15 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
 #[tokio::test]
 async fn repair_budget_is_durable_and_caps_three_code_changes_across_repeated_failures() {
     let fixture = Fixture::new().await;
-    fixture.through_implementation().await;
+    let mut request = fixture.request();
+    request.tiering.classes = vec![TaskClass::Deep];
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the deep change."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
     for round in 0..3 {
         fixture.finish_gate(1).await;
         let task = fixture.active().await;
@@ -2170,4 +2204,187 @@ async fn the_ceo_sees_every_unlanded_ready_task_and_is_told_how_much_of_a_long_l
     assert_eq!(by_project.work.len(), everything.work.len());
     assert!(elsewhere.work.is_empty());
     assert_eq!(elsewhere.not_listed.live, 0);
+}
+
+#[tokio::test]
+async fn a_claim_on_a_risk_path_gives_the_critical_tier_with_its_reasons() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (
+                ".goblins/rules.json",
+                r#"{"risk_paths":["feature:money"],"features":{"money":["ledger/**"]}}"#,
+            ),
+            ("ledger/entry.rs", "pub fn entry() {}\n"),
+        ],
+    );
+    let cases: [(&[&str], &[&str], &str); 4] = [
+        (
+            &["src/auth"],
+            &[],
+            "risk path src/auth: sign-in or authentication",
+        ),
+        (
+            &["ledger"],
+            &[],
+            "risk path ledger/entry.rs: project pattern ledger/**",
+        ),
+        (
+            &["feature:money"],
+            &[],
+            "risk path ledger/entry.rs: project pattern ledger/**",
+        ),
+        (
+            &["README.md"],
+            &["*.md"],
+            "risk path readme.md: project pattern *.md",
+        ),
+    ];
+    for (index, (touches, risk_paths, reason)) in cases.into_iter().enumerate() {
+        let mut request = fixture.request();
+        request.id = format!("claim-{index}");
+        request.tiering.touches = touches.iter().map(|touch| (*touch).into()).collect();
+        request.tiering.risk_paths = risk_paths.iter().map(|path| (*path).into()).collect();
+
+        let checking = fixture
+            .tasks
+            .create(request)
+            .await
+            .unwrap()
+            .checking
+            .unwrap();
+
+        assert_eq!(checking.tier, CheckingTier::Critical, "{touches:?}");
+        assert!(
+            checking.reasons.iter().any(|text| text == reason),
+            "{touches:?}: {:?}",
+            checking.reasons
+        );
+        assert!(checking.raises.is_empty());
+    }
+    let mut ordinary = fixture.request();
+    ordinary.id = "ordinary".into();
+    ordinary.tiering.touches = vec!["README.md".into()];
+    let checking = fixture
+        .tasks
+        .create(ordinary)
+        .await
+        .unwrap()
+        .checking
+        .unwrap();
+    assert_eq!(checking.tier, CheckingTier::Mechanical, "{checking:?}");
+    let mut unknown = fixture.request();
+    unknown.id = "unknown-feature".into();
+    unknown.tiering.touches = vec!["feature:nothing".into()];
+    let error = fixture.tasks.create(unknown).await.unwrap_err();
+    assert!(error.to_string().contains("names no feature"), "{error:#}");
+}
+
+#[tokio::test]
+async fn an_unreadable_rules_file_at_the_base_makes_a_task_critical() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);
+
+    let checking = fixture.start().await.checking.unwrap();
+
+    assert_eq!(checking.tier, CheckingTier::Critical);
+    assert!(
+        checking
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("could not be read")),
+        "{:?}",
+        checking.reasons
+    );
+}
+
+#[tokio::test]
+async fn a_classifier_answer_of_mechanical_never_lowers_the_tier_and_repairs_follow_the_tier() {
+    for (instruction, classifier, tier, repairs) in [
+        (
+            "Implement the requested fixture change and test it.",
+            TaskClass::Mechanical,
+            CheckingTier::Standard,
+            2,
+        ),
+        (
+            "Rename the fixture helper.",
+            TaskClass::Mechanical,
+            CheckingTier::Mechanical,
+            1,
+        ),
+    ] {
+        let fixture = Fixture::new().await;
+        let mut request = fixture.request();
+        request.instruction = instruction.into();
+        request.tiering.classes = vec![classifier];
+        let created = fixture.tasks.create(request).await.unwrap();
+        assert_eq!(created.checking.unwrap().tier, tier, "{instruction}");
+        fixture
+            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        fixture
+            .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        for round in 0..repairs {
+            fixture.finish_gate(1).await;
+            let task = fixture.active().await;
+            assert_eq!(task.state, TaskState::Repairing, "{instruction}");
+            assert_eq!(task.repairs_used, round + 1);
+            fixture
+                .finish_chat(TaskStepKind::Repair, Some("Applied one bounded repair."))
+                .await;
+        }
+        fixture.finish_gate(1).await;
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::NeedsAttention, "{instruction}");
+        assert_eq!(task.repairs_used, repairs);
+    }
+}
+
+#[tokio::test]
+async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier() {
+    for (path, expected) in [
+        ("src/auth/login.rs", CheckingTier::Critical),
+        ("docs/notes.md", CheckingTier::Standard),
+    ] {
+        let fixture = Fixture::new().await;
+        let created = fixture.start().await.checking.unwrap();
+        assert_eq!(created.tier, CheckingTier::Standard);
+        fixture
+            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+        let file = implementing.worktree.unwrap().path.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "changed by the goblin\n").unwrap();
+        fixture
+            .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+
+        fixture.finish_gate(0).await;
+
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::Reviewing, "{:?}", task.last_error);
+        let checking = task.checking.unwrap();
+        assert_eq!(checking.tier, expected, "{path}");
+        assert_eq!(checking.reasons, created.reasons);
+        if expected == CheckingTier::Standard {
+            assert!(checking.raises.is_empty(), "{:?}", checking.raises);
+            continue;
+        }
+        assert_eq!(checking.raises.len(), 1);
+        let raise = &checking.raises[0];
+        assert_eq!((raise.from, raise.to), (CheckingTier::Standard, expected));
+        assert_eq!(Some(&raise.gate_id), task.gate_id.as_ref());
+        assert!(
+            raise
+                .reasons
+                .iter()
+                .any(|reason| reason == &format!("risk path {path}: sign-in or authentication")),
+            "{:?}",
+            raise.reasons
+        );
+    }
 }

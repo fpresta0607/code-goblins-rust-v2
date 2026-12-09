@@ -23,6 +23,7 @@ pub mod questions;
 mod redis_cache;
 pub mod repository_index;
 pub mod resources;
+pub mod rules;
 pub mod secrets;
 pub mod semantic_index;
 pub mod session;
