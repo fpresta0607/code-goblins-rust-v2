@@ -12,6 +12,7 @@ use goblins_core::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub const SIGNS_IN: &str = "signs in ";
 const KEYS_LEFT_IN_THE_KEYRING: &str = "Keys saved in the Linux keyring by an earlier version of Goblins are not used on Windows; enter each one again.";
 
 pub fn routes() -> Router<Control> {
@@ -78,7 +79,7 @@ async fn key_row(control: &Control, key: KeyStatus) -> ApiResult<Value> {
             Err(goblins_core::agents::AgentError::NotFound(_)) => id.clone(),
             Err(error) => return Err(error.into()),
         };
-        used_for.push(format!("signs in {name}"));
+        used_for.push(format!("{SIGNS_IN}{name}"));
     }
     let mut row = json!({
         "provider": key.provider.id,

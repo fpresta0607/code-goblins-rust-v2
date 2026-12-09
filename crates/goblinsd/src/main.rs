@@ -16,6 +16,7 @@ use std::{
 use uuid::Uuid;
 
 mod commands;
+mod key_client;
 mod worker_client;
 
 #[derive(Parser)]
@@ -136,6 +137,11 @@ enum Command {
     Away {
         #[command(subcommand)]
         command: commands::AwayCommand,
+    },
+    #[command(about = "Save a provider key from a terminal, without opening Home")]
+    Key {
+        #[command(subcommand)]
+        command: key_client::KeyCommand,
     },
     /// Export, import, and explain the integration catalog.
     Catalog {
@@ -419,6 +425,7 @@ async fn main() -> Result<()> {
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
+        Command::Key { command } => key_client::key(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,
@@ -634,6 +641,24 @@ async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -
     call_within(state_dir, method, path, body, Duration::from_secs(120)).await
 }
 
+fn request_to(
+    info: &ConnectionInfo,
+    method: reqwest::Method,
+    path: &str,
+    limit: Duration,
+) -> Result<reqwest::RequestBuilder> {
+    let origin = format!("http://{}", info.address);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(limit)
+        .build()?;
+    Ok(client
+        .request(method, format!("{origin}{path}"))
+        .header("X-Goblins-Token", &info.instance)
+        .header("Origin", origin))
+}
+
 async fn call_within(
     state_dir: &Path,
     method: &str,
@@ -642,16 +667,7 @@ async fn call_within(
     limit: Duration,
 ) -> Result<Value> {
     let info = connection(state_dir)?;
-    let origin = format!("http://{}", info.address);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(limit)
-        .build()?;
-    let mut request = client
-        .request(method.parse()?, format!("{origin}{path}"))
-        .header("X-Goblins-Token", info.instance)
-        .header("Origin", &origin);
+    let mut request = request_to(&info, method.parse()?, path, limit)?;
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -806,6 +822,24 @@ mod tests {
         assert!(
             Args::try_parse_from(["goblinsd", "mcp", "--bridge", "/private/bridge.json"]).is_ok()
         );
+        assert!(Args::try_parse_from(["goblinsd", "key", "save", "openrouter"]).is_ok());
+        for no_place_for_a_key in [
+            vec!["goblinsd", "key", "save"],
+            vec![
+                "goblinsd",
+                "key",
+                "save",
+                "openrouter",
+                "typed-as-an-argument",
+            ],
+            vec!["goblinsd", "key", "save", "openrouter", "--key", "x"],
+            vec!["goblinsd", "key", "save", "openrouter", "--secret", "x"],
+        ] {
+            assert!(
+                Args::try_parse_from(&no_place_for_a_key).is_err(),
+                "{no_place_for_a_key:?}"
+            );
+        }
         assert!(Args::try_parse_from(["goblinsd", "agent", "install", "codex-acp"]).is_ok());
         assert!(Args::try_parse_from(["goblinsd", "agent", "install"]).is_err());
         assert!(

@@ -5,11 +5,13 @@ mod keychain;
 mod scrubber;
 #[cfg(target_os = "linux")]
 mod secret_service;
+mod terminal;
 mod value;
 
 pub use encrypted_file::EncryptedFile;
 pub use host::Host;
 pub use scrubber::{HeldText, REDACTED, Scrubber};
+pub use terminal::read_from_terminal;
 pub use value::SecretValue;
 
 use crate::controller::write_json;

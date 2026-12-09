@@ -1114,7 +1114,7 @@ For the owner: notifications on or off by default; whether card titles may leave
   Later on December 8 he said he had the company's D-U-N-S number and that he sent Apple the request; the next step is his when Apple answers.
   He asked whether a friend on a Mac will still be able to use Goblins: yes, on Apple silicon, from the signed and notarised disk image, sent privately from a pre-release or downloaded from the public release; that friend may be the first real Mac install.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
-  He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
+  The `secret-tool store` command he was given on December 8 saves into the Linux keyring, which the engine no longer uses under WSL; the key is saved instead in Ubuntu with `goblinsd --state-dir <his state folder> key save openrouter`, which reads it at a hidden prompt and hands it to the running engine.
   It was not saved yet at 14:05.
 - A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
 - A Mac for the clean install check; on December 8 he said he can run it on his own Mac.
