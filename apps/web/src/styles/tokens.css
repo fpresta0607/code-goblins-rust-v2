@@ -56,7 +56,7 @@
   --copied-note-stay: 2000ms;
 
   /* Semantic: night theme (default) */
-  color-scheme: dark;
+  color-scheme: dark !important;
   --color-canvas: var(--night-950);
   --color-sunk: var(--night-975);
   --color-surface: var(--night-800);
@@ -150,7 +150,7 @@
 }
 
 [data-theme="light"] {
-  color-scheme: light;
+  color-scheme: light !important;
   --color-canvas: var(--cream-50);
   --color-sunk: var(--cream-100);
   --color-surface: var(--white);

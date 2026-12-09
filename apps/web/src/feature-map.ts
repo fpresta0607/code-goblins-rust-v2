@@ -30,7 +30,9 @@ export type FixtureState =
   | "away-unreadable"
   | "away-report"
   | "browsers"
-  | "shows";
+  | "shows"
+  | "artifacts"
+  | "waiting-evidence";
 
 export type FeatureId =
   | "home"
@@ -83,6 +85,10 @@ export type FeatureId =
   | "file-search"
   | "launcher-file"
   | "stream-picture"
+  | "drawing"
+  | "component"
+  | "stream-file"
+  | "question-evidence"
   | "show"
   | "git-diff"
   | "git-new-file"
@@ -290,6 +296,10 @@ export const FEATURES = {
   "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
   "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
   "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  drawing: { name: "Drawing in the stream", mark: "drawing", state: "artifacts", reach: OPEN_CEO },
+  component: { name: "Component in the stream", mark: "component", state: "artifacts", reach: OPEN_CEO },
+  "stream-file": { name: "File in the stream", mark: "stream-file", state: "artifacts", reach: OPEN_CEO },
+  "question-evidence": { name: "Question with evidence", mark: "component", state: "waiting-evidence", reach: WAITING_CARD },
   show: { name: "Show", mark: "show", state: "shows", reach: OPEN_CEO },
   git: { name: "Git", mark: "git", state: "git", reach: everywhere(IN_QUEST_GIT) },
   "git-diff": { name: "Diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("session.rs", { isNamePrefix: true, within: "git" })]) },

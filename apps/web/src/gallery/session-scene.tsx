@@ -8,8 +8,8 @@ import { ConnectorRow } from "../ui/stream/connector-row";
 import { DiffCounts } from "../ui/stream/diff-counts";
 import { FoldLine } from "../ui/stream/fold-line";
 import { MessageFoot } from "../ui/stream/message-foot";
-import { Picture } from "../ui/stream/picture";
 import { ShellBlock } from "../ui/stream/shell-block";
+import { ShowPicture } from "../ui/stream/show-picture";
 import { StatGroup } from "../ui/stream/stat-group";
 import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
@@ -20,7 +20,7 @@ import { AppWindow } from "./app-window";
 import { ComposerFixture } from "./composer-fixture";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
-import { PageSample } from "./page-sample";
+import samplePage from "./sample-page.jpg";
 
 const FINISHED_AT = Date.UTC(2026, 11, 8, 21, 40);
 
@@ -121,9 +121,7 @@ export function SessionScene() {
                   { label: "after", value: "12s", ratio: 0.29 },
                 ]}
               />
-              <Picture caption="login-after.png" onOpen={noop}>
-                <PageSample />
-              </Picture>
+              <ShowPicture url={samplePage} alt="login-after.png" width={800} height={500} label="login-after.png" onOpen={noop} />
               <p className="max-w-measure">
                 Sign-in survives an expired session now. Handing the patch to Moss.
               </p>
