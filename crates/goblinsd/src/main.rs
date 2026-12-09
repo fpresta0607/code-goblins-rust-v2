@@ -943,6 +943,17 @@ mod tests {
         assert!(Args::try_parse_from(["goblinsd", "agent", "install", "codex-acp"]).is_ok());
         assert!(Args::try_parse_from(["goblinsd", "agent", "install"]).is_err());
         assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "task",
+                "cleanup",
+                "task-1",
+                "--discard-ignored",
+                "worktree-1"
+            ])
+            .is_ok()
+        );
+        assert!(
             Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
                 .is_ok()
         );

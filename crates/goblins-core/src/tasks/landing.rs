@@ -1,9 +1,12 @@
 use super::{CleanupState, TaskService, TaskState, TaskStepKind, clip};
+
+mod text;
 use crate::{
     away::{self, AwayError, DecisionRequest, Subject},
     checking::CheckingTier,
     gates::{CommitRequest, CriticalMergeRefused, MergeRequest, RunGate, ShipRequest},
     projects::{ManagedWorktree, bounded_text, git_read, validate_id},
+    shows::visible,
     state::{Result as StateResult, Schema, StateError},
     task_checks::{CheckOutcome, QuestChecks},
     workspace,
@@ -43,7 +46,10 @@ pub(crate) const SCHEMA: Schema = Schema {
         WHERE state NOT IN ('landed','cleaned_up','failed','removed');",
         "CREATE INDEX merge_train_by_task_v1 ON merge_train_v1(task_id,position);",
         "CREATE INDEX merge_train_needs_owner_v1 ON merge_train_v1(project_id,position)
-        WHERE state IN ('uncertain','awaiting_owner','failed');"],
+        WHERE state IN ('uncertain','awaiting_owner','failed');",
+        "DROP INDEX merge_train_needs_owner_v1;
+     CREATE INDEX merge_train_needs_owner_v1 ON merge_train_v1(project_id,position)
+        WHERE state IN ('uncertain','awaiting_owner','failed','removed');"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
@@ -52,62 +58,12 @@ const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
 const MAX_ENDED_LISTED: i64 = 20;
+const MAX_OPEN_LISTED: i64 = 100;
+const MAX_LISTED_TITLE_BYTES: usize = 256;
+const MAX_LISTED_TEXT_BYTES: usize = 1024;
 const STEP_DEADLINE_MS: i64 = 60 * 60 * 1000;
 const VERIFY_DEADLINE_MS: i64 = 12 * 60 * 60 * 1000;
 const MERGE_QUEUE_DEADLINE_MS: i64 = 24 * 60 * 60 * 1000;
-const REFERENCE_BREAK: char = '\u{200B}';
-const CLOSING_KEYWORDS: [&str; 9] = [
-    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
-];
-const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
-
-fn push_word(text: &mut String, word: &mut String) {
-    if CLOSING_KEYWORDS
-        .iter()
-        .any(|keyword| word.eq_ignore_ascii_case(keyword))
-    {
-        let mut letters = word.chars();
-        text.extend(letters.next());
-        text.push(REFERENCE_BREAK);
-        text.extend(letters);
-    } else {
-        text.push_str(word);
-    }
-    word.clear();
-}
-
-fn without_references(value: &str) -> String {
-    let mut text = String::with_capacity(value.len());
-    let mut word = String::new();
-    for character in value.chars() {
-        if character.is_alphanumeric() || character == '_' {
-            word.push(character);
-            continue;
-        }
-        push_word(&mut text, &mut word);
-        text.push(character);
-        if character == '@' {
-            text.push(REFERENCE_BREAK);
-        }
-    }
-    push_word(&mut text, &mut word);
-    text
-}
-
-fn landing_title(title: &str, task_id: &str) -> String {
-    let line: String = title
-        .split(LINE_BREAKS)
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect();
-    match line.trim() {
-        "" => format!("Goblins task {task_id}"),
-        line => without_references(line),
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryState {
@@ -176,6 +132,8 @@ pub struct Entry {
     pub note: Option<String>,
     #[serde(default)]
     pub deadline_ms: Option<i64>,
+    #[serde(default)]
+    pub has_possible_merge: bool,
 }
 
 impl Entry {
@@ -204,6 +162,7 @@ pub struct TrainEntry {
 pub struct Train {
     pub project_id: String,
     pub entries: Vec<TrainEntry>,
+    pub open_not_listed: i64,
 }
 
 impl From<Entry> for TrainEntry {
@@ -212,12 +171,16 @@ impl From<Entry> for TrainEntry {
             id: entry.id,
             position: entry.position,
             task_id: entry.task_id,
-            title: entry.title,
+            title: clip(&visible(&entry.title), MAX_LISTED_TITLE_BYTES),
             state: entry.state,
             lander: entry.lander,
             head: entry.head,
-            reason: entry.reason,
-            note: entry.note,
+            reason: entry
+                .reason
+                .map(|reason| clip(&visible(&reason), MAX_LISTED_TEXT_BYTES)),
+            note: entry
+                .note
+                .map(|note| clip(&visible(&note), MAX_LISTED_TEXT_BYTES)),
             deadline_ms: entry.deadline_ms,
         }
     }
@@ -249,7 +212,9 @@ pub enum Event {
     Retry {
         note: String,
     },
-    Removed,
+    Removed {
+        has_possible_merge: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,8 +307,19 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             next.note = Some(note.clone());
             return Some(next);
         }
-        (Queued | Verifying | Requested | Uncertain | AwaitingOwner, Event::Removed) => {
-            next.reason = Some("the owner removed it from the merge train".into());
+        (
+            Queued | Verifying | Requested | Uncertain | AwaitingOwner,
+            Event::Removed { has_possible_merge },
+        ) => {
+            next.has_possible_merge = *has_possible_merge;
+            next.reason = Some(
+                if *has_possible_merge {
+                    "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again"
+                } else {
+                    "the owner removed it from the merge train"
+                }
+                .into(),
+            );
             Removed
         }
         _ => return None,
@@ -455,8 +431,15 @@ fn entries(db: &Connection, sql: &str, project_id: &str) -> StateResult<Vec<Entr
 fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
     let mut listed = entries(
         db,
-        "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY position",
+        &format!(
+            "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY position LIMIT {MAX_OPEN_LISTED}"
+        ),
         project_id,
+    )?;
+    let open: i64 = db.query_row(
+        "SELECT count(*) FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed')",
+        [project_id],
+        |row| row.get(0),
     )?;
     listed.extend(entries(
         db,
@@ -465,10 +448,20 @@ fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
         ),
         project_id,
     )?);
+    listed.extend(entries(
+        db,
+        "SELECT data FROM merge_train_v1 e WHERE project_id=?1 AND state IN ('uncertain','awaiting_owner','failed','removed')
+           AND json_extract(data,'$.has_possible_merge')
+           AND NOT EXISTS(SELECT 1 FROM merge_train_v1 later WHERE later.task_id=e.task_id AND later.position>e.position)
+         ORDER BY position",
+        project_id,
+    )?);
     listed.sort_by_key(|entry| entry.position);
+    listed.dedup_by_key(|entry| entry.position);
     Ok(Train {
         project_id: project_id.into(),
         entries: listed.into_iter().map(TrainEntry::from).collect(),
+        open_not_listed: (open - MAX_OPEN_LISTED).max(0),
     })
 }
 
@@ -703,6 +696,19 @@ impl TaskService {
                 "a merge of its pull request may already have happened, so only the owner lands it again, after he inspects the pull request"
             ));
         }
+        let ended = task_id.to_owned();
+        if lander == Lander::Ceo
+            && let Some(prior) = self.store.call(move |db, _| last_ended(db, &ended)).await?
+            && self
+                .gates
+                .may_have_shipped(&prior.worktree_project_id, &prior.operation("ship"))
+                .await?
+        {
+            bail!(refuse(
+                task_id,
+                "a push of its last landing may already have happened, so only the owner lands it again, after he inspects its branch and pull request"
+            ));
+        }
         let decision = match (lander, &request.evidence) {
             (Lander::Ceo, Some(evidence)) => Some(DecisionRequest {
                 id: request.id.clone(),
@@ -728,12 +734,12 @@ impl TaskService {
             branch: format!("goblins/{task_id}"),
             fingerprint,
             gate: task.spec.gate.clone(),
-            title: landing_title(&record.title, task_id),
-            body: format!(
+            title: text::title(&record.title, task_id),
+            body: text::body(&format!(
                 "Goblins task {task_id}, verified and reviewed on worktree fingerprint {}.\n\n{}\n",
                 record.verified_fingerprint.as_deref().unwrap_or_default(),
-                without_references(&clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES))
-            ),
+                clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES)
+            )),
             evidence: request.evidence,
             head: committed,
             gate_id: None,
@@ -741,6 +747,7 @@ impl TaskService {
             away_decision: None,
             note: None,
             deadline_ms: None,
+            has_possible_merge: false,
         };
         self.store
             .call(move |db, clock| {
@@ -821,12 +828,22 @@ impl TaskService {
     }
 
     pub async fn remove_landing(&self, id: &str) -> Result<Entry> {
+        let entry = self.landing(id).await?;
+        let has_possible_merge =
+            matches!(entry.state, EntryState::Requested | EntryState::Uncertain)
+                && self
+                    .gates
+                    .may_have_landed(
+                        &entry.worktree_project_id,
+                        &entry.operation("ship"),
+                        &entry.operation("merge"),
+                    )
+                    .await?;
         let id = id.to_owned();
+        let event = Event::Removed { has_possible_merge };
         let removed = self
             .store
-            .call(move |db, clock| {
-                in_transaction(db, |tx| record(tx, &id, &Event::Removed, clock.now_ms()))
-            })
+            .call(move |db, clock| in_transaction(db, |tx| record(tx, &id, &event, clock.now_ms())))
             .await?;
         removed.context(
             "only a queued, verifying, merge-queued, uncertain or parked entry can be removed",
@@ -874,7 +891,7 @@ impl TaskService {
                     Ok(Some(event)) => event,
                     Ok(None) => continue,
                     Err(error) => Event::Retry {
-                        note: clip(&format!("{error:#}"), MAX_NOTE_BYTES),
+                        note: clip(&visible(&format!("{error:#}")), MAX_NOTE_BYTES),
                     },
                 },
             };
@@ -980,6 +997,8 @@ impl TaskService {
                     expected_head: entry.head.clone().context("a merging entry has no head")?,
                     auto: false,
                     ready: true,
+                    subject: Some(entry.title.clone()),
+                    body: Some(entry.body.clone()),
                 };
                 match self.gates.merge(project, request).await {
                     Ok(merge) => merge_event(&merge.state, merge.error),
@@ -1229,6 +1248,48 @@ mod tests {
         found
     }
 
+    #[test]
+    fn a_step_has_an_hour_a_verification_twelve_hours_and_a_merge_queue_a_day() {
+        let hour = 60 * 60 * 1000;
+        let cases = [
+            (EntryState::Committing, Some(hour)),
+            (EntryState::Verifying, Some(12 * hour)),
+            (EntryState::Shipping, Some(hour)),
+            (EntryState::Merging, Some(hour)),
+            (EntryState::Requested, Some(24 * hour)),
+            (EntryState::Queued, None),
+            (EntryState::Uncertain, None),
+            (EntryState::AwaitingOwner, None),
+            (EntryState::Landed, None),
+            (EntryState::Failed, None),
+            (EntryState::Removed, None),
+        ];
+        for (state, after_ms) in cases {
+            assert_eq!(
+                due(state).map(Due::deadline_after_ms),
+                after_ms,
+                "{state:?}"
+            );
+        }
+        let db = connection();
+        let entry = landing("a", "p", 0);
+        enqueue(
+            &db,
+            Enqueue {
+                entry: entry.clone(),
+                decision: None,
+            },
+            0,
+        )
+        .unwrap();
+
+        start_next(&db, "p", 5_000).unwrap();
+        let started = read_entry(&db, &entry.id).unwrap().unwrap();
+
+        assert_eq!(started.state, EntryState::Committing);
+        assert_eq!(started.deadline_ms, Some(5_000 + hour));
+    }
+
     fn landing(task: &str, project: &str, attempt: usize) -> Entry {
         Entry {
             id: format!("{task}-{attempt}"),
@@ -1256,6 +1317,7 @@ mod tests {
             away_decision: None,
             note: None,
             deadline_ms: None,
+            has_possible_merge: false,
         }
     }
 
@@ -1291,7 +1353,15 @@ mod tests {
             }
             Action::Remove(index) => {
                 let row = live(&rows, TASKS[index].0)?;
-                record(db, &row.id, &Event::Removed, 0).unwrap();
+                record(
+                    db,
+                    &row.id,
+                    &Event::Removed {
+                        has_possible_merge: false,
+                    },
+                    0,
+                )
+                .unwrap();
                 Some(None)
             }
             Action::Expire(index) => {
@@ -1619,53 +1689,36 @@ mod tests {
         assert_eq!(listed.entries.len(), MAX_ENDED_LISTED as usize + 1);
         assert_eq!(listed.entries.first().unwrap().position, 11);
         assert_eq!(listed.entries.last().unwrap().state, EntryState::Queued);
+        assert_eq!(listed.open_not_listed, 0);
     }
 
     #[test]
-    fn a_landing_title_is_its_first_line_without_control_characters_or_references() {
-        let cases = [
-            ("Write the notes", "Write the notes"),
-            (
-                "Write the notes\nCo-authored-by: Someone <someone@example.invalid>",
-                "Write the notes",
-            ),
-            ("Write\rSigned-off-by: Someone", "Write"),
-            ("Write\u{2028}Signed-off-by: Someone", "Write"),
-            ("Tab\tand bell\u{7} gone", "Taband bell gone"),
-            ("Fixes #4 for @owner", "F\u{200B}ixes #4 for @\u{200B}owner"),
-            ("\nSigned-off-by: Someone", "Goblins task task"),
-            ("  \u{7}  ", "Goblins task task"),
-        ];
-        for (title, expected) in cases {
-            let shown = landing_title(title, "task");
-
-            assert_eq!(shown, expected, "{title:?}");
+    fn a_project_train_lists_at_most_a_hundred_open_entries_with_clipped_visible_text() {
+        let db = connection();
+        for attempt in 0..103 {
+            let mut entry = landing(&format!("task-{attempt}"), "p", 0);
+            entry.position = attempt as i64 + 1;
+            entry.title = format!("{}\u{202e}", "t".repeat(300));
+            entry.reason = Some(format!("\u{1b}[31m{}", "r".repeat(2000)));
+            entry.note = Some(format!("line\nnext{}", "n".repeat(2000)));
+            write_entry(&db, &entry).unwrap();
         }
-    }
 
-    #[test]
-    fn a_landing_body_mentions_nobody_and_closes_no_issue() {
-        let cases = [
-            ("Ping @team about it", "Ping @\u{200B}team about it"),
-            (
-                "Close #3, closes #4 and CLOSED #5",
-                "C\u{200B}lose #3, c\u{200B}loses #4 and C\u{200B}LOSED #5",
-            ),
-            (
-                "fix: #1; Fixed owner/repo#2; resolves https://example.invalid/issues/3",
-                "f\u{200B}ix: #1; F\u{200B}ixed owner/repo#2; r\u{200B}esolves https://example.invalid/issues/3",
-            ),
-            (
-                "prefixes, fixture and resolver stay",
-                "prefixes, fixture and resolver stay",
-            ),
-            ("Resolve", "R\u{200B}esolve"),
-        ];
-        for (body, expected) in cases {
-            let shown = without_references(body);
+        let listed = train(&db, "p").unwrap();
 
-            assert_eq!(shown, expected, "{body:?}");
-        }
+        assert_eq!(listed.entries.len(), 100);
+        assert_eq!(listed.entries.last().unwrap().position, 100);
+        assert_eq!(listed.open_not_listed, 3);
+        let first = &listed.entries[0];
+        assert_eq!(first.title, "t".repeat(256));
+        assert_eq!(
+            first.reason.as_deref(),
+            Some(format!("[31m{}", "r".repeat(1020)).as_str())
+        );
+        assert_eq!(
+            first.note.as_deref(),
+            Some(format!("line next{}", "n".repeat(1015)).as_str())
+        );
     }
 
     #[test]

@@ -370,6 +370,8 @@ impl Fixture {
             expected_head: self.head.clone(),
             auto: false,
             ready: true,
+            subject: None,
+            body: None,
         }
     }
 
