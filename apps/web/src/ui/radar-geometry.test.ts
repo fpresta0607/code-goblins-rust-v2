@@ -40,7 +40,7 @@ test("radarGeometry draws a model value that is not known as no point and no clo
   assert.equal(geometry.fit, null);
   assert.equal(geometry.dots.length, 3);
   assert.deepEqual(
-    geometry.fitRuns.map((run) => run.split(" ").length),
+    geometry.fitRuns.map((run) => run.points.split(" ").length),
     [3],
   );
 });
@@ -48,10 +48,24 @@ test("radarGeometry draws a model value that is not known as no point and no clo
 test("radarGeometry joins known values across the first axis and leaves a lone value as its point", () => {
   const geometry = radarGeometry(AXES, [], [0.5, null, 0.5, null, 0.5, 0.5]);
   assert.deepEqual(
-    geometry.fitRuns.map((run) => run.split(" ").length),
+    geometry.fitRuns.map((run) => run.points.split(" ").length),
     [3],
   );
   assert.equal(geometry.dots.length, 4);
+});
+
+test("radarGeometry names every point and run by its axis, so equal coordinates never share a key", () => {
+  const geometry = radarGeometry(AXES, [], [0, null, 0, 0, null, 0]);
+  assert.equal(new Set(geometry.dots.map((dot) => `${dot.x},${dot.y}`)).size, 1);
+  assert.deepEqual(
+    geometry.dots.map((dot) => dot.axis),
+    ["coding", "speed", "cost", "tools"],
+  );
+  assert.equal(new Set(geometry.fitRuns.map((run) => run.points)).size, 1);
+  assert.deepEqual(
+    geometry.fitRuns.map((run) => run.axis),
+    ["speed", "tools"],
+  );
 });
 
 test("radarGeometry closes the shape only when every value is known", () => {

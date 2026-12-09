@@ -15,17 +15,17 @@ export function RadarChart({ label, axes, need, fit }: RadarChartProps) {
         <polygon key={points} points={points} className="fill-none stroke-divider" strokeWidth={1} />
       ))}
       {geometry.spokes.map((spoke) => (
-        <line key={`${spoke.x}-${spoke.y}`} x1={160} y1={128} x2={spoke.x} y2={spoke.y} className="stroke-divider" strokeWidth={1} />
+        <line key={spoke.axis} x1={160} y1={128} x2={spoke.x} y2={spoke.y} className="stroke-divider" strokeWidth={1} />
       ))}
       <polygon points={geometry.need} className="fill-none stroke-waiting" strokeWidth={1.5} strokeDasharray="5 4" />
       {geometry.fit === null ? (
-        geometry.fitRuns.map((points) => <polyline key={points} points={points} className="fill-none stroke-working" strokeWidth={2} />)
+        geometry.fitRuns.map((run) => <polyline key={run.axis} points={run.points} className="fill-none stroke-working" strokeWidth={2} />)
       ) : (
         <polygon points={geometry.fit} className="fill-working/20 stroke-working" strokeWidth={2} />
       )}
       {geometry.dots.map((dot) => (
         <rect
-          key={`${dot.x}-${dot.y}`}
+          key={dot.axis}
           x={dot.x - RADAR_DOT_SIZE / 2}
           y={dot.y - RADAR_DOT_SIZE / 2}
           width={RADAR_DOT_SIZE}
