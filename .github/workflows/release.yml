@@ -702,12 +702,13 @@ jobs:
       - name: Build the app without signing it
         working-directory: apps/desktop
         run: ./node_modules/.bin/tauri build --ci --bundles app --no-sign -- --locked
-      - name: Pack the app with its permissions for the signing job and hand over its SHA-256
+      - name: Pack the app with its permissions and its entitlements for the signing job and hand over its SHA-256
         id: app
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/macos-app"
           tar -C apps/desktop/src-tauri/target/release/bundle/macos -cf "$RUNNER_TEMP/macos-app/macos-app.tar" "Code Goblins.app"
+          tar -C apps/desktop/src-tauri -rf "$RUNNER_TEMP/macos-app/macos-app.tar" Entitlements.plist
           echo "app_sha256=$(shasum -a 256 "$RUNNER_TEMP/macos-app/macos-app.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Keep the unsigned app for signing
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -788,6 +789,7 @@ jobs:
           fi
           tar -xf macos-app.tar
           test -d "Code Goblins.app"
+          test -f Entitlements.plist
       - name: Import the Developer ID certificate into a temporary keychain, mask its name, and require the company's name for a stable release
         id: keychain
         env:
@@ -845,15 +847,19 @@ jobs:
             echo "SIGNING_IDENTITY=$identity"
           } >> "$GITHUB_ENV"
           echo "signer=$signer" >> "$GITHUB_OUTPUT"
-      - name: Sign the engine and the app with the hardened runtime and a secure timestamp, and require the certificate's identity in the signature
+      - name: Sign the engine and the app with the hardened runtime and a secure timestamp, the app with its microphone entitlement, and require the certificate's identity in the signature
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/macos/Code Goblins.app"
           engine="$app/Contents/Resources/runtime/goblinsd"
           xattr -cr "$app"
           codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$SIGNING_HASH" "$engine"
-          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$SIGNING_HASH" "$app"
+          codesign --force --options runtime --timestamp --entitlements "$RUNNER_TEMP/macos/Entitlements.plist" --keychain "$KEYCHAIN" --sign "$SIGNING_HASH" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
+          if ! codesign --display --entitlements - --xml "$app" 2>/dev/null | python3 -c 'import plistlib, sys; sys.exit(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.security.device.audio-input") is not True)'; then
+            echo "::error::$app is not signed with com.apple.security.device.audio-input, so macOS would refuse it the microphone for dictation."
+            exit 1
+          fi
           for code in "$engine" "$app"; do
             details="$(codesign --display --verbose=4 "$code" 2>&1)"
             leaf="$(grep -m 1 '^Authority=' <<< "$details" || true)"

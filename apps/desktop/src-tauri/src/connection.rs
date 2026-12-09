@@ -114,6 +114,10 @@ pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
     if is_packaged_origin(url) {
         return url.path() == "/" || url.path() == offline().path();
     }
+    is_engine_page(url, connected)
+}
+
+pub fn is_engine_page(url: &Url, connected: Option<&Url>) -> bool {
     connected.is_some_and(|base| url.scheme() == "http" && url.origin() == base.origin())
 }
 

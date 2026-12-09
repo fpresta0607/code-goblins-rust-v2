@@ -1,6 +1,7 @@
 import functools
 import json
 import math
+import plistlib
 import re
 import subprocess
 import tomllib
@@ -35,6 +36,12 @@ DESKTOP_SMOKE_SCRIPTS = ("scripts/native-desktop-smoke.sh", "scripts/native-desk
 UNIX_SHELL_REASON_SOURCES = ("apps/desktop/src-tauri/src/status.rs", "apps/desktop/src-tauri/src/engine_unix.rs")
 WAITED_WINDOW_TITLE = re.compile(r"capture_window '([^']+)'")
 SHELL_PROBLEM_REASON = re.compile(r'(?:Self|Problem)::new\(\s*"[a-z-]+",\s*"([^"]+)"')
+MAC_ENTITLEMENTS = "apps/desktop/src-tauri/Entitlements.plist"
+MAC_INFO = "apps/desktop/src-tauri/Info.plist"
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+MICROPHONE_ENTITLEMENT = "com.apple.security.device.audio-input"
+MICROPHONE_USAGE = "NSMicrophoneUsageDescription"
+HARDENED_APP_SIGNING = re.compile(r'^[ \t]*codesign\b[^\n]*--options runtime[^\n]*"\$app"[ \t]*$', re.M)
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -359,6 +366,32 @@ def desktop_smoke_title_problems(texts: dict[str, str]) -> list[str]:
     return problems
 
 
+def plist_in(texts: dict[str, str], path: str) -> dict:
+    return plistlib.loads(texts[path].encode("utf-8")) if path in texts else {}
+
+
+def mac_microphone_problems(texts: dict[str, str]) -> list[str]:
+    problems = []
+    if plist_in(texts, MAC_ENTITLEMENTS).get(MICROPHONE_ENTITLEMENT) is not True:
+        problems.append(f"{MAC_ENTITLEMENTS}: does not set {MICROPHONE_ENTITLEMENT} to true, so the hardened runtime "
+                        "refuses the signed Mac app the microphone and dictation fails without a prompt.")
+    usage = plist_in(texts, MAC_INFO).get(MICROPHONE_USAGE)
+    if not isinstance(usage, str) or not usage.strip():
+        problems.append(f"{MAC_INFO}: carries no {MICROPHONE_USAGE}, so macOS refuses the app the microphone without asking.")
+    release = texts.get(RELEASE_WORKFLOW, "")
+    signings = HARDENED_APP_SIGNING.findall(release)
+    if not signings:
+        problems.append(f'{RELEASE_WORKFLOW}: signs no "$app" with the hardened runtime, so nothing shows the entitlements '
+                        "reach the Mac app's signature.")
+    problems += [f"{RELEASE_WORKFLOW}: signs the Mac app without --entitlements naming Entitlements.plist, "
+                 f"which drops the microphone from its signature: {line.strip()}"
+                 for line in signings if not re.search(r"--entitlements \S*Entitlements\.plist", line)]
+    if MICROPHONE_ENTITLEMENT not in release:
+        problems.append(f"{RELEASE_WORKFLOW}: never reads {MICROPHONE_ENTITLEMENT} back from the signed app, "
+                        "so a signature without it would be published.")
+    return problems
+
+
 def ratchet_problems(rule, recorded, found, advice):
     problems = []
     for path in sorted(recorded.keys() | found.keys()):
@@ -630,6 +663,37 @@ class RepositoryRuleTests(unittest.TestCase):
 
     def test_the_desktop_launch_checks_wait_only_for_titles_the_shell_shows(self):
         self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
+
+    def test_mac_microphone_matching(self):
+        signing = ('          codesign --force --options runtime --entitlements "$RUNNER_TEMP/macos/Entitlements.plist" '
+                   '--sign "$SIGNING_HASH" "$app"\n')
+        unentitled = signing.replace(' --entitlements "$RUNNER_TEMP/macos/Entitlements.plist"', "")
+        engine = '          codesign --force --options runtime --sign "$SIGNING_HASH" "$engine"\n'
+        read_back = f"          python3 -c 'import plistlib' {MICROPHONE_ENTITLEMENT}\n"
+        good = {
+            MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: True}).decode(),
+            MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: "Code Goblins uses the microphone when you dictate."}).decode(),
+            RELEASE_WORKFLOW: engine + signing + read_back,
+        }
+        self.assertEqual(mac_microphone_problems(good), [])
+        for broken in [
+            {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: False}).decode()},
+            {MAC_ENTITLEMENTS: plistlib.dumps({"com.apple.security.device.camera": True}).decode()},
+            {MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: " "}).decode()},
+            {MAC_INFO: plistlib.dumps({}).decode()},
+            {RELEASE_WORKFLOW: engine + unentitled + read_back},
+            {RELEASE_WORKFLOW: engine + signing + unentitled + read_back},
+            {RELEASE_WORKFLOW: engine + read_back},
+            {RELEASE_WORKFLOW: engine + signing},
+        ]:
+            with self.subTest(broken=broken):
+                problems = mac_microphone_problems({**good, **broken})
+                self.assertEqual([problem.partition(":")[0] for problem in problems], list(broken), problems)
+        self.assertEqual([problem.partition(":")[0] for problem in mac_microphone_problems({RELEASE_WORKFLOW: good[RELEASE_WORKFLOW]})],
+                         [MAC_ENTITLEMENTS, MAC_INFO])
+
+    def test_the_mac_app_is_signed_to_ask_for_the_microphone(self):
+        self.assert_no_problems(mac_microphone_problems(tracked_text()))
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}
