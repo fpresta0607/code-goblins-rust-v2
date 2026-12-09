@@ -123,6 +123,10 @@ impl Engine {
         Err(Problem::start_unconfirmed())
     }
 
+    pub fn proves(&self, page: &Url) -> bool {
+        record::connect(&self.state).is_ok_and(|engine| record::serves(&engine, page))
+    }
+
     /// The controller is this user's own process here and outlives the shell.
     pub fn shell_exited(&self) {}
 }
