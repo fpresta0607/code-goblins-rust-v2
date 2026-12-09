@@ -211,6 +211,8 @@ The digest covers whether the subject is the rules file or a fixed file, its pat
 An owner's decision stands for the project, so the same base and content is approved for any quest.
 That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
 Until the owner session lands, an owner decision is only as strong as the instance token.
+`POST /v2/projects/{id}/merge` refuses the checkout of a Critical task, or of a task with no recorded tier, with 409 until the owner records on that route the digest the refusal names, which covers the source project, the task, the gate and the exact head, so a new commit needs a new decision.
+The task is found by its worktree project id or by its worktree path, so a worktree registered under another id is still stopped, and Away changes nothing about it.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
 Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.
@@ -319,37 +321,69 @@ Use `task` or a portfolio plan to run work; they are the single orchestration pa
 
 Job resource requests default to admission reservations. To require OS limits, set `resources.enforcement` to `required`; the job must enter a supported systemd user scope. The controller checks delegated controllers and rejects unsupported required enforcement. A pending resource wait consumes no provider invocation. An uncertain job keeps its reservation until its lifetime is reconciled.
 
-Filesystem sandboxing is a separate chat/task-agent `sandbox` option. `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces. Choose explicit `runtime_readonly_paths` for runtime dependencies outside standard system locations and `credential_mounts` for the provider's login storage. A credential mount can be writable when token refresh needs it. Do not expose your entire home directory or the Goblins state directory; those broad mounts are rejected.
+Every chat and task agent runs in the Bubblewrap profile unless the owner granted its chat full access.
+The `sandbox` option has a `mode` and a `network`.
+The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `full_access` for Full.
+`full_access` runs the agent with the owner's account and needs the owner's grant, made with `POST /v2/chats/{id}/full-access` and a body `{"cwd": "<folder>"}` before the chat is created.
+A grant covers exactly one chat and the folder it names: the chat created next under that ID takes it for its own instance, so a chat created again under the same ID, or one in another folder, does not inherit it.
+A grant ends eight hours after it was made; after that every turn and takeover of the chat is refused until the owner grants it again, and a grant is deleted with its chat.
+That route takes only the instance token and has no agent bridge tool, so a task stage or a CEO plan cannot obtain full access.
+`project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces.
+A request cannot name mounts.
+The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, an installed agent's writable home under `agents/<id>/home/default` in the state folder, and read-only the agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
+A project inside or around the Goblins state folder is refused, apart from the engine's own worktrees, and so is any other path inside the state folder, `secrets` included.
+Whole-root and whole-home mounts are refused.
+The project's `.git` is read-only inside the sandbox, so a goblin cannot commit in a registered project directly; the engine commits for it in a managed worktree.
+Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
+An interactive takeover and a sign-in terminal run the sandboxed program in the terminal's own session, so Ctrl+C, Ctrl+\ and a window resize reach it as they would outside: Bubblewrap and its launcher ignore Ctrl+C and Ctrl+\, and the program gets them back through `/usr/bin/env --default-signal`, which needs GNU coreutils 8.31 or later.
+Because these two kinds of launch keep the terminal, Bubblewrap loads a seccomp filter for them that refuses the `TIOCSTI` and `TIOCLINUX` ioctls, so the program cannot type into your terminal even where the kernel still allows it.
+On a processor other than x86_64 and aarch64 such a session is refused, and every other launch runs in a session of its own.
+A verification gate runs in the same profile with the same tool stores: its worktree writable, the worktree's `.git` and the Git common folder read-only, and a home of its own under `gates/<project>/home` in the state folder for build caches.
+A gate starts from an empty environment plus the base list, without proxy settings, because its command is stored with the session.
 
-### Provider login mounts
+At start the engine runs the profile once on `/bin/true`.
+If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
+The engine looks for such a bus in its own `DBUS_SESSION_BUS_ADDRESS` and among the abstract sockets in `/proc/net/unix` whose name contains `dbus`; a bus under another name is not found.
+The Bubblewrap it found at start is used for every launch only because it and every folder above it belong to root and nobody else can write them.
+On macOS the same field says the sandbox is unavailable because the sandbox for macOS is not built yet, with the step to grant a chat full access or run Goblins on Linux or in WSL: every agent shows as not ready, routing refuses them, no probe, sign-in, install, gate, takeover or sandboxed chat starts, and only a chat under your recorded full-access grant runs, with your account's access.
 
-An existing login outside the sandbox is not automatically visible inside its empty home directory. The task reviewer defaults matter here: Claude and Pi require the Linux filesystem profile, whereas native Codex read-only review can use its existing login without Bubblewrap. Declaring host login readiness is not evidence that a sandbox has the necessary mounts.
+Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
+An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.
+npm must therefore live under `/usr`, `/usr/local` or a tool store such as `~/.nvm/versions`.
+An agent that opens a sign-in page calls `xdg-open` or `$BROWSER`, which inside the sandbox is `goblinsd internal-open-link`.
+It accepts only an https address to a public host and leaves it for your browser; any other address, such as `file:`, `http:`, `javascript:` or a loopback host, is refused and the agent sees the open fail.
+`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started.
+While that agent's login terminal is open, the first run and Settings show the address's host in plain text beside Open and Copy; Open opens it in a new browser tab only when pressed, and only an https address is offered.
+The desktop app refuses new windows, so there Open does nothing today and Copy puts the address on the clipboard for your browser.
 
-| Provider | Documented account location | Explicit sandbox choice |
-| --- | --- | --- |
-| Claude Code on Linux | `~/.claude/.credentials.json`, or `.credentials.json` under `CLAUDE_CONFIG_DIR`; `~/.claude.json` holds additional account/configuration state | Select the actual Claude account directory as a credential mount, plus the account-state file if that installation needs it. A writable account directory allows credential/session refresh. |
-| Codex | `auth.json` under its existing Codex account directory, normally `~/.codex`, or the OS credential store | Native Codex review needs no additional Goblins mount. For Bubblewrap, explicitly supply the account directory/file used by that Linux installation; an outer host's keychain does not become available through a file mount. |
-| Pi | `auth.json` under its agent directory, normally `~/.pi/agent`; `PI_CODING_AGENT_DIR` can select another directory | Select the actual agent directory as a credential mount when OAuth refresh needs directory writes. Restricted Pi review disables discovered extensions and MCP even when this directory is mounted. |
+### Provider logins
 
-For example, a Linux Pi reviewer using `/home/alex/.pi/agent` could include:
+Each installed agent keeps its logins in its own home, so the owner signs each agent in once more after the sandbox is turned on; a login made outside the sandbox is not copied into that home and is not visible there, and no request can mount a login folder into it.
+The system keyring is out of reach too, because the session bus socket under `/run/user` is hidden.
+Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
 
-```json
-{
-  "sandbox": {
-    "mode": "project_readonly",
-    "credential_mounts": [
-      {"path": "/home/alex/.pi/agent", "writable": true}
-    ],
-    "runtime_readonly_paths": []
-  }
-}
-```
+### Toolchains under your home
 
-Replace the path with an existing private directory belonging to the execution account. Add only the installed provider's needed package/runtime directories to `runtime_readonly_paths` when they live outside standard system paths; a Node-based executable may need its package tree as well as the executable file. This depends on your installation, so Goblins does not invent or auto-mount a package-manager path. Missing mounts or unavailable credentials fail the turn; there is no silent expansion to the whole home directory. Mounting a refreshable credential directory permits that provider to update those credentials and its colocated state; choose a dedicated provider profile if you need to separate it from your normal interactive configuration.
+The owner's home is not visible in the sandbox; only the tool stores are, read-only, at the same paths, in every chat, probe, sign-in, install and gate.
+The list starts from `crates/goblins-core/catalog/tool-stores.json`: `~/.rustup` (as `RUSTUP_HOME`), `~/.cargo/bin`, `~/.nvm/versions`, `~/.volta`, `~/.local/share/fnm`, `~/.local/share/pnpm`, `/usr/local/go`, `~/go/bin`, `~/.local/share/uv/python` and `~/.pyenv`, each mounted only when it exists.
+Only the named folder is mounted, never its parent: `~/.cargo` stays out, so `~/.cargo/credentials.toml` is not visible, and `~/.local/bin` with your own scripts stays out.
+A global `npmrc` inside an nvm or fnm Node version is covered with an empty file.
+Each store's `bin` folders go first on `PATH` inside the sandbox, and its home variable, such as `RUSTUP_HOME`, points at the mounted folder.
+Writable caches stay in the agent's own home, because `HOME` is that home: `~/.cargo` there holds the registry and Git checkouts, `~/.npm` the npm cache.
+`GET /v2/tool-stores` lists the effective stores with their source and whether they exist.
+`POST /v2/tool-stores` with `{"path": "<folder>"}` adds a folder of your own, or brings back a catalog store you removed, and `POST /v2/tool-stores/remove` with the same body removes one.
+Both need the instance token, no agent bridge tool can call them, and while Away mode is on they are refused as steps only you take.
+A tool store must lie inside your home, `/opt` or `/usr/local`, and is refused when it or the folder a link leads to is your home or holds it, lies in `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/var` or `/mnt`, is `/home`, holds or lies inside the state folder or a registered project, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`.
+There are at most 32 stores, each path at most 1024 bytes, and a folder of your own named `bin` also goes on `PATH`.
+At each launch a store's path is resolved once and the folder it then leads to is mounted at its own path, so a link changed afterwards cannot move the mount.
+A catalog store that a link has turned into such a folder makes every launch fail with that reason until you remove it.
+nvm, pyenv and fnm choose a version per shell: the sandbox keeps the engine's own `PATH` after the stores, so the Node or Python version the engine was started with is the one a goblin gets, and the uv binary itself, usually in `~/.local/bin`, is not a store.
+Toolchains under `/usr` and `/usr/local` work as before, and `/etc/alternatives` is mounted so that `cc` resolves.
 
-The paths above come from [Claude authentication and Linux credential storage](https://code.claude.com/docs/en/authentication), [Claude configuration locations](https://code.claude.com/docs/en/settings), [Codex configuration/auth locations](https://developers.openai.com/codex/config-advanced/), and [Pi configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md). Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
-
-The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
+The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall.
+With it a sandboxed agent still reaches every host abstract socket, such as an X11 display's or systemd's, every loopback service, the engine's port included, the local network and cloud metadata addresses.
+The profile has no seccomp filter, so an agent can create nested user namespaces and make every system call its account can.
+One agent's home is shared by all its chats, so a configuration it writes there in one project is read in the next, and agent homes have no disk quota yet. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
 
 On WSL2, put state, repositories, and worktrees in the Linux filesystem, such as `~/projects`, for native filesystem behavior. Check actual systemd/controller/namespace capabilities with the running environment. A Windows path mounted under `/mnt` is not automatically shared into a Bubblewrap job.
 

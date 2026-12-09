@@ -71,7 +71,7 @@ async fn agents_that_can_be_installed_are_listed_in_the_registrys_own_order() {
 async fn an_agent_whose_install_failed_is_offered_again_with_the_reason() {
     let fixture = Fixture::new().await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-fail"), "").unwrap();
+    fixture.npm_answers("fail", None);
     fixture.install("fixture-agent").await.unwrap_err();
 
     let overview = fixture.service.overview().await.unwrap();
@@ -101,6 +101,56 @@ async fn the_starter_agents_are_offered_in_their_own_order_when_the_registry_is_
         ["pi-acp", "claude-acp", "codex-acp", "gemini", "opencode"]
     );
     assert!(overview.available.iter().all(|agent| agent.installable));
+}
+
+#[tokio::test]
+async fn every_agent_reads_as_not_ready_when_the_start_check_fails() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture.registry(json!([
+        fixture.npx_agent("fixture-agent", "1.0.0"),
+        fixture.npx_agent("other-agent", "1.0.0")
+    ]));
+    let requests = fixture.agent_requests().len();
+
+    let service = fixture.restart_without_sandbox().await;
+    let overview = service.overview().await.unwrap();
+    let probed = service.probe("fixture-agent").await.unwrap_err();
+    let installed = service
+        .install("other-agent", &operation())
+        .await
+        .unwrap_err();
+    let decision = fixture
+        .catalog
+        .route(&fixture.route_naming("fixture-agent"))
+        .await
+        .unwrap();
+
+    let goblins_core::harness::SandboxStatus::Unavailable { reason, step } = &overview.sandbox
+    else {
+        panic!(
+            "the sandbox passed a check that cannot pass: {:?}",
+            overview.sandbox
+        );
+    };
+    assert!(
+        reason.contains("No permissions to create new namespace"),
+        "{reason}"
+    );
+    assert!(step.contains("user namespaces"), "{step}");
+    assert_eq!(overview.agents.len(), 1);
+    for agent in &overview.agents {
+        assert_eq!(agent.state, AgentState::Failed);
+        let held = agent.reason.as_ref().unwrap();
+        assert_eq!(held.category, FailureCategory::NoSandbox);
+        assert_eq!(held.message, *reason);
+    }
+    for refused in [&probed, &installed] {
+        assert!(matches!(refused, AgentError::Unsupported(_)), "{refused}");
+        assert!(refused.to_string().contains(step.as_str()), "{refused}");
+    }
+    assert_eq!(decision.selected_profile_id, None);
+    assert_eq!(fixture.agent_requests().len(), requests, "no agent ran");
+    assert_eq!(fixture.npm_calls().len(), 1, "no install ran");
 }
 
 #[tokio::test]

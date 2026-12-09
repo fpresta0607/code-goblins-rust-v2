@@ -8,7 +8,7 @@ type PlanAction = "send" | "approve" | "decline";
 type PlanReviewFootProps = {
   proposer: string;
   isBusy: boolean;
-  send: { label: string; isDisabled: boolean; onSend: () => void } | null;
+  send: { isDisabled: boolean; onSend: () => void } | null;
   onApprove: () => void;
   onDecline?: () => void;
 };
@@ -29,27 +29,22 @@ export function PlanReviewFoot({ proposer, isBusy, send, onApprove, onDecline }:
   });
   return (
     <div className="grid gap-2">
-      <div className="flex flex-wrap items-center gap-1">
-        {send && (
-          <TextButton disabled={isBusy} onClick={onApprove} {...explain("approve")}>
-            Approve plan
-          </TextButton>
-        )}
-        {onDecline && (
-          <TextButton disabled={isBusy} onClick={onDecline} {...explain("decline")}>
-            Decline plan
-          </TextButton>
-        )}
-      </div>
-      <div className="grid justify-items-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {send ? (
           <Keycap icon="send" disabled={isBusy || send.isDisabled} onClick={send.onSend} {...explain("send")}>
-            {send.label}
+            Send
           </Keycap>
         ) : (
-          <Keycap icon="check" disabled={isBusy} onClick={onApprove} {...explain("approve")}>
-            Approve plan
-          </Keycap>
+          <>
+            {onDecline && (
+              <TextButton disabled={isBusy} onClick={onDecline} {...explain("decline")}>
+                Decline
+              </TextButton>
+            )}
+            <Keycap icon="check" disabled={isBusy} onClick={onApprove} {...explain("approve")}>
+              Approve
+            </Keycap>
+          </>
         )}
       </div>
       <p aria-hidden="true" className="text-right text-sm text-muted">

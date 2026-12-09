@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { FeatureMark } from "../feature-map";
 import { IconButton } from "../ui/icon-button";
 import { Tile } from "../ui/tile";
@@ -18,10 +18,11 @@ type TileFrameProps = {
   hasNewTile?: boolean;
   children: ReactNode;
   footer?: ReactNode;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
 };
 
 /** A tile's one thin title line on the desktop, and the top bar of the focused pane on a phone. */
-export function TileFrame({ tileId, "data-feature": feature, lead, name, detail, meter, action, hasNewTile = true, children, footer }: TileFrameProps) {
+export function TileFrame({ tileId, "data-feature": feature, lead, name, detail, meter, action, hasNewTile = true, children, footer, onKeyDown }: TileFrameProps) {
   const { isPhone, tiles, showHome } = useShell();
   const swap = useTileSwap(tileId, tiles);
   if (isPhone) {
@@ -43,6 +44,7 @@ export function TileFrame({ tileId, "data-feature": feature, lead, name, detail,
       isDropTarget={swap.isDropTarget}
       onKeyDown={(event) => {
         swap.onKeyDown?.(event);
+        onKeyDown?.(event);
         if (event.key !== "Escape" || event.defaultPrevented || !isMaximized) return;
         event.preventDefault();
         tiles.toggleMaximized(tileId);

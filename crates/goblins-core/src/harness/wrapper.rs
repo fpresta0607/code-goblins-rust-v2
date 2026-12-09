@@ -1,6 +1,9 @@
-use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, types::*};
+use super::{
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, sandbox::SandboxedCommand, types::*,
+};
 use crate::{
     child_process, controller,
+    environment::ResolvedEnvironment,
     secrets::{HeldText, Scrubber, SecretValue},
     state::now_ms,
 };
@@ -121,23 +124,17 @@ async fn execute_interactive(d: &LaunchDescriptor, directory: &Path) -> Result<T
     }
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
-    let launch = super::sandbox::prepare(d, args, &generated, directory)?;
-    // Herdr owns the foreground process group. In an ordinary inherited PTY,
-    // Ctrl+C reaches both this wrapper and the native application. Observe it
-    // here so an application that handles Ctrl+C can finish its own turn and
-    // we can still persist its exit receipt. Do not create a group or forward
-    // the signal again: the terminal has already delivered it to the child.
-    #[cfg(unix)]
+    let launch = super::sandbox::prepare(d, args, &generated)?;
+    // Herdr's Ctrl+C reaches this wrapper, Bubblewrap and the application in
+    // one foreground group; only the application may act on it.
     let _interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let mut command = Command::new(&launch.executable);
+    let (mut command, _secrets) = provider_command(&launch, &d.environment)?;
     command
-        .args(launch.args)
         .current_dir(&d.cwd)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
-    let _secrets = environment(&mut command, &d.environment)?;
     let mut child = command.spawn()?;
     let (code, error) = match tokio::time::timeout(
         Duration::from_secs(d.options.timeout_seconds.unwrap_or(3600)),
@@ -322,6 +319,14 @@ pub(super) fn validate_environment(value: &ChildEnvironment) -> Result<()> {
             .secret_environment
             .keys()
             .any(|k| value.set.contains_key(k) || value.secret_files.contains_key(k))
+        || value
+            .inherit
+            .iter()
+            .chain(value.set.keys())
+            .chain(value.secret_files.keys())
+            .chain(value.secret_environment.keys())
+            .any(|k| child_process::steers_the_loader(k))
+        || value.set.contains_key("PATH")
     {
         return Err(HarnessError::Invalid(
             "invalid child environment or conflicting secret references".into(),
@@ -452,19 +457,7 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     args
 }
 
-fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretValue>> {
-    if plan.mode == EnvironmentMode::Allowlist {
-        command.env_clear();
-        child_process::inherit(command.as_std_mut(), &plan.inherit);
-    }
-    overlay(command, plan)
-}
-
-fn overlay(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretValue>> {
-    for key in &plan.unset {
-        command.env_remove(key);
-    }
-    command.envs(&plan.set);
+fn plan_secrets(plan: &ChildEnvironment) -> Result<Vec<(String, SecretValue)>> {
     let mut secrets = Vec::new();
     for (key, path) in &plan.secret_files {
         let bytes = read_private_bytes(path, 32 * 1024)?;
@@ -472,8 +465,7 @@ fn overlay(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretV
             .map_err(|_| HarnessError::Invalid("secret file must be UTF-8".into()))?;
         let value = SecretValue::new(value.trim_end_matches(['\r', '\n']).to_owned())
             .map_err(|_| HarnessError::Invalid("secret file is empty or contains NUL".into()))?;
-        value.set_in_environment(command.as_std_mut(), key);
-        secrets.push(value);
+        secrets.push((key.clone(), value));
     }
     for (key, source) in &plan.secret_environment {
         let value = std::env::var(source).map_err(|_| {
@@ -484,8 +476,41 @@ fn overlay(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretV
         let value = SecretValue::new(value).map_err(|_| {
             HarnessError::Invalid("selected secret variable is empty or exceeds its bound".into())
         })?;
-        value.set_in_environment(command.as_std_mut(), key);
-        secrets.push(value);
+        secrets.push((key.clone(), value));
+    }
+    Ok(secrets)
+}
+
+pub(super) fn launch_command(
+    launch: &SandboxedCommand,
+    plan: &ChildEnvironment,
+    owner: Option<&ResolvedEnvironment>,
+    uncontained: impl FnOnce() -> Command,
+) -> Result<(Command, Vec<SecretValue>)> {
+    let secrets = plan_secrets(plan)?;
+    let values = secrets.iter().map(|(_, value)| value.clone()).collect();
+    if launch.is_contained {
+        let mut variables: Vec<(&str, &str)> = secrets
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_child_value()))
+            .collect();
+        variables.extend(
+            owner
+                .map(ResolvedEnvironment::variables)
+                .unwrap_or_default(),
+        );
+        return Ok((Command::from(launch.launcher(&variables)?), values));
+    }
+    let mut command = uncontained();
+    for key in &plan.unset {
+        command.env_remove(key);
+    }
+    command.envs(&launch.environment);
+    for (name, value) in &secrets {
+        value.set_in_environment(command.as_std_mut(), name);
+    }
+    if let Some(owner) = owner {
+        owner.apply(command.as_std_mut());
     }
     // The provider is not the Herdr terminal. It must not act on the parent's
     // hc identity via ambient hooks. Its stdout protocol is the status source.
@@ -494,7 +519,22 @@ fn overlay(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<SecretV
         .env_remove("HC_SOCKET")
         .env_remove("HC_SESSION")
         .env_remove("GOBLINS_TOKEN");
-    Ok(secrets)
+    Ok((command, values))
+}
+
+fn provider_command(
+    launch: &SandboxedCommand,
+    plan: &ChildEnvironment,
+) -> Result<(Command, Vec<SecretValue>)> {
+    launch_command(launch, plan, None, || {
+        let mut command = Command::new(&launch.executable);
+        command.args(&launch.args);
+        if plan.mode == EnvironmentMode::Allowlist {
+            command.env_clear();
+            child_process::inherit(command.as_std_mut(), &plan.inherit);
+        }
+        command
+    })
 }
 
 enum Input {
@@ -544,16 +584,15 @@ async fn execute(
 ) -> Result<TurnReceipt> {
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
-    let launch = super::sandbox::prepare(d, args, &generated, directory)?;
-    let mut command = Command::new(&launch.executable);
+    let launch = super::sandbox::prepare(d, args, &generated)?;
+    let (mut command, secrets) = provider_command(&launch, &d.environment)?;
     command
-        .args(launch.args)
         .current_dir(&d.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    journal.scrubber = Scrubber::new(&environment(&mut command, &d.environment)?);
+    journal.scrubber = Scrubber::new(&secrets);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("provider stdin unavailable")?;
     let prompt = d.text.clone();

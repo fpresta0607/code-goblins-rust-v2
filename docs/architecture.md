@@ -117,11 +117,18 @@ Admission uses memory, disk, CPU slots, concurrency, and sample freshness. CPU u
 
 Required systemd enforcement wraps the executable submitted to Herdr, not the `hc` transport client. Unique scope names derive from launch identities. Cleanup must be confirmed before a required reservation is released. An exited job and a retained cleanup reservation remain distinct.
 
-Bubblewrap is an explicit Linux filesystem/network policy. It mounts only the project and selected runtime/credential inputs, with a private HOME. Required sandbox failure has no uncontained fallback. Network sharing needed by model APIs does not enforce a destination allowlist. macOS admission does not claim Linux enforcement.
+Every agent runs in Bubblewrap on Linux unless the owner granted its chat full access, and the engine checks at start that the profile runs.
+Probes, sign-ins, login terminals, npm installs and verification gates run in the same profile, with the owner's tool stores mounted read-only, and a sign-in page leaves it only as an https address to a public host handed to the owner's browser.
+It mounts only the project and what the engine's own records give for the agent, never a path a request names, with a private HOME. Required sandbox failure has no uncontained fallback. Network sharing needed by model APIs does not enforce a destination allowlist. macOS admission does not claim Linux enforcement.
 
 ## Web and terminal boundaries
 
-The loopback API validates Host and Origin. Protected reads/writes use the current controller token. Home receives its bootstrap from the trusted same-origin document; credentials are not put in URLs or layout storage.
+The loopback API validates Host and Origin. Protected reads/writes use the current controller token.
+The page Home is served from carries no credential.
+`goblinsd open` and the desktop shell mint a single-use launch code with the token and open Home with it in the address fragment, which no request carries; the page removes it from the address before anything renders and redeems it once at `POST /v2/launch` for the token, which it keeps only in the tab's session storage.
+A code is 32 random bytes, lives 60 seconds, is kept by the engine only as its SHA-256, and is refused identically when wrong, used or expired.
+A tab without a code or with a refused one shows one screen that says to open Goblins again.
+Credentials are not put in URLs other than that fragment, nor in layout storage.
 
 A terminal view obtains a short-lived, single-use attachment ticket through the authenticated API and sends it as a WebSocket subprotocol. The server rechecks terminal identity and forces observation mode when controls are unresolved. Browser render completion returns byte credit. Partial frame writes poison that connection; detach does not kill the terminal and input is not replayed after reconnect.
 

@@ -23,6 +23,10 @@ use windows_sys::{
             Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
             },
+            Cryptography::{
+                BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+                BCryptHash,
+            },
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::CreateDirectoryW,
@@ -74,6 +78,38 @@ fn directory(read: impl Fn(*mut u16, u32) -> u32) -> Option<PathBuf> {
         usize::try_from(read(buffer.as_mut_ptr(), u32::try_from(buffer.len()).ok()?)).ok()?;
     (length > 0 && length < buffer.len())
         .then(|| PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
+pub fn nonce() -> Option<String> {
+    let mut random = [0u8; 32];
+    // SAFETY: the buffer is writable for the length passed with it, and the system generator needs no handle.
+    let status = unsafe {
+        BCryptGenRandom(
+            ptr::null_mut(),
+            random.as_mut_ptr(),
+            random.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    (status == STATUS_SUCCESS).then(|| random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub fn sha256(bytes: &[u8]) -> Option<String> {
+    let mut digest = [0u8; 32];
+    let length = u32::try_from(bytes.len()).ok()?;
+    // SAFETY: both buffers are valid for the lengths passed with them, and the SHA-256 pseudo-handle needs no setup.
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            ptr::null(),
+            0,
+            bytes.as_ptr(),
+            length,
+            digest.as_mut_ptr(),
+            digest.len() as u32,
+        )
+    };
+    (status == STATUS_SUCCESS).then(|| digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn system_directory() -> Option<PathBuf> {
@@ -429,6 +465,18 @@ mod tests {
         "ProgramData",
         "ALLUSERSPROFILE",
     ];
+
+    #[test]
+    fn sha256_matches_the_published_vectors() {
+        assert_eq!(
+            sha256(b"abc").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(
+            sha256(b"").as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+    }
 
     #[test]
     fn system_programs_and_the_elevated_environment_ignore_a_planted_environment() {

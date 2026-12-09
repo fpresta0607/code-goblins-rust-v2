@@ -127,8 +127,13 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_owner_home(None).await
+    }
+
+    async fn with_owner_home(owner_home: Option<PathBuf>) -> Self {
         let executable = peer(); // Initialize the immutable executable before any fixture subprocess forks.
         let root = tempfile::tempdir().unwrap();
+        let owner_home = owner_home.unwrap_or_else(|| root.path().join("owner-home"));
         let source = root.path().join("source");
         fs::create_dir(&source).unwrap();
         git(&source, &["init", "--quiet"]);
@@ -191,10 +196,14 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let chats = ChatService::open(sessions.clone(), "/bin/true".into())
-            .await
-            .unwrap();
-        let gates = GateService::open(sessions.clone(), projects.clone())
+        let chats = ChatService::open(
+            sessions.clone(),
+            "/bin/true".into(),
+            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap"), owner_home).await,
+        )
+        .await
+        .unwrap();
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
         let tasks = TaskService::open(
@@ -266,15 +275,23 @@ impl Fixture {
         request
     }
     async fn names(&self) -> BTreeMap<String, Option<String>> {
-        ChatService::open(self.sessions.clone(), "/bin/true".into())
-            .await
-            .unwrap()
-            .list()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|chat| (chat.id, chat.name))
-            .collect()
+        ChatService::open(
+            self.sessions.clone(),
+            "/bin/true".into(),
+            goblins_core::harness::Sandbox::start(
+                std::path::Path::new("bwrap"),
+                self.root.path().join("owner-home"),
+            )
+            .await,
+        )
+        .await
+        .unwrap()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|chat| (chat.id, chat.name))
+        .collect()
     }
     async fn tick(&self) {
         self.sessions.tick().await.unwrap();
@@ -452,18 +469,14 @@ impl Fixture {
         let folder = self.root.path().join("stand-in");
         fs::create_dir_all(&folder).unwrap();
         let agent = folder.join("acp_agent.py");
-        fs::write(&agent, STAND_IN_AGENT).unwrap();
+        fs::write(&agent, format!("#!/usr/bin/python3\n{STAND_IN_AGENT}")).unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
         let mut request = self.request();
         request.instruction = instruction.into();
         for profile in [&mut request.worker, &mut request.reviewer] {
             profile.kind = HarnessKind::Acp;
-            profile.executable = "/usr/bin/python3".into();
-            profile.options.acp_arguments = vec![agent.to_str().unwrap().into(), "task".into()];
-            profile
-                .options
-                .sandbox
-                .runtime_readonly_paths
-                .push(folder.clone());
+            profile.executable = agent.clone();
+            profile.options.acp_arguments = vec!["task".into()];
         }
         request
     }
@@ -1262,14 +1275,6 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
         fixture.tasks.tick().await.unwrap();
         fixture.tasks.tick().await.unwrap();
         let task = fixture.active().await;
-        let bwrap_available = cfg!(target_os = "linux")
-            && goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
-                .is_ok();
-        if kind == HarnessKind::Pi && !bwrap_available {
-            assert_eq!(task.state, TaskState::NeedsAttention);
-            assert!(task.last_error.as_deref().unwrap().contains("Bubblewrap"));
-            continue;
-        }
         assert_eq!(task.state, TaskState::Planning, "{:?}", task.last_error);
         let chat = fixture
             .chats
@@ -1372,43 +1377,6 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
     ];
     fixture.tasks.create(request).await.unwrap();
 
-    let bwrap = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source);
-    if bwrap.is_err() {
-        fixture.tick().await;
-        fixture.tick().await;
-        let task = fixture.active().await;
-        assert_eq!(task.state, TaskState::NeedsAttention);
-        assert!(task.last_error.unwrap().contains("Bubblewrap"));
-        assert_eq!(fixture.calls("terminal.run"), 0);
-        return;
-    }
-    let namespaces_work = Command::new(bwrap.unwrap())
-        .args([
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind",
-            "/lib",
-            "/lib",
-            "--ro-bind",
-            "/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--",
-            "/usr/bin/true",
-        ])
-        .output()
-        .unwrap()
-        .status
-        .success();
-
     for (kind, sandbox) in [
         (TaskStepKind::Plan, "project_readonly"),
         (TaskStepKind::Implement, "project_write"),
@@ -1467,12 +1435,6 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
         let worktree = task.worktree.unwrap().path;
         assert!(!worktree.join("denied.txt").exists());
         assert!(!fixture.source.join("output.txt").exists());
-        if !namespaces_work {
-            assert_eq!(receipt["state"], "failed");
-            assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
-            assert!(!worktree.join("output.txt").exists());
-            return;
-        }
         assert_eq!(code, 0, "{kind:?}: {receipt}");
         assert_eq!(receipt["state"], "completed");
     }
@@ -3267,6 +3229,55 @@ impl Fixture {
             .unwrap()
             .clone()
     }
+
+    async fn run_gate_as_herdr(
+        &self,
+        project_id: &str,
+        id: &str,
+        argv: &[&str],
+    ) -> (String, String) {
+        let mut request = self.request().gate;
+        request.id = id.into();
+        request.argv = argv.iter().map(|part| part.to_string()).collect();
+        let gate = self.gates.run(project_id, request).await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let session = self.sessions.status(&gate.session_id).await.unwrap();
+        let address = session.address.unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(self.root.path().join("terminals.json")).unwrap())
+                .unwrap();
+        let terminal = &terminals[&address];
+        let command: Vec<String> = serde_json::from_value(terminal["argv"].clone()).unwrap();
+        let ran = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir(terminal["cwd"].as_str().unwrap())
+            .output()
+            .unwrap();
+        self.finish_session(&address, ran.status.code().unwrap_or(-1));
+        self.sessions.tick().await.unwrap();
+        self.gates.tick().await.unwrap();
+        let status = self.gates.get(project_id, id).await.unwrap().status;
+        let printed = String::from_utf8_lossy(&ran.stdout).into_owned()
+            + &String::from_utf8_lossy(&ran.stderr);
+        (status, printed)
+    }
+
+    async fn checked_worktree(&self, id: &str) -> PathBuf {
+        let worktree = self
+            .projects
+            .create_worktree("source", id, "HEAD")
+            .await
+            .unwrap();
+        self.projects
+            .register(RegisterProject {
+                id: id.into(),
+                name: "Checked worktree".into(),
+                cwd: worktree.path.clone(),
+            })
+            .await
+            .unwrap();
+        worktree.path
+    }
 }
 
 fn progress_lines(shows: &[Value]) -> Vec<(String, String, Value)> {
@@ -3499,4 +3510,79 @@ async fn the_ceo_reads_who_is_doing_what_and_a_quest_with_its_checks_and_rules()
     assert_eq!(quest["checks"]["stages"][0]["kind"], "plan");
     assert!(quest["rules"].is_array());
     assert!(refused.to_string().contains("only the assigned CEO"));
+}
+
+#[tokio::test]
+async fn a_gate_runs_in_the_sandbox_and_reaches_neither_the_state_folder_nor_outside_its_worktree()
+{
+    let fixture = Fixture::new().await;
+    let worktree = fixture.checked_worktree("checked").await;
+    let state = fixture.root.path().join("state").canonicalize().unwrap();
+    let connection = state.join("connection.json");
+    fs::write(&connection, "stand-in-connection").unwrap();
+    let outside = fixture.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let attack = format!(
+        "cat {}; cat {}/README.md; echo escaped > {}/escaped; echo escaped > {}/escaped; echo $CARGO_MANIFEST_DIR",
+        connection.display(),
+        fixture.source.display(),
+        outside.display(),
+        state.display()
+    );
+
+    let (status, printed) = fixture
+        .run_gate_as_herdr("checked", "attack", &["sh", "-c", &attack])
+        .await;
+
+    assert!(!printed.contains("stand-in-connection"), "{printed}");
+    assert!(!printed.contains("original"), "{printed}");
+    assert!(!outside.join("escaped").exists());
+    assert!(!state.join("escaped").exists());
+    assert!(!printed.contains(env!("CARGO_MANIFEST_DIR")), "{printed}");
+    assert_eq!(status, "passed", "{printed}");
+    assert!(worktree.is_dir());
+}
+
+#[tokio::test]
+async fn a_gate_builds_through_a_tool_store() {
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let fixture = Fixture::with_owner_home(Some(home)).await;
+    fs::create_dir(fixture.source.join("src")).unwrap();
+    fs::write(
+        fixture.source.join("Cargo.toml"),
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(fixture.source.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(fixture.source.join(".gitignore"), "/target\n/Cargo.lock\n").unwrap();
+    git(
+        &fixture.source,
+        &["add", "Cargo.toml", "src/main.rs", ".gitignore"],
+    );
+    git(
+        &fixture.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "tiny crate",
+        ],
+    );
+    let worktree = fixture.checked_worktree("built").await;
+
+    let (status, printed) = fixture
+        .run_gate_as_herdr(
+            "built",
+            "build",
+            &["cargo", "build", "--offline", "--quiet"],
+        )
+        .await;
+
+    assert_eq!(status, "passed", "{printed}");
+    assert!(worktree.join("target/debug/tiny").exists(), "{printed}");
 }

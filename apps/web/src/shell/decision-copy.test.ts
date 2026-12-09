@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Decision } from "../decision-queue.ts";
 import type { Chat } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
-import { askedLine, summarizeDecision } from "./decision-copy.ts";
+import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
 
 const chat = (id: string, title: string): Chat => ({ id, title, kind: "codex", cwd: "/projects/atlas", created_at_ms: 0, updated_at_ms: 0, turns: [] });
 const SOURCES: CrewSources = {
@@ -67,5 +67,18 @@ const ASKED_CASES: readonly (readonly [string, Decision, string])[] = [
 for (const [name, decision, expected] of ASKED_CASES) {
   test(`the CEO's log names ${name}`, () => {
     assert.equal(askedLine(decision), expected);
+  });
+}
+
+const WAITING_CASES: readonly (readonly [string, readonly Decision[], ReturnType<typeof waitingLine>])[] = [
+  ["nothing waits", [], null],
+  ["one card says what it asks and where it waits", [question("atlas")], { text: "Which first?", note: "Waits in the Command Center" }],
+  ["two cards are counted", [question("atlas"), permission("pip")], { text: "2 cards wait in the Command Center" }],
+  ["three cards are counted", [question("atlas"), permission("pip"), plan("ceo-chat")], { text: "3 cards wait in the Command Center" }],
+];
+
+for (const [name, queue, expected] of WAITING_CASES) {
+  test(`the CEO's one waiting line when ${name}`, () => {
+    assert.deepEqual(waitingLine(queue), expected);
   });
 }

@@ -48,17 +48,31 @@ These flags require provider versions that implement them. An unsupported flag f
 
 ## Environment and Linux containment
 
-`inherit_core` preserves the existing Herdr account environment for the native Claude, Codex and Pi children. Agent, login, probe and package-manager children start from an empty environment plus the fixed base list in `child_process.rs`, in either mode.
+`inherit_core` preserves the existing Herdr account environment only for a native Claude, Codex or Pi child that runs with full access.
+Every sandboxed launch starts Bubblewrap with an empty environment and hands it its options, the owner's saved secrets included, through `--args` on an in-memory file, so neither the environment nor the arguments of the Bubblewrap process show a value.
+Inside, `--clearenv` starts the program from the fixed base list in `child_process.rs` and the values set for it.
+A gate, which Herdr starts directly, gets the same `--clearenv` with its options in its arguments and no secrets.
+Every other variable meant for the program, including a registry distribution's and a sign-in method's, goes into the sandbox with `--setenv` and never reaches the Bubblewrap process itself.
+A variable that steers the loader or the resolver (`LD_*`, `DYLD_*`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RESOLV_HOST_CONF`) is refused everywhere, and no caller sets `PATH`.
+A key that a provider reads from your shell's environment must therefore be saved as a secret before a sandboxed session can see it.
 The provider keys and variables the owner saved live in the secret store: the system keyring (Secret Service on Linux, Keychain on macOS) or, when none can be reached, an encrypted file in the controller's state.
 An agent started over ACP, and its sign-in terminal, receive the saved values only through that child's own environment, read from the store when it starts; nothing stores them in the session's command or descriptor.
 A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
 `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
 
-Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables/generated configs, and explicitly selected runtime or credential paths. Whole-root and whole-home mounts are rejected. The controller's state directory is not mounted. Pi gets only its dedicated session storage directory.
+Every turn runs in the Bubblewrap profile: `project_readonly` for Plan, `project_write` for Standard, which is the default, and no sandbox only for `full_access`, which needs the owner's grant for that chat.
+The profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables and generated configs, and what the engine's own records give for the agent.
+No request can name a mount: the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder are mounted read-only, and the agent's own home under `agents/<id>/home/default` writable, because the engine recorded them.
+Inside, `HOME` is that home and the owner's `XDG_*` folders and session bus address are unset.
+The project's `.git`, a folder or a worktree's pointer file, is mounted read-only in every mode, so an agent cannot plant a filter, pager or SSH command that the engine's own Git would run with the owner's account; a project whose `.git` is a link is refused.
+Whole-root and whole-home mounts are rejected, a project inside or around the state folder is refused apart from the engine's own worktrees, and nothing else of the state folder is mounted, its `secrets` folder included.
+Pi gets only its dedicated session storage directory.
+The owner's tool stores, listed in `catalog/tool-stores.json` and changed on the owner's routes, are mounted read-only at their own paths, with their `bin` folders first on `PATH` and their home variables pointing at them; `docs/operations.md` lists them.
+A verification gate is launched as Bubblewrap itself, with `--clearenv`, the base variables, the worktree writable, its `.git` and Git common folder read-only, the tool stores and a home under `gates/<project>/home`.
 
-The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. macOS can use native monitoring/admission and native harnesses, or a Linux guest for this filesystem profile.
+The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS the sandbox is unavailable until its own back end exists, so only a chat under the owner's full-access grant runs there.
 
-Subscription login directories and local runtime dependencies outside system paths must be explicit credential/runtime mounts. Credential directories that refresh tokens may require a writable mount. This exposes only the selected path but necessarily gives that provider access to it.
+A subscription login made outside the sandbox is not visible inside it, and no request can mount a login folder or a runtime folder into it.
 
 ## Primary protocol references
 
@@ -96,6 +110,7 @@ The engine unpacks it itself and accepts only `.tar.gz` and `.zip`, the formats 
 One reader checks and writes each entry: only plain files and folders inside the install folder are made, links, special files, escaping names, duplicates, zip64, encryption and unknown compression are refused, every entry and byte is counted against a limit, and permissions are set by the engine.
 The unpacking stops when the install's ten minutes run out, and the staging folder is removed only after it has stopped.
 Otherwise the `npx` package the manifest names is installed into the folder with `npm install --prefix <folder> --ignore-scripts --no-audit --no-fund`, and the installed package must report the registry's version.
+npm runs in the Bubblewrap profile with only the staging folder writable, the shared network, and a throwaway `HOME` under `/tmp`, so it reads neither the owner's npm settings nor the state folder.
 Once installed, the version's folder is made read-only, and its files' digest is recorded.
 A probe refuses to run a version whose files no longer match that digest or cannot be read.
 A version installed before digests were recorded has its digest taken at its first probe and is trusted from then on; this is left as it is on purpose.
@@ -117,6 +132,10 @@ A routing decision that cannot select an ACP profile marks it so and does not to
 An installed agent is probed before it gets work: after an install, and on demand with `POST /v2/agents/{id}/probe` or `goblinsd agent probe <id>`.
 A probe starts the installed program, sends `initialize` and sets a session up; it never sends a prompt, so it uses no provider allowance.
 Each step is given fifteen seconds, and the agent runs as a short-lived child of the controller, not as a Herdr session.
+A probe, an `agent` sign-in and a login terminal run the program in the Bubblewrap profile, with the version folder read-only and the agent's home under `agents/<id>/home/default` as `HOME` and working folder.
+In that profile `xdg-open` and `$BROWSER` run `goblinsd internal-open-link`, which writes an https address to a public host into the agent's `links` folder and refuses every other address with a failed exit.
+`GET /v2/agents/{id}/sign-in-link` checks that address again and returns `{"link": {"url": "https://...", "at_ms": 1765...}}`, or `{"link": null}` when there is none; starting a sign-in clears it.
+The engine never opens a browser for a sign-in: the screen the owner is looking at shows the address and its own browser opens it.
 The engine keeps, per agent and version, what the agent reported: the protocol version, its name and version, its capabilities, its sign-in methods and, when the session setup returned them, its model, mode and effort options.
 A sign-in method is kept with its ID, type, and its name and arguments with anything that looks like a credential replaced; a variable it sets is kept by name only.
 A method whose ID looks like a credential is not kept, and the report says that a method was left out and why, without its ID.
@@ -128,7 +147,7 @@ Routing gives work to an installed registry agent only while it is `ready`; any 
 A ready installed agent is chosen automatically like any other profile, by rank and then by ID, and an owner lane can name it without having to approve it first.
 Its program is an absolute path, so a routing decision looks at one file and scans nothing.
 A hand-added ACP profile is still run only when a request names it or an owner lane approves it, and is not looked for otherwise.
-A conversation on an installed agent mounts that version's folder read-only into a contained turn, because the sandbox otherwise mounts a program as one file.
+A contained turn on an installed agent mounts that version's folder read-only, because the sandbox otherwise mounts a program as one file; the engine takes the folder from the program it runs, not from the request.
 A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
 Every agent with a status is listed there, so one with no version that passed a probe, or whose install record is gone, is not ready and says why.
 The application opens the agent service, which fills that list, before anything routes.

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGENT_OVERVIEW } from "../gallery/settings-fixtures.ts";
+import { AGENT_OVERVIEW, AGENT_SIGNING_IN } from "../gallery/settings-fixtures.ts";
 import type { AgentOverview } from "../settings-api.ts";
 import { ceoRunners, folderProject, isCeoRunning, setupAgents } from "./first-run-cards.ts";
 
@@ -24,16 +24,21 @@ const INSTALLED_CASES = [
 
 for (const { state, status } of INSTALLED_CASES) {
   test(`an installed agent the engine reports as ${state} is shown as ${status}`, () => {
-    const [row] = setupAgents({ agents: [{ id: "a", name: "A", version: "1", state, reason: null }], available: [] });
+    const [row] = setupAgents({ agents: [{ id: "a", name: "A", version: "1", state, reason: null, sign_in: null }], available: [] });
     assert.equal(row.status, status);
   });
 }
 
+test("an agent whose login terminal is open is shown signing in, not as one to sign in again", () => {
+  const [row] = setupAgents({ agents: [AGENT_SIGNING_IN], available: [] });
+  assert.equal(row.status, "signing-in");
+});
+
 test("a failure carries the engine's own words, and a blank failure carries none", () => {
   const rows = setupAgents({
     agents: [
-      { id: "a", name: "A", version: "1", state: "failed", reason: { message: "no reply to its probe" } },
-      { id: "b", name: "B", version: "1", state: "failed", reason: { message: "  " } },
+      { id: "a", name: "A", version: "1", state: "failed", reason: { message: "no reply to its probe" }, sign_in: null },
+      { id: "b", name: "B", version: "1", state: "failed", reason: { message: "  " }, sign_in: null },
     ],
     available: [],
   });
@@ -67,11 +72,11 @@ for (const path of ["", "   ", "/", "relative/atlas"]) {
 test("the CEO is offered only the agents the engine reports as ready", () => {
   const overview: AgentOverview = {
     agents: [
-      { id: "claude-acp", name: "Claude Code", version: "1", state: "ready", reason: null },
-      { id: "codex-acp", name: "Codex", version: "1", state: "needs_sign_in", reason: null },
-      { id: "pi-acp", name: "Pi", version: "1", state: "installed", reason: null },
-      { id: "quill", name: "Quill", version: "1", state: "failed", reason: { message: "no reply" } },
-      { id: "opencode", name: "OpenCode", version: "1", state: "ready", reason: null },
+      { id: "claude-acp", name: "Claude Code", version: "1", state: "ready", reason: null, sign_in: null },
+      { id: "codex-acp", name: "Codex", version: "1", state: "needs_sign_in", reason: null, sign_in: null },
+      { id: "pi-acp", name: "Pi", version: "1", state: "installed", reason: null, sign_in: null },
+      { id: "quill", name: "Quill", version: "1", state: "failed", reason: { message: "no reply" }, sign_in: null },
+      { id: "opencode", name: "OpenCode", version: "1", state: "ready", reason: null, sign_in: null },
     ],
     available: [{ id: "goose", name: "Goose", version: "1", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
   };

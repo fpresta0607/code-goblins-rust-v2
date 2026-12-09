@@ -16,7 +16,9 @@ cargo build --locked --release
   serve --hc /absolute/path/to/hc --ui-dist apps/web/dist
 ```
 
-Use the loopback Home URL printed by the controller. Replace the Herdr path with your actual installed executable. Keep this checkout and the built executable stable while agents run.
+Open Home with `./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" open`, which hands the browser the loopback address with a single-use launch code; `open --print` prints that address instead.
+The address the controller prints when it starts carries no code, so opened on its own it shows a screen that says to open Goblins again.
+Replace the Herdr path with your actual installed executable. Keep this checkout and the built executable stable while agents run.
 
 ## Run a signed development archive
 

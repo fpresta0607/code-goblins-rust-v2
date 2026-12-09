@@ -1,10 +1,11 @@
 //! The application composition root. Runtime implementations, not client
 //! declarations, determine which integration capabilities can be routed.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
     digest::{Digest, SHA256, digest},
+    rand::{SecureRandom, SystemRandom},
 };
 use goblins_core::{
     agents::{AgentConfig, AgentService},
@@ -17,7 +18,9 @@ use goblins_core::{
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
-    harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
+    harness::{
+        ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
+    },
     integrations::{
         BrowserControlProtocol, Capability, DriverSupport, HarnessProtocol, HarnessVendor,
         IntegrationService, McpTransportKind, ResolveRequest, RouteRequest, RouteSelection,
@@ -39,7 +42,6 @@ use std::{
     time::Instant,
 };
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 const LAUNCH_CODE_LIFETIME_MS: i64 = 60_000;
 const OUTSTANDING_LAUNCH_CODES: usize = 8;
@@ -94,27 +96,43 @@ impl LaunchCodes {
         }
     }
 
-    pub(crate) async fn mint(&self) -> String {
-        let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let expires_at_ms = self.clock.now_ms() + LAUNCH_CODE_LIFETIME_MS;
+    pub(crate) async fn mint(&self) -> Result<String> {
+        let mut random = [0_u8; 32];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| anyhow::anyhow!("the system random source gave no launch code"))?;
+        let code = hex::encode(random);
+        let now = self.clock.now_ms();
         let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
         if outstanding.len() == OUTSTANDING_LAUNCH_CODES {
             outstanding.pop_front();
         }
-        outstanding.push_back((digest(&SHA256, code.as_bytes()), expires_at_ms));
-        code
+        outstanding.push_back((
+            digest(&SHA256, code.as_bytes()),
+            now + LAUNCH_CODE_LIFETIME_MS,
+        ));
+        Ok(code)
     }
 
     pub(crate) async fn redeem(&self, code: &str) -> bool {
         let presented = digest(&SHA256, code.as_bytes());
         let now = self.clock.now_ms();
         let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
         let found = outstanding.iter().position(|(kept, _)| {
             verify_slices_are_equal(kept.as_ref(), presented.as_ref()).is_ok()
         });
-        found
-            .and_then(|index| outstanding.remove(index))
-            .is_some_and(|(_, expires_at_ms)| now < expires_at_ms)
+        found.and_then(|index| outstanding.remove(index)).is_some()
+    }
+
+    pub(crate) async fn holds(&self, code_sha256: &[u8]) -> bool {
+        let now = self.clock.now_ms();
+        let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
+        outstanding
+            .iter()
+            .any(|(kept, _)| verify_slices_are_equal(kept.as_ref(), code_sha256).is_ok())
     }
 }
 
@@ -335,7 +353,10 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
-        let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
+        let owner_home = std::env::var_os("HOME")
+            .context("HOME is not set, so the engine cannot find your tool stores")?;
+        let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
+        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
             Arc::new(SecretStore::new(secrets)),
@@ -352,7 +373,7 @@ impl Application {
             agent_config,
         )
         .await?;
-        let gates = GateService::open(sessions.clone(), projects.clone()).await?;
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone()).await?;
         let mcp =
             McpService::open(sessions.store.clone(), catalog.clone(), projects.clone()).await?;
         let bridge = BridgeService::open(
@@ -489,15 +510,6 @@ impl Application {
                 read_only: false,
             })
             .await?;
-        let mut sandbox = request.sandbox;
-        sandbox
-            .runtime_readonly_paths
-            .push(descriptor.parent().unwrap().to_owned());
-        // An installed agent is a folder of files, and a contained turn mounts
-        // programs one file at a time, so its version folder is mounted whole.
-        sandbox
-            .runtime_readonly_paths
-            .extend(self.agents.install_folder(&resolved.harness.executable));
         let options = HarnessOptions {
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
@@ -508,7 +520,7 @@ impl Application {
                     descriptor.to_string_lossy().into_owned(),
                 ],
             }),
-            sandbox,
+            sandbox: request.sandbox,
             timeout_seconds: request.timeout_seconds,
             claude_strict_mcp: resolved.harness.protocol == HarnessProtocol::JsonLines
                 && resolved.harness.vendor == HarnessVendor::ClaudeCode,
@@ -817,11 +829,34 @@ mod tests {
         (clock.clone(), LaunchCodes::new(clock))
     }
 
+    async fn mint(codes: &LaunchCodes) -> String {
+        codes.mint().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_launch_code_is_thirty_two_random_bytes_in_lowercase_hex() {
+        let (_, codes) = launch_codes();
+
+        let mut minted = BTreeSet::new();
+        for _ in 0..OUTSTANDING_LAUNCH_CODES {
+            minted.insert(mint(&codes).await);
+        }
+
+        assert_eq!(minted.len(), OUTSTANDING_LAUNCH_CODES);
+        for code in &minted {
+            assert_eq!(code.len(), 64, "{code}");
+            assert!(
+                code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{code}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_launch_code_expires_sixty_seconds_after_it_is_minted() {
         let (clock, codes) = launch_codes();
-        let early = codes.mint().await;
-        let late = codes.mint().await;
+        let early = mint(&codes).await;
+        let late = mint(&codes).await;
 
         clock.0.store(MINTED_AT_MS + 59_999, Ordering::SeqCst);
         let just_before = codes.redeem(&early).await;
@@ -833,11 +868,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_live_unspent_code_is_held() {
+        let (clock, codes) = launch_codes();
+        let live = mint(&codes).await;
+        let spent = mint(&codes).await;
+        assert!(codes.redeem(&spent).await);
+        let held = |code: &str| digest(&SHA256, code.as_bytes()).as_ref().to_vec();
+
+        let is_live_held = codes.holds(&held(&live)).await;
+        let is_spent_held = codes.holds(&held(&spent)).await;
+        let is_unknown_held = codes.holds(&held("never minted")).await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let is_expired_held = codes.holds(&held(&live)).await;
+
+        assert!(is_live_held);
+        assert!(!is_spent_held && !is_unknown_held && !is_expired_held);
+    }
+
+    #[tokio::test]
+    async fn an_expired_code_is_purged_by_the_next_mint_or_redemption() {
+        for is_minting in [true, false] {
+            let (clock, codes) = launch_codes();
+            let expired = mint(&codes).await;
+            clock.0.store(MINTED_AT_MS + 70_000, Ordering::SeqCst);
+            if is_minting {
+                mint(&codes).await;
+            } else {
+                codes.redeem(&"0123456789abcdef".repeat(4)).await;
+            }
+
+            clock.0.store(MINTED_AT_MS + 30_000, Ordering::SeqCst);
+            let redeemed = codes.redeem(&expired).await;
+
+            assert!(!redeemed, "minting: {is_minting}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_ninth_outstanding_launch_code_drops_the_first() {
         let (_, codes) = launch_codes();
         let mut minted = Vec::new();
         for _ in 0..9 {
-            minted.push(codes.mint().await);
+            minted.push(mint(&codes).await);
         }
 
         let mut redeemed = Vec::new();
@@ -854,9 +926,9 @@ mod tests {
     #[tokio::test]
     async fn wrong_used_and_expired_launch_codes_are_refused_alike() {
         let (clock, codes) = launch_codes();
-        let used = codes.mint().await;
+        let used = mint(&codes).await;
         assert!(codes.redeem(&used).await);
-        let expired = codes.mint().await;
+        let expired = mint(&codes).await;
         clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
         let wrong = "0123456789abcdef".repeat(4);
 

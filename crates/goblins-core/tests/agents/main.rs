@@ -2,7 +2,7 @@
 //! download and the registry are local fixtures, and the agent is the shared
 //! fake ACP agent: no test here reaches npm, the registry, a real adapter or
 //! an account.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 mod failures;
 mod install;
@@ -10,13 +10,14 @@ mod keys;
 mod overview;
 mod probe;
 mod routing;
+mod sandbox;
 mod sign_in;
 mod update;
 
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
     environment::EnvironmentService,
-    harness::{ChatCreateRequest, ChatService, TurnRecord, TurnRequest, run_wrapper},
+    harness::{ChatCreateRequest, ChatService, Sandbox, TurnRecord, TurnRequest, run_wrapper},
     integrations::{
         Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
         IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
@@ -31,7 +32,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -47,6 +48,48 @@ const ARCHIVE_URL: &str = "https://downloads.fixture.invalid/agent.tar.gz";
 /// interpreter line cannot carry.
 fn script(source: &str) -> String {
     source.replace("\r\n", "\n")
+}
+
+#[derive(Default)]
+struct NpmChannel {
+    calls: Mutex<Vec<Value>>,
+    answer: Mutex<Value>,
+}
+
+fn npm_channel() -> (String, Arc<NpmChannel>) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    let name = format!("goblins-fake-npm-{}", uuid::Uuid::new_v4());
+    let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    let listener = UnixListener::bind_addr(&address).unwrap();
+    let channel = Arc::new(NpmChannel::default());
+    *channel.answer.lock().unwrap() = json!({"behaviour": "install", "version": null});
+    let serving = channel.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            serving
+                .calls
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&line).unwrap());
+            let answer = serving.answer.lock().unwrap().to_string();
+            writeln!(stream, "{answer}").unwrap();
+        }
+    });
+    (name, channel)
+}
+
+fn fake_npm(channel: Option<&str>) -> String {
+    let prelude = format!(
+        "#!/usr/bin/python3\nCHANNEL = {}\nAGENT = {}\n",
+        channel.map_or("None".into(), |name| json!(name).to_string()),
+        json!(script(FAKE_AGENT))
+    );
+    script(FAKE_NPM).replacen("#!/usr/bin/python3\n", &prelude, 1)
 }
 
 /// A fresh owner request: each press of a button carries its own ID.
@@ -118,6 +161,7 @@ impl Fetch for LocalFetch {
 struct Fixture {
     root: TempDir,
     fetch: Arc<LocalFetch>,
+    npm: Arc<NpmChannel>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     catalog: Arc<IntegrationService>,
@@ -159,21 +203,26 @@ impl Fixture {
     }
 
     async fn with(configure: impl FnOnce(&mut AgentConfig)) -> Self {
-        Self::build(configure, None).await
+        Self::build(configure, None, None).await
     }
 
     async fn build(
         configure: impl FnOnce(&mut AgentConfig),
         keyring: Option<Arc<dyn Keyring>>,
+        owner_home: Option<PathBuf>,
     ) -> Self {
         let root = TempDir::new().unwrap();
+        let owner_home = owner_home.unwrap_or_else(|| root.path().join("owner-home"));
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        for (name, source) in [("npm", FAKE_NPM), ("hc", FAKE_HERDR)] {
-            fs::write(tools.join(name), script(source)).unwrap();
+        let (channel, npm) = npm_channel();
+        for (name, source) in [
+            ("npm", fake_npm(Some(&channel))),
+            ("hc", script(FAKE_HERDR)),
+        ] {
+            fs::write(tools.join(name), source).unwrap();
             fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
         }
-        fs::write(tools.join("agent.py"), script(FAKE_AGENT)).unwrap();
         let sessions = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),
@@ -198,9 +247,13 @@ impl Fixture {
         let mut config = local_config(root.path(), fetch.clone());
         configure(&mut config);
         // The chat service needs some program as its wrapper; no test here lets Herdr run it.
-        let chats = ChatService::open(sessions.clone(), tools.join("npm"))
-            .await
-            .unwrap();
+        let chats = ChatService::open(
+            sessions.clone(),
+            tools.join("npm"),
+            Sandbox::start(Path::new("bwrap"), owner_home).await,
+        )
+        .await
+        .unwrap();
         let projects = ProjectService::open(sessions.store.clone(), sessions.state_dir.clone())
             .await
             .unwrap();
@@ -230,6 +283,7 @@ impl Fixture {
         Self {
             root,
             fetch,
+            npm,
             sessions,
             chats,
             catalog,
@@ -249,7 +303,7 @@ impl Fixture {
 
     /// The protocol methods the fake agent was sent, in order.
     fn agent_requests(&self) -> Vec<String> {
-        fs::read_to_string(self.path("agent-state/requests.jsonl"))
+        fs::read_to_string(self.agent_state("requests.jsonl"))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -274,7 +328,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         let request: ChatCreateRequest = serde_json::from_value(json!({
-            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.root.path(),
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": self.project(),
             "environment": {"set": record.environment},
             "options": {"acp_arguments": record.arguments, "timeout_seconds": 10}
         }))
@@ -332,8 +386,63 @@ impl Fixture {
         (catalog, service)
     }
 
+    async fn restart_without_sandbox(&self) -> Arc<AgentService> {
+        let refusing = self.path("tools/bwrap");
+        fs::write(
+            &refusing,
+            "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&refusing, fs::Permissions::from_mode(0o700)).unwrap();
+        let chats = ChatService::open(
+            self.sessions.clone(),
+            self.path("tools/npm"),
+            Sandbox::start(&refusing, self.path("owner-home")).await,
+        )
+        .await
+        .unwrap();
+        chats.attach_environment(self.environment.clone()).unwrap();
+        AgentService::open(
+            self.sessions.clone(),
+            chats,
+            self.catalog.clone(),
+            self.environment.clone(),
+            local_config(self.root.path(), self.fetch.clone()),
+        )
+        .await
+        .unwrap()
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
+    }
+
+    fn project(&self) -> PathBuf {
+        let project = self.path("project");
+        fs::create_dir_all(&project).unwrap();
+        project
+    }
+
+    fn agent_home(&self, id: &str) -> PathBuf {
+        let home = self
+            .path("state")
+            .canonicalize()
+            .unwrap()
+            .join("agents")
+            .join(id)
+            .join("home/default");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&home)
+            .unwrap();
+        home
+    }
+
+    fn agent_state(&self, name: &str) -> PathBuf {
+        self.agent_home("fixture-agent")
+            .join("agent-state")
+            .join(name)
     }
 
     fn serve(&self, url: &str, file: PathBuf) {
@@ -362,7 +471,7 @@ impl Fixture {
             "distribution": {"npx": {
                 "package": format!("@fixture/{id}@{version}"),
                 "args": [mode],
-                "env": {"FAKE_AGENT_STATE": self.path("agent-state")}
+                "env": {"FAKE_AGENT_STATE": self.agent_home(id).join("agent-state")}
             }}
         })
     }
@@ -395,11 +504,17 @@ impl Fixture {
     }
 
     fn npm_calls(&self) -> Vec<Vec<String>> {
-        fs::read_to_string(self.path("tools/npm.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+        self.npm
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| serde_json::from_value(call["args"].clone()).unwrap())
             .collect()
+    }
+
+    fn npm_answers(&self, behaviour: &str, version: Option<&str>) {
+        *self.npm.answer.lock().unwrap() = json!({"behaviour": behaviour, "version": version});
     }
 
     fn folder(&self, id: &str, version: &str) -> PathBuf {

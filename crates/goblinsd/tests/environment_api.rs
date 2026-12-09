@@ -31,6 +31,7 @@ use std::{
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+const STAND_IN_AGENT_RECORDS: &str = "state/agents/fixture-agent/home/default/agent-state";
 const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.py");
 const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
 const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
@@ -158,19 +159,26 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         fs::create_dir(path("tools")).unwrap();
-        for (name, source) in [("hc", PEER), ("npm", FAKE_NPM)] {
-            fs::write(path("tools").join(name), script(source)).unwrap();
+        let npm = script(FAKE_NPM).replacen(
+            "#!/usr/bin/python3\n",
+            &format!(
+                "#!/usr/bin/python3\nCHANNEL = None\nAGENT = {}\n",
+                json!(script(FAKE_AGENT))
+            ),
+            1,
+        );
+        for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
+            fs::write(path("tools").join(name), source).unwrap();
             fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
                 .unwrap();
         }
-        fs::write(path("tools/agent.py"), script(FAKE_AGENT)).unwrap();
         fs::create_dir(path("project")).unwrap();
         let agent = json!({
             "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",
             "description": "A fixture agent",
             "distribution": {"npx": {
                 "package": "@fixture/fixture-agent@1.0.0", "args": ["agent-key"],
-                "env": {"FAKE_AGENT_STATE": path("agent-state")}
+                "env": {"FAKE_AGENT_STATE": root.path().canonicalize().unwrap().join(STAND_IN_AGENT_RECORDS)}
             }}
         });
         fs::write(
@@ -268,7 +276,9 @@ impl Fixture {
             for entry in fs::read_dir(root).unwrap() {
                 let path = entry.unwrap().path();
                 let kind = fs::symlink_metadata(&path).unwrap().file_type();
-                if kind.is_dir() {
+                if path.ends_with(STAND_IN_AGENT_RECORDS) {
+                    continue;
+                } else if kind.is_dir() {
                     walk(&path, needle, found);
                 } else if kind.is_file()
                     && fs::read(&path)
@@ -302,8 +312,13 @@ impl Fixture {
     }
 
     fn last_launch(&self) -> Value {
-        let launches =
-            fs::read_to_string(self.root.path().join("agent-state/launches.jsonl")).unwrap();
+        let launches = fs::read_to_string(
+            self.root
+                .path()
+                .join(STAND_IN_AGENT_RECORDS)
+                .join("launches.jsonl"),
+        )
+        .unwrap();
         serde_json::from_str(launches.lines().last().unwrap()).unwrap()
     }
 }

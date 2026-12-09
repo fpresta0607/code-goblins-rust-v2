@@ -28,6 +28,10 @@ const pipField = pip.getByRole("textbox", { name: "Message Pip", exact: true });
 const dropMarks = page.locator("[data-feature='tile-swap']");
 const PIP_LINE = "The refresh timer starts after the token has expired.";
 const DRAFT = "Keep this draft";
+const TITLE_ROOM_PX = 8;
+const FOCUS_PASS_MS = 480;
+const LINE_AT_REST = "none";
+const LINE_HIDDEN = "matrix(0, 0, 0, 1, 0, 0)";
 
 const middle = async (locator) => {
   const box = await locator.boundingBox();
@@ -81,6 +85,39 @@ const tokenColor = (token) =>
     probe.remove();
     return color;
   }, token);
+const wallOf = (pane) =>
+  pane.evaluate((node) => {
+    const isPainted = (style) => style.backgroundImage !== "none" || style.backgroundColor !== "rgba(0, 0, 0, 0)";
+    const fills = [];
+    for (let element = node; element.tagName !== "MAIN"; element = element.parentElement) if (isPainted(getComputedStyle(element))) fills.push(element.tagName.toLowerCase());
+    const bands = [...node.children].filter((child) => isPainted(getComputedStyle(child))).map((child) => child.tagName.toLowerCase());
+    const pictures = [node, ...node.querySelectorAll("*")].filter((element) => getComputedStyle(element).backgroundImage.includes("url(")).length;
+    const walls = [...document.querySelectorAll('[data-feature="wall"]')];
+    const [own, behind] = [node.getBoundingClientRect(), walls[0].getBoundingClientRect()];
+    const isBehind = behind.left <= own.left && behind.right >= own.right && behind.top <= own.top && behind.bottom >= own.bottom;
+    return { fills, bands, pictures, walls: walls.length, isBehind };
+  });
+const wallFacts = () =>
+  page.locator('[data-feature="wall"]').evaluate((wall) => {
+    const style = getComputedStyle(wall);
+    const box = wall.getBoundingClientRect();
+    const blurred = [...document.querySelectorAll(".ui *")].filter((element) => getComputedStyle(element).backdropFilter !== "none").length;
+    return { box: [box.x, box.y, box.width, box.height], layer: style.willChange, contain: style.contain, attachment: style.backgroundAttachment, size: style.backgroundSize, animations: wall.getAnimations({ subtree: true }).length, blurred };
+  });
+const focusAndReadLights = (control) =>
+  control.evaluate((target) => {
+    target.focus();
+    return [...document.querySelectorAll("[data-tile-id]")].map((tile) => {
+      const line = getComputedStyle(tile, "::before");
+      const passes = document
+        .getAnimations()
+        .filter((animation) => animation.effect?.target === tile && animation.effect.pseudoElement === "::before")
+        .map((animation) => ({ property: animation.transitionProperty, duration: animation.effect.getTiming().duration, iterations: animation.effect.getTiming().iterations }));
+      return { name: tile.getAttribute("aria-label"), transform: line.transform, color: line.backgroundColor, height: line.height, passes };
+    });
+  });
+const lightOn = (lights, name) => lights.find((light) => light.name === name);
+const passesEnd = () => page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {}))));
 
 try {
   await page.goto(origin);
@@ -94,23 +131,50 @@ try {
   await expect(pip).toHaveAttribute("aria-keyshortcuts", "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown");
 
   await page.mouse.move(0, 0);
+  await center.getByRole("button", { name: "Maximize", exact: true }).focus();
+  await passesEnd();
+  const taking = await focusAndReadLights(pipField);
+  assert.deepEqual(lightOn(taking, "Login tests").passes, [{ property: "transform", duration: FOCUS_PASS_MS, iterations: 1 }], "a tile that takes focus runs its light once along its top edge");
+  assert.equal(lightOn(taking, "Login tests").transform, LINE_HIDDEN, "the light starts at the left edge");
+  assert.deepEqual([lightOn(taking, "Command Center").transform, lightOn(taking, "Command Center").passes], [LINE_HIDDEN, []], "the tile focus left loses its line at once");
+  await passesEnd();
+  const moving = await focusAndReadLights(pip.getByRole("button", { name: "Maximize", exact: true }));
+  assert.deepEqual(moving.flatMap((light) => light.passes), [], "moving between controls in one tile does not run the light again");
+  assert.equal(lightOn(moving, "Login tests").transform, LINE_AT_REST, "the line rests while focus stays in the tile");
   await pipField.focus();
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
     await expectInLine(ceo, pip, `the CEO and Pip side by side in ${theme}`);
-    for (const tile of [pip, center]) {
-      const surface = await tile.evaluate((node) => ({ image: getComputedStyle(node).backgroundImage, animations: node.getAnimations().length }));
-      assert.match(surface.image, /^linear-gradient/, `${theme}: a tile's surface is a gradient, never a flat fill`);
-      assert.equal(surface.animations, 0, `${theme}: a tile's surface never moves`);
+    for (const [label, pane] of [["the CEO", ceo], ["Pip", pip], ["the Command Center", center]]) {
+      assert.deepEqual(await wallOf(pane), { fills: [], bands: [], pictures: 0, walls: 1, isBehind: true }, `${theme}: ${label} has no fill, band or picture of its own and shows the one wall behind it`);
     }
-    assert.match(await pip.locator("header").evaluate((node) => getComputedStyle(node).boxShadow), new RegExp(`^${(await tokenColor("--color-focus")).replace(/[()]/g, "\\$&")}`), `${theme}: the tile that has focus is marked`);
-    assert.equal(await center.locator("header").evaluate((node) => getComputedStyle(node).boxShadow), "none", `${theme}: a tile without focus is not marked`);
+    const lights = await focusAndReadLights(pipField);
+    assert.deepEqual(lightOn(lights, "Login tests"), { name: "Login tests", transform: LINE_AT_REST, color: await tokenColor("--color-focus"), height: "2px", passes: [] }, `${theme}: the tile with focus keeps a thin line in the focus color`);
+    assert.equal(lightOn(lights, "Command Center").transform, LINE_HIDDEN, `${theme}: a tile without focus shows no line`);
+    for (const tile of [pip, center]) {
+      const room = await tile.evaluate((node) => node.querySelector("header h2").getBoundingClientRect().top - node.getBoundingClientRect().top);
+      assert.ok(room >= TITLE_ROOM_PX, `${theme}: a tile's name has room above it, ${room}px`);
+    }
     if (output) {
       await mkdir(output, { recursive: true });
       await page.screenshot({ path: path.join(output, `composers-in-line-${theme}.png`) });
     }
   }
   await setTheme("night");
+  const restingWall = await wallFacts();
+  assert.deepEqual(
+    { ...restingWall, box: null },
+    { box: null, layer: "transform", contain: "strict", attachment: "scroll", size: "cover", animations: 0, blurred: 0 },
+    "the wall is its own still layer: no motion, no blur, no fixed attachment",
+  );
+  const divider = await middle(page.locator("[data-separator]").last());
+  const pipWidth = Math.round((await pip.boundingBox()).width);
+  await page.mouse.move(divider.x, divider.y);
+  await page.mouse.down();
+  await page.mouse.move(divider.x + 60, divider.y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await pip.boundingBox()).width), { message: "dragging the divider resizes Pip" }).toBeGreaterThan(pipWidth);
+  assert.deepEqual(await wallFacts(), restingWall, "resizing a tile leaves the wall as it was");
   await pipField.fill("First line\nSecond line\nThird line");
   const [ceoFooting, grownFooting] = [await footing(ceo), await footing(pip)];
   assert.ok(grownFooting.height > ceoFooting.height + 20, "a draft of three lines grows its composer");
@@ -232,6 +296,9 @@ try {
   assert.deepEqual({ pip: await pip.boundingBox(), center: await center.boundingBox(), usage: await usage.boundingBox() }, before, "the swapped layout holds across a reload");
 
   await page.emulateMedia({ reducedMotion: "reduce" });
+  const still = await focusAndReadLights(center.getByRole("button", { name: "Maximize", exact: true }));
+  assert.equal(lightOn(still, "Command Center").transform, LINE_AT_REST, "with reduced motion the line rests at once");
+  assert.deepEqual(still.flatMap((light) => light.passes), [], "with reduced motion the light makes no pass");
   await grab(pip);
   await hoverOver(center);
   await expect(center.locator("[data-feature='tile-swap']")).toBeVisible();
@@ -247,7 +314,7 @@ try {
   await expect(dropMarks).toHaveCount(0);
 
   assert.deepEqual(errors, []);
-  console.log("Tile browser check passed against the fixture controller: dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
+  console.log("Tile browser check passed against the fixture controller: the CEO and every tile show one still wall with no fill of their own, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

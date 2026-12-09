@@ -100,13 +100,22 @@ pub struct McpBridgeConfig {
     pub args: Vec<String>,
 }
 
+/// Plan, Standard and Full; Full needs the owner's grant for the chat.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
-    #[default]
-    Disabled,
     ProjectReadonly,
+    #[default]
     ProjectWrite,
+    FullAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullAccessGrant {
+    pub chat_id: String,
+    pub cwd: PathBuf,
+    pub granted_at_ms: i64,
+    pub ends_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,16 +126,7 @@ pub enum SandboxNetwork {
     Disabled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CredentialMount {
-    pub path: PathBuf,
-    #[serde(default)]
-    pub writable: bool,
-}
-
-/// An opt-in required filesystem boundary. Unsupported hosts or failed bwrap
-/// creation fail before the provider starts; there is no uncontained fallback.
+/// A filesystem boundary whose mounts come only from the engine's own records.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPolicy {
@@ -134,10 +134,28 @@ pub struct SandboxPolicy {
     pub mode: SandboxMode,
     #[serde(default)]
     pub network: SandboxNetwork,
-    #[serde(default)]
-    pub runtime_readonly_paths: Vec<PathBuf>,
-    #[serde(default)]
-    pub credential_mounts: Vec<CredentialMount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Containment {
+    Bubblewrap {
+        program: PathBuf,
+        readable: Vec<PathBuf>,
+        home: Option<PathBuf>,
+        #[serde(default)]
+        tools: ToolMounts,
+    },
+    Uncontained,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolMounts {
+    pub folders: Vec<PathBuf>,
+    pub hidden: Vec<PathBuf>,
+    pub bins: Vec<PathBuf>,
+    pub variables: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -429,6 +447,7 @@ pub(super) struct LaunchDescriptor {
     #[serde(default)]
     pub delivered: crate::environment::Delivery,
     pub options: HarnessOptions,
+    pub containment: Containment,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

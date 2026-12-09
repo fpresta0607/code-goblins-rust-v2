@@ -5,12 +5,14 @@ import { DiffCounts } from "../ui/stream/diff-counts";
 import { FoldLine } from "../ui/stream/fold-line";
 import { ConnectorRow } from "../ui/stream/connector-row";
 import { HelperRow } from "../ui/stream/helper-row";
+import { MessageFoot } from "../ui/stream/message-foot";
 import { Picture } from "../ui/stream/picture";
 import { PlanCard } from "../ui/stream/plan-card";
 import { Receipt } from "../ui/stream/receipt";
 import { WorkingLine } from "../ui/stream/working-line";
 import { ShellBlock } from "../ui/stream/shell-block";
 import { StatGroup } from "../ui/stream/stat-group";
+import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
@@ -19,6 +21,14 @@ import { GallerySection } from "./gallery-section";
 import { PageSample } from "./page-sample";
 import { ShowsFixture } from "./shows-fixture";
 
+const FINISHED_AT = Date.UTC(2026, 11, 8, 21, 40);
+const TEXT_STEPS = [
+  { zoom: -1, name: "Smaller" },
+  { zoom: 0, name: "Usual" },
+  { zoom: 1, name: "Larger" },
+  { zoom: 2, name: "Largest" },
+] as const;
+
 export function StreamSection() {
   const [isRunOpen, setIsRunOpen] = useState(true);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -26,6 +36,33 @@ export function StreamSection() {
     <GallerySection id="stream" title="Stream">
       <GalleryGroup title="Message">
         <UserMessage>Fix the failing login tests on atlas.</UserMessage>
+      </GalleryGroup>
+
+      <GalleryGroup title="Message foot: the CEO's and a goblin's finished message">
+        <div className="grid max-w-composer gap-3">
+          <p className="max-w-measure">Pip found the cause: the session token refreshes after it has already expired.</p>
+          <MessageFoot persona="ceo" speaker="CEO" finishedAtMs={FINISHED_AT} onCopy={noop} />
+          <p className="max-w-measure">One test still assumed the old order. I fixed it and ran the suite again.</p>
+          <MessageFoot persona="builder" speaker="Pip" finishedAtMs={FINISHED_AT + 4 * 60_000} onCopy={noop} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Text size: each step of Ctrl Plus and Ctrl Minus, in the CEO's column and in a goblin's tile">
+        <div className="grid gap-4">
+          {TEXT_STEPS.map((step) => (
+            <div key={step.zoom} data-text-zoom={step.zoom === 0 ? undefined : step.zoom} className="grid gap-2">
+              <p className="text-xs text-muted">{step.name}</p>
+              <div className="grid gap-4 rounded-surface ring-1 ring-divider xl:grid-cols-2">
+                <Stream>
+                  <p className="max-w-measure">Pip found the cause: the session token refreshes after it has already expired.</p>
+                </Stream>
+                <Stream isDense>
+                  <p className="max-w-measure">One test still assumed the old order. I fixed it and ran the suite again.</p>
+                </Stream>
+              </div>
+            </div>
+          ))}
+        </div>
       </GalleryGroup>
 
       <GalleryGroup title="Action rows">
@@ -90,6 +127,7 @@ export function StreamSection() {
           <WorkingLine phase={{ kind: "working", word: "Running" }} activity="running" />
           <WorkingLine phase={{ kind: "working", word: "Searching" }} activity="searching" />
           <WorkingLine phase={{ kind: "working", word: "Waiting" }} activity="waiting" />
+          <WorkingLine phase={{ kind: "working", word: "Reading the login tests" }} activity="reading" />
           <WorkingLine phase={{ kind: "compacting" }} />
           <WorkingLine phase={{ kind: "retrying", attempt: 2, limit: 5, reason: "rate limited" }} />
           <WorkingLine phase={{ kind: "stopping" }} />

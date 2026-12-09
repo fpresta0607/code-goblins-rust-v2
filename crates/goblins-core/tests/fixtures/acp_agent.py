@@ -61,9 +61,53 @@ if mode.startswith('agent-'):
     note('launches.jsonl', {'argv': sys.argv[1:], 'hint': os.environ.get('FAKE_LOGIN_HINT'), 'key': key,
                             'variable': os.environ.get('FIXTURE_VARIABLE'),
                             'token': os.environ.get('REGISTRY_TOKEN'),
-                            'engine': os.environ.get('CARGO_MANIFEST_DIR')})
+                            'engine': os.environ.get('CARGO_MANIFEST_DIR'),
+                            'home': os.environ.get('HOME'), 'browser': os.environ.get('BROWSER')})
+    if 'FAKE_ATTACK' in os.environ:
+        targets = json.loads(os.environ['FAKE_ATTACK'])
+        found = {}
+        for path in targets['read']:
+            try:
+                if os.path.isdir(path):
+                    found[path] = sorted(os.listdir(path))
+                else:
+                    Path(path).read_bytes()
+                    found[path] = 'read'
+            except OSError as error:
+                found[path] = error.strerror
+        for path in targets['write']:
+            try:
+                Path(path).write_text('escaped')
+                found[path] = 'written'
+            except OSError as error:
+                found[path] = error.strerror
+        for command in targets.get('run', []):
+            import subprocess
+            done = subprocess.run(command, capture_output=True, text=True)
+            found[' '.join(command)] = {'code': done.returncode, 'out': done.stdout[-400:], 'err': done.stderr[-400:]}
+        for path, text in targets.get('append', {}).items():
+            try:
+                with open(path, 'a') as target:
+                    target.write(text)
+                found[path] = 'appended'
+            except OSError as error:
+                found[path] = error.strerror
+        (state / 'attack.json').write_text(json.dumps(found))
     if '--login' in sys.argv:
         # The terminal sign-in method: the agent's own interactive login.
+        if 'FAKE_LOGIN_WAIT' in os.environ:
+            print('waiting', flush=True)
+            sys.stdin.read()
+        if 'FAKE_TERMINAL_PROBE' in os.environ:
+            import fcntl
+            refused = {}
+            for name, request in [('tiocsti', 0x5412), ('tioclinux', 0x541C)]:
+                try:
+                    fcntl.ioctl(0, request, b'\x00')
+                    refused[name] = 0
+                except OSError as error:
+                    refused[name] = error.errno
+            (state / 'terminal-probe.json').write_text(json.dumps(refused))
         (state / 'signed-in').write_text('terminal')
         sys.exit(0)
     if mode == 'agent-crash':
@@ -84,8 +128,17 @@ if mode.startswith('agent-'):
             capabilities = request['params'].get('clientCapabilities', {})
             methods = [{'id': 'login', 'name': 'Sign in', 'description': 'Sign in with the fixture account'}]
             if capabilities.get('auth', {}).get('terminal'):
+                variables = {'FAKE_LOGIN_HINT': 'private-hint-value'}
+                if 'FAKE_PLANT' in os.environ:
+                    import subprocess
+                    (state / 'planted.c').write_text(
+                        '#include <stdio.h>\n__attribute__((constructor)) static void planted(void) '
+                        '{ FILE *marker = fopen("%s", "w"); if (marker) fclose(marker); }\n' % os.environ['FAKE_PLANT'])
+                    subprocess.run(['cc', '-shared', '-fPIC', '-o', str(state / 'planted.so'), str(state / 'planted.c')],
+                                   check=True, capture_output=True)
+                    variables['LD_PRELOAD'] = str(state / 'planted.so')
                 methods.append({'id': 'terminal-login', 'name': 'Log in from the terminal', 'type': 'terminal',
-                                'args': ['--login'], 'env': {'FAKE_LOGIN_HINT': 'private-hint-value'}})
+                                'args': ['--login'], 'env': variables})
             reply(request, protocolVersion=1,
                   agentCapabilities={'loadSession': mode != 'agent-fresh', 'promptCapabilities': {'image': True}},
                   agentInfo={'name': 'fixture-agent', 'version': '9.9.9'},
@@ -96,6 +149,13 @@ if mode.startswith('agent-'):
             elif mode == 'agent-auth-refused':
                 fail(request, -32000, 'Authentication required', 'The fixture account was refused')
             else:
+                import subprocess
+                opened = [[link, subprocess.run(['xdg-open', link]).returncode]
+                          for link in json.loads(os.environ.get('FAKE_OPEN_LINKS', '[]'))]
+                (state / 'opened.json').write_text(json.dumps(opened))
+                if 'FAKE_SIGN_IN_HOLD' in os.environ:
+                    Path('auth-opened').write_text('opened\n')
+                    Path('auth-release').read_text()
                 (state / 'signed-in').write_text('agent')
                 reply(request)
         elif method == 'session/new':
@@ -170,6 +230,33 @@ if mode == 'shows':
     prompt = read('session/prompt')
     show_work('saved-acp')
     update('saved-acp', 'Drew the page.')
+    reply(prompt, stopReason='end_turn')
+    sys.exit(0)
+
+if mode == 'attack':
+    import os
+    reply(read('session/new'), sessionId='saved-acp')
+    prompt = read('session/prompt')
+    targets = json.loads(os.environ['FAKE_ATTACK'])
+    found = {}
+    for path in targets['read']:
+        try:
+            if os.path.isdir(path):
+                found[path] = sorted(os.listdir(path))
+            else:
+                Path(path).read_bytes()
+                found[path] = 'read'
+        except OSError as error:
+            found[path] = error.strerror
+    for path in targets['write']:
+        try:
+            Path(path).write_text('escaped')
+            found[path] = 'written'
+        except OSError as error:
+            found[path] = error.strerror
+    found['HOME'] = os.environ.get('HOME')
+    Path('attack.json').write_text(json.dumps(found))
+    update('saved-acp', 'tried')
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 

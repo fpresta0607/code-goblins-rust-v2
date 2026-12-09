@@ -40,7 +40,10 @@ export function NoteField({ draft, label = "Add a note", target, submitLabel, ma
             autoFocus={autoFocus}
             onChange={(event) => onDraftChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && canSubmit) onSubmit();
+              if (event.key === "Enter" && canSubmit) {
+                event.preventDefault();
+                onSubmit();
+              }
               if (event.key === "Escape" && onCancel) {
                 event.preventDefault();
                 onCancel();

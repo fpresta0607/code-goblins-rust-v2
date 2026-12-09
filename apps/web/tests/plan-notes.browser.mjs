@@ -11,6 +11,7 @@ const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const OPERATION_ID = /^operation-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLLED = { timeout: 15_000 };
+const PICTURE_ROUTE = /\/v2\/projects\/[^/]+\/image\?/;
 
 const fixture = fixtureFor("reviewing-plan");
 const { requests } = fixture;
@@ -34,9 +35,16 @@ const notes = notesPanel.getByRole("listitem");
 const noteBody = (index) => notes.nth(index).getByRole("button").first();
 const stage = (title) => card.getByRole("button", { name: new RegExp(`^${title}`) });
 const picture = card.getByRole("button", { name: "Point on App icon", exact: true });
-const marker = picture.locator("span[aria-hidden='true']");
-const send = notesPanel.getByRole("button", { name: /^Send \d/ });
+const send = notesPanel.getByRole("button", { name: "Send", exact: true });
+const approve = notesPanel.getByRole("button", { name: "Approve", exact: true });
+const decline = notesPanel.getByRole("button", { name: "Decline", exact: true });
 const keycap = notesPanel.locator("[data-keycap]");
+const planDocument = card.locator("article");
+const planNumbers = planDocument.getByRole("button", { name: /^Note \d+$/ });
+const planNumber = (number) => planDocument.getByRole("button", { name: `Note ${number}`, exact: true });
+const writingNumber = (number) => planDocument.getByRole("img", { name: `Note ${number}`, exact: true });
+const pointOf = (number) => planNumber(number).locator("xpath=..");
+const writingPointOf = (number) => writingNumber(number).locator("xpath=../..");
 const revisions = () => requests.filter((request) => request.path.endsWith("/revise"));
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
 const settle = () =>
@@ -54,18 +62,30 @@ function outsideViewport() {
 }
 
 function hasLoaded() {
-  return ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^(?:Loading|Opening)/.test(line.textContent.trim()));
+  return ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^(?:Loading|Opening)\b/.test(line.textContent.trim()));
 }
 
-function wordCenter(textField, word) {
-  const text = textField.previousElementSibling.firstChild;
-  const start = text.textContent.indexOf(word);
-  const range = document.createRange();
-  range.setStart(text, start);
-  range.setEnd(text, start + word.length);
-  const box = range.getBoundingClientRect();
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+function wordBox(textField, word) {
+  const walker = document.createTreeWalker(textField.previousElementSibling, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const start = node.textContent.indexOf(word);
+    if (start < 0) continue;
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + word.length);
+    const { x, y, width, height } = range.getBoundingClientRect();
+    return { x, y, width, height };
+  }
+  return null;
 }
+
+const middleOf = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+const expectAfterWord = async (number, textField, word) => {
+  const [placed, words] = await Promise.all([planNumber(number).boundingBox(), textField.evaluate(wordBox, word)]);
+  assert.ok(placed.x >= words.x + words.width - 1, `note ${number} sits after "${word}"`);
+  assert.ok(Math.abs(middleOf(placed).y - middleOf(words).y) < words.height, `note ${number} sits on the line of "${word}"`);
+};
 
 const review = async (name, prepare = async () => {}) => {
   for (const theme of ["night", "light"]) {
@@ -93,8 +113,7 @@ const review = async (name, prepare = async () => {}) => {
   await expect(crew).toHaveCount(1);
 };
 
-const expectMarkerAt = async (x, y) => {
-  await expect(marker).toHaveCount(1);
+const expectMarkerAt = async (marker, x, y) => {
   const [frame, mark] = await Promise.all([picture.boundingBox(), marker.boundingBox()]);
   const at = { x: (mark.x + mark.width / 2 - frame.x) / frame.width, y: (mark.y + mark.height / 2 - frame.y) / frame.height };
   assert.ok(Math.abs(at.x - x) < 0.02 && Math.abs(at.y - y) < 0.02, `the marker sits at ${x}, ${y}, not ${at.x}, ${at.y}`);
@@ -140,17 +159,18 @@ try {
   await expect(field, "no note field until something is marked").toHaveCount(0);
   await expect(notesPanel.getByRole("button", { name: "Add note", exact: true }), "no arrow until something is marked").toHaveCount(0);
   await expect(send, "nothing to send, so no send action").toHaveCount(0);
-  await expect(keycap, "with no notes, Approve plan is the one keycap").toHaveText("Approve plan");
+  await expect(keycap, "with nothing noted, Approve is the keycap").toHaveText("Approve");
   await expect(keycap).toBeEnabled();
   await expect(keycap).toHaveAttribute("aria-description", "The CEO starts the plan as written");
   await expect(notesPanel.getByText("The CEO starts the plan as written", { exact: true })).toBeVisible();
-  const declinePlan = notesPanel.getByRole("button", { name: "Decline plan", exact: true });
-  await expect(declinePlan).toBeEnabled();
-  await declinePlan.hover();
+  await expect(decline).toBeEnabled();
+  await decline.hover();
   await expect(notesPanel.getByText("The CEO drops the plan", { exact: true }), "each action says what it does to the plan").toBeVisible();
   await page.mouse.move(0, 0);
+  await expect(planNumbers, "nothing noted, so no numbers in the plan").toHaveCount(0);
   for (const name of ["Retry failed charges instruction", "Show the retry banner instruction"]) await expect(card.getByRole("textbox", { name, exact: true })).toHaveAttribute("aria-readonly", "true");
   const chargeText = card.getByRole("textbox", { name: "Retry failed charges instruction", exact: true });
+  const bannerText = card.getByRole("textbox", { name: "Show the retry banner instruction", exact: true });
   const sent = await chargeText.inputValue();
   await chargeText.focus();
   await page.keyboard.type("x");
@@ -160,29 +180,41 @@ try {
 
   await stage("Retry failed charges").click();
   await expect(stage("Retry failed charges").locator(".bg-waiting\\/30"), "the stage being noted is marked").toHaveCount(1);
+  await expect(writingNumber(1), "the mark being written wears the next number").toBeVisible();
   await expect(notesPanel.getByRole("button", { name: "Dictate", exact: true })).toBeVisible();
   await addNote("Retry failed charges", "Run this stage first.", "arrow");
-  await expect(keycap, "once a note exists, sending it is the one keycap").toHaveText("Send 1 note to the CEO");
+  await expect(stage("Retry failed charges"), "after Add the cursor returns to where the mark was made").toBeFocused();
+  await expect(keycap, "once a note exists, Send is the one action").toHaveText("Send");
   await expect(send).toBeEnabled();
+  await expect(send).toHaveAttribute("aria-description", "The CEO revises the plan and proposes it again");
   await expect(notesPanel.getByText("The CEO revises the plan and proposes it again", { exact: true })).toBeVisible();
-  await expect(notesPanel.getByRole("button", { name: "Approve plan", exact: true }), "Approve steps back to a quiet button").not.toHaveAttribute("data-keycap");
+  await expect(approve, "sending the notes is the answer, so Approve is gone").toHaveCount(0);
+  await expect(decline, "and so is Decline").toHaveCount(0);
+  const [stageBox, stageNumberBox] = await Promise.all([stage("Retry failed charges").boundingBox(), planNumber(1).boundingBox()]);
+  assert.ok(stageNumberBox.x >= stageBox.x + stageBox.width - 1 && stageNumberBox.y < stageBox.y + stageBox.height, "a stage's note number sits on the stage");
 
   await stage("Show the retry banner").focus();
   await page.keyboard.press("Enter");
   await addNote("Show the retry banner", "Hold until the retries pass review.");
+  await expect(stage("Show the retry banner")).toBeFocused();
 
-  const twice = await chargeText.evaluate(wordCenter, "twice");
+  const twice = middleOf(await chargeText.evaluate(wordBox, "twice"));
   await page.mouse.dblclick(twice.x, twice.y);
   await expect(card.locator("mark"), "the phrase being noted is marked").toHaveText("twice");
+  await expect(writingNumber(3)).toBeVisible();
   await addNote("“twice”", "Two is enough.");
+  await expect(chargeText).toBeFocused();
+  await expectAfterWord(3, chargeText, "twice");
 
-  const bannerText = card.getByRole("textbox", { name: "Show the retry banner instruction", exact: true });
   await bannerText.focus();
   await page.keyboard.press("Control+Home");
   for (let step = 0; step < 4; step += 1) await page.keyboard.press("Shift+ArrowRight");
   await expect(target).toHaveText("On “Show”");
+  await expect(bannerText, "the cursor stays in the text while the selection grows").toBeFocused();
   await page.keyboard.press("Enter");
   await addNote("“Show”", "Name the banner.");
+  await expect(bannerText).toBeFocused();
+  await expectAfterWord(4, bannerText, "Show");
 
   await picture.focus();
   await page.keyboard.press("ArrowRight");
@@ -190,23 +222,29 @@ try {
   for (let step = 0; step < 6; step += 1) await page.keyboard.press("ArrowRight");
   for (let step = 0; step < 7; step += 1) await page.keyboard.press("ArrowUp");
   await expect(target).toHaveText("On App icon, top right");
-  await expectMarkerAt(0.8, 0.15);
+  await expectMarkerAt(writingPointOf(5), 0.8, 0.15);
   await page.keyboard.press("Enter");
   await addNote("App icon, top right", "Put the badge here.");
+  await expect(picture).toBeFocused();
 
   const pictureBox = await picture.boundingBox();
   await picture.click({ position: { x: pictureBox.width * 0.25, y: pictureBox.height * 0.75 } });
   await addNote("App icon, bottom left", "Not over the face.");
+  await expect(picture).toBeFocused();
   await expect(notes).toHaveCount(6);
-  await expect(keycap).toHaveText("Send 6 notes to the CEO");
+  await expect(keycap).toHaveText("Send");
+  await expect(planNumbers, "every note shows its number at once").toHaveCount(6);
+  await expectMarkerAt(pointOf(5), 0.8, 0.15);
+  await expectMarkerAt(pointOf(6), 0.25, 0.75);
+  const [spot, cornerNumber] = await Promise.all([pointOf(6).boundingBox(), planNumber(6).boundingBox()]);
+  assert.ok(cornerNumber.x >= spot.x + spot.width - 1 && cornerNumber.y + cornerNumber.height <= spot.y + 1, "a point's number sits on the corner of its square, leaving the spot clear");
 
   await noteBody(2).focus();
-  await expect(card.locator("mark")).toHaveText("twice");
-  await noteBody(0).focus();
-  await expect(stage("Retry failed charges").locator(".bg-waiting\\/30")).toHaveCount(1);
-  await expect(card.locator("mark"), "only the focused note's target is marked").toHaveCount(0);
-  await noteBody(5).focus();
-  await expectMarkerAt(0.25, 0.75);
+  await expect(planNumber(3), "pressing a note shows its mark").toHaveAttribute("aria-current", "true");
+  await expect(card.locator("mark")).toHaveText(["twice", "Show"]);
+  await planNumber(2).click();
+  await expect(noteBody(1), "a number in the plan goes to its note").toBeFocused();
+  await expect(planNumber(2)).toHaveAttribute("aria-current", "true");
 
   await notesPanel.getByRole("button", { name: "Edit note 2", exact: true }).click();
   const edited = notesPanel.getByRole("textbox", { name: "Note 2", exact: true });
@@ -225,18 +263,44 @@ try {
   await notesPanel.getByRole("button", { name: "Remove note 4", exact: true }).click();
   await expect(notes).toHaveCount(5);
   await expect(notesPanel.getByText("Name the banner.", { exact: true })).toHaveCount(0);
+  await expect(planNumbers, "removing a note renumbers the plan").toHaveCount(5);
+  await expect(card.locator("mark")).toHaveText(["twice"]);
+  await expectMarkerAt(pointOf(4), 0.8, 0.15);
+  await expectMarkerAt(pointOf(5), 0.25, 0.75);
+
+  await chargeText.focus();
+  await page.keyboard.press("Control+Home");
+  for (let step = 0; step < 22; step += 1) await page.keyboard.press("ArrowRight");
+  for (let step = 0; step < 14; step += 1) await page.keyboard.press("Shift+ArrowRight");
+  await expect(target, "a selection across a number reads as the plan's own words").toHaveText("On “twice, then”");
+  await page.keyboard.press("Enter");
+  await addNote("“twice, then”", "Wait a day between them.");
+  await expect(card.locator("mark.bg-waiting\\/40"), "words two notes share are marked twice").toHaveText("twice");
+  await expectAfterWord(3, chargeText, "twice");
+  await expectAfterWord(6, chargeText, "then");
+  const [first, second] = await Promise.all([planNumber(3).boundingBox(), planNumber(6).boundingBox()]);
+  assert.ok(first.x + first.width <= second.x, "overlapping notes keep both numbers readable");
 
   await picture.focus();
   await page.keyboard.press("Enter");
   await field.fill("é".repeat(1025));
   await notesPanel.getByRole("alert").filter({ hasText: "That note is too long" }).waitFor();
   await field.press("Enter");
-  await expect(notes, "a note over its limit is not added").toHaveCount(5);
+  await expect(notes, "a note over its limit is not added").toHaveCount(6);
   await field.fill("");
 
   await review("plan-note-phrase", () => noteBody(2).click());
   await review("plan-note-stage", () => noteBody(1).click());
   await review("plan-note-point", () => noteBody(3).click());
+
+  await page.setViewportSize(PHONE);
+  await expect(crew).toHaveCount(0);
+  await page.waitForFunction(hasLoaded);
+  await planNumber(2).click();
+  await expect(noteBody(1), "on a phone a number goes down to its note").toBeFocused();
+  await expect(noteBody(1)).toBeInViewport();
+  await page.setViewportSize(DESKTOP);
+  await expect(crew).toHaveCount(1);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(stage("Retry failed charges")).toHaveCSS("transition-duration", "0s");
@@ -248,21 +312,33 @@ try {
   await expect(notesPanel.getByText("The CEO will propose again", { exact: true })).toBeVisible();
   await crew.getByRole("button", { name: "Command Center", exact: true }).waitFor(POLLED);
   await expect(notesPanel.getByRole("button", { name: /^Edit note/ }), "sent notes are a record").toHaveCount(0);
-  await expect(notesPanel.getByRole("button", { name: "Approve plan", exact: true })).toHaveCount(0);
+  await expect(approve).toHaveCount(0);
   const [revised] = revisions();
   assert.equal(revised.path, "/v2/portfolio/proposals/retry/revise");
   assert.match(revised.body.operation_id, OPERATION_ID);
   assert.equal(revised.body.revision, 1);
-  const [lastPoint] = revised.body.notes.slice(-1);
+  const lastPoint = revised.body.notes[4];
   assert.ok(Math.abs(lastPoint.anchor.x - 0.25) < 0.01 && Math.abs(lastPoint.anchor.y - 0.75) < 0.01, "a point is where it was pressed");
-  assert.deepEqual(revised.body.notes.slice(0, -1), [
+  assert.deepEqual(revised.body.notes.slice(0, 4), [
     { anchor: { kind: "part", component_id: "stages", part_id: "charge" }, text: "Run this stage first." },
     { anchor: { kind: "part", component_id: "stages", part_id: "banner" }, text: "Hold until review passes." },
     { anchor: { kind: "phrase", component_id: "charge:0", start: 22, end: 27, quote: "twice" }, text: "Two is enough." },
     { anchor: { kind: "point", component_id: "banner:1", x: 0.8, y: 0.15 }, text: "Put the badge here." },
   ]);
+  assert.deepEqual(revised.body.notes[5], { anchor: { kind: "phrase", component_id: "charge:0", start: 22, end: 33, quote: "twice, then" }, text: "Wait a day between them." });
   assert.deepEqual(lastPoint, { anchor: { kind: "point", component_id: "banner:1", x: lastPoint.anchor.x, y: lastPoint.anchor.y }, text: "Not over the face." });
   assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "revising");
+  const heldPictures = [];
+  await page.route(PICTURE_ROUTE, (route) => void heldPictures.push(route));
+  await page.setViewportSize(PHONE);
+  await expect(crew).toHaveCount(0);
+  await expect(card.getByRole("status").filter({ hasText: /^Loading$/ })).toBeVisible();
+  assert.equal(await page.evaluate(hasLoaded), false, "a review waits while the redrawn card's picture is still on its way");
+  await page.unroute(PICTURE_ROUTE);
+  await Promise.all(heldPictures.map((route) => route.fallback()));
+  await page.waitForFunction(hasLoaded);
+  await page.setViewportSize(DESKTOP);
+  await expect(crew).toHaveCount(1);
   await review("plan-notes-sent");
 
   propose("receipt", "Receipt banner", 1);
@@ -303,7 +379,7 @@ try {
   await expect(send).toHaveCount(0);
   await expect(notesPanel.getByText("Log each attempt.", { exact: true }), "the owner's words stay on the card").toBeVisible();
   await expect(notesPanel.getByRole("button", { name: /^Edit note/ })).toHaveCount(0);
-  await expect(notesPanel.locator("[data-keycap]")).toHaveText("Approve plan");
+  await expect(notesPanel.locator("[data-keycap]")).toHaveText("Approve");
   await expect(card.getByRole("alert")).toHaveCount(0);
   await review("plan-notes-refused");
   await settleProposal("audit");
@@ -317,7 +393,7 @@ try {
   await expect(send).toHaveCount(0);
   await expect(notesPanel.getByText("Your notes")).toHaveCount(0);
   await review("plan-notes-unserved");
-  await notesPanel.getByRole("button", { name: "Approve plan", exact: true }).click();
+  await approve.click();
   await notesPanel.getByRole("status").filter({ hasText: "Approved" }).waitFor();
   assert.deepEqual(
     requests.filter((request) => request.path === "/v2/portfolio/proposals/footer/approve").map((request) => request.body),
@@ -331,7 +407,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "Plan notes browser check passed against the fixture controller: a stage, a phrase and a point on a picture noted by pointer and by keyboard and added with the arrow or Enter, actions that name what they do, each marked while its note is focused, a note edited and one removed, a note over its limit refused, the notes sent once with the revision shown, a changed plan and a refused revision sending nothing, a route the engine does not serve leaving approve and decline, reduced motion, both themes at desktop and phone width.",
+    "Plan notes browser check passed against the fixture controller: a stage, a phrase and a point on a picture noted by pointer and by keyboard and added with the arrow or Enter, Approve and Decline until a note exists and then Send alone, every mark numbered as in the list with the number going to its note, the cursor in the note field after each way of marking and back where the mark was made after Add, overlapping phrases, a note edited and one removed, a note over its limit refused, the notes sent once with the revision shown, a changed plan and a refused revision sending nothing, a route the engine does not serve leaving approve and decline, reduced motion, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

@@ -447,7 +447,7 @@ async fn the_starter_data_is_used_when_the_registry_cannot_be_fetched() {
 async fn a_package_that_is_not_the_registry_version_is_refused() {
     let fixture = Fixture::new().await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-version"), "1.0.1").unwrap();
+    fixture.npm_answers("install", Some("1.0.1"));
 
     let error = fixture.install("fixture-agent").await.unwrap_err();
 
@@ -460,7 +460,7 @@ async fn a_package_that_is_not_the_registry_version_is_refused() {
 async fn a_failed_package_fetch_reports_what_the_package_manager_said() {
     let fixture = Fixture::new().await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-fail"), "").unwrap();
+    fixture.npm_answers("fail", None);
 
     let error = fixture.install("fixture-agent").await.unwrap_err();
 
@@ -468,7 +468,7 @@ async fn a_failed_package_fetch_reports_what_the_package_manager_said() {
     let status = fixture.service.status("fixture-agent").await.unwrap();
     assert_eq!(status.state, AgentState::Failed);
     // A second request is the owner's own retry, and it is allowed to succeed.
-    fs::remove_file(fixture.path("tools/npm-fail")).unwrap();
+    fixture.npm_answers("install", None);
     let retried = fixture.install("fixture-agent").await.unwrap();
     assert_eq!(retried.state, AgentState::Ready);
 }
@@ -477,7 +477,7 @@ async fn a_failed_package_fetch_reports_what_the_package_manager_said() {
 async fn an_install_that_runs_out_of_time_is_stopped_and_recorded_as_failed() {
     let fixture = Fixture::with(|config| config.install_timeout = Duration::from_millis(300)).await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-hang"), "").unwrap();
+    fixture.npm_answers("hang", None);
 
     let error = fixture.install("fixture-agent").await.unwrap_err();
 
@@ -487,6 +487,7 @@ async fn an_install_that_runs_out_of_time_is_stopped_and_recorded_as_failed() {
     let leftovers: Vec<_> = fs::read_dir(agent.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "home")
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
@@ -495,7 +496,7 @@ async fn an_install_that_runs_out_of_time_is_stopped_and_recorded_as_failed() {
 async fn an_install_cut_off_by_a_restart_is_shown_as_failed_and_never_resumed() {
     let fixture = Fixture::new().await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-hang"), "").unwrap();
+    fixture.npm_answers("hang", None);
     let running = {
         let service = fixture.service.clone();
         tokio::spawn(async move { service.install("fixture-agent", "press-1").await })
@@ -533,10 +534,10 @@ async fn an_install_cut_off_by_a_restart_is_shown_as_failed_and_never_resumed() 
 async fn repeating_an_operation_returns_its_recorded_outcome_without_a_second_install() {
     let fixture = Fixture::new().await;
     fixture.registry(json!([fixture.npx_agent("fixture-agent", "1.0.0")]));
-    fs::write(fixture.path("tools/npm-fail"), "").unwrap();
+    fixture.npm_answers("fail", None);
     let install = |operation: &'static str| fixture.service.install("fixture-agent", operation);
     let failed = install("press-1").await.unwrap_err();
-    fs::remove_file(fixture.path("tools/npm-fail")).unwrap();
+    fixture.npm_answers("install", None);
 
     let repeated = install("press-1").await.unwrap_err();
     let fresh = install("press-2").await.unwrap();

@@ -20,7 +20,10 @@ function withReason(row: Omit<SetupAgent, "reason">, reason: string | null | und
 
 export function setupAgents(overview: AgentOverview): SetupAgent[] {
   const installed = overview.agents.map((agent) =>
-    withReason({ id: agent.id, name: agent.name, harness: agent.id, status: INSTALLED_STATUS[agent.state] }, agent.state === "failed" ? agent.reason?.message : null),
+    withReason(
+      { id: agent.id, name: agent.name, harness: agent.id, status: agent.sign_in ? "signing-in" : INSTALLED_STATUS[agent.state] },
+      agent.state === "failed" ? agent.reason?.message : null,
+    ),
   );
   const available = overview.available.map((agent) => {
     const row = { id: agent.id, name: agent.name, harness: agent.id };

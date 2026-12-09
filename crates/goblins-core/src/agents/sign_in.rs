@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{
     controller::{private_dir, write_json},
-    environment::Delivery,
     resources::ResourceRequest,
     session::{SessionError, SessionStartRequest},
     state::now_ms,
@@ -27,6 +26,36 @@ use uuid::Uuid;
 
 const MAX_LOGIN_ARGUMENTS: usize = 64;
 const MAX_VALUE: usize = 8 * 1024;
+const MAX_LINK: usize = 4096;
+const LINK_FILE: &str = "link.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInLink {
+    pub url: String,
+    pub at_ms: i64,
+}
+
+fn https_link(text: &str) -> Option<String> {
+    let url = url::Url::parse(text).ok()?;
+    (text.len() <= MAX_LINK && super::install::https_url(&url).is_ok()).then(|| url.into())
+}
+
+pub fn hand_out_link(text: &str) -> Result<()> {
+    let url = https_link(text).ok_or_else(|| {
+        AgentError::Invalid(
+            "only an https address to a public host is handed to the owner's browser".into(),
+        )
+    })?;
+    write_json(
+        &Path::new(crate::harness::LINK_OUTBOX).join(LINK_FILE),
+        &SignInLink {
+            url,
+            at_ms: now_ms(),
+        },
+    )?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,12 +90,10 @@ pub struct SignIn {
     pub methods: Vec<SignInMethod>,
 }
 
-fn login_launch(
+fn login_parts(
     record: &InstallRecord,
-    program: &Path,
     method: &AuthMethodTerminal,
-    delivered: Delivery,
-) -> Result<LoginLaunch> {
+) -> Result<(Vec<String>, BTreeMap<String, String>)> {
     let mut environment: BTreeMap<String, String> = record.environment.clone();
     environment.extend(method.env.iter().map(|(n, v)| (n.clone(), v.clone())));
     for (name, value) in &environment {
@@ -79,6 +106,8 @@ fn login_launch(
             && !["GOBLINS_", "HC_", "HERDR_"]
                 .iter()
                 .any(|reserved| name.starts_with(reserved))
+            && !crate::child_process::steers_the_loader(name)
+            && name != "PATH"
             && value.len() <= MAX_VALUE
             && !value.contains('\0');
         if !usable {
@@ -98,17 +127,13 @@ fn login_launch(
             "the sign-in method's arguments exceed their bounds".into(),
         ));
     }
-    Ok(LoginLaunch {
-        program: program.to_owned(),
-        arguments: record
-            .arguments
-            .iter()
-            .chain(&method.args)
-            .cloned()
-            .collect(),
-        environment,
-        delivered,
-    })
+    let arguments = record
+        .arguments
+        .iter()
+        .chain(&method.args)
+        .cloned()
+        .collect();
+    Ok((arguments, environment))
 }
 
 fn advertised<'a>(
@@ -125,6 +150,22 @@ fn advertised<'a>(
 }
 
 impl AgentService {
+    pub async fn sign_in_link(&self, agent_id: &str) -> Result<Option<SignInLink>> {
+        let is_signing_in = self.status(agent_id).await?.sign_in.is_some()
+            || self.agents_signing_in.lock().await.contains(agent_id);
+        if !is_signing_in {
+            return Ok(None);
+        }
+        let file = self.directory.join(agent_id).join("links").join(LINK_FILE);
+        let bytes = match crate::harness::read_private_bytes(&file, MAX_LINK + 128) {
+            Ok(bytes) => bytes,
+            Err(_) if !file.exists() => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let handed: SignInLink = serde_json::from_slice(&bytes)?;
+        Ok(https_link(&handed.url).map(|url| SignInLink { url, ..handed }))
+    }
+
     /// Sign an agent in with one of the methods it advertises. Without a
     /// method the only one is used, or the choices are returned when there are
     /// several. The operation ID is the owner's one request: repeating it
@@ -183,6 +224,11 @@ impl AgentService {
     }
 
     async fn sign_in_locked(&self, agent_id: &str, method_id: Option<&str>) -> Result<Value> {
+        let handed_out = self.directory.join(agent_id).join("links").join(LINK_FILE);
+        match std::fs::remove_file(&handed_out) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
         let (mut status, mut record) = self.signing_in(agent_id).await?;
         if record.report.is_none() {
             // Its methods are not known until it has answered a probe.
@@ -210,7 +256,13 @@ impl AgentService {
         match method.kind {
             SignInKind::Agent => {
                 let limit = self.config.sign_in_timeout;
-                let found = self.negotiate(&record, Some((&method.id, limit))).await?;
+                self.agents_signing_in
+                    .lock()
+                    .await
+                    .insert(agent_id.to_owned());
+                let found = self.negotiate(&record, Some((&method.id, limit))).await;
+                self.agents_signing_in.lock().await.remove(agent_id);
+                let found = found?;
                 let outcome = if found.state() == AgentState::Ready {
                     SignInOutcome::SignedIn
                 } else {
@@ -252,16 +304,33 @@ impl AgentService {
                 "the agent no longer offers this terminal sign-in".into(),
             ));
         };
-        let cwd = self.directory.join(&agent_id).join("probe");
         let session_id = format!("agent-sign-in-{}", Uuid::new_v4());
         let delivered = self.environment.login_delivery(&agent_id).await?;
         let logins = self.directory.join(&agent_id).join("logins");
         private_dir(&logins)?;
         let descriptor = logins.join(format!("{session_id}.json"));
+        let (arguments, environment) = login_parts(&launch, &method)?;
+        let sandboxed = self.chats.sandbox().agent_launch(
+            &self.directory,
+            self.chats.wrapper_program(),
+            &self.chats.tool_mounts().await?,
+            crate::harness::AgentRun {
+                is_terminal: true,
+                agent: &agent_id,
+                version: &launch.directory,
+                program: &program,
+                arguments: &arguments,
+                environment: &environment,
+            },
+        )?;
         write_json(
             &descriptor,
-            &login_launch(&launch, &program, &method, delivered)?,
+            &LoginLaunch {
+                sandboxed,
+                delivered,
+            },
         )?;
+        let cwd = crate::harness::agent_home(&self.directory, &agent_id);
         self.sessions
             .start(SessionStartRequest {
                 id: session_id.clone(),

@@ -39,7 +39,7 @@ pub use probe::{
 };
 pub(crate) use probe::{agent_process, async_agent_process};
 pub(crate) use programs::{CurrentProgram, current_program};
-pub use sign_in::{PendingSignIn, SignIn, SignInOutcome};
+pub use sign_in::{PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link};
 
 use crate::{
     controller::private_dir,
@@ -271,6 +271,7 @@ pub struct AgentService {
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
+    agents_signing_in: Mutex<BTreeSet<String>>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
@@ -366,6 +367,7 @@ impl AgentService {
             directory,
             config,
             mutations: Mutex::new(()),
+            agents_signing_in: Mutex::new(BTreeSet::new()),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
         };
@@ -401,6 +403,7 @@ impl AgentService {
     /// Tell routing what the probes found. An agent with a working version is
     /// listed; it is ready only when its last probe passed.
     async fn publish(&self) -> Result<()> {
+        let refusal = self.chats.sandbox().refusal();
         let mut readiness = BTreeMap::new();
         for status in self.statuses().await? {
             let record = match life::catalog_version(&status) {
@@ -426,7 +429,11 @@ impl AgentService {
                     "the agent has not passed a probe yet".into()
                 }
             };
-            let ready = record.is_some() && life::routable(&status);
+            let ready = record.is_some() && life::routable(&status) && refusal.is_none();
+            let reason = refusal
+                .as_ref()
+                .map(|refusal| format!("the agent cannot run in its sandbox: {refusal}"))
+                .unwrap_or(reason);
             readiness.insert(
                 status.id,
                 AgentReadiness {
@@ -502,6 +509,15 @@ impl AgentService {
         Ok((status, record))
     }
 
+    fn sandboxed(&self) -> Result<()> {
+        match self.chats.sandbox().refusal() {
+            Some(refusal) => Err(AgentError::Unsupported(format!(
+                "agents cannot run in their sandbox: {refusal}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Run the installed program of one version. Only a record that says
     /// `installed` names a program, so nothing else can be started here.
     async fn negotiate(
@@ -518,6 +534,7 @@ impl AgentService {
         authenticate: Option<(&str, Duration)>,
         candidate_key: Option<&str>,
     ) -> Result<probe::Negotiation> {
+        self.sandboxed()?;
         let Some(program) = record
             .program
             .as_ref()
@@ -553,17 +570,27 @@ impl AgentService {
                 "the installed files are not the ones that were installed; install the agent again",
             ));
         }
-        let cwd = self.directory.join(&record.agent_id).join("probe");
-        private_dir(&cwd)?;
+        let launch = self.chats.sandbox().agent_launch(
+            &self.directory,
+            self.chats.wrapper_program(),
+            &self.chats.tool_mounts().await?,
+            crate::harness::AgentRun {
+                is_terminal: false,
+                agent: &record.agent_id,
+                version: &record.directory,
+                program,
+                arguments: &record.arguments,
+                environment: &record.environment,
+            },
+        )?;
+        let cwd = crate::harness::agent_home(&self.directory, &record.agent_id);
         let owner = self
             .environment
             .agent_environment(&record.agent_id, candidate_key)
             .await?;
         let mut negotiation = probe::negotiate(
             &probe::Launch {
-                program,
-                arguments: &record.arguments,
-                environment: &record.environment,
+                sandboxed: &launch,
                 owner: &owner,
                 cwd: &cwd,
             },
@@ -847,6 +874,7 @@ impl AgentService {
         registry: &'static str,
     ) -> Result<InstallRecord> {
         safe_version(&agent.version)?;
+        self.sandboxed()?;
         let plan = install::plan(agent, &host_platform())?;
         // The catalog must be able to hold the profile before anything is fetched.
         harness_profile(
@@ -890,7 +918,16 @@ impl AgentService {
         let staging = home.join(format!(".staging-{}", Uuid::new_v4()));
         private_dir(&staging)?;
         let deadline = tokio::time::Instant::now() + self.config.install_timeout;
-        let fetched = install::fetch(&self.config, &plan, &agent.version, &staging, deadline).await;
+        let tools = self.chats.tool_mounts().await?;
+        let fetched = install::fetch(
+            &self.config,
+            (self.chats.sandbox(), &tools),
+            &plan,
+            &agent.version,
+            &staging,
+            deadline,
+        )
+        .await;
         let placed = fetched.and_then(|fetched| {
             // A folder left here was never recorded as installed, or its program is gone.
             install::remove(&directory)?;

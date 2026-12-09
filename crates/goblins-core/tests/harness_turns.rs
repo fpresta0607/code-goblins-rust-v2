@@ -35,7 +35,7 @@ if cfg.get('check_sandbox'):
     print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps({'outside_visible':visible,'project_writable':writable})}}),flush=True)
     print(json.dumps({'type':'turn.completed'}),flush=True)
     sys.exit(0)
-(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH')}))
+(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH'),'engine':os.environ.get('CARGO_MANIFEST_DIR')}))
 if cfg.get('delay'): time.sleep(cfg['delay'])
 if cfg.get('oversized'): sys.stdout.write('x'*(1024*1024+2)+'\n'); sys.stdout.flush(); sys.exit(0)
 for event in cfg.get('events',[]):
@@ -92,8 +92,11 @@ fn descriptor(root: &Path, kind: &str, config: Value) -> PathBuf {
     fs::create_dir(&turn).unwrap();
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
     let path = turn.join("launch.json");
-    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{}})).unwrap();
+    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{"sandbox":{"mode":"full_access"}},"containment":"uncontained"})).unwrap();
     path
+}
+fn bwrap() -> PathBuf {
+    goblins_core::controller::executable_path(Path::new("bwrap"), Path::new("/")).unwrap()
 }
 fn result(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path.parent().unwrap().join("result.json")).unwrap()).unwrap()
@@ -262,20 +265,43 @@ async fn services(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Ar
     let sessions = SessionService::open(&root.join("state"), &executables().1, "chat-test", policy)
         .await
         .unwrap();
-    let chats = ChatService::open(sessions.clone(), executables().0)
-        .await
-        .unwrap();
+    let chats = ChatService::open(
+        sessions.clone(),
+        executables().0,
+        goblins_core::harness::Sandbox::start(
+            Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
+    )
+    .await
+    .unwrap();
     (sessions, chats)
 }
 async fn create(chats: &ChatService, root: &Path) {
     create_goblin(chats, root, "chat-one").await;
 }
 async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord {
-    let request: ChatCreateRequest = serde_json::from_value(
-        json!({"id":id,"kind":"codex","executable":executables().0,"cwd":root}),
-    )
+    chats.grant_full_access(id, root).await.unwrap();
+    let request: ChatCreateRequest = serde_json::from_value(json!({"id":id,"kind":"codex",
+        "executable":executables().0,"cwd":root,"options":{"sandbox":{"mode":"full_access"}}}))
     .unwrap();
     chats.create(request).await.unwrap()
+}
+fn newest_descriptor(root: &Path) -> Value {
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let newest = terminals
+        .as_object()
+        .unwrap()
+        .values()
+        .max_by_key(|terminal| {
+            terminal["address"].as_str().unwrap()[1..]
+                .parse::<u32>()
+                .unwrap()
+        })
+        .unwrap();
+    serde_json::from_slice(&fs::read(newest["argv"][2].as_str().unwrap()).unwrap()).unwrap()
 }
 fn finish(root: &Path) {
     let path = root.join("terminals.json");
@@ -906,44 +932,226 @@ async fn restricted_review_uses_native_discovery_controls_and_rejects_pi_mcp() {
     );
 }
 
+#[test]
+fn a_chat_request_cannot_name_its_own_mounts() {
+    for named in [
+        json!({"runtime_readonly_paths": ["/opt/tool"]}),
+        json!({"credential_mounts": [{"path": "/home/avery/.pi/agent", "writable": true}]}),
+    ] {
+        let mut sandbox = json!({"mode": "project_write"});
+        sandbox
+            .as_object_mut()
+            .unwrap()
+            .extend(named.as_object().unwrap().clone());
+
+        let parsed = serde_json::from_value::<ChatCreateRequest>(json!({
+            "id": "chat-mounts", "kind": "codex", "executable": "/bin/true", "cwd": "/srv/project",
+            "options": {"sandbox": sandbox}
+        }));
+
+        let error = parsed.unwrap_err().to_string();
+        assert!(error.contains("unknown field"), "{named}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_sandboxed_project_inside_or_around_the_state_folder_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let state = sessions.state_dir.canonicalize().unwrap();
+    let project = root.path().join("project");
+    for folder in [
+        state.join("secrets"),
+        state.join("agents/other-agent/home/default"),
+        project.clone(),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+    }
+    for (id, cwd, admitted) in [
+        ("chat-secrets", state.join("secrets"), false),
+        (
+            "chat-other-home",
+            state.join("agents/other-agent/home/default"),
+            false,
+        ),
+        ("chat-around", root.path().to_owned(), false),
+        ("chat-project", project.clone(), true),
+    ] {
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": id, "kind": "codex", "executable": executables().0, "cwd": cwd,
+            "options": {"sandbox": {"mode": "project_write"}}
+        }))
+        .unwrap();
+
+        let created = chats.create(request).await;
+
+        match created {
+            Ok(_) => assert!(admitted, "{id} was created"),
+            Err(error) => {
+                assert!(!admitted, "{id}: {error}");
+                assert!(error.to_string().contains("state folder"), "{id}: {error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_them() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    drop(chats);
+    let database = rusqlite::Connection::open(sessions.state_dir.join("state.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.mode','disabled','$.spec.options.sandbox.runtime_readonly_paths',json('[\"/opt/tool\"]'),'$.spec.options.sandbox.credential_mounts',json('[]'));
+             CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+
+    let reopened = ChatService::open(
+        sessions.clone(),
+        executables().0,
+        goblins_core::harness::Sandbox::start(
+            Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reopened.status("chat-one").await.unwrap().id, "chat-one");
+    let stored: String = database
+        .query_row("SELECT stored FROM harness_chats", [], |row| row.get(0))
+        .unwrap();
+    assert!(!stored.contains("runtime_readonly_paths"), "{stored}");
+    assert!(!stored.contains("credential_mounts"), "{stored}");
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(
+        stored["spec"]["options"]["sandbox"]["mode"],
+        "project_write"
+    );
+}
+
+#[tokio::test]
+async fn plan_standard_and_full_map_to_the_three_modes() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    chats
+        .grant_full_access("chat-full", &project)
+        .await
+        .unwrap();
+    for (id, sandbox, mode, contained) in [
+        ("chat-unsaid", json!({}), "project_write", true),
+        (
+            "chat-plan",
+            json!({"mode": "project_readonly"}),
+            "project_readonly",
+            true,
+        ),
+        (
+            "chat-standard",
+            json!({"mode": "project_write"}),
+            "project_write",
+            true,
+        ),
+        (
+            "chat-full",
+            json!({"mode": "full_access"}),
+            "full_access",
+            false,
+        ),
+    ] {
+        let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
+            "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
+        .unwrap();
+        chats.create(request).await.unwrap();
+
+        chats
+            .turn(
+                id,
+                TurnRequest {
+                    id: "first".into(),
+                    text: "Work".into(),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+
+        let launched = newest_descriptor(root.path());
+        assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
+        assert_eq!(
+            launched["containment"].get("bubblewrap").is_some(),
+            contained,
+            "{id}"
+        );
+        assert_eq!(launched["containment"] == "uncontained", !contained, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn full_access_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let other = root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let request = || -> ChatCreateRequest {
+        serde_json::from_value(json!({"id": "chat-full", "kind": "codex",
+            "executable": executables().0, "cwd": root.path(),
+            "options": {"sandbox": {"mode": "full_access"}}}))
+        .unwrap()
+    };
+    let database = || rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let first_turn = || TurnRequest {
+        id: "first".into(),
+        text: "Work".into(),
+    };
+    let before = goblins_core::state::now_ms();
+
+    let ungranted = chats.create(request()).await.unwrap_err();
+    chats.grant_full_access("chat-full", &other).await.unwrap();
+    let elsewhere = chats.create(request()).await.unwrap_err();
+    let grant = chats
+        .grant_full_access("chat-full", root.path())
+        .await
+        .unwrap();
+    chats.create(request()).await.unwrap();
+    database()
+        .execute(
+            "UPDATE full_access_grants_v2 SET ends_at_ms=?1",
+            [before - 1],
+        )
+        .unwrap();
+    let ended = chats.turn("chat-full", first_turn()).await.unwrap_err();
+    database()
+        .execute("DELETE FROM harness_chats WHERE id='chat-full'", [])
+        .unwrap();
+    let held: i64 = database()
+        .query_row("SELECT count(*) FROM full_access_grants_v2", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let recreated = chats.create(request()).await.unwrap_err();
+
+    for refused in [&ungranted, &elsewhere, &ended, &recreated] {
+        assert!(refused.to_string().contains("live grant"), "{refused}");
+    }
+    assert_eq!(grant.chat_id, "chat-full");
+    assert_eq!(grant.cwd, root.path().canonicalize().unwrap());
+    assert!(grant.granted_at_ms >= before);
+    assert!(grant.ends_at_ms > grant.granted_at_ms);
+    assert_eq!(held, 0);
+    drop(sessions);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
-    if !Path::new("/usr/bin/bwrap").exists() {
-        return;
-    }
-    let namespaces_work = std::process::Command::new("/usr/bin/bwrap")
-        .args([
-            "--die-with-parent",
-            "--new-session",
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--unshare-net",
-            "--cap-drop",
-            "ALL",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind",
-            "/lib",
-            "/lib",
-            "--ro-bind",
-            "/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--",
-            "/usr/bin/true",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
     let outside = tempfile::tempdir().unwrap();
     let outside_file = outside.path().join("private-other-project");
     fs::write(&outside_file, "not visible").unwrap();
@@ -955,25 +1163,11 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
             json!({"check_sandbox":true,"outside":outside_file}),
         );
         modify(&path, |v| {
-            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"})
+            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"});
+            v["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
         });
         let code = run_wrapper(&path).await.unwrap();
-        if namespaces_work {
-            assert_eq!(
-                code,
-                0,
-                "working bwrap namespaces must run the configured provider profile: {}",
-                result(&path)
-            );
-        }
-        if code != 0 {
-            // Some CI/container kernels forbid user namespaces. The required
-            // policy must fail before the provider, never launch uncontained.
-            assert!(!root.path().join("observed.json").exists());
-            assert!(!root.path().join("sandbox-write").exists());
-            assert_eq!(result(&path)["state"], "failed");
-            continue;
-        }
+        assert_eq!(code, 0, "{}", result(&path));
         let lines = events(&path);
         let answer = lines
             .lines()
@@ -987,6 +1181,46 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
     }
 }
 
+#[tokio::test]
+async fn a_sandboxed_provider_gets_no_variable_of_the_engines_environment() {
+    for kind in ["codex", "claude_code"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), kind, json!({}));
+        modify(&path, |v| {
+            v["options"]["sandbox"] = json!({"mode":"project_write"});
+            v["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
+            v["environment"] = json!({"set":{"BLOCKED":"value"}});
+        });
+
+        run_wrapper(&path).await.unwrap();
+
+        let observed: Value =
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+        assert_eq!(observed["engine"], Value::Null, "{kind}");
+        assert_eq!(observed["blocked"], "value", "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_child_environment_cannot_steer_the_loader_or_set_the_path() {
+    for set in [
+        json!({"LD_PRELOAD":"/tmp/planted.so"}),
+        json!({"ld_library_path":"/tmp"}),
+        json!({"DYLD_INSERT_LIBRARIES":"/tmp/planted.dylib"}),
+        json!({"GCONV_PATH":"/tmp"}),
+        json!({"HOSTALIASES":"/tmp/hosts"}),
+        json!({"PATH":"/tmp"}),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), "codex", json!({}));
+        modify(&path, |v| v["environment"] = json!({"set": set}));
+
+        let refused = run_wrapper(&path).await;
+
+        assert!(refused.is_err(), "{set}");
+        assert!(!root.path().join("observed.json").exists(), "{set}");
+    }
+}
 #[tokio::test]
 async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
     for (kind, flag, value) in [
@@ -1239,9 +1473,11 @@ async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::
     let script = root.join("acp-agent.py");
     fs::write(&script, ACP_FIXTURE).unwrap();
     let (sessions, chats) = services(root).await;
+    chats.grant_full_access("acp-usage", root).await.unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
-        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10}
+        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
@@ -1460,8 +1696,8 @@ async fn acp_confirms_model_and_effort_before_new_and_resumed_prompts() {
 }
 
 #[tokio::test]
-async fn restricted_acp_rejects_a_writable_or_disabled_sandbox_before_launch() {
-    for mode in ["disabled", "project_write"] {
+async fn restricted_acp_rejects_a_writable_or_full_access_sandbox_before_launch() {
+    for mode in ["full_access", "project_write"] {
         let root = tempfile::tempdir().unwrap();
         let path = descriptor(root.path(), "acp", json!({}));
         modify(&path, |value| {
@@ -1667,8 +1903,13 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
             fs::write(root.path().join("disconnect"), "").unwrap();
         }
         let (sessions, chats) = services(root.path()).await;
+        chats
+            .grant_full_access("pi-live", root.path())
+            .await
+            .unwrap();
         let profile = serde_json::from_value(json!({"id":"pi-live","kind":"pi","executable":pi,
-            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10}}))
+            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10,
+            "sandbox":{"mode":"full_access"}}}))
         .unwrap();
         chats.create(profile).await.unwrap();
         chats

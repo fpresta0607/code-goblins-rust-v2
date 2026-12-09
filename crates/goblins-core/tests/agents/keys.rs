@@ -88,7 +88,7 @@ impl Keyring for MemoryKeyring {
 
 impl Fixture {
     fn last_launch(&self) -> Value {
-        let launches = fs::read_to_string(self.path("agent-state/launches.jsonl")).unwrap();
+        let launches = fs::read_to_string(self.agent_state("launches.jsonl")).unwrap();
         serde_json::from_str(launches.lines().last().unwrap()).unwrap()
     }
 
@@ -148,7 +148,10 @@ impl Fixture {
     fn assert_stored_nowhere(&self, secrets: &[&str]) {
         for secret in secrets {
             for place in ["state", "secrets"] {
-                let holding = files_containing(&self.path(place), secret);
+                let holding: Vec<PathBuf> = files_containing(&self.path(place), secret)
+                    .into_iter()
+                    .filter(|path| !path.starts_with(self.agent_home("fixture-agent")))
+                    .collect();
                 assert!(holding.is_empty(), "{secret} is in {holding:?}");
             }
         }
@@ -260,11 +263,9 @@ async fn a_session_gets_its_key_and_named_secret_through_its_environment_only() 
 #[tokio::test]
 async fn a_key_is_offered_only_to_agents_recorded_as_reading_its_variable() {
     let fixture = Fixture::new().await;
-    let mut other = fixture.agent("other-agent", "1.0.0", "agent-key");
-    other["distribution"]["npx"]["env"]["FAKE_AGENT_STATE"] = json!(fixture.path("other-state"));
     fixture.registry(json!([
         fixture.agent("fixture-agent", "1.0.0", "agent-key"),
-        other
+        fixture.agent("other-agent", "1.0.0", "agent-key")
     ]));
     fixture.install("fixture-agent").await.unwrap();
     fixture.install("other-agent").await.unwrap();
@@ -273,7 +274,12 @@ async fn a_key_is_offered_only_to_agents_recorded_as_reading_its_variable() {
 
     let other = fixture.service.status("other-agent").await.unwrap();
     assert_eq!(other.state, AgentState::NeedsSignIn);
-    let launches = fs::read_to_string(fixture.path("other-state/launches.jsonl")).unwrap();
+    let launches = fs::read_to_string(
+        fixture
+            .agent_home("other-agent")
+            .join("agent-state/launches.jsonl"),
+    )
+    .unwrap();
     assert!(!launches.contains(ACCEPTED_VALUE));
     assert_eq!(
         fixture
@@ -414,7 +420,7 @@ async fn a_projects_own_value_wins_over_the_value_for_all_projects() {
         .register(RegisterProject {
             id: "shop".into(),
             name: "Shop".into(),
-            cwd: fixture.root.path().to_owned(),
+            cwd: fixture.project(),
         })
         .await
         .unwrap();
@@ -451,7 +457,7 @@ async fn a_projects_own_value_wins_over_the_value_for_all_projects() {
 #[tokio::test]
 async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() {
     let keyring = Arc::new(MemoryKeyring::default());
-    let fixture = Fixture::build(|_| {}, Some(keyring.clone())).await;
+    let fixture = Fixture::build(|_| {}, Some(keyring.clone()), None).await;
     fixture.registry(json!([fixture.agent(
         "fixture-agent",
         "1.0.0",
@@ -465,7 +471,7 @@ async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() 
             json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []}),
         )
         .await;
-    let launches_before = fs::read_to_string(fixture.path("agent-state/launches.jsonl"))
+    let launches_before = fs::read_to_string(fixture.agent_state("launches.jsonl"))
         .unwrap()
         .lines()
         .count();
@@ -478,7 +484,7 @@ async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() 
         .unwrap()
         .unwrap();
     let request: goblins_core::harness::ChatCreateRequest = serde_json::from_value(json!({
-        "id": "chat-locked", "kind": "acp", "executable": record.program, "cwd": fixture.root.path(),
+        "id": "chat-locked", "kind": "acp", "executable": record.program, "cwd": fixture.project(),
         "options": {"acp_arguments": record.arguments}
     }))
     .unwrap();
@@ -523,7 +529,7 @@ async fn a_locked_keyring_stops_a_session_and_a_probe_before_the_agent_starts() 
             .turns
             .is_empty()
     );
-    let launches_after = fs::read_to_string(fixture.path("agent-state/launches.jsonl"))
+    let launches_after = fs::read_to_string(fixture.agent_state("launches.jsonl"))
         .unwrap()
         .lines()
         .count();

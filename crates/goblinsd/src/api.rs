@@ -5,6 +5,7 @@ use crate::{
     control::{ApiResult, Control},
 };
 use anyhow::{Context, ensure};
+use aws_lc_rs::hmac;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -41,6 +42,7 @@ use std::{
 use uuid::Uuid;
 
 const LAUNCH_BODY_LIMIT: usize = 256;
+const ENGINE_PROOF_CONTEXT: &[u8] = b"goblins-engine-proof:";
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -64,6 +66,9 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/probe", post(probe_agent))
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
+        .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
+        .route("/v2/tool-stores", get(tool_stores).post(add_tool_store))
+        .route("/v2/tool-stores/remove", post(remove_tool_store))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
@@ -171,6 +176,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
+        .route("/v2/chats/{id}/full-access", post(grant_full_access))
         .route("/v2/chats/{id}/turns", post(turn))
         .route("/v2/chats/{id}/queue", post(queue_message))
         .route("/v2/chats/{id}/queue/{message}", post(queue_action))
@@ -216,6 +222,10 @@ pub fn routes() -> Router<Control> {
         .route(
             "/v2/launch",
             post(launch).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
+        .route(
+            "/v2/engine-proof",
+            post(engine_proof).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
         )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
@@ -438,6 +448,10 @@ async fn sign_in_agent(
         },
         "methods": signed.methods
     })))
+}
+
+async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"link": c.app.agents.sign_in_link(&id).await?})))
 }
 
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -1054,6 +1068,57 @@ async fn create_chat(
     let request = c.app.resolve_chat(r).await?;
     Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolStoreRequest {
+    path: std::path::PathBuf,
+}
+
+async fn tool_stores(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.tool_stores().await?}),
+    ))
+}
+
+async fn add_tool_store(
+    State(c): State<Control>,
+    Json(request): Json<ToolStoreRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Adding a tool store").await?;
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.add_tool_store(&request.path).await?}),
+    ))
+}
+
+async fn remove_tool_store(
+    State(c): State<Control>,
+    Json(request): Json<ToolStoreRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Removing a tool store").await?;
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.remove_tool_store(&request.path).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FullAccessRequest {
+    cwd: std::path::PathBuf,
+}
+
+async fn grant_full_access(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<FullAccessRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Granting a chat full access")
+        .await?;
+    Ok(Json(
+        json!({"grant": c.app.chats.grant_full_access(&id, &request.cwd).await?}),
+    ))
+}
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
 }
@@ -1334,8 +1399,58 @@ async fn quiet_shows(
     ))
 }
 
-async fn launch_code(State(c): State<Control>) -> Json<Value> {
-    Json(json!({"code":c.app.launch_codes.mint().await}))
+fn ticket_digest(ticket: &str) -> String {
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        ticket.as_bytes(),
+    ))
+}
+
+async fn launch_code(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"code":c.app.launch_codes.mint().await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProofRequest {
+    nonce: String,
+    code_sha256: String,
+}
+async fn engine_proof(
+    State(c): State<Control>,
+    Json(r): Json<ProofRequest>,
+) -> ApiResult<Response> {
+    let is_hex = |value: &str| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !is_hex(&r.nonce) || !is_hex(&r.code_sha256) {
+        return Err(anyhow::anyhow!(
+            "an engine proof needs a nonce and a code digest of 64 lowercase hex characters each"
+        )
+        .into());
+    }
+    let held = hex::decode(&r.code_sha256).context("the code digest is not hex")?;
+    if !c.app.launch_codes.holds(&held).await {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"engine proof refused"})),
+        )
+            .into_response());
+    }
+    let address = format!("http://{}", c.connection.address);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, c.connection.instance.as_bytes());
+    let signed = [
+        ENGINE_PROOF_CONTEXT,
+        r.nonce.as_bytes(),
+        r.code_sha256.as_bytes(),
+        address.as_bytes(),
+    ]
+    .concat();
+    let proof = hmac::sign(&key, &signed);
+    Ok(Json(json!({"proof":hex::encode(proof.as_ref())})).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1379,7 +1494,7 @@ async fn terminal_ticket(
         return Err(anyhow::anyhow!("too many pending terminal attachments").into());
     }
     tickets.insert(
-        ticket.clone(),
+        ticket_digest(&ticket),
         TerminalTicket {
             session_id: id.clone(),
             expires: Instant::now() + Duration::from_secs(30),
@@ -1422,7 +1537,7 @@ async fn terminal_ws(
         .tickets
         .lock()
         .await
-        .remove(key)
+        .remove(&ticket_digest(key))
         .context("terminal ticket is missing or was already used")?;
     if ticket.session_id != id || ticket.expires <= Instant::now() {
         return Err(

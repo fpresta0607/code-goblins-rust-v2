@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     controller::executable_path,
+    harness::{Sandbox, ToolMounts},
     integrations::{AgentManifest, DistributionChoice},
 };
 use sha2::{Digest, Sha256};
@@ -86,7 +87,7 @@ fn public_address(address: IpAddr) -> bool {
     }
 }
 
-fn https_url(url: &url::Url) -> anyhow::Result<()> {
+pub(super) fn https_url(url: &url::Url) -> anyhow::Result<()> {
     let public = match url.host() {
         Some(url::Host::Domain(_)) => true,
         Some(url::Host::Ipv4(address)) => public_address(IpAddr::V4(address)),
@@ -354,6 +355,7 @@ fn tool(program: &Path, cwd: &Path, purpose: &str) -> Result<PathBuf> {
 
 async fn package(
     config: &AgentConfig,
+    (sandbox, tools): (&Sandbox, &ToolMounts),
     package: &str,
     version: &str,
     staging: &Path,
@@ -363,16 +365,26 @@ async fn package(
         staging,
         "installing this agent needs Node.js and npm",
     )?;
-    let mut command = super::async_agent_process(npm);
-    command
-        .arg("install")
-        .arg("--prefix")
-        .arg(staging)
-        .arg("--ignore-scripts")
-        .arg("--no-audit")
-        .arg("--no-fund")
-        .arg(package)
-        .current_dir(staging);
+    let arguments = [
+        "install",
+        "--prefix",
+        &staging.to_string_lossy(),
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        package,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let launch = sandbox.install_launch(staging, &npm, arguments, tools)?;
+    let mut command = if launch.is_contained {
+        tokio::process::Command::from(launch.launcher(&[])?)
+    } else {
+        let mut command = super::async_agent_process(&launch.executable);
+        command.args(&launch.args);
+        command
+    };
+    command.current_dir(staging);
     run(command, "npm install").await?;
     let name = package_name(package);
     let manifest = staging.join("node_modules").join(name).join("package.json");
@@ -567,6 +579,7 @@ pub(super) struct Fetched {
 /// Bring the planned files into `staging`, and stop by `deadline`.
 pub(super) async fn fetch(
     config: &AgentConfig,
+    sandbox: (&Sandbox, &ToolMounts),
     plan: &Plan,
     version: &str,
     staging: &Path,
@@ -574,9 +587,12 @@ pub(super) async fn fetch(
 ) -> Result<Fetched> {
     match plan {
         Plan::Package { package: name, .. } => Ok(Fetched {
-            program: tokio::time::timeout_at(deadline, package(config, name, version, staging))
-                .await
-                .map_err(|_| AgentError::Install(archive::OUT_OF_TIME.into()))??,
+            program: tokio::time::timeout_at(
+                deadline,
+                package(config, sandbox, name, version, staging),
+            )
+            .await
+            .map_err(|_| AgentError::Install(archive::OUT_OF_TIME.into()))??,
             checksum: None,
         }),
         Plan::Archive {

@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, goblin_names, types::*, validate_id,
-    wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, ToolStore, ToolStoreSource, digest,
+    goblin_names, tool_stores, types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -22,6 +22,7 @@ mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
+const FULL_ACCESS_LIFETIME_MS: i64 = 8 * 60 * 60 * 1000;
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "chats",
@@ -46,7 +47,13 @@ CREATE INDEX IF NOT EXISTS harness_ended_turns_v1
 CREATE INDEX IF NOT EXISTS harness_chats_by_update_v1 ON harness_chats(json_extract(stored,'$.updated_at_ms'));
 CREATE INDEX IF NOT EXISTS harness_failed_turns_v1 ON harness_turns(chat_id)
     WHERE json_extract(stored,'$.record.state')='failed';
-"],
+",
+        "DROP TABLE IF EXISTS full_access_grants_v1;
+CREATE TABLE full_access_grants_v2(chat_id TEXT PRIMARY KEY,instance_id TEXT,cwd TEXT NOT NULL,granted_at_ms INTEGER NOT NULL,ends_at_ms INTEGER NOT NULL);
+CREATE TRIGGER full_access_ends_with_its_chat AFTER DELETE ON harness_chats BEGIN DELETE FROM full_access_grants_v2 WHERE chat_id=OLD.id; END;
+CREATE TABLE tool_store_choices_v1(path TEXT PRIMARY KEY,added INTEGER NOT NULL CHECK(added IN (0,1)),at_ms INTEGER NOT NULL);
+CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
+    ],
 };
 
 enum ChatRole {
@@ -92,6 +99,8 @@ pub struct ChatService {
     store: StateStore,
     directory: PathBuf,
     wrapper: PathBuf,
+    sandbox: Arc<Sandbox>,
+    projects: Arc<crate::projects::ProjectService>,
     environment: OnceLock<Arc<EnvironmentService>>,
     operations: Mutex<()>,
 }
@@ -100,6 +109,7 @@ impl ChatService {
     pub async fn open(
         sessions: Arc<SessionService>,
         wrapper_executable: PathBuf,
+        sandbox: Arc<Sandbox>,
     ) -> Result<Arc<Self>> {
         let wrapper = executable_path(&wrapper_executable, &sessions.state_dir)?;
         let directory = sessions.state_dir.join("chats");
@@ -116,14 +126,23 @@ impl ChatService {
                 }
                 tx.execute_batch("DROP TABLE harness_schema")?;
             }
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_sandbox_upgrade_v1')",[],|r| r.get(0))? {
+                super::sandbox::upgrade_stored_sandboxes(&tx, "harness_chats")?;
+                tx.execute_batch("DROP TABLE harness_sandbox_upgrade_v1")?;
+            }
             tx.commit()?;
             Ok(())
         }).await?;
+        let projects =
+            crate::projects::ProjectService::open(store.clone(), sessions.state_dir.clone())
+                .await?;
         Ok(Arc::new(Self {
             sessions,
             store,
             directory,
             wrapper,
+            sandbox,
+            projects,
             environment: OnceLock::new(),
             operations: Mutex::new(()),
         }))
@@ -131,6 +150,201 @@ impl ChatService {
 
     pub fn wrapper_program(&self) -> &Path {
         &self.wrapper
+    }
+
+    pub fn sandbox(&self) -> &Sandbox {
+        &self.sandbox
+    }
+
+    async fn tool_store_choices(&self) -> Result<tool_stores::OwnerChoices> {
+        Ok(self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT path,added FROM tool_store_choices_v1")?;
+                let choices = statement
+                    .query_map([], |row| {
+                        let added: bool = row.get(1)?;
+                        Ok((
+                            PathBuf::from(row.get::<_, String>(0)?),
+                            if added {
+                                tool_stores::OwnerChoice::Added
+                            } else {
+                                tool_stores::OwnerChoice::Removed
+                            },
+                        ))
+                    })?
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(choices)
+            })
+            .await?)
+    }
+
+    pub async fn tool_stores(&self) -> Result<Vec<ToolStore>> {
+        let choices = self.tool_store_choices().await?;
+        Ok(tool_stores::effective(self.sandbox.owner_home(), &choices))
+    }
+
+    async fn registered_projects(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .projects
+            .list()
+            .await
+            .map_err(HarnessError::Other)?
+            .into_iter()
+            .map(|project| project.cwd.canonicalize().unwrap_or(project.cwd))
+            .collect())
+    }
+
+    pub async fn add_tool_store(&self, path: &Path) -> Result<Vec<ToolStore>> {
+        let state = self.sessions.state_dir.canonicalize()?;
+        let projects = self.registered_projects().await?;
+        let bounds = tool_stores::Boundaries {
+            owner_home: self.sandbox.owner_home(),
+            state: &state,
+            projects: &projects,
+        };
+        tool_stores::admit(&bounds, path)?;
+        let in_catalog = tool_stores::is_in_catalog(self.sandbox.owner_home(), path);
+        let listed = self.tool_stores().await?;
+        if !listed.iter().any(|store| store.path == path) {
+            tool_stores::within_count(listed.len() + 1)?;
+        }
+        let path = path.to_string_lossy().into_owned();
+        self.store
+            .call(move |db, clock| {
+                if in_catalog {
+                    db.execute("DELETE FROM tool_store_choices_v1 WHERE path=?1", [path])?;
+                } else {
+                    db.execute(
+                        "INSERT OR REPLACE INTO tool_store_choices_v1(path,added,at_ms) VALUES(?1,1,?2)",
+                        params![path, clock.now_ms()],
+                    )?;
+                }
+                Ok(())
+            })
+            .await?;
+        self.tool_stores().await
+    }
+
+    pub async fn remove_tool_store(&self, path: &Path) -> Result<Vec<ToolStore>> {
+        let listed = self
+            .tool_stores()
+            .await?
+            .into_iter()
+            .find(|store| store.path == path)
+            .ok_or_else(|| HarnessError::NotFound(path.display().to_string()))?;
+        let path = path.to_string_lossy().into_owned();
+        self.store
+            .call(move |db, clock| {
+                match listed.source {
+                    ToolStoreSource::Catalog => db.execute(
+                        "INSERT OR REPLACE INTO tool_store_choices_v1(path,added,at_ms) VALUES(?1,0,?2)",
+                        params![path, clock.now_ms()],
+                    )?,
+                    ToolStoreSource::Owner => {
+                        db.execute("DELETE FROM tool_store_choices_v1 WHERE path=?1", [path])?
+                    }
+                };
+                Ok(())
+            })
+            .await?;
+        self.tool_stores().await
+    }
+
+    pub(crate) async fn tool_mounts(&self) -> Result<ToolMounts> {
+        let choices = self.tool_store_choices().await?;
+        let state = self.sessions.state_dir.canonicalize()?;
+        let projects = self.registered_projects().await?;
+        tool_stores::mounts(
+            &tool_stores::Boundaries {
+                owner_home: self.sandbox.owner_home(),
+                state: &state,
+                projects: &projects,
+            },
+            &choices,
+        )
+    }
+
+    pub(crate) async fn gate_launch(
+        &self,
+        project_id: &str,
+        cwd: &Path,
+        argv: &[String],
+    ) -> Result<Vec<String>> {
+        let tools = self.tool_mounts().await?;
+        self.sandbox
+            .gate_launch(
+                &self.projects,
+                &self.sessions.state_dir,
+                project_id,
+                cwd,
+                argv,
+                &tools,
+            )
+            .await
+    }
+
+    pub async fn grant_full_access(&self, chat_id: &str, cwd: &Path) -> Result<FullAccessGrant> {
+        validate_id(chat_id)?;
+        let cwd = cwd.canonicalize()?;
+        let _guard = self.operations.lock().await;
+        let instance_id = match load_chat(&self.store, chat_id).await? {
+            Some(chat) if chat.spec.cwd != cwd => {
+                return Err(HarnessError::Invalid(
+                    "the grant must name the folder the chat works in".into(),
+                ));
+            }
+            Some(chat) => Some(chat.instance_id),
+            None => None,
+        };
+        let grant = FullAccessGrant {
+            chat_id: chat_id.to_owned(),
+            cwd,
+            granted_at_ms: now_ms(),
+            ends_at_ms: now_ms() + FULL_ACCESS_LIFETIME_MS,
+        };
+        let stored = grant.clone();
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT OR REPLACE INTO full_access_grants_v2(chat_id,instance_id,cwd,granted_at_ms,ends_at_ms) VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        stored.chat_id,
+                        instance_id,
+                        stored.cwd.to_string_lossy(),
+                        stored.granted_at_ms,
+                        stored.ends_at_ms
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(grant)
+    }
+
+    async fn live_grant(&self, chat_id: &str, instance_id: Option<&str>, cwd: &Path) -> Result<()> {
+        let (chat_id, instance_id, cwd) = (
+            chat_id.to_owned(),
+            instance_id.map(str::to_owned),
+            cwd.to_string_lossy().into_owned(),
+        );
+        let live: bool = self
+            .store
+            .call(move |db, clock| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM full_access_grants_v2 WHERE chat_id=?1 AND instance_id IS ?2 AND cwd=?3 AND ends_at_ms>?4)",
+                    params![chat_id, instance_id, cwd, clock.now_ms()],
+                    |row| row.get(0),
+                )?)
+            })
+            .await?;
+        if live {
+            Ok(())
+        } else {
+            Err(HarnessError::Invalid(
+                "full access needs the owner's live grant for this chat and its folder, made with POST /v2/chats/{id}/full-access".into(),
+            ))
+        }
     }
 
     pub fn attach_environment(&self, environment: Arc<EnvironmentService>) -> Result<()> {
@@ -207,6 +421,12 @@ impl ChatService {
             ));
         }
         wrapper::validate_environment(&request.environment)?;
+        if request.options.sandbox.mode == SandboxMode::FullAccess {
+            self.live_grant(&request.id, None, &request.cwd).await?;
+        } else {
+            self.sandbox.program()?;
+            super::sandbox::admit_project(&self.sessions.state_dir.canonicalize()?, &request.cwd)?;
+        }
         let instance_id = Uuid::new_v4().to_string();
         let directory = self.directory.join(&instance_id);
         private_dir(&directory)?;
@@ -225,6 +445,7 @@ impl ChatService {
             environment: request.environment.clone(),
             delivered: Delivery::default(),
             options: request.options.clone(),
+            containment: Containment::Uncontained,
         };
         wrapper::validate_descriptor(&validation)?;
         if request.kind != HarnessKind::ClaudeCode
@@ -267,6 +488,10 @@ impl ChatService {
                 tx.execute(
                     "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
                     params![value.spec.id, serde_json::to_string(&value)?],
+                )?;
+                tx.execute(
+                    "UPDATE full_access_grants_v2 SET instance_id=?2 WHERE chat_id=?1 AND instance_id IS NULL",
+                    params![value.spec.id, value.instance_id],
                 )?;
                 if let ChatRole::Ceo {
                     project_to_bind: Some(project_id),
@@ -399,12 +624,21 @@ impl ChatService {
                 }
             }
             environment.set.extend(current.environment);
-            for path in &mut options.sandbox.runtime_readonly_paths {
-                if *path == current.replaced_folder {
-                    path.clone_from(&current.folder);
-                }
-            }
         }
+        if options.sandbox.mode == SandboxMode::FullAccess {
+            self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
+                .await?;
+        }
+        let containment = super::sandbox::contain(
+            &self.sandbox,
+            &self.projects,
+            &self.sessions.state_dir,
+            &chat.spec.cwd,
+            &executable,
+            &options,
+            self.tool_mounts().await?,
+        )
+        .await?;
         let delivered = match (chat.spec.kind, self.environment.get()) {
             (HarnessKind::Acp, Some(delivery)) => {
                 delivery
@@ -433,6 +667,7 @@ impl ChatService {
             environment,
             delivered,
             options,
+            containment,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");
@@ -557,6 +792,20 @@ impl ChatService {
         self.ensure_quiescent(turns.iter().chain(&takeovers))
             .await?;
         let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
+        if chat.spec.options.sandbox.mode == SandboxMode::FullAccess {
+            self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
+                .await?;
+        }
+        let containment = super::sandbox::contain(
+            &self.sandbox,
+            &self.projects,
+            &self.sessions.state_dir,
+            &chat.spec.cwd,
+            &chat.spec.executable,
+            &chat.spec.options,
+            self.tool_mounts().await?,
+        )
+        .await?;
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
@@ -578,6 +827,7 @@ impl ChatService {
             environment: chat.spec.environment.clone(),
             delivered: Delivery::default(),
             options: chat.spec.options.clone(),
+            containment,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");

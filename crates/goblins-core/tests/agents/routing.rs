@@ -55,7 +55,7 @@ async fn a_ready_installed_agent_is_chosen_without_being_named() {
 async fn an_agent_that_is_not_ready_is_never_chosen_automatically() {
     let (fixture, _) = Fixture::installed("agent-ready").await;
     fs::write(
-        fixture.path("agent-state/usage-limit"),
+        fixture.agent_state("usage-limit"),
         "Usage limit reached. Try again in 2 hours.",
     )
     .unwrap();

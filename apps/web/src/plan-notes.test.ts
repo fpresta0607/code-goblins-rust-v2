@@ -12,10 +12,15 @@ import {
   planComponents,
   pointAt,
   isAnsweredOnly,
+  markedPieces,
+  MARK_SPACER,
+  planMarks,
+  shownText,
+  sourceOffset,
+  type TextRange,
   planQuestions,
   pointWords,
   primaryAction,
-  sendLabel,
   withAnswer,
   reviseInput,
   reviseInputSchema,
@@ -278,29 +283,6 @@ test("an answer without an option is refused", () => {
   assert.equal(reviseInputSchema.safeParse(at({ kind: "question", question_id: "schema" })).success, false);
 });
 
-const SEND_LABELS: readonly (readonly [string, readonly NoteAnchor[], string])[] = [
-  ["one note", [PART], "Send 1 note to the CEO"],
-  ["five notes", [PART, PHRASE, POINT, PART, PHRASE], "Send 5 notes to the CEO"],
-  ["answers only", [ANSWER, { ...ANSWER, question_id: "region" }], "Send 2 answers to the CEO"],
-  ["notes and an answer", [PART, PHRASE, ANSWER], "Send 2 notes and 1 answer to the CEO"],
-];
-
-for (const [name, anchors, expected] of SEND_LABELS) {
-  test(`the send action for ${name} reads ${JSON.stringify(expected)}`, () => {
-    assert.equal(
-      sendLabel(
-        anchors.map((anchor, index) => note(index + 1, anchor, "words")),
-        "CEO",
-      ),
-      expected,
-    );
-  });
-}
-
-test("the send action names the goblin when a goblin proposed the plan", () => {
-  assert.equal(sendLabel([note(1, PART, "words")], "goblin"), "Send 1 note to the goblin");
-});
-
 const REGION_QUESTION: PlanQuestion = { ...SCHEMA_QUESTION, id: "region", question: "Which region?", recommended: undefined };
 const ANSWERED_ONLY: readonly (readonly [string, readonly PlanQuestion[], readonly NoteAnchor[], boolean])[] = [
   ["every question answered and nothing else noted", [SCHEMA_QUESTION, REGION_QUESTION], [ANSWER, { ...ANSWER, question_id: "region" }], true],
@@ -308,6 +290,70 @@ const ANSWERED_ONLY: readonly (readonly [string, readonly PlanQuestion[], readon
   ["answers beside a note", [SCHEMA_QUESTION], [ANSWER, PART], false],
   ["a plan with no questions", [], [], false],
 ];
+
+const range = (number: number, start: number, end: number): TextRange => ({ number, start, end, isWriting: false, isFocused: false });
+
+test("plain text is one piece shown as it is", () => {
+  const pieces = markedPieces(TEXT, []);
+  assert.deepEqual(pieces, [{ kind: "text", start: 0, text: TEXT, depth: 0 }]);
+  assert.equal(sourceOffset(pieces, 22), 22);
+});
+
+test("a marked phrase is tinted and its number follows its last word", () => {
+  const twice = range(3, 22, 27);
+  assert.deepEqual(markedPieces(TEXT, [twice]), [
+    { kind: "text", start: 0, text: "Retry a failed charge ", depth: 0 },
+    { kind: "text", start: 22, text: "twice", depth: 1 },
+    { kind: "number", at: 27, range: twice },
+    { kind: "text", start: 27, text: ", then hand the order to support.", depth: 0 },
+  ]);
+});
+
+test("overlapping phrases tint their shared words twice and each keep the number at its own end", () => {
+  const pieces = markedPieces(TEXT, [range(2, 22, 33), range(1, 15, 27)]);
+  assert.deepEqual(
+    pieces.map((piece) => (piece.kind === "text" ? [piece.text, piece.depth] : piece.range.number)),
+    [["Retry a failed ", 0], ["charge ", 1], ["twice", 2], 1, [", then", 1], 2, [" hand the order to support.", 0]],
+  );
+});
+
+test("phrases that end together show their numbers side by side in list order", () => {
+  const pieces = markedPieces(TEXT, [range(2, 22, 27), range(1, 15, 27)]);
+  assert.deepEqual(
+    pieces.map((piece) => (piece.kind === "text" ? piece.text : piece.range.number)),
+    ["Retry a failed ", "charge ", "twice", 1, 2, ", then hand the order to support."],
+  );
+});
+
+test("a selection in the shown text maps back to the plan's own offsets", () => {
+  const pieces = markedPieces(TEXT, [range(1, 22, 27)]);
+  const shown = pieces.map(shownText).join("");
+  assert.equal(shown, TEXT.replace("twice", `twice${MARK_SPACER}`));
+  const then = shown.indexOf("then");
+  assert.equal(sourceOffset(pieces, 0), 0);
+  assert.equal(sourceOffset(pieces, 27), 27);
+  assert.equal(sourceOffset(pieces, 28), 27, "a place inside a number's room is the end of its phrase");
+  assert.equal(sourceOffset(pieces, then), 29);
+  assert.equal(sourceOffset(pieces, then + 4), 33);
+  assert.equal(sourceOffset(pieces, shown.length), TEXT.length);
+});
+
+test("a phrase still being selected takes no room, so the words do not move under the selection", () => {
+  const pieces = markedPieces(TEXT, [{ ...range(4, 22, 27), isWriting: true }]);
+  assert.equal(pieces.map(shownText).join(""), TEXT);
+  assert.deepEqual(pieces[2], { kind: "number", at: 27, range: { ...range(4, 22, 27), isWriting: true } });
+  assert.equal(sourceOffset(pieces, 33), 33);
+});
+
+test("every note's number is its place in the list, and the mark being written takes the next one", () => {
+  const notes = [note(4, PART, "a"), note(7, PHRASE, "b")];
+  assert.deepEqual(planMarks(notes, POINT, 7), [
+    { number: 1, anchor: PART, isWriting: false, isFocused: false },
+    { number: 2, anchor: PHRASE, isWriting: false, isFocused: true },
+    { number: 3, anchor: POINT, isWriting: true, isFocused: false },
+  ]);
+  assert.deepEqual(planMarks([], null, null), []);
+});
 
 for (const [name, questions, anchors, expected] of ANSWERED_ONLY) {
   test(`a plan with ${name} is answered only: ${expected}`, () => {

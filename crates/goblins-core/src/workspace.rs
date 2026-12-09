@@ -402,6 +402,8 @@ impl Repo {
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
+                "core.pager=cat",
+                "-c",
                 "core.hooksPath=/dev/null",
                 "-c",
                 "diff.ignoreSubmodules=all",

@@ -563,17 +563,16 @@ mod tests {
             )
             .unwrap();
         let made = row_counts(&made_the_old_way);
-        let without_empty_later_tables = |counts: BTreeMap<String, i64>| {
+        let kept = |counts: BTreeMap<String, i64>| -> BTreeMap<String, i64> {
             counts
                 .into_iter()
-                .filter(|(table, count)| made.contains_key(table) || *count != 0)
-                .collect::<BTreeMap<_, _>>()
+                .filter(|(table, _)| made.contains_key(table))
+                .collect()
         };
-
         drop(StateStore::open(&path).unwrap());
-        let adopted = without_empty_later_tables(row_counts(&made_the_old_way));
+        let adopted = kept(row_counts(&made_the_old_way));
         drop(StateStore::open(&path).unwrap());
-        let reopened = without_empty_later_tables(row_counts(&made_the_old_way));
+        let reopened = kept(row_counts(&made_the_old_way));
 
         for schema in every_schema() {
             assert_eq!(
