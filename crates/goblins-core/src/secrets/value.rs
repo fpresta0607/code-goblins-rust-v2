@@ -5,6 +5,11 @@ use zeroize::Zeroizing;
 
 pub(super) const MAX_SECRET_BYTES: usize = 32 * 1024;
 const INVALID_SECRET: &str = "a secret must be 1 to 32768 bytes without NUL";
+const LONGEST_JSON_ESCAPE: usize = r"\u0000".len();
+
+fn json_object_capacity(field: &str, value: &str) -> usize {
+    LONGEST_JSON_ESCAPE * (field.len() + value.len()) + "{\"\":\"\"}".len()
+}
 
 #[derive(Clone)]
 pub struct SecretValue(Zeroizing<String>);
@@ -23,6 +28,17 @@ impl SecretValue {
             .0
             .chars()
             .any(|character| character.is_whitespace() || character.is_control())
+    }
+
+    pub fn json_object(&self, field: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let mut object = Zeroizing::new(Vec::with_capacity(json_object_capacity(field, &self.0)));
+        let unwritable = |_| SecretError::Invalid("a secret could not be written as JSON");
+        object.push(b'{');
+        serde_json::to_writer(&mut *object, field).map_err(unwritable)?;
+        object.push(b':');
+        serde_json::to_writer(&mut *object, self.0.as_str()).map_err(unwritable)?;
+        object.push(b'}');
+        Ok(object)
     }
 
     pub(super) fn reveal(&self) -> &str {
@@ -87,6 +103,29 @@ mod tests {
         assert!(!error.contains("recognisable"));
         assert!(SecretValue::new(String::new()).is_err());
         assert!(SecretValue::new("x".repeat(MAX_SECRET_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn a_secret_is_written_as_one_json_field_without_growing_its_buffer() {
+        for typed in [
+            "sk-recognisable-0451",
+            "quote\" backslash\\ tab\t bell\u{7} accent \u{e9}",
+            "\u{1}\u{2}\u{1f}",
+        ] {
+            let secret = SecretValue::new(typed.into()).unwrap();
+
+            let object = secret.json_object("secret").unwrap();
+
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&object).unwrap(),
+                serde_json::json!({"secret": typed})
+            );
+            assert_eq!(
+                object.capacity(),
+                Vec::<u8>::with_capacity(json_object_capacity("secret", typed)).capacity(),
+                "{typed:?}"
+            );
+        }
     }
 
     #[test]

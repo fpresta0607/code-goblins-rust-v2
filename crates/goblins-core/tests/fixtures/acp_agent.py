@@ -371,6 +371,28 @@ elif mode == 'updates':
     emit('future_update', payload='not in the pinned schema')
     update('saved-acp', 'final answer')
     reply(prompt, stopReason='end_turn')
+elif mode == 'edits':
+    import os
+    here = os.getcwd()
+    def emit(tag, **fields):
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': dict(sessionUpdate=tag, **fields)})
+    emit('tool_call', toolCallId='write', title='Write the form', kind='edit', status='pending',
+         content=[{'type': 'diff', 'path': here + '/src/form.rs', 'oldText': 'a', 'newText': 'b'}])
+    emit('tool_call_update', toolCallId='write', status='completed')
+    emit('tool_call', toolCallId='rename', title='Rename the notes', kind='move', status='in_progress',
+         locations=[{'path': here + '/old.txt'}, {'path': here + '/docs/new.txt', 'line': 2}])
+    emit('tool_call_update', toolCallId='rename', status='completed')
+    emit('tool_call', toolCallId='refused', title='Delete', kind='delete', status='pending',
+         locations=[{'path': here + '/keep.txt'}])
+    emit('tool_call_update', toolCallId='refused', status='failed')
+    emit('tool_call', toolCallId='escape', title='Edit elsewhere', kind='edit', status='completed',
+         locations=[{'path': '/etc/hosts'}, {'path': here + '/../outside.txt'}, {'path': here + '/.git/config'}])
+    emit('tool_call', toolCallId='look', title='Read', kind='read', status='completed',
+         locations=[{'path': here + '/README.md'}])
+    emit('tool_call', toolCallId='unfinished', title='Edit', kind='edit', status='in_progress',
+         locations=[{'path': here + '/half.txt'}])
+    update('saved-acp', 'edited')
+    reply(prompt, stopReason='end_turn')
 else:
     update('other-session', 'foreign output')
     update('saved-acp', 'current output')

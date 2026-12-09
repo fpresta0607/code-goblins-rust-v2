@@ -3,6 +3,7 @@ import { ListGroup } from "../list-group";
 import { Loaded } from "../loaded";
 import { PanelBody } from "../panel-body";
 import { StateLine } from "../state-line";
+import type { QuestWorkView } from "./edit-types";
 import { QuestDetail } from "./quest-detail";
 import type { QuestDetailView, QuestGroupView } from "./quest-types";
 import { RuleRow } from "./rule-row";
@@ -11,14 +12,18 @@ type QuestsPanelProps = {
   groups: readonly QuestGroupView[];
   openQuestId: string | null;
   openQuest: QuestDetailView | null;
+  openWork: QuestWorkView | null;
   failure?: string;
   initialCheckId?: string;
   onToggleQuest: (id: string) => void;
   onRetryChecks: () => void;
   onRetryRules: () => void;
+  onOpenQuest: (taskId: string) => void;
+  onDecideOverlap: (overlapId: string, continues: string, reason: string) => void;
+  onRetryEdits: () => void;
 };
 
-export function QuestsPanel({ groups, openQuestId, openQuest, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules }: QuestsPanelProps) {
+export function QuestsPanel({ groups, openQuestId, openQuest, openWork, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules, onOpenQuest, onDecideOverlap, onRetryEdits }: QuestsPanelProps) {
   const questRows = (group: QuestGroupView) =>
     group.quests.flatMap((quest) => {
       const isOpen = quest.id === openQuestId;
@@ -35,7 +40,19 @@ export function QuestsPanel({ groups, openQuestId, openQuest, failure, initialCh
           onSelect={() => onToggleQuest(quest.id)}
         />
       );
-      return isOpen && openQuest ? [row, <QuestDetail key={`${quest.id}:detail`} quest={openQuest} initialCheckId={initialCheckId} onRetryChecks={onRetryChecks} />] : [row];
+      const detail = openQuest && (
+        <QuestDetail
+          key={`${quest.id}:detail`}
+          quest={openQuest}
+          work={openWork}
+          initialCheckId={initialCheckId}
+          onRetryChecks={onRetryChecks}
+          onOpenQuest={onOpenQuest}
+          onDecideOverlap={onDecideOverlap}
+          onRetryEdits={onRetryEdits}
+        />
+      );
+      return isOpen && detail ? [row, detail] : [row];
     });
 
   return (

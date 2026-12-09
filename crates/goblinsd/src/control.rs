@@ -157,6 +157,7 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     let capability_route = path == "/v2/agent/tools/call"
         || path == "/v2/launch"
         || path == "/v2/engine-proof"
+        || path == crate::engine_challenge::PATH
         || terminal_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
     let presented = header("x-goblins-token").unwrap_or_default();
@@ -646,6 +647,7 @@ fn environment_status(error: &EnvironmentError) -> StatusCode {
         }
         EnvironmentError::NotFound(_) => StatusCode::NOT_FOUND,
         EnvironmentError::Secrets(SecretError::Locked) => StatusCode::LOCKED,
+        EnvironmentError::Secrets(SecretError::KeyringNotUsedOnWindows) => StatusCode::CONFLICT,
         EnvironmentError::Secrets(SecretError::Missing(_)) => StatusCode::CONFLICT,
         EnvironmentError::Secrets(SecretError::Unreachable(_)) => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

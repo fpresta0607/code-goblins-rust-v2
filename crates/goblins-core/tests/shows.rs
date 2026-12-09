@@ -1474,7 +1474,7 @@ async fn a_show_that_takes_more_than_sixty_four_kib_is_refused_and_nothing_is_ke
 }
 
 #[tokio::test]
-async fn one_goblins_shows_take_at_most_four_mib_until_its_chat_is_archived() {
+async fn one_goblins_shows_take_at_most_four_mib_and_the_refusal_promises_nothing() {
     let fixture = Fixture::new().await;
 
     let mut refused = None;
@@ -1496,7 +1496,9 @@ async fn one_goblins_shows_take_at_most_four_mib_until_its_chat_is_archived() {
     let refused = refused.unwrap();
     assert!(
         refused.starts_with("Pip's shows already take ")
-            && refused.contains("one goblin's shows take at most 4194304 bytes"),
+            && refused
+                .contains("bytes of the 4194304 one goblin's shows may take, and this show of ")
+            && !refused.contains("archived"),
         "{refused}"
     );
     let stored: i64 = fixture
@@ -1531,11 +1533,9 @@ async fn a_goblin_whose_shows_fill_their_bytes_is_refused_before_any_picture_is_
         .await
         .unwrap_err();
 
-    assert!(
-        refused
-            .to_string()
-            .starts_with("Pip's shows already take 4194304 bytes"),
-        "{refused}"
+    assert_eq!(
+        refused.to_string(),
+        "Pip's shows already take 4194304 bytes of the 4194304 one goblin's shows may take, so no more of its shows are kept"
     );
 }
 
@@ -1664,33 +1664,154 @@ async fn one_goblins_pictures_never_push_out_a_picture_another_goblin_made_while
     assert_eq!(fixture.shows().await.len(), 17);
 }
 
-#[tokio::test]
-async fn the_oldest_placed_pictures_make_room_so_the_pool_never_fills_and_a_withheld_one_goes_last()
-{
-    let fixture = Fixture::new().await;
-    let crew = fixture.crew(6);
-    let away = Away::open(fixture.store.clone()).await.unwrap();
-    away.turn_on(Requester::OwnerApi).await.unwrap();
-    let withheld = fixture.show_full_picture(&crew[5], 200, 1_000_000).await;
-    away.turn_off(Requester::OwnerApi).await.unwrap();
+impl Fixture {
+    async fn pool_bytes(&self) -> i64 {
+        self.sql()
+            .query_row(
+                "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
 
-    let mut digests = Vec::new();
-    let mut placed = Vec::new();
-    for number in 0..20u8 {
-        let chat = &crew[usize::from(number) % 5];
-        let sha256 = fixture
-            .show_full_picture(chat, number, 1_001_000 + i64::from(number) * 4 * 60 * 1000)
+#[tokio::test]
+async fn with_every_chat_within_an_equal_part_a_new_picture_takes_only_from_its_own_chat() {
+    let fixture = Fixture::new().await;
+    let crew = fixture.crew(8);
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    let mut held: Vec<Vec<String>> = vec![Vec::new(); 8];
+    let mut number = 0u8;
+    let mut at = 1_000_000;
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    for _ in 0..2 {
+        held[7].push(fixture.show_full_picture(&crew[7], number, at).await);
+        (number, at) = (number + 1, at + 1000);
+    }
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+    for (chat, pictures) in held.iter_mut().enumerate().take(7) {
+        for _ in 0..2 {
+            pictures.push(fixture.show_full_picture(&crew[chat], number, at).await);
+            (number, at) = (number + 1, at + 60_000);
+        }
+    }
+    let full_pool = fixture.pool_bytes().await;
+    let after = full_picture(number);
+    fixture.write("after.png", &after);
+    fixture.at(at);
+
+    fixture
+        .show(
+            &crew[0],
+            json!({"id": "pair", "kind": "pair", "caption": "Before and after",
+                "pictures": ["shot-2.png", "after.png"]}),
+        )
+        .await
+        .unwrap();
+    let newest = fixture
+        .show_full_picture(&crew[3], number + 1, at + 1000)
+        .await;
+
+    assert_eq!(full_pool, 64 * 1024 * 1024);
+    let mut kept = Vec::new();
+    for pictures in &held {
+        kept.push(fixture.kept(pictures).await);
+    }
+    assert_eq!(
+        kept,
+        [
+            vec![true, false],
+            vec![true, true],
+            vec![true, true],
+            vec![true, false],
+            vec![true, true],
+            vec![true, true],
+            vec![true, true],
+            vec![true, true],
+        ]
+    );
+    assert_eq!(fixture.kept(&[digest(&after), newest]).await, [true, true]);
+    for round in 0..8u8 {
+        let chat = &crew[usize::from(round)];
+        fixture
+            .show_full_picture(chat, 100 + round, at + 60_000 * i64::from(round + 2))
             .await;
-        digests.push(sha256);
-        placed.push(fixture.shows().await.last().unwrap()["in_chat"] == true);
+    }
+    assert!(fixture.pool_bytes().await <= 64 * 1024 * 1024);
+    assert_eq!(fixture.shows().await.len(), 26);
+}
+
+#[tokio::test]
+async fn a_chat_far_over_an_equal_part_is_the_only_one_to_lose_pictures() {
+    let fixture = Fixture::new().await;
+    let crew = fixture.crew(12);
+    let mut others = Vec::new();
+    for (number, chat) in crew.iter().enumerate() {
+        others.push(
+            fixture
+                .show_full_picture(chat, number as u8, 1_000_000 + number as i64 * 1000)
+                .await,
+        );
+    }
+    let mut pip = Vec::new();
+    for number in 0..4u8 {
+        pip.push(
+            fixture
+                .show_full_picture(PIP, 50 + number, 1_100_000 + i64::from(number) * 1000)
+                .await,
+        );
     }
 
-    assert!(placed.iter().all(|is_placed| *is_placed), "{placed:?}");
-    assert_eq!(fixture.kept(&[withheld]).await, [true]);
-    let mut expected = vec![true; 20];
-    expected[..5].fill(false);
-    assert_eq!(fixture.kept(&digests).await, expected);
-    assert_eq!(fixture.shows().await.len(), 21);
+    let mut newest = Vec::new();
+    for (number, chat) in crew.iter().take(2).enumerate() {
+        newest.push(
+            fixture
+                .show_full_picture(chat, 80 + number as u8, 1_200_000 + number as i64 * 1000)
+                .await,
+        );
+    }
+
+    assert_eq!(fixture.kept(&others).await, vec![true; 12]);
+    assert_eq!(fixture.kept(&newest).await, [true, true]);
+    assert_eq!(fixture.kept(&pip).await, [false, false, true, true]);
+    assert_eq!(fixture.pool_bytes().await, 64 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn pictures_kept_before_shares_existed_make_room_first() {
+    let fixture = Fixture::new().await;
+    let crew = fixture.crew(8);
+    let mut held: Vec<Vec<String>> = vec![Vec::new(); 8];
+    let mut number = 0u8;
+    for (chat, pictures) in held.iter_mut().enumerate() {
+        for _ in 0..2 {
+            pictures.push(
+                fixture
+                    .show_full_picture(&crew[chat], number, 1_000_000 + i64::from(number) * 1000)
+                    .await,
+            );
+            number += 1;
+        }
+    }
+    fixture
+        .sql()
+        .execute(
+            "UPDATE show_pictures_v1 SET chat_id='' WHERE sha256=?1",
+            [&held[5][1]],
+        )
+        .unwrap();
+
+    held[0].push(fixture.show_full_picture(&crew[0], number, 1_100_000).await);
+
+    let mut kept = Vec::new();
+    for pictures in &held {
+        kept.push(fixture.kept(pictures).await);
+    }
+    let mut expected = vec![vec![true, true]; 8];
+    expected[0] = vec![true, true, true];
+    expected[5] = vec![true, false];
+    assert_eq!(kept, expected);
 }
 
 #[tokio::test]

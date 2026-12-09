@@ -1,22 +1,31 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use goblins_core::{
+    controller::ensure_private_dir,
     resources::{ResourcePolicy, ResourceRequest},
+    secrets::read_owner_only,
     session::{SessionService, SessionStartRequest},
     workflow::WorkflowSpec,
 };
 use goblinsd::control::{self, ConnectionInfo};
 use serde_json::{Value, json};
 use std::{
-    io::Write,
+    io::{ErrorKind, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
 
+const MAX_CONNECTION_RECORD_BYTES: u64 = 64 * 1024;
+const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
+
 mod commands;
+mod key_client;
+mod proven_engine;
 mod worker_client;
+
+use proven_engine::ProvenEngine;
 
 #[derive(Parser)]
 #[command(
@@ -136,6 +145,11 @@ enum Command {
     Away {
         #[command(subcommand)]
         command: commands::AwayCommand,
+    },
+    #[command(about = "Save a provider key from a terminal, without opening Home")]
+    Key {
+        #[command(subcommand)]
+        command: key_client::KeyCommand,
     },
     /// Export, import, and explain the integration catalog.
     Catalog {
@@ -403,7 +417,7 @@ async fn main() -> Result<()> {
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Open { print } => {
-            let address = connection(&state_dir)?.address;
+            let address = connection(&state_dir).await?.address();
             let minted = call(&state_dir, "POST", "/v2/launch-code", None).await?;
             let code = minted["code"]
                 .as_str()
@@ -419,6 +433,7 @@ async fn main() -> Result<()> {
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
+        Command::Key { command } => key_client::key(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,
@@ -618,16 +633,36 @@ fn safe_id(id: &str) -> Result<&str> {
     Ok(id)
 }
 
-fn connection(state_dir: &Path) -> Result<ConnectionInfo> {
-    let info: ConnectionInfo = serde_json::from_slice(
-        &std::fs::read(state_dir.join("connection.json"))
-            .context("no running controller; start goblinsd serve first")?,
-    )?;
+fn connection_record(state_dir: &Path) -> Result<Option<ConnectionInfo>> {
+    let record = state_dir.join("connection.json");
+    if std::fs::symlink_metadata(&record).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    ensure_private_dir(state_dir).with_context(|| {
+        format!(
+            "{} is not a private state folder owned by you",
+            state_dir.display()
+        )
+    })?;
+    let Some(bytes) = read_owner_only(&record, MAX_CONNECTION_RECORD_BYTES)
+        .with_context(|| format!("{} is not a private connection record", record.display()))?
+    else {
+        return Ok(None);
+    };
+    let info: ConnectionInfo = serde_json::from_slice(&bytes)?;
     ensure!(
         info.protocol_version == 1 && info.address.ip().is_loopback(),
         "invalid local controller connection file"
     );
-    Ok(info)
+    Ok(Some(info))
+}
+
+async fn connection(state_dir: &Path) -> Result<ProvenEngine> {
+    let info = connection_record(state_dir)?.context(NO_ENGINE)?;
+    ProvenEngine::prove(info)
+        .await
+        .context("the program at the recorded address did not prove it is this Goblins engine, so nothing was sent to it")?
+        .context(NO_ENGINE)
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
@@ -641,17 +676,9 @@ async fn call_within(
     body: Option<Value>,
     limit: Duration,
 ) -> Result<Value> {
-    let info = connection(state_dir)?;
-    let origin = format!("http://{}", info.address);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(limit)
-        .build()?;
-    let mut request = client
-        .request(method.parse()?, format!("{origin}{path}"))
-        .header("X-Goblins-Token", info.instance)
-        .header("Origin", &origin);
+    let mut request = connection(state_dir)
+        .await?
+        .request(method.parse()?, path, limit)?;
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -665,20 +692,12 @@ async fn call_within(
 }
 
 async fn follow_events(state_dir: &Path, id: &str) -> Result<()> {
-    let info = connection(state_dir)?;
-    let origin = format!("http://{}", info.address);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .build()?;
-    let request = client
-        .get(format!(
-            "{origin}/v2/sessions/{}/events/stream",
-            safe_id(id)?
-        ))
-        .header("X-Goblins-Token", info.instance)
-        .header("Origin", &origin)
+    let request = connection(state_dir)
+        .await?
+        .stream(
+            &format!("/v2/sessions/{}/events/stream", safe_id(id)?),
+            Duration::from_secs(10),
+        )?
         .header("Accept", "text/event-stream");
     let mut response = tokio::time::timeout(Duration::from_secs(30), request.send())
         .await
@@ -768,9 +787,89 @@ fn show(value: Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Args;
+    use super::{Args, connection_record};
     use clap::{CommandFactory, Parser};
-    use std::path::Path;
+    use goblins_core::controller::write_json;
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+    };
+
+    fn write_record(path: &Path) {
+        write_json(
+            path,
+            &json!({"protocol_version": 1, "address": "127.0.0.1:9", "instance": "fixture-instance", "pid": 1}),
+        )
+        .unwrap();
+    }
+
+    fn engine_written(state: &Path) {
+        write_record(&state.join("connection.json"));
+    }
+
+    fn readable_by_its_group(state: &Path) {
+        engine_written(state);
+        fs::set_permissions(
+            state.join("connection.json"),
+            fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+    }
+
+    fn linked_elsewhere(state: &Path) {
+        write_record(&state.join("elsewhere.json"));
+        symlink(state.join("elsewhere.json"), state.join("connection.json")).unwrap();
+    }
+
+    fn in_a_folder_others_can_write(state: &Path) {
+        engine_written(state);
+        fs::set_permissions(state, fs::Permissions::from_mode(0o777)).unwrap();
+    }
+
+    fn without_a_record(_: &Path) {}
+
+    #[test]
+    fn only_a_private_record_in_a_private_folder_is_trusted() {
+        for (case, arrange, is_trusted) in [
+            (
+                "written by the engine",
+                engine_written as fn(&Path),
+                Some(true),
+            ),
+            ("readable by its group", readable_by_its_group, None),
+            ("a link to a record elsewhere", linked_elsewhere, None),
+            (
+                "in a folder others can write",
+                in_a_folder_others_can_write,
+                None,
+            ),
+            ("absent", without_a_record, Some(false)),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let state = root.path().join("state");
+            fs::create_dir(&state).unwrap();
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+            arrange(&state);
+
+            let found = connection_record(&state);
+
+            match (found, is_trusted) {
+                (Ok(info), Some(is_trusted)) => assert_eq!(info.is_some(), is_trusted, "{case}"),
+                (Err(_), None) => {}
+                (found, expected) => panic!(
+                    "{case}: {:?} expected {expected:?}",
+                    found.map(|info| info.is_some())
+                ),
+            }
+        }
+        assert!(
+            connection_record(Path::new("/nonexistent/goblins-state"))
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn complete_cli_has_consistent_arguments() {
@@ -806,8 +905,37 @@ mod tests {
         assert!(
             Args::try_parse_from(["goblinsd", "mcp", "--bridge", "/private/bridge.json"]).is_ok()
         );
+        assert!(Args::try_parse_from(["goblinsd", "key", "save", "openrouter"]).is_ok());
+        for no_place_for_a_key in [
+            vec!["goblinsd", "key", "save"],
+            vec![
+                "goblinsd",
+                "key",
+                "save",
+                "openrouter",
+                "typed-as-an-argument",
+            ],
+            vec!["goblinsd", "key", "save", "openrouter", "--key", "x"],
+            vec!["goblinsd", "key", "save", "openrouter", "--secret", "x"],
+        ] {
+            assert!(
+                Args::try_parse_from(&no_place_for_a_key).is_err(),
+                "{no_place_for_a_key:?}"
+            );
+        }
         assert!(Args::try_parse_from(["goblinsd", "agent", "install", "codex-acp"]).is_ok());
         assert!(Args::try_parse_from(["goblinsd", "agent", "install"]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "task",
+                "cleanup",
+                "task-1",
+                "--discard-ignored",
+                "worktree-1"
+            ])
+            .is_ok()
+        );
         assert!(
             Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
                 .is_ok()

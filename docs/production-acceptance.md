@@ -7,6 +7,7 @@ On December 9 he narrowed two requirements for the 2.0 release: which agents mus
 The same day he moved the Redis context layer (D02 to D06, D08 and D09), mobile (H01 to H04) and the browser profile that keeps his sign-ins (E06) into 2.0, and named distributed execution for 2.1.
 The December 6 list had 79 gates; 65 of them are required for v2.0 and 14 are deferred until after the release.
 Two gates were added on December 9 for a goblin's own screen (E12 and E13), which makes 67 for v2.0.
+A third was added the same day for a network of its own for each sandbox (B11), which makes 68.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -81,6 +82,8 @@ A paired phone is a client of the owner's controller in 2.0.
 Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the app prepares on its first launch.
 Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
+On Linux and in WSL2 each sandbox also has a network of its own with a controlled way out, so a goblin reaches the internet as before but not the services on the machine's own loopback, the owner's display or session bus, or another goblin's listeners.
+That network is carried by one small helper, `pasta` from the `passt` package, which the setup step installs like the other tools, and a sandbox whose helper is missing has no network and is never given a shared one.
 On Windows the engine uses the owner's existing Ubuntu distribution in WSL2, and the app's first launch sets one up when none exists.
 Browser control in 2.0 is a connector like any other, Playwright MCP by default, driving a Chromium that Goblins installs itself, pinned and the same on every platform, shown live in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
 Each project has its own browser profile, which keeps the owner's sign-ins between sessions, is never his own browser's profile and is never shared between projects.
@@ -176,6 +179,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 - [ ] B08 Model and reasoning-effort selection.
 - [ ] B09 Persistent permission requests, approval and cancellation.
 - [ ] B10 Plan, standard and explicitly authorized full-access modes.
+- [ ] B11 A network of its own for each sandbox: no goblin reaches the machine's loopback, the owner's display or another goblin's listeners.
 
 Acceptance: for each harness in B02, negotiate capabilities for the pinned adapter and version.
 For 2.0 the live qualification covers the agents the owner can sign in to: Claude Code, OpenCode and Pi.
@@ -217,6 +221,11 @@ The V1 importer carries the JEV decide block; JEV stays optional, is bounded by 
 The decision model is switched on and off in Settings with one press, and by the CEO only on the owner's quoted word; Settings shows its provider and model with their price, its daily cap and today's calls, the projects whose briefs may be sent, and the last decisions with their reasons.
 Only the owner changes the model, the cap, the ceiling and which projects' briefs may be sent, and no project's brief is sent until he grants it.
 A stage's card shows what the stage needs against the model it was routed to.
+Every sandbox has a network namespace of its own, and the start check proves it on a real sandbox: the engine holds one socket on the machine's loopback and one abstract socket, and refuses to start agents unless neither can be reached from inside.
+A goblin reaches the internet, package registries and git as before and resolves names; it reaches no loopback port of the machine but one the owner listed, no abstract socket of the machine and no other goblin's listener, and two goblins listen on the same port without a clash.
+The engine's tools are reached over a socket file and work in a sandbox that has no network at all.
+The engine reaches a goblin's own server only through that goblin's sandbox, and a port is opened on the machine only for the redirect of a sign-in, for the life of that sign-in, or on the owner's press.
+A missing helper is named once with the one step that installs it, nothing falls back to a shared network, and an ordinary Linux desktop on X11 or Wayland starts agents.
 
 ### C. Chat and generative UI
 
@@ -252,7 +261,7 @@ In a show, HTML, SVG, a remote address, an oversize picture and an invalid widge
 V1 composer parity: a slash-command and skill list, `@` file mentions with search, `!` shell mode, attachments by paste, drop and picker with a long paste kept as a file, drafts that survive a reload, Up and Down history recall, Escape to stop, and an interrupt key.
 V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking folded to one line, a plan card, a picture viewer, copy and a timestamp on each message, and text zoom.
 
-- Evidence C02 | PASS | bdf1b8c3241f675b979afd1bf664718dfa6eeb6f | Windows 11 x86_64 | Node 24.13.0, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build Home, render the basic and Goblins catalogs, verify the QuestPanel font and foreground and capture it in view, then reject untrusted operations and invalid stream frames | Scripted controller and provider messages, bounded catalog rendering | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/38>
+- Evidence C02 | PASS | b22bc6685bfd73fbb644a651f10d9eee85f26218 | Ubuntu 24.04 x86_64 | Node 24, Playwright 1.63.0, Chromium 153.0.8010.12 and official A2UI 0.17.0 | Build the web app and run `tests/artifacts.browser.mjs` against the fixture controller: two components render through the Goblins catalog in the stream's text and again in a Command Center card, in both themes at desktop and phone width, and a partial or remote component, an HTML body, an SVG and an invalid widget are each refused as a plain line with nothing fetched from another site and nothing run | Fixture controller and Chromium only, with no live agent producing the components | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/48358389298/job/148497818033>
 
 ### D. Memory and shared context
 
@@ -452,6 +461,7 @@ These items are not release requirements.
 Each one moves into the list above only by an owner scope change.
 
 Harness and routing:
+- Rules inside each sandbox's network that drop the local network and the cloud metadata addresses, which a goblin still reaches in 2.0.
 
 Generative UI:
 - C10 Local speech-to-text and speech history.

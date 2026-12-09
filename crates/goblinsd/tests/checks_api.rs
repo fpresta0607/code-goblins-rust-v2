@@ -31,8 +31,7 @@ use tower::ServiceExt;
 
 const HOST: &str = "127.0.0.1:32125";
 const OWNER_TOKEN: &str = "checks-instance-token";
-const APPROVED_REVIEW: &str =
-    r#"{"verdict":"approved","summary":"The change does what was asked.","findings":[]}"#;
+const APPROVED_REVIEW: &str = r#"{"verdict":"approved","summary":"The change does what was asked.","findings":[],"acceptance":[{"check":"the notes are read","met":true,"evidence":"the plan reads them"},{"check":"nothing changes","met":true,"evidence":"the diff is empty"},{"check":"the checks pass","met":true,"evidence":"the gate receipt passed"}]}"#;
 const PEER: &str = r#"#!/usr/bin/python3
 import json, os, sys
 from pathlib import Path
@@ -1112,4 +1111,58 @@ async fn a_planned_node_names_the_kind_of_its_first_stage() {
     };
     assert_eq!(first_stage("plan"), "plan");
     assert_eq!(first_stage("more"), "implement");
+}
+
+#[tokio::test]
+async fn test_both_removal_routes_discard_ignored_files_only_when_that_worktree_is_named() {
+    let f = Fixture::new().await;
+    fs::write(
+        f.root.path().join("project/.git/info/exclude"),
+        "local.env\n",
+    )
+    .unwrap();
+    let mut worktrees = Vec::new();
+    for id in ["by-task", "by-worktree"] {
+        f.create_task(id, "Check the notes and change nothing.")
+            .await;
+        f.stage(id, TaskStepKind::Plan).await;
+        f.ok("POST", &format!("/v2/tasks/{id}/cancel"), json!({}))
+            .await;
+        let worktree = f.application.tasks.get(id).await.unwrap().worktree.unwrap();
+        fs::write(worktree.path.join("local.env"), "only copy\n").unwrap();
+        worktrees.push(worktree);
+    }
+    f.tick().await;
+    f.tick().await;
+    let task_route = "/v2/tasks/by-task/cleanup".to_owned();
+    let worktree_route = format!("/v2/projects/project/worktrees/{}/remove", worktrees[1].id);
+
+    for (route, worktree) in [
+        (&task_route, &worktrees[0]),
+        (&worktree_route, &worktrees[1]),
+    ] {
+        let (unconfirmed, refused) = f.call("POST", route, None).await;
+        let (elsewhere, other) = f
+            .call("POST", &format!("{route}?discard_ignored=another"), None)
+            .await;
+        let (confirmed, removed) = f
+            .call(
+                "POST",
+                &format!("{route}?discard_ignored={}", worktree.id),
+                None,
+            )
+            .await;
+
+        assert_eq!(unconfirmed, StatusCode::CONFLICT, "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("discard_ignored={}", worktree.id)),
+            "{refused}"
+        );
+        assert_eq!(elsewhere, StatusCode::CONFLICT, "{other}");
+        assert!(confirmed.is_success(), "{removed}");
+        assert!(!worktree.path.exists(), "{removed}");
+    }
 }
