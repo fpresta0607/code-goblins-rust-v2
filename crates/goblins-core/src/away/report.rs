@@ -29,6 +29,7 @@ pub struct DecisionLine {
 }
 
 const MAX_LISTED_ACTS: usize = 500;
+const MAX_LISTED_TRAIN_ENTRIES: i64 = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -109,6 +110,14 @@ pub enum NeedsOwner {
         operation_id: String,
         tool: String,
         waiting_since_ms: i64,
+    },
+    MergeTrain {
+        entry_id: String,
+        task_id: String,
+        project_id: String,
+        title: String,
+        state: crate::tasks::EntryState,
+        reason: Option<String>,
     },
 }
 
@@ -338,6 +347,44 @@ fn waiting_connector_approvals(db: &Connection) -> Result<Vec<NeedsOwner>, AwayE
         .collect::<rusqlite::Result<_>>()?)
 }
 
+fn merge_train(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
+    let mut statement = db.prepare(
+        "SELECT e.id,e.task_id,e.project_id,json_extract(e.data,'$.title'),e.state,json_extract(e.data,'$.reason')
+         FROM merge_train_v1 e
+         WHERE e.state IN ('uncertain','awaiting_owner','failed')
+           AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=e.project_id)
+           AND (e.state<>'failed' OR (
+               NOT EXISTS(SELECT 1 FROM merge_train_v1 later WHERE later.task_id=e.task_id AND later.position>e.position)
+               AND EXISTS(SELECT 1 FROM autonomous_tasks_v1 t WHERE t.id=e.task_id
+                   AND json_extract(t.stored,'$.record.state') IS NOT 'cancelled'
+                   AND json_extract(t.stored,'$.record.cleanup') IS NOT 'removed')))
+         ORDER BY e.project_id,e.position LIMIT ?1",
+    )?;
+    let rows = statement.query_map([MAX_LISTED_TRAIN_ENTRIES], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+        ))
+    })?;
+    let mut waiting = Vec::new();
+    for row in rows {
+        let (entry_id, task_id, project_id, title, state, reason) = row?;
+        waiting.push(NeedsOwner::MergeTrain {
+            entry_id,
+            task_id,
+            project_id,
+            title: title.unwrap_or_default(),
+            state: serde_json::from_value(serde_json::Value::String(state))?,
+            reason,
+        });
+    }
+    Ok(waiting)
+}
+
 pub(super) fn build(
     db: &Connection,
     stretch: &Stretch,
@@ -421,6 +468,8 @@ pub(super) fn build(
         .unwrap_or_default(),
     );
     needs_owner.extend(landings);
+    needs_owner
+        .extend(section(&mut notes, "the merge train", || merge_train(db)).unwrap_or_default());
     let hidden = section(&mut notes, "what was done through the owner's API", || {
         hidden_acts(db, stretch)
     })

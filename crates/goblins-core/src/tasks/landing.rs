@@ -3,9 +3,10 @@ use crate::{
     away::{self, AwayError, DecisionRequest, Subject},
     checking::CheckingTier,
     gates::{CommitRequest, CriticalMergeRefused, MergeRequest, RunGate, ShipRequest},
-    projects::{bounded_text, validate_id},
+    projects::{ManagedWorktree, bounded_text, git_read, validate_id},
     state::{Result as StateResult, Schema, StateError},
     task_checks::{CheckOutcome, QuestChecks},
+    workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -35,13 +36,77 @@ pub(crate) const SCHEMA: Schema = Schema {
         state TEXT NOT NULL,
         reason TEXT);
      CREATE TRIGGER IF NOT EXISTS merge_train_ends_no_update BEFORE UPDATE ON merge_train_ends_v1 BEGIN SELECT RAISE(ABORT,'landing ends are append-only'); END;
-     CREATE TRIGGER IF NOT EXISTS merge_train_ends_no_delete BEFORE DELETE ON merge_train_ends_v1 BEGIN SELECT RAISE(ABORT,'landing ends are append-only'); END;"],
+     CREATE TRIGGER IF NOT EXISTS merge_train_ends_no_delete BEFORE DELETE ON merge_train_ends_v1 BEGIN SELECT RAISE(ABORT,'landing ends are append-only'); END;",
+        "UPDATE merge_train_v1 SET state='landed',data=json_set(data,'$.state','landed') WHERE state='cleaned_up';
+     DROP INDEX merge_train_open_v1;
+     CREATE INDEX merge_train_open_v1 ON merge_train_v1(project_id,position)
+        WHERE state NOT IN ('landed','cleaned_up','failed','removed');",
+        "CREATE INDEX merge_train_by_task_v1 ON merge_train_v1(task_id,position);",
+        "CREATE INDEX merge_train_needs_owner_v1 ON merge_train_v1(project_id,position)
+        WHERE state IN ('uncertain','awaiting_owner','failed');"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
 const MAX_EVIDENCE_BYTES: usize = 4000;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
+const MAX_NOTE_BYTES: usize = 1024;
+const MAX_ENDED_LISTED: i64 = 20;
+const STEP_DEADLINE_MS: i64 = 60 * 60 * 1000;
+const VERIFY_DEADLINE_MS: i64 = 12 * 60 * 60 * 1000;
+const MERGE_QUEUE_DEADLINE_MS: i64 = 24 * 60 * 60 * 1000;
+const REFERENCE_BREAK: char = '\u{200B}';
+const CLOSING_KEYWORDS: [&str; 9] = [
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
+fn push_word(text: &mut String, word: &mut String) {
+    if CLOSING_KEYWORDS
+        .iter()
+        .any(|keyword| word.eq_ignore_ascii_case(keyword))
+    {
+        let mut letters = word.chars();
+        text.extend(letters.next());
+        text.push(REFERENCE_BREAK);
+        text.extend(letters);
+    } else {
+        text.push_str(word);
+    }
+    word.clear();
+}
+
+fn without_references(value: &str) -> String {
+    let mut text = String::with_capacity(value.len());
+    let mut word = String::new();
+    for character in value.chars() {
+        if character.is_alphanumeric() || character == '_' {
+            word.push(character);
+            continue;
+        }
+        push_word(&mut text, &mut word);
+        text.push(character);
+        if character == '@' {
+            text.push(REFERENCE_BREAK);
+        }
+    }
+    push_word(&mut text, &mut word);
+    text
+}
+
+fn landing_title(title: &str, task_id: &str) -> String {
+    let line: String = title
+        .split(LINE_BREAKS)
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    match line.trim() {
+        "" => format!("Goblins task {task_id}"),
+        line => without_references(line),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,7 +120,6 @@ pub enum EntryState {
     Uncertain,
     AwaitingOwner,
     Landed,
-    CleanedUp,
     Failed,
     Removed,
 }
@@ -108,6 +172,10 @@ pub struct Entry {
     pub gate_id: Option<String>,
     pub reason: Option<String>,
     pub away_decision: Option<i64>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub deadline_ms: Option<i64>,
 }
 
 impl Entry {
@@ -116,18 +184,71 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainEntry {
+    pub id: String,
+    pub position: i64,
+    pub task_id: String,
+    pub title: String,
+    pub state: EntryState,
+    pub lander: Lander,
+    pub head: Option<String>,
+    pub reason: Option<String>,
+    pub note: Option<String>,
+    pub deadline_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Train {
+    pub project_id: String,
+    pub entries: Vec<TrainEntry>,
+}
+
+impl From<Entry> for TrainEntry {
+    fn from(entry: Entry) -> Self {
+        Self {
+            id: entry.id,
+            position: entry.position,
+            task_id: entry.task_id,
+            title: entry.title,
+            state: entry.state,
+            lander: entry.lander,
+            head: entry.head,
+            reason: entry.reason,
+            note: entry.note,
+            deadline_ms: entry.deadline_ms,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Start,
-    Committed { head: String },
-    Verified { gate_id: String, head: String },
+    Committed {
+        head: String,
+    },
+    Verified {
+        gate_id: String,
+        head: String,
+        fingerprint: String,
+    },
     Shipped,
     Merged,
     MergeRequested,
-    Failed { reason: String },
-    NeedsOwner { reason: String },
-    Unconfirmed { reason: String },
-    CleanedUp { note: Option<String> },
+    Failed {
+        reason: String,
+    },
+    NeedsOwner {
+        reason: String,
+    },
+    Unconfirmed {
+        reason: String,
+    },
+    Retry {
+        note: String,
+    },
     Removed,
 }
 
@@ -138,7 +259,26 @@ pub enum Due {
     Ship,
     Merge,
     MergeStatus,
-    Cleanup,
+}
+
+impl Due {
+    fn deadline_after_ms(self) -> i64 {
+        match self {
+            Self::Verify => VERIFY_DEADLINE_MS,
+            Self::MergeStatus => MERGE_QUEUE_DEADLINE_MS,
+            Self::Commit | Self::Ship | Self::Merge => STEP_DEADLINE_MS,
+        }
+    }
+
+    fn step(self) -> &'static str {
+        match self {
+            Self::Commit => "commit",
+            Self::Verify => "verification",
+            Self::Ship => "ship",
+            Self::Merge => "merge",
+            Self::MergeStatus => "merge queue",
+        }
+    }
 }
 
 pub fn due(state: EntryState) -> Option<Due> {
@@ -148,11 +288,10 @@ pub fn due(state: EntryState) -> Option<Due> {
         EntryState::Shipping => Some(Due::Ship),
         EntryState::Merging => Some(Due::Merge),
         EntryState::Requested => Some(Due::MergeStatus),
-        EntryState::Landed => Some(Due::Cleanup),
         EntryState::Queued
         | EntryState::Uncertain
         | EntryState::AwaitingOwner
-        | EntryState::CleanedUp
+        | EntryState::Landed
         | EntryState::Failed
         | EntryState::Removed => None,
     }
@@ -162,12 +301,20 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
     use EntryState::*;
     let mut next = entry.clone();
     next.state = match (entry.state, event) {
+        (Queued, Event::Start) if entry.head.is_some() => Verifying,
         (Queued, Event::Start) => Committing,
         (Committing, Event::Committed { head }) => {
             next.head = Some(head.clone());
             Verifying
         }
-        (Verifying, Event::Verified { gate_id, head }) if entry.head.as_ref() == Some(head) => {
+        (
+            Verifying,
+            Event::Verified {
+                gate_id,
+                head,
+                fingerprint,
+            },
+        ) if entry.head.as_ref() == Some(head) && &entry.fingerprint == fingerprint => {
             next.gate_id = Some(gate_id.clone());
             Shipping
         }
@@ -189,16 +336,19 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             next.reason = Some(reason.clone());
             Uncertain
         }
-        (Landed, Event::CleanedUp { note }) => {
-            next.reason = note.clone();
-            CleanedUp
+        (Committing | Verifying | Shipping | Merging | Requested, Event::Retry { note })
+            if entry.note.as_ref() != Some(note) =>
+        {
+            next.note = Some(note.clone());
+            return Some(next);
         }
-        (Queued | Uncertain | AwaitingOwner, Event::Removed) => {
+        (Queued | Verifying | Requested | Uncertain | AwaitingOwner, Event::Removed) => {
             next.reason = Some("the owner removed it from the merge train".into());
             Removed
         }
         _ => return None,
     };
+    next.note = None;
     Some(next)
 }
 
@@ -228,15 +378,23 @@ fn write_entry(db: &Connection, entry: &Entry) -> StateResult<()> {
     Ok(())
 }
 
-pub(crate) fn record(db: &Connection, id: &str, event: &Event) -> StateResult<Option<Entry>> {
+pub(crate) fn record(
+    db: &Connection,
+    id: &str,
+    event: &Event,
+    now: i64,
+) -> StateResult<Option<Entry>> {
     let Some(entry) = read_entry(db, id)? else {
         return Err(StateError::InvalidInput(
             "no merge train entry has that id".into(),
         ));
     };
-    let Some(next) = next(&entry, event) else {
+    let Some(mut next) = next(&entry, event) else {
         return Ok(None);
     };
+    if next.state != entry.state {
+        next.deadline_ms = due(next.state).map(|due| now.saturating_add(due.deadline_after_ms()));
+    }
     write_entry(db, &next)?;
     if next.state.wakes_the_ceo() {
         db.execute(
@@ -253,7 +411,11 @@ pub(crate) fn record(db: &Connection, id: &str, event: &Event) -> StateResult<Op
     Ok(Some(next))
 }
 
-pub(crate) fn start_next(db: &Connection, project_id: &str) -> StateResult<Option<Entry>> {
+pub(crate) fn start_next(
+    db: &Connection,
+    project_id: &str,
+    now: i64,
+) -> StateResult<Option<Entry>> {
     let active = sql_states(&EntryState::ACTIVE)?;
     let first: Option<String> = db
         .query_row(
@@ -267,19 +429,58 @@ pub(crate) fn start_next(db: &Connection, project_id: &str) -> StateResult<Optio
         )
         .optional()?;
     match first {
-        Some(id) => record(db, &id, &Event::Start),
+        Some(id) => record(db, &id, &Event::Start, now),
         None => Ok(None),
     }
 }
 
 pub(crate) fn open_entries(db: &Connection) -> StateResult<Vec<Entry>> {
     let mut query = db.prepare(
-        "SELECT data FROM merge_train_v1 WHERE state NOT IN ('cleaned_up','failed','removed') ORDER BY project_id,position",
+        "SELECT data FROM merge_train_v1 WHERE state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY project_id,position",
     )?;
     query
         .query_map([], |row| row.get::<_, String>(0))?
         .map(|data| Ok(serde_json::from_str(&data?)?))
         .collect()
+}
+
+fn entries(db: &Connection, sql: &str, project_id: &str) -> StateResult<Vec<Entry>> {
+    let mut query = db.prepare(sql)?;
+    query
+        .query_map([project_id], |row| row.get::<_, String>(0))?
+        .map(|data| Ok(serde_json::from_str(&data?)?))
+        .collect()
+}
+
+fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
+    let mut listed = entries(
+        db,
+        "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY position",
+        project_id,
+    )?;
+    listed.extend(entries(
+        db,
+        &format!(
+            "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state IN ('landed','cleaned_up','failed','removed') ORDER BY position DESC LIMIT {MAX_ENDED_LISTED}"
+        ),
+        project_id,
+    )?);
+    listed.sort_by_key(|entry| entry.position);
+    Ok(Train {
+        project_id: project_id.into(),
+        entries: listed.into_iter().map(TrainEntry::from).collect(),
+    })
+}
+
+fn last_ended(db: &Connection, task_id: &str) -> StateResult<Option<Entry>> {
+    db.query_row(
+        "SELECT data FROM merge_train_v1 WHERE task_id=?1 AND state IN ('failed','removed') ORDER BY position DESC LIMIT 1",
+        [task_id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|data| serde_json::from_str(&data).map_err(StateError::from))
+    .transpose()
 }
 
 fn sql_states(states: &[EntryState]) -> StateResult<String> {
@@ -473,14 +674,33 @@ impl TaskService {
             .verified_fingerprint
             .clone()
             .ok_or_else(|| refuse(task_id, "it has no verified fingerprint"))?;
-        if let Err(error) = self
+        let worktree = record
+            .worktree
+            .as_ref()
+            .ok_or_else(|| refuse(task_id, "its worktree is no longer retained"))?;
+        let committed = match self
             .gates
             .assert_fresh(&record.worktree_project_id, &gate_id)
             .await
         {
+            Ok(_) => None,
+            Err(error) => match self.committed_head(task_id, worktree, &fingerprint).await? {
+                Some(head) => Some(head),
+                None => bail!(refuse(
+                    task_id,
+                    format!("its verification receipt is stale: {error}")
+                )),
+            },
+        };
+        if lander == Lander::Ceo
+            && self
+                .gates
+                .may_have_merged(&record.worktree_project_id)
+                .await?
+        {
             bail!(refuse(
                 task_id,
-                format!("its verification receipt is stale: {error}")
+                "a merge of its pull request may already have happened, so only the owner lands it again, after he inspects the pull request"
             ));
         }
         let decision = match (lander, &request.evidence) {
@@ -508,17 +728,19 @@ impl TaskService {
             branch: format!("goblins/{task_id}"),
             fingerprint,
             gate: task.spec.gate.clone(),
-            title: record.title.clone(),
+            title: landing_title(&record.title, task_id),
             body: format!(
                 "Goblins task {task_id}, verified and reviewed on worktree fingerprint {}.\n\n{}\n",
                 record.verified_fingerprint.as_deref().unwrap_or_default(),
-                clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES)
+                without_references(&clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES))
             ),
             evidence: request.evidence,
-            head: None,
+            head: committed,
             gate_id: None,
             reason: None,
             away_decision: None,
+            note: None,
+            deadline_ms: None,
         };
         self.store
             .call(move |db, clock| {
@@ -530,6 +752,64 @@ impl TaskService {
                 Ok(entry)
             })
             .await?
+    }
+
+    async fn committed_head(
+        &self,
+        task_id: &str,
+        worktree: &ManagedWorktree,
+        fingerprint: &str,
+    ) -> Result<Option<String>> {
+        let task = task_id.to_owned();
+        let prior = self.store.call(move |db, _| last_ended(db, &task)).await?;
+        let Some(prior) = prior.filter(|prior| prior.fingerprint == fingerprint) else {
+            return Ok(None);
+        };
+        let head = match prior.head.clone() {
+            Some(head) => head,
+            None => match self
+                .gates
+                .commit_status(&prior.worktree_project_id, &prior.operation("commit"))
+                .await
+            {
+                Ok(commit) if commit.state == "committed" => match commit.head {
+                    Some(head) => head,
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            },
+        };
+        let repo = self.projects.worktree_repo(worktree).await?;
+        let inspected = repo.clone();
+        let (info, current) = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>((
+                workspace::inspect(&inspected)?,
+                workspace::fingerprint(&inspected)?,
+            ))
+        })
+        .await??;
+        let status = git_read(
+            &repo,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
+            64 * 1024,
+        )
+        .await?
+        .checked()?;
+        Ok((info.head.as_deref() == Some(head.as_str())
+            && current.digest == fingerprint
+            && status.is_empty())
+        .then_some(head))
+    }
+
+    pub async fn train(&self, project_id: &str) -> Result<Train> {
+        self.projects.get(project_id).await?;
+        let project_id = project_id.to_owned();
+        Ok(self.store.call(move |db, _| train(db, &project_id)).await?)
     }
 
     pub async fn landing(&self, id: &str) -> Result<Entry> {
@@ -544,9 +824,13 @@ impl TaskService {
         let id = id.to_owned();
         let removed = self
             .store
-            .call(move |db, _| in_transaction(db, |tx| record(tx, &id, &Event::Removed)))
+            .call(move |db, clock| {
+                in_transaction(db, |tx| record(tx, &id, &Event::Removed, clock.now_ms()))
+            })
             .await?;
-        removed.context("only a queued, uncertain or parked entry can be removed")
+        removed.context(
+            "only a queued, verifying, merge-queued, uncertain or parked entry can be removed",
+        )
     }
 
     pub async fn tick_landing(&self) -> Result<()> {
@@ -554,7 +838,6 @@ impl TaskService {
         if switch.require_readable().is_err() {
             return Ok(());
         }
-        let is_away_off = matches!(switch, away::Switch::Off);
         let entries = self.store.call(|db, _| open_entries(db)).await?;
         let mut projects: Vec<String> = entries
             .iter()
@@ -563,32 +846,59 @@ impl TaskService {
         projects.dedup();
         for project_id in projects {
             self.store
-                .call(move |db, _| in_transaction(db, |tx| start_next(tx, &project_id)))
+                .call(move |db, clock| {
+                    in_transaction(db, |tx| start_next(tx, &project_id, clock.now_ms()))
+                })
                 .await?;
         }
         let entries = self.store.call(|db, _| open_entries(db)).await?;
+        let now = self.store.call(|_, clock| Ok(clock.now_ms())).await?;
+        let mut unrecorded = Vec::new();
         for entry in entries {
             let Some(due) = due(entry.state) else {
                 continue;
             };
-            if due == Due::Cleanup && !is_away_off {
-                continue;
-            }
-            if let Some(event) = self.perform(&entry, due).await? {
-                let id = entry.id.clone();
-                self.store
-                    .call(move |db, _| in_transaction(db, |tx| record(tx, &id, &event)))
-                    .await?;
+            let event = match entry.deadline_ms {
+                Some(deadline) if now >= deadline => Event::Unconfirmed {
+                    reason: format!(
+                        "its {} step did not finish by its deadline{}",
+                        due.step(),
+                        entry
+                            .note
+                            .as_deref()
+                            .map(|note| format!("; the last attempt said: {note}"))
+                            .unwrap_or_default()
+                    ),
+                },
+                _ => match self.perform(&entry, due).await {
+                    Ok(Some(event)) => event,
+                    Ok(None) => continue,
+                    Err(error) => Event::Retry {
+                        note: clip(&format!("{error:#}"), MAX_NOTE_BYTES),
+                    },
+                },
+            };
+            let id = entry.id.clone();
+            if let Err(error) = self
+                .store
+                .call(move |db, clock| {
+                    in_transaction(db, |tx| record(tx, &id, &event, clock.now_ms()))
+                })
+                .await
+            {
+                unrecorded.push(format!("{}: {error:#}", entry.id));
             }
         }
+        ensure!(
+            unrecorded.is_empty(),
+            "the merge train could not record {}",
+            unrecorded.join("; ")
+        );
         Ok(())
     }
 
     async fn perform(&self, entry: &Entry, due: Due) -> Result<Option<Event>> {
         let project = &entry.worktree_project_id;
-        let failed = |error: anyhow::Error| Event::Failed {
-            reason: clip(&format!("{error:#}"), 1024),
-        };
         let unconfirmed = |reason: Option<String>| Event::Unconfirmed {
             reason: reason.unwrap_or_else(|| "the outcome could not be confirmed".into()),
         };
@@ -600,29 +910,32 @@ impl TaskService {
                     message: format!("{}\n\nGoblins task {}.\n", entry.title, entry.task_id),
                     expected_fingerprint: entry.fingerprint.clone(),
                 };
-                match self.gates.commit(project, request).await {
-                    Ok(commit) => match (commit.state.as_str(), commit.head) {
-                        ("committed", Some(head)) => Event::Committed { head },
-                        _ => unconfirmed(commit.error),
-                    },
-                    Err(error) => failed(error),
+                let commit = self.gates.commit(project, request).await?;
+                match (commit.state.as_str(), commit.head) {
+                    ("committed", Some(head)) => Event::Committed { head },
+                    _ => unconfirmed(commit.error),
                 }
             }
             Due::Verify => {
                 let mut request = entry.gate.clone();
                 request.id = entry.operation("verify");
                 match self.gates.run(project, request).await {
-                    Err(error) => failed(error),
+                    Err(error) => return Err(error),
                     Ok(gate) => match gate.status.as_str() {
                         "dispatching" | "queued" | "running" | "cancelling" => return Ok(None),
-                        "passed" => match gate.head {
-                            Some(head) if Some(&head) == entry.head.as_ref() => Event::Verified {
-                                gate_id: gate.id,
-                                head,
-                            },
+                        "passed" => match (gate.head, gate.verified_fingerprint) {
+                            (Some(head), Some(fingerprint))
+                                if Some(&head) == entry.head.as_ref()
+                                    && fingerprint == entry.fingerprint =>
+                            {
+                                Event::Verified {
+                                    gate_id: gate.id,
+                                    head,
+                                    fingerprint,
+                                }
+                            }
                             _ => Event::Failed {
-                                reason: "the verification after the commit ran on another head"
-                                    .into(),
+                                reason: "the verification after the commit ran on another head or on other content".into(),
                             },
                         },
                         "uncertain" => unconfirmed(gate.error),
@@ -645,16 +958,15 @@ impl TaskService {
                     title: entry.title.clone(),
                     body: entry.body.clone(),
                     draft: false,
+                    branch: Some(entry.branch.clone()),
                 };
-                match self.gates.ship(project, request).await {
-                    Ok(ship) => match ship.state.as_str() {
-                        "created" => Event::Shipped,
-                        "failed" => Event::Failed {
-                            reason: ship.error.unwrap_or_default(),
-                        },
-                        _ => unconfirmed(ship.error),
+                let ship = self.gates.ship(project, request).await?;
+                match ship.state.as_str() {
+                    "created" => Event::Shipped,
+                    "failed" => Event::Failed {
+                        reason: ship.error.unwrap_or_default(),
                     },
-                    Err(error) => failed(error),
+                    _ => unconfirmed(ship.error),
                 }
             }
             Due::Merge => {
@@ -675,7 +987,7 @@ impl TaskService {
                         Ok(refused) => Event::NeedsOwner {
                             reason: refused.to_string(),
                         },
-                        Err(error) => failed(error),
+                        Err(error) => return Err(error),
                     },
                 }
             }
@@ -689,12 +1001,6 @@ impl TaskService {
                     state => merge_event(state, merge.error),
                 }
             }
-            Due::Cleanup => Event::CleanedUp {
-                note: self.cleanup(&entry.task_id).await.map_or_else(
-                    |error| Some(clip(&format!("{error:#}"), 1024)),
-                    |task| task.last_error,
-                ),
-            },
         }))
     }
 }
@@ -728,11 +1034,13 @@ mod tests {
         Done,
         Running,
         OtherHead,
+        OtherContent,
         Requested,
         Critical,
         HeadChanged,
         Refused,
         Unconfirmed,
+        Error,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,6 +1050,7 @@ mod tests {
         Tick(usize, Answer),
         CrashAfter(usize, Answer),
         CrashDuring(usize),
+        Expire(usize),
         Remove(usize),
     }
 
@@ -826,18 +1135,25 @@ mod tests {
             Due::Verify => "verify",
             Due::Ship => "ship",
             Due::Merge | Due::MergeStatus => "merge",
-            Due::Cleanup => "cleanup",
         }
     }
 
     fn answers(due: Due) -> &'static [Answer] {
         use Answer::*;
         match due {
-            Due::Commit | Due::Ship => &[Done, Refused, Unconfirmed],
-            Due::Verify => &[Done, Running, OtherHead, Refused, Unconfirmed],
-            Due::Merge => &[Done, Requested, Critical, Refused, Unconfirmed],
-            Due::MergeStatus => &[Done, Requested, HeadChanged, Unconfirmed],
-            Due::Cleanup => &[Done],
+            Due::Commit => &[Done, Error, Unconfirmed],
+            Due::Ship => &[Done, Refused, Error, Unconfirmed],
+            Due::Verify => &[
+                Done,
+                Running,
+                OtherHead,
+                OtherContent,
+                Refused,
+                Error,
+                Unconfirmed,
+            ],
+            Due::Merge => &[Done, Requested, Critical, Error, Unconfirmed],
+            Due::MergeStatus => &[Done, Requested, HeadChanged, Error, Unconfirmed],
         }
     }
 
@@ -845,27 +1161,37 @@ mod tests {
         let reason = || format!("{answer:?}");
         Some(match (due, answer) {
             (_, Answer::Running) | (Due::MergeStatus, Answer::Requested) => return None,
+            (_, Answer::Error) => Event::Retry { note: reason() },
             (_, Answer::Unconfirmed) => Event::Unconfirmed { reason: reason() },
             (_, Answer::Refused | Answer::HeadChanged) => Event::Failed { reason: reason() },
             (Due::Commit, _) => Event::Committed { head: HEAD.into() },
             (Due::Verify, Answer::OtherHead) => Event::Verified {
                 gate_id: entry.operation("verify"),
                 head: OTHER_HEAD.into(),
+                fingerprint: entry.fingerprint.clone(),
+            },
+            (Due::Verify, Answer::OtherContent) => Event::Verified {
+                gate_id: entry.operation("verify"),
+                head: HEAD.into(),
+                fingerprint: "other content".into(),
             },
             (Due::Verify, _) => Event::Verified {
                 gate_id: entry.operation("verify"),
                 head: HEAD.into(),
+                fingerprint: entry.fingerprint.clone(),
             },
             (Due::Ship, _) => Event::Shipped,
             (Due::Merge, Answer::Requested) => Event::MergeRequested,
             (Due::Merge, Answer::Critical) => Event::NeedsOwner { reason: reason() },
             (Due::Merge | Due::MergeStatus, _) => Event::Merged,
-            (Due::Cleanup, _) => Event::CleanedUp { note: None },
         })
     }
 
     fn invoke(world: &mut World, task: &str, operation: &str, due: Due, chosen: Answer) -> Answer {
         let stored = world.answers.get(operation).copied();
+        if chosen == Answer::Error {
+            return chosen;
+        }
         let answer = match (stored, due) {
             (Some(Answer::Requested), Due::MergeStatus) => chosen,
             (Some(stored), _) => stored,
@@ -891,13 +1217,12 @@ mod tests {
             if let Some(due) = live(rows, task).and_then(|row| due(row.state)) {
                 for answer in answers(due) {
                     found.push(Action::Tick(index, *answer));
-                    if due != Due::Cleanup {
-                        found.push(Action::CrashAfter(index, *answer));
-                    }
+                    found.push(Action::CrashAfter(index, *answer));
                 }
                 if matches!(due, Due::Commit | Due::Ship | Due::Merge) {
                     found.push(Action::CrashDuring(index));
                 }
+                found.push(Action::Expire(index));
             }
         }
         found.extend((0..PROJECTS.len()).map(Action::Start));
@@ -929,6 +1254,8 @@ mod tests {
             gate_id: None,
             reason: None,
             away_decision: None,
+            note: None,
+            deadline_ms: None,
         }
     }
 
@@ -941,20 +1268,39 @@ mod tests {
                     return None;
                 }
                 let attempt = rows.iter().filter(|row| row.task_id == task).count();
+                let mut entry = landing(task, project, attempt);
+                let is_committed = world.answers.iter().any(|(operation, answer)| {
+                    operation.starts_with(&format!("{task}-"))
+                        && operation.ends_with("-commit")
+                        && *answer == Answer::Done
+                });
+                entry.head = last_ended(db, task)
+                    .unwrap()
+                    .and_then(|prior| prior.head)
+                    .or_else(|| is_committed.then(|| HEAD.into()));
                 let request = Enqueue {
-                    entry: landing(task, project, attempt),
+                    entry,
                     decision: None,
                 };
                 enqueue(db, request, 0).unwrap();
                 Some(None)
             }
             Action::Start(project) => {
-                start_next(db, PROJECTS[project]).unwrap();
+                start_next(db, PROJECTS[project], 0).unwrap();
                 Some(None)
             }
             Action::Remove(index) => {
                 let row = live(&rows, TASKS[index].0)?;
-                record(db, &row.id, &Event::Removed).unwrap();
+                record(db, &row.id, &Event::Removed, 0).unwrap();
+                Some(None)
+            }
+            Action::Expire(index) => {
+                let row = live(&rows, TASKS[index].0)?;
+                read_entry(db, &row.id).unwrap().unwrap().deadline_ms?;
+                let event = Event::Unconfirmed {
+                    reason: "its step did not finish by its deadline".into(),
+                };
+                record(db, &row.id, &event, 0).unwrap();
                 Some(None)
             }
             Action::Tick(index, chosen) | Action::CrashAfter(index, chosen) => {
@@ -964,7 +1310,7 @@ mod tests {
                 let operation = current.operation(step(due));
                 let answer = invoke(world, TASKS[index].0, &operation, due, chosen);
                 if let (Action::Tick(..), Some(event)) = (action, event(due, answer, &current)) {
-                    record(db, &row.id, &event).unwrap();
+                    record(db, &row.id, &event, 0).unwrap();
                 }
                 Some(Some(due))
             }
@@ -986,6 +1332,7 @@ mod tests {
         after: &[Row],
         ended: &[(String, String)],
         world: &World,
+        action: Action,
         at: &dyn Fn() -> String,
     ) {
         for project in PROJECTS {
@@ -1015,12 +1362,13 @@ mod tests {
                     row.state,
                     at()
                 ),
-                EntryState::CleanedUp | EntryState::Failed | EntryState::Removed => {
+                EntryState::Landed | EntryState::Failed | EntryState::Removed => {
                     assert_eq!(row.state, old.state, "an ended entry changed: {}", at())
                 }
-                EntryState::Landed => assert!(
-                    matches!(row.state, EntryState::Landed | EntryState::CleanedUp),
-                    "a landed entry went back: {}",
+                EntryState::Committing | EntryState::Shipping | EntryState::Merging => assert_ne!(
+                    row.state,
+                    EntryState::Removed,
+                    "an entry was removed while its step could be acting: {}",
                     at()
                 ),
                 EntryState::Queued if row.state == EntryState::Committing => assert!(
@@ -1041,7 +1389,6 @@ mod tests {
                     | EntryState::Requested
                     | EntryState::AwaitingOwner
                     | EntryState::Landed
-                    | EntryState::CleanedUp
             ) {
                 assert!(
                     row.head.as_deref() == Some(HEAD) && row.gate_id.is_some(),
@@ -1049,6 +1396,9 @@ mod tests {
                     row.state,
                     at()
                 );
+            }
+            if let Action::Tick(_, Answer::Error) = action {
+                assert_eq!(row.state, old.state, "an error moved an entry: {}", at());
             }
             if row.state == EntryState::Landed && old.state != EntryState::Landed {
                 assert_eq!(
@@ -1071,6 +1421,18 @@ mod tests {
             "an operation ran twice: {}",
             at()
         );
+        for (task, _) in TASKS {
+            let commits = world
+                .answers
+                .iter()
+                .filter(|(operation, answer)| {
+                    operation.starts_with(&format!("{task}-"))
+                        && operation.ends_with("-commit")
+                        && **answer == Answer::Done
+                })
+                .count();
+            assert!(commits <= 1, "task {task} was committed twice: {}", at());
+        }
     }
 
     fn reached(
@@ -1095,9 +1457,6 @@ mod tests {
         if count(EntryState::Landed) > 0 {
             found.push("a landed entry");
         }
-        if count(EntryState::CleanedUp) > 0 {
-            found.push("a cleaned up entry");
-        }
         if count(EntryState::Uncertain) > 0 && count(EntryState::Queued) > 0 {
             found.push("an uncertain entry holding its train");
         }
@@ -1106,6 +1465,33 @@ mod tests {
         }
         if after.iter().any(|row| row.id.ends_with("-1")) {
             found.push("a second entry for a task that did not land");
+        }
+        if let Action::Tick(_, Answer::Error) = action {
+            found.push("a step retried after an error");
+        }
+        if let Action::Expire(index) = action
+            && live(after, TASKS[index].0).is_some_and(|row| row.state == EntryState::Uncertain)
+        {
+            found.push("an entry past its deadline");
+        }
+        if matches!(action, Action::Remove(..))
+            && before.iter().any(|old| {
+                matches!(old.state, EntryState::Verifying | EntryState::Requested)
+                    && after
+                        .iter()
+                        .any(|row| row.id == old.id && row.state == EntryState::Removed)
+            })
+        {
+            found.push("a verifying or merge-queued entry removed by the owner");
+        }
+        if after.iter().any(|row| {
+            row.state == EntryState::Verifying
+                && row.id.ends_with("-1")
+                && !before
+                    .iter()
+                    .any(|old| old.id == row.id && old.state != EntryState::Queued)
+        }) {
+            found.push("a landing resumed from its committed head");
         }
         if matches!(action, Action::Tick(..))
             && done == Some(Due::Merge)
@@ -1133,7 +1519,7 @@ mod tests {
                 let after = rows(db);
                 let ended = ends(db);
                 let at = || format!("{trace} -> {action:?}");
-                check(&before, &after, &ended, &next_world, &at);
+                check(&before, &after, &ended, &next_world, action, &at);
                 covered.extend(reached(&before, &after, action, done));
                 let key = (
                     after,
@@ -1170,29 +1556,143 @@ mod tests {
             BTreeSet::from([
                 "an entry queued behind an active one",
                 "a landed entry",
-                "a cleaned up entry",
                 "an uncertain entry holding its train",
                 "a parked critical entry",
                 "a second entry for a task that did not land",
                 "a merge that is uncertain",
+                "a step retried after an error",
+                "a landing resumed from its committed head",
+                "an entry past its deadline",
+                "a verifying or merge-queued entry removed by the owner",
             ])
         );
     }
 
+    const TRAIN_FIXTURE: &str = include_str!("../../../../apps/web/src/gallery/merge-train.json");
+
     #[test]
-    fn a_verification_on_another_head_never_lets_the_entry_ship() {
+    fn the_web_fixture_of_a_project_train_holds_exactly_what_the_engine_writes() {
+        let fixture: serde_json::Value = serde_json::from_str(TRAIN_FIXTURE).unwrap();
+
+        let train: Train = serde_json::from_value(fixture.clone()).unwrap();
+
+        assert_eq!(serde_json::to_value(&train).unwrap(), fixture);
+        let states: BTreeSet<EntryState> = train.entries.iter().map(|entry| entry.state).collect();
+        for state in [
+            EntryState::Queued,
+            EntryState::Uncertain,
+            EntryState::AwaitingOwner,
+            EntryState::Failed,
+            EntryState::Landed,
+        ] {
+            assert!(
+                states.contains(&state),
+                "the fixture shows no {state:?} entry"
+            );
+        }
+        assert!(
+            train
+                .entries
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
+        );
+    }
+
+    #[test]
+    fn a_project_train_lists_open_entries_and_only_its_latest_ended_ones() {
+        let db = connection();
+        for attempt in 0..30 {
+            let mut entry = landing("a", "p", attempt);
+            entry.position = attempt as i64 + 1;
+            entry.state = EntryState::Failed;
+            write_entry(&db, &entry).unwrap();
+        }
+        let mut queued = landing("a", "p", 30);
+        queued.position = 31;
+        write_entry(&db, &queued).unwrap();
+        let mut elsewhere = landing("c", "q", 0);
+        elsewhere.position = 1;
+        write_entry(&db, &elsewhere).unwrap();
+
+        let listed = train(&db, "p").unwrap();
+
+        assert_eq!(listed.entries.len(), MAX_ENDED_LISTED as usize + 1);
+        assert_eq!(listed.entries.first().unwrap().position, 11);
+        assert_eq!(listed.entries.last().unwrap().state, EntryState::Queued);
+    }
+
+    #[test]
+    fn a_landing_title_is_its_first_line_without_control_characters_or_references() {
+        let cases = [
+            ("Write the notes", "Write the notes"),
+            (
+                "Write the notes\nCo-authored-by: Someone <someone@example.invalid>",
+                "Write the notes",
+            ),
+            ("Write\rSigned-off-by: Someone", "Write"),
+            ("Write\u{2028}Signed-off-by: Someone", "Write"),
+            ("Tab\tand bell\u{7} gone", "Taband bell gone"),
+            ("Fixes #4 for @owner", "F\u{200B}ixes #4 for @\u{200B}owner"),
+            ("\nSigned-off-by: Someone", "Goblins task task"),
+            ("  \u{7}  ", "Goblins task task"),
+        ];
+        for (title, expected) in cases {
+            let shown = landing_title(title, "task");
+
+            assert_eq!(shown, expected, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn a_landing_body_mentions_nobody_and_closes_no_issue() {
+        let cases = [
+            ("Ping @team about it", "Ping @\u{200B}team about it"),
+            (
+                "Close #3, closes #4 and CLOSED #5",
+                "C\u{200B}lose #3, c\u{200B}loses #4 and C\u{200B}LOSED #5",
+            ),
+            (
+                "fix: #1; Fixed owner/repo#2; resolves https://example.invalid/issues/3",
+                "f\u{200B}ix: #1; F\u{200B}ixed owner/repo#2; r\u{200B}esolves https://example.invalid/issues/3",
+            ),
+            (
+                "prefixes, fixture and resolver stay",
+                "prefixes, fixture and resolver stay",
+            ),
+            ("Resolve", "R\u{200B}esolve"),
+        ];
+        for (body, expected) in cases {
+            let shown = without_references(body);
+
+            assert_eq!(shown, expected, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_verification_on_another_head_or_of_other_content_never_lets_the_entry_ship() {
         let mut entry = landing("a", "p", 0);
         entry.state = EntryState::Verifying;
         entry.head = Some(HEAD.into());
+        let cases = [
+            (OTHER_HEAD, "fingerprint", false),
+            (HEAD, "other content", false),
+            (HEAD, "fingerprint", true),
+        ];
+        for (head, fingerprint, is_shipping) in cases {
+            let shipped = next(
+                &entry,
+                &Event::Verified {
+                    gate_id: "gate".into(),
+                    head: head.into(),
+                    fingerprint: fingerprint.into(),
+                },
+            );
 
-        let shipped = next(
-            &entry,
-            &Event::Verified {
-                gate_id: "gate".into(),
-                head: OTHER_HEAD.into(),
-            },
-        );
-
-        assert_eq!(shipped, None);
+            assert_eq!(
+                shipped.map(|shipped| shipped.state),
+                is_shipping.then_some(EntryState::Shipping),
+                "{head} {fingerprint}"
+            );
+        }
     }
 }

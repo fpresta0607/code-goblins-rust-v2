@@ -34,6 +34,17 @@ pub(crate) const SCHEMA: Schema = Schema {
 
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_IGNORED_SHOWN: usize = 8;
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "worktree {worktree_id} holds {count} paths Git ignores ({shown}), and removing it deletes them with no backup; remove it only if they may go, by confirming discard_ignored={worktree_id}"
+)]
+pub struct IgnoredFilesKept {
+    pub worktree_id: String,
+    pub shown: String,
+    pub count: usize,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -871,7 +882,12 @@ impl ProjectService {
             None => Ok(Repo::checkout(cwd)),
         }
     }
-    pub async fn remove_worktree(&self, project_id: &str, id: &str) -> Result<ManagedWorktree> {
+    pub async fn remove_worktree(
+        &self,
+        project_id: &str,
+        id: &str,
+        discard_ignored_files_of: Option<&str>,
+    ) -> Result<ManagedWorktree> {
         let project = self.get(project_id).await?;
         let _guard = self.mutations.lock().await;
         let mut record = self
@@ -889,13 +905,10 @@ impl ProjectService {
         if record.state == "removed" {
             return Ok(record);
         }
-        let tip = git_read(
-            &self.worktree_repo(&record).await?,
-            &["rev-parse", "--verify", "HEAD^{commit}"],
-            4096,
-        )
-        .await?
-        .checked()?;
+        let repo = self.worktree_repo(&record).await?;
+        let tip = git_read(&repo, &["rev-parse", "--verify", "HEAD^{commit}"], 4096)
+            .await?
+            .checked()?;
         let tip = std::str::from_utf8(&tip)?.trim();
         let source = Repo::checkout(&project.cwd);
         let ancestry =
@@ -908,6 +921,40 @@ impl ProjectService {
             }
         } else {
             ancestry.checked()?;
+        }
+        if discard_ignored_files_of != Some(record.id.as_str()) {
+            let ignored = git_read(
+                &repo,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z",
+                ],
+                MAX_OUTPUT,
+            )
+            .await?
+            .checked()?;
+            let files: Vec<String> = ignored
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .collect();
+            if !files.is_empty() {
+                return Err(IgnoredFilesKept {
+                    worktree_id: record.id,
+                    shown: files
+                        .iter()
+                        .take(MAX_IGNORED_SHOWN)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    count: files.len(),
+                }
+                .into());
+            }
         }
         let output = git_read(
             &source,

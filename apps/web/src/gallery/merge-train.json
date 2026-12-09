@@ -1,0 +1,65 @@
+{
+  "project_id": "atlas",
+  "entries": [
+    {
+      "id": "land-login",
+      "position": 3,
+      "task_id": "login-fix",
+      "title": "Login timeout fix",
+      "state": "landed",
+      "lander": "ceo",
+      "head": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "reason": null,
+      "note": null,
+      "deadline_ms": null
+    },
+    {
+      "id": "land-export",
+      "position": 4,
+      "task_id": "export",
+      "title": "Export speed",
+      "state": "failed",
+      "lander": "ceo",
+      "head": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+      "reason": "the remote rejected the push: branch `goblins/export` already exists on the remote with different commits; use a new branch name or reconcile it with the remote",
+      "note": null,
+      "deadline_ms": null
+    },
+    {
+      "id": "land-sign-in",
+      "position": 5,
+      "task_id": "sign-in",
+      "title": "Sign-in session expiry",
+      "state": "awaiting_owner",
+      "lander": "owner",
+      "head": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "reason": "task sign-in is Critical: touches the sign-in path, so the owner approves head 3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c in the Command Center before it merges",
+      "note": null,
+      "deadline_ms": null
+    },
+    {
+      "id": "land-search",
+      "position": 6,
+      "task_id": "search",
+      "title": "Search ranking",
+      "state": "uncertain",
+      "lander": "ceo",
+      "head": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+      "reason": "its merge queue step did not finish by its deadline; the last attempt said: the host did not answer",
+      "note": null,
+      "deadline_ms": null
+    },
+    {
+      "id": "land-docs",
+      "position": 7,
+      "task_id": "docs",
+      "title": "Docs update",
+      "state": "queued",
+      "lander": "ceo",
+      "head": null,
+      "reason": null,
+      "note": null,
+      "deadline_ms": null
+    }
+  ]
+}

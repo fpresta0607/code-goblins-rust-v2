@@ -337,6 +337,8 @@ pub enum TaskCommand {
     /// Explicitly remove a finished task's retained managed worktree.
     Cleanup {
         id: String,
+        #[arg(long, value_name = "WORKTREE_ID")]
+        discard_ignored: Option<String>,
     },
 }
 
@@ -810,11 +812,18 @@ pub async fn task(state: &Path, command: TaskCommand) -> Result<()> {
             )
             .await?
         }
-        TaskCommand::Cleanup { id } => {
+        TaskCommand::Cleanup {
+            id,
+            discard_ignored,
+        } => {
+            let confirmed = match discard_ignored {
+                Some(worktree) => format!("?discard_ignored={}", safe_id(&worktree)?),
+                None => String::new(),
+            };
             call(
                 state,
                 "POST",
-                &format!("/v2/tasks/{}/cleanup", safe_id(&id)?),
+                &format!("/v2/tasks/{}/cleanup{confirmed}", safe_id(&id)?),
                 None,
             )
             .await?
